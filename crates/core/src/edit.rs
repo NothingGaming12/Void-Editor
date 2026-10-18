@@ -71,9 +71,15 @@ impl Project {
                 source_in: clip.source_in + (at - clip.start),
                 duration: clip.end() - at,
                 link: right_link,
+                // The cut point gets no fade; each half keeps its outer fade.
+                fade_in: Time::ZERO,
+                fade_out: clip.fade_out.min(clip.end() - at),
                 ..clip
             };
-            self.clip_mut(id).unwrap().duration = at - clip.start;
+            let left = self.clip_mut(id).unwrap();
+            left.duration = at - clip.start;
+            left.fade_out = Time::ZERO;
+            left.fade_in = left.fade_in.min(left.duration);
             created.push(right.id);
             self.track_mut(track).unwrap().insert(right);
         }
@@ -224,10 +230,69 @@ impl Project {
         if ripple {
             self.shift_after(old_end, grow, &group);
         }
+        for &gid in &group {
+            if let Some(c) = self.clip_mut(gid) {
+                clamp_fades(c);
+            }
+        }
         for t in &mut self.tracks {
             t.clips.sort_by_key(|c| c.start);
         }
         grow
+    }
+
+    /// Set clip volume (dB) on `ids`. Returns true if anything changed.
+    pub fn set_clip_gain(&mut self, ids: &[ClipId], gain_db: f32) -> bool {
+        let gain_db = gain_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+        let mut changed = false;
+        for &id in ids {
+            if let Some(c) = self.clip_mut(id)
+                && c.gain_db != gain_db
+            {
+                c.gain_db = gain_db;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Set a clip's fade length at `edge` (clamped so fades never overlap).
+    pub fn set_fade(&mut self, id: ClipId, edge: Edge, len: Time) -> bool {
+        let Some(c) = self.clip_mut(id) else { return false };
+        let len = len.max(Time::ZERO);
+        let (target, other) = match edge {
+            Edge::Start => (c.fade_in, c.fade_out),
+            Edge::End => (c.fade_out, c.fade_in),
+        };
+        let len = len.min(c.duration - other);
+        if len == target {
+            return false;
+        }
+        match edge {
+            Edge::Start => c.fade_in = len,
+            Edge::End => c.fade_out = len,
+        }
+        true
+    }
+
+    /// Set a track's volume (dB).
+    pub fn set_track_volume(&mut self, id: TrackId, volume_db: f32) -> bool {
+        let v = volume_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+        match self.track_mut(id) {
+            Some(t) if t.volume_db != v => {
+                t.volume_db = v;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_track_mute(&mut self, id: TrackId, mute: bool) -> bool {
+        self.track_mut(id).is_some_and(|t| std::mem::replace(&mut t.mute, mute) != mute)
+    }
+
+    pub fn set_track_solo(&mut self, id: TrackId, solo: bool) -> bool {
+        self.track_mut(id).is_some_and(|t| std::mem::replace(&mut t.solo, solo) != solo)
     }
 
     /// Move clips by `delta` in time; video clips move `video_tracks` tracks up
@@ -287,6 +352,20 @@ impl Project {
     /// Which track a clip is on (for UI).
     pub fn track_id_of(&self, id: ClipId) -> Option<TrackId> {
         self.track_of(id)
+    }
+}
+
+/// Clip and track volume range (dB). The bottom of the range is treated as silence.
+pub const MIN_GAIN_DB: f32 = -60.0;
+pub const MAX_GAIN_DB: f32 = 12.0;
+
+/// Shrink fades proportionally if they no longer fit the clip.
+fn clamp_fades(c: &mut Clip) {
+    let total = c.fade_in + c.fade_out;
+    if total > c.duration && total > Time::ZERO {
+        let scale = c.duration.0 as f64 / total.0 as f64;
+        c.fade_in = Time((c.fade_in.0 as f64 * scale) as i64);
+        c.fade_out = Time((c.fade_out.0 as f64 * scale) as i64).min(c.duration - c.fade_in);
     }
 }
 
@@ -467,6 +546,41 @@ mod tests {
         let g1 = p.with_links(&[v[1]]);
         assert!(p.move_clips(&g1, secs(2.0), 1, 0));
         assert_eq!(a1(&p).last().unwrap().0, 12.0);
+    }
+
+    #[test]
+    fn fades_are_clamped_and_split_correctly() {
+        let (mut p, v) = project(1);
+        let a = p.with_links(&[v[0]])[1]; // the audio clip
+        assert!(p.set_fade(a, Edge::Start, secs(3.0)));
+        assert!(p.set_fade(a, Edge::End, secs(9.0)));
+        let c = p.clip(a).unwrap().1.clone();
+        assert_eq!((c.fade_in, c.fade_out), (secs(3.0), secs(7.0)), "fade-out limited by fade-in");
+        // Split at 5 s: left keeps the fade-in, right keeps the fade-out, no fade at the cut.
+        let right = p.split(&[a], secs(5.0));
+        let l = p.clip(a).unwrap().1.clone();
+        let r = right.iter().find_map(|id| p.clip(*id).filter(|(_, c)| c.stream == l.stream)).unwrap().1.clone();
+        assert_eq!((l.fade_in, l.fade_out), (secs(3.0), Time::ZERO));
+        assert_eq!((r.fade_in, r.fade_out), (Time::ZERO, secs(5.0)));
+        // Trimming shorter than the fades shrinks them to fit.
+        p.trim(a, Edge::End, secs(2.0), false);
+        let l = p.clip(a).unwrap().1.clone();
+        assert!(l.fade_in + l.fade_out <= l.duration);
+    }
+
+    #[test]
+    fn gain_and_track_controls() {
+        let (mut p, v) = project(1);
+        assert!(p.set_clip_gain(&[v[0]], 6.0));
+        assert!(!p.set_clip_gain(&[v[0]], 6.0), "no change");
+        assert!(p.set_clip_gain(&[v[0]], 100.0));
+        assert_eq!(p.clip(v[0]).unwrap().1.gain_db, MAX_GAIN_DB);
+        let a1 = p.tracks_of(TrackKind::Audio).next().unwrap().id;
+        assert!(p.set_track_volume(a1, -6.0));
+        assert!(p.set_track_mute(a1, true) && !p.set_track_mute(a1, true));
+        assert!(p.set_track_solo(a1, true));
+        let t = p.track(a1).unwrap();
+        assert!(t.mute && t.solo && t.volume_db == -6.0);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! void-bench seek   <file> [--sw] [--download] [--count N]
 //! void-bench color  <file> [--sw] [--frame N] [--ref ORIGINAL]   (--ref: check a proxy)
 //! void-bench proxy  <files...>   generate proxies (fresh), report speed and frame counts
+//! void-bench mix    <file> [--count N]   offline mix of N stacked copies (export path)
 //! void-bench all    <files...>
 //! ```
 
@@ -62,6 +63,7 @@ fn main() -> Result<()> {
             "decode" => bench_decode(file, opts.accel, opts.download, opts.seconds)?,
             "seek" => bench_seek(file, opts.accel, opts.download, opts.count)?,
             "proxy" => bench_proxy(file)?,
+            "mix" => bench_mix(file, opts.count)?,
             "color" => color::bench_color(file, opts.frame, opts.accel, opts.reference.as_deref())?,
             "all" => {
                 print_probe(&void_media::probe(file)?);
@@ -290,6 +292,47 @@ fn bench_proxy(file: &Path) -> Result<()> {
         pv.color.matrix,
         pv.color.range,
         pv.color.chroma_location
+    );
+    Ok(())
+}
+
+/// Offline mixing throughput: `copies` overlapping copies of the file's audio
+/// streams on separate tracks (with gain and fades), rendered for 60 s through
+/// the same `TimelineAudio` export will use.
+fn bench_mix(file: &Path, copies: usize) -> Result<()> {
+    use std::sync::Arc;
+    let copies = copies.clamp(1, 64);
+    let mut project = void_core::Project::default();
+    let src = project.add_source(void_engine::probe_source(file)?);
+    for _ in 0..copies {
+        let ids = project.place_source(src, Time::ZERO);
+        for id in ids {
+            project.set_clip_gain(&[id], -3.0);
+            project.set_fade(id, void_core::Edge::Start, Time::from_seconds(2.0));
+            project.set_fade(id, void_core::Edge::End, Time::from_seconds(2.0));
+        }
+    }
+    let tracks = project.tracks_of(void_core::TrackKind::Audio).count();
+    let rate = 48_000;
+    let mut audio = void_engine::TimelineAudio::new(Arc::new(project), rate);
+    let chunk = 1024;
+    let mut buf = vec![0f32; chunk * 2];
+    let secs = 60.0;
+    let total = (secs * rate as f64) as usize;
+    let start = Instant::now();
+    let (mut t, mut done, mut peak) = (Time::ZERO, 0, 0f32);
+    while done < total {
+        let l = audio.render(t, &mut buf);
+        peak = peak.max(l.peaks[0]).max(l.peaks[1]);
+        t += audio.frames_to_time(chunk);
+        done += chunk;
+    }
+    let el = start.elapsed().as_secs_f64();
+    println!(
+        "  mix {tracks} audio tracks ({copies} copies), {secs:.0} s in {el:.2} s = {:.0}x realtime = {:.1}% of one core in real time (peak {:.2})",
+        secs / el,
+        el / secs * 100.0,
+        peak
     );
     Ok(())
 }

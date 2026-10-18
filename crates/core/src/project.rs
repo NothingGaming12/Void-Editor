@@ -70,6 +70,11 @@ pub struct Clip {
     pub duration: Time,
     /// Clips sharing a link id move/trim together (video + its audio streams).
     pub link: Option<LinkId>,
+    /// Clip volume in dB (0 = unchanged).
+    pub gain_db: f32,
+    /// Fade-in and fade-out lengths (`fade_in + fade_out <= duration`).
+    pub fade_in: Time,
+    pub fade_out: Time,
 }
 
 impl Clip {
@@ -94,6 +99,10 @@ pub struct Track {
     pub name: String,
     /// Sorted by `start`, non-overlapping.
     pub clips: Vec<Clip>,
+    /// Track volume in dB (audio tracks).
+    pub volume_db: f32,
+    pub mute: bool,
+    pub solo: bool,
 }
 
 impl Track {
@@ -174,7 +183,7 @@ impl Project {
             TrackKind::Audio => format!("A{n}"),
         };
         let id = self.next_id() as TrackId;
-        self.tracks.push(Track { id, kind, name, clips: vec![] });
+        self.tracks.push(Track { id, kind, name, clips: vec![], volume_db: 0.0, mute: false, solo: false });
         id
     }
 
@@ -260,7 +269,18 @@ impl Project {
         link: Option<LinkId>,
     ) -> ClipId {
         let id = self.next_id();
-        let clip = Clip { id, source, stream, start, source_in: Time::ZERO, duration, link };
+        let clip = Clip {
+            id,
+            source,
+            stream,
+            start,
+            source_in: Time::ZERO,
+            duration,
+            link,
+            gain_db: 0.0,
+            fade_in: Time::ZERO,
+            fade_out: Time::ZERO,
+        };
         self.track_mut(track).expect("track exists").insert(clip);
         id
     }

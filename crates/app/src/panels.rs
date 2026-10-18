@@ -151,6 +151,71 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             if clip.link.is_some() {
                 row(ui, "Linked", "yes".into());
             }
+            if matches!(clip.stream, StreamRef::Audio(_)) {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Audio").color(r.text_hint));
+                let id = clip.id;
+                let (mut gain, mut fade_in, mut fade_out) =
+                    (clip.gain_db, clip.fade_in.as_seconds() as f32, clip.fade_out.as_seconds() as f32);
+                let max_fade = clip.duration.as_seconds() as f32;
+                let mut edit = None;
+                // A labelled drag value; Some(done) when it changed (done = gesture over).
+                let control = |ui: &mut egui::Ui, label: &str, dv: egui::DragValue| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).color(r.text_hint));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let resp = ui.add(dv);
+                            (resp.changed() || resp.drag_stopped() || resp.lost_focus())
+                                .then(|| !resp.dragged() && !resp.has_focus())
+                        })
+                        .inner
+                    })
+                    .inner
+                };
+                if let Some(done) = control(
+                    ui,
+                    "Volume",
+                    egui::DragValue::new(&mut gain)
+                        .range(void_core::edit::MIN_GAIN_DB..=void_core::edit::MAX_GAIN_DB)
+                        .speed(0.25)
+                        .fixed_decimals(1)
+                        .suffix(" dB"),
+                ) {
+                    let mut p = (*project).clone();
+                    p.set_clip_gain(&[id], gain);
+                    edit = Some(("Clip volume", p, done));
+                }
+                if let Some(done) = control(
+                    ui,
+                    "Fade in",
+                    egui::DragValue::new(&mut fade_in).range(0.0..=max_fade).speed(0.02).fixed_decimals(2).suffix(" s"),
+                ) {
+                    let mut p = (*project).clone();
+                    p.set_fade(id, void_core::Edge::Start, void_core::Time::from_seconds(fade_in as f64));
+                    edit = Some(("Fade in", p, done));
+                }
+                if let Some(done) = control(
+                    ui,
+                    "Fade out",
+                    egui::DragValue::new(&mut fade_out)
+                        .range(0.0..=max_fade)
+                        .speed(0.02)
+                        .fixed_decimals(2)
+                        .suffix(" s"),
+                ) {
+                    let mut p = (*project).clone();
+                    p.set_fade(id, void_core::Edge::End, void_core::Time::from_seconds(fade_out as f64));
+                    edit = Some(("Fade out", p, done));
+                }
+                ui.label(
+                    RichText::new("Fades can also be dragged on the clip's top corners.")
+                        .size(10.5)
+                        .color(r.text_disabled),
+                );
+                if let Some((label, p, done)) = edit {
+                    app.apply_live(label, p, done);
+                }
+            }
         }
         None => {
             ui.label(RichText::new("Nothing selected").color(r.text_hint));
@@ -194,6 +259,20 @@ pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.label(RichText::new(status.lines().next().unwrap_or_default()).color(r.text_hint));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let levels = app.player.levels();
+            app.meter.update(levels, ui.input(|i| i.stable_dt));
+            meter(ui, &r, &app.meter);
+            if app.player.is_playing() || app.meter.active() {
+                ui.ctx().request_repaint();
+            }
+            let scrub_on = app.player.audio_scrub();
+            if ui
+                .selectable_label(scrub_on, "Scrub audio")
+                .on_hover_text("Play audio snippets while scrubbing (Shift+S)")
+                .clicked()
+            {
+                app.toggle_audio_scrub();
+            }
             let proxies = if app.use_proxies { "Proxies on" } else { "Proxies off" };
             if ui
                 .selectable_label(app.use_proxies, proxies)
@@ -211,4 +290,65 @@ pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// Master meter display state: falling bars, peak hold, clip light.
+#[derive(Default)]
+pub struct MeterState {
+    level: [f32; 2],
+    hold: [(f32, f32); 2],
+    clip_until: f32,
+    now: f32,
+}
+
+/// Meter range (dBFS).
+const METER_FLOOR_DB: f32 = -60.0;
+
+impl MeterState {
+    /// Feed the levels being heard; `dt` seconds since the last frame.
+    pub fn update(&mut self, levels: void_engine::MixLevels, dt: f32) {
+        self.now += dt;
+        for c in 0..2 {
+            let db = void_audio::mix::gain_to_db(levels.peaks[c].min(1.0)).max(METER_FLOOR_DB);
+            // Instant attack, ~20 dB/s fall.
+            self.level[c] = db.max(self.level[c].max(METER_FLOOR_DB) - 20.0 * dt);
+            if self.level[c] >= self.hold[c].0 || self.now > self.hold[c].1 {
+                self.hold[c] = (self.level[c], self.now + 1.0);
+            }
+        }
+        if levels.clipped {
+            self.clip_until = self.now + 1.5;
+        }
+    }
+
+    /// Still animating (falling bars, held peaks).
+    pub fn active(&self) -> bool {
+        self.level.iter().any(|&l| l > METER_FLOOR_DB + 0.5) || self.now < self.clip_until
+    }
+}
+
+/// Two thin horizontal bars (L/R), dB scale, peak-hold ticks and a clip light.
+fn meter(ui: &mut egui::Ui, r: &crate::theme::Roles, m: &MeterState) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(132.0, 16.0), Sense::hover());
+    let p = ui.painter();
+    let clip_light = egui::Rect::from_min_size(egui::pos2(rect.right() - 6.0, rect.top() + 2.0), egui::vec2(6.0, 12.0));
+    p.rect_filled(clip_light, 1.0, if m.now < m.clip_until { r.danger } else { r.widget });
+    let bars = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 10.0, rect.bottom()));
+    let frac = |db: f32| ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0);
+    for c in 0..2 {
+        let row = egui::Rect::from_min_size(
+            egui::pos2(bars.left(), bars.top() + 2.0 + c as f32 * 7.0),
+            egui::vec2(bars.width(), 5.0),
+        );
+        p.rect_filled(row, 1.0, r.widget);
+        let db = m.level[c];
+        let color = if db > -6.0 { r.warning } else { r.clip_audio };
+        let fill = egui::Rect::from_min_size(row.min, egui::vec2(row.width() * frac(db), row.height()));
+        p.rect_filled(fill, 1.0, color);
+        let hx = row.left() + row.width() * frac(m.hold[c].0);
+        if m.hold[c].0 > METER_FLOOR_DB + 0.5 {
+            p.line_segment([egui::pos2(hx, row.top()), egui::pos2(hx, row.bottom())], egui::Stroke::new(1.5, r.text));
+        }
+    }
+    resp.on_hover_text(format!("Master  L {:.1} dB  R {:.1} dB  (red light: clipping)", m.level[0], m.level[1]));
 }

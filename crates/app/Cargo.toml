@@ -11,6 +11,7 @@ void-core.workspace = true
 void-media.workspace = true
 void-render.workspace = true
 void-engine.workspace = true
+void-audio.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
