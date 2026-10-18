@@ -1,0 +1,12 @@
+[package]
+name = "void-render"
+description = "Void Editor GPU rendering: YUV upload, conversion and compositing with wgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+void-core.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+log.workspace = true

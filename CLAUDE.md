@@ -38,8 +38,12 @@ License: GPL-3.0-or-later.
 ### Crates (`crates/`)
 - `core` (`void-core`): model, time, edit ops, undo, RON I/O. **No media/GPU/GUI deps.**
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
+- `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
+- `audio` (`void-audio`): cpal output, sample queue, and the master clock (`heard_seconds`, interpolated between device callbacks).
+- `engine` (`void-engine`): `Player` with video and audio decode threads, generation-tagged latest-wins seeks, and frame scheduling against the audio clock.
+- `app` (`void-editor`): the eframe window, with preview, scrub bar, stats overlay (F3) and in-app benchmarks.
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
-- Planned: `render` (wgpu compositor), `audio` (mixer, waveforms, output), `engine` (playback scheduler, frame cache, proxies, export), `app` (egui UI, binary `void-editor`).
+- Planned: frame cache, proxy manager, timeline scheduler (engine); mixer and waveforms (audio); compositor layers (render).
 
 ## Build / run
 Arch/Artix deps: `rust ffmpeg libva mesa clang` (bindgen needs clang).
@@ -48,7 +52,11 @@ cargo build --release
 cargo test
 cargo run --release -p void-bench -- probe testclips/*
 cargo run --release -p void-bench -- all testclips/* --seconds 30 --count 60
+cargo run --release -- "testclips/testclip 60fps hevc.mp4"            # player (or drag a file in)
+cargo run --release -- <file> --bench-play 15                         # real-window playback bench
+cargo run --release -- <file> --bench-scrub 8                         # real-window scrub bench
 ```
+Player keys: Space play/pause, ←/→ step one frame, Shift+←/→ step 1 s, Home/End, F3 stats, R reset stats. `--sw` forces software decode.
 `testclips/` holds the owner's real footage. It is gitignored, so never commit it.
 
 ## Benchmarks (RX 9070 XT, 1080p, Phase 0)
@@ -62,9 +70,34 @@ Takeaways:
 - Frame-accurate seeks on the originals take 60–150 ms (decoding up to 119 frames from the keyframe), which is too slow for scrubbing. This confirms the proxy + keyframe-first + cache plan.
 - The VAAPI → CPU download (`av_hwframe_transfer_data`) costs ~1.5 ms/frame. Try `av_hwframe_map` or DMA-BUF → Vulkan import before relying on it.
 
+## Benchmarks (Phase 1, real window, 144 Hz display)
+- Playback (`--bench-play 15`): **0 late, 0 skipped frames** on both clips with HW and SW decode. A/V offset is within ±5 ms. UI holds a steady 144 Hz (max frame ~8 ms).
+- Scrub (`--bench-scrub`, a fast drag moving ~4 source frames per UI frame), measured as frames behind the playhead (p50/p95):
+  - HEVC 60 original: 64 / 205
+  - H.264 120 original: 47 / 133
+  - **540p all-intra proxy: 4 / 7**, so the proxy tracks the mouse within about one UI frame.
+- Proxy candidates (60 fps HEVC source, VAAPI encode at ~11× realtime):
+
+| Proxy | GB/hour | Exact seek HW p50/p95 |
+|---|---|---|
+| 960×540 all-intra, qp 30 | 6.7 | **1.5 / 2.5 ms** ← chosen |
+| 960×540 all-intra, qp 24 | 12.7 | 2.2 / 3.1 ms |
+| 1280×720 all-intra, qp 24 | 17.7 | 4.2 / 5.2 ms |
+| 960×540 GOP 8, qp 24 | 4.3 | 5.3 / 8.7 ms |
+
+**Proxy format decision:** H.264 all-intra 960×540 at qp ~30, VAAPI encode and decode, source fps, no audio:
+`ffmpeg -vaapi_device /dev/dri/renderD128 -hwaccel vaapi -hwaccel_output_format vaapi -i IN -vf scale_vaapi=960:540 -c:v h264_vaapi -g 1 -qp 30 -an OUT.mp4`
+
+### Lessons learned
+- The audio device clock advances in callback-sized steps (10–20 ms). Interpolate it with wall time, or video frames come due in pairs and get skipped.
+- Hold the clock on play/seek until the first frame of the new generation is decoded. Otherwise playback starts with late frames.
+- While scrubbing, every UI frame issues a seek. Show any frame *newer than the one on screen*, not only the exact current target, or nothing ever displays mid-drag.
+- edition 2024 reserves `gen`, so name it `generation`.
+- One HEVC play run showed a stalled clock (356/900 frames presented, 0 late) and it did not reproduce in later runs. The audio callback now logs gaps over 100 ms; watch for `audio callback gap` warnings.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
-1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates)
+1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
 2. Timeline widget + scrubbing (cache, latest-wins requests)
 3. Split/trim/ripple, snapping, keymap + cheat sheet
 4. Background proxies, transparent switching

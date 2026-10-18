@@ -2,7 +2,8 @@
 
 use crate::hwaccel::{HwAccel, HwDevice};
 use anyhow::{bail, Context as _, Result};
-use ffmpeg_next::{codec, decoder, format, frame, media, Packet};
+use crate::frame::VideoFrame;
+use ffmpeg_next::{codec, decoder, format, frame, media, software::scaling, Packet};
 use ffmpeg_sys_next as sys;
 use std::path::Path;
 use void_core::{Rational, Time};
@@ -31,6 +32,7 @@ pub struct VideoDecoder {
     frame: frame::Video,
     sw_frame: frame::Video,
     sent_eof: bool,
+    scaler: Option<scaling::Context>,
 }
 
 // Raw FFmpeg pointers are owned exclusively by this struct.
@@ -95,6 +97,7 @@ impl VideoDecoder {
             frame: frame::Video::empty(),
             sw_frame: frame::Video::empty(),
             sent_eof: false,
+            scaler: None,
         })
     }
 
@@ -187,6 +190,28 @@ impl VideoDecoder {
         }
         let fps = self.frame_rate;
         (self.time_base.den * fps.den / (self.time_base.num * fps.num)).max(1)
+    }
+
+    /// Copy the most recent frame into an owned [`VideoFrame`], downloading it
+    /// from the GPU and converting unusual pixel formats (e.g. 10-bit) if needed.
+    pub fn take_frame(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
+        let time = decoded.time;
+        let f = self.download()?;
+        if let Some(vf) = VideoFrame::from_ffmpeg(f, time) {
+            return Ok(vf);
+        }
+        // Fallback: convert anything else (P010, 4:2:2, ...) to YUV420P on the CPU.
+        let (fmt, w, h) = (f.format(), f.width(), f.height());
+        let scaler = match &mut self.scaler {
+            Some(s) if s.input().format == fmt && s.input().width == w && s.input().height == h => s,
+            _ => self.scaler.insert(scaling::Context::get(fmt, w, h, format::Pixel::YUV420P, w, h, scaling::Flags::POINT)?),
+        };
+        let mut out = frame::Video::empty();
+        let src = if self.frame.format() == format::Pixel::VAAPI { &self.sw_frame } else { &self.frame };
+        scaler.run(src, &mut out)?;
+        out.set_color_space(src.color_space());
+        out.set_color_range(src.color_range());
+        VideoFrame::from_ffmpeg(&out, time).context("pixel format conversion failed")
     }
 
     /// The most recently decoded frame (may be a GPU surface, see [`DecodedFrame::is_hw`]).

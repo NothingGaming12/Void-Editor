@@ -1,0 +1,20 @@
+[package]
+name = "void-editor"
+description = "Void Editor: a fast, native video editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "void-editor"
+
+[dependencies]
+void-core.workspace = true
+void-media.workspace = true
+void-render.workspace = true
+void-engine.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true

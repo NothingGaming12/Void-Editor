@@ -3,11 +3,15 @@
 //! Platform-specific hardware acceleration lives behind [`HwAccel`] so the rest
 //! of the editor never touches VAAPI / D3D11VA directly.
 
+pub mod audio;
 pub mod decode;
+pub mod frame;
 pub mod hwaccel;
 pub mod probe;
 
+pub use audio::{AudioChunk, AudioDecoder};
 pub use decode::{DecodedFrame, VideoDecoder};
+pub use frame::{FrameLayout, Matrix, VideoFrame};
 pub use hwaccel::HwAccel;
 pub use probe::{probe, AudioStreamInfo, MediaInfo, StreamInfo, VideoStreamInfo};
 
