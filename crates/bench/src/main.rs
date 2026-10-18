@@ -1,0 +1,182 @@
+//! Benchmarks for the decode path, run against real footage.
+//!
+//! ```text
+//! void-bench probe  <files...>
+//! void-bench decode <file> [--sw] [--download] [--seconds N]
+//! void-bench seek   <file> [--sw] [--download] [--count N]
+//! void-bench all    <files...>
+//! ```
+
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use void_core::Time;
+use void_media::{HwAccel, MediaInfo, StreamInfo, VideoDecoder};
+
+struct Opts {
+    accel: HwAccel,
+    download: bool,
+    seconds: f64,
+    count: usize,
+    files: Vec<PathBuf>,
+}
+
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let mut args = std::env::args().skip(1);
+    let cmd = args.next().unwrap_or_default();
+    let mut opts = Opts { accel: HwAccel::platform_default(), download: false, seconds: 20.0, count: 100, files: vec![] };
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--sw" => opts.accel = HwAccel::Software,
+            "--download" => opts.download = true,
+            "--seconds" => opts.seconds = args.next().context("--seconds N")?.parse()?,
+            "--count" => opts.count = args.next().context("--count N")?.parse()?,
+            _ => opts.files.push(a.into()),
+        }
+    }
+    if opts.files.is_empty() {
+        bail!("usage: void-bench <probe|decode|seek|all> <files...> [--sw] [--download] [--seconds N] [--count N]");
+    }
+
+    for file in &opts.files {
+        println!("== {}", file.display());
+        match cmd.as_str() {
+            "probe" => print_probe(&void_media::probe(file)?),
+            "decode" => bench_decode(file, opts.accel, opts.download, opts.seconds)?,
+            "seek" => bench_seek(file, opts.accel, opts.download, opts.count)?,
+            "all" => {
+                print_probe(&void_media::probe(file)?);
+                for accel in [HwAccel::platform_default(), HwAccel::Software] {
+                    for download in [false, true] {
+                        bench_decode(file, accel, download, opts.seconds)?;
+                    }
+                }
+                for accel in [HwAccel::platform_default(), HwAccel::Software] {
+                    bench_seek(file, accel, true, opts.count)?;
+                }
+            }
+            _ => bail!("unknown command {cmd:?}"),
+        }
+        println!();
+    }
+    Ok(())
+}
+
+fn print_probe(info: &MediaInfo) {
+    println!("duration {}", info.duration);
+    for s in &info.streams {
+        match s {
+            StreamInfo::Video(v) => println!(
+                "  #{} video {} {}x{} @ {} fps, {}, ~{} frames, tb {}",
+                v.index, v.codec, v.width, v.height, v.frame_rate, v.pixel_format, v.frame_count, v.time_base
+            ),
+            StreamInfo::Audio(a) => println!(
+                "  #{} audio {} {} Hz, {} ch{}",
+                a.index,
+                a.codec,
+                a.sample_rate,
+                a.channels,
+                a.title.as_deref().map(|t| format!(", \"{t}\"")).unwrap_or_default()
+            ),
+        }
+    }
+}
+
+fn label(dec: &VideoDecoder, download: bool) -> String {
+    let accel = match dec.accel() {
+        HwAccel::Software => "sw",
+        _ => "hw",
+    };
+    if download { format!("{accel}+download") } else { accel.to_string() }
+}
+
+/// Sequential decode throughput.
+fn bench_decode(file: &Path, accel: HwAccel, download: bool, seconds: f64) -> Result<()> {
+    let mut dec = VideoDecoder::open(file, accel)?;
+    let limit = Time::from_seconds(seconds);
+    let start = Instant::now();
+    let mut frames = 0u64;
+    while let Some(f) = dec.next_frame()? {
+        if download {
+            dec.download()?;
+        }
+        frames += 1;
+        if f.time >= limit {
+            break;
+        }
+    }
+    let el = start.elapsed().as_secs_f64();
+    println!(
+        "  decode {:<12} {frames:>5} frames in {el:>6.2}s = {:>6.0} fps  ({:.2} ms/frame)",
+        label(&dec, download),
+        frames as f64 / el,
+        el * 1000.0 / frames as f64
+    );
+    Ok(())
+}
+
+/// Frame-accurate random seeks plus a simulated playhead drag.
+fn bench_seek(file: &Path, accel: HwAccel, download: bool, count: usize) -> Result<()> {
+    let info = void_media::probe(file)?;
+    let mut dec = VideoDecoder::open(file, accel)?;
+    let fps = dec.frame_rate();
+    let total_frames = info.duration.to_frame(fps).max(2) - 1;
+    let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
+    let lbl = label(&dec, download);
+
+    let seek_to = |dec: &mut VideoDecoder, frame: i64| -> Result<Duration> {
+        let t = Time::from_frame(frame, fps);
+        let start = Instant::now();
+        let got = dec.seek_exact(t)?.context("seek hit end of stream")?;
+        if download {
+            dec.download()?;
+        }
+        let el = start.elapsed();
+        let got_frame = got.time.to_frame(fps);
+        if got_frame != frame {
+            bail!("seek to frame {frame} returned frame {got_frame}");
+        }
+        Ok(el)
+    };
+
+    let random: Vec<_> = (0..count)
+        .map(|_| seek_to(&mut dec, (rng.next() % total_frames as u64) as i64))
+        .collect::<Result<_>>()?;
+    report(&format!("seek random {lbl}"), random);
+
+    // Simulated mouse drag: playhead moves ~4 frames per UI update, like a slow scrub.
+    let mut frame = total_frames / 3;
+    let drag: Vec<_> = (0..count)
+        .map(|_| {
+            frame = (frame + 1 + (rng.next() % 8) as i64).min(total_frames);
+            seek_to(&mut dec, frame)
+        })
+        .collect::<Result<_>>()?;
+    report(&format!("seek drag   {lbl}"), drag);
+    Ok(())
+}
+
+fn report(name: &str, mut samples: Vec<Duration>) {
+    samples.sort();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let pct = |p: f64| ms(samples[((samples.len() - 1) as f64 * p).round() as usize]);
+    println!(
+        "  {name:<28} n={:<4} p50 {:>6.1} ms  p95 {:>6.1} ms  max {:>6.1} ms",
+        samples.len(),
+        pct(0.5),
+        pct(0.95),
+        ms(*samples.last().unwrap())
+    );
+}
+
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}

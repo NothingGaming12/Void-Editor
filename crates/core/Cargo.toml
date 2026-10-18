@@ -1,0 +1,8 @@
+[package]
+name = "void-core"
+description = "Void Editor project model, time math and edit operations (no media/GUI deps)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -1,0 +1,232 @@
+//! Video decoding with optional hardware acceleration and frame-accurate seeking.
+
+use crate::hwaccel::{HwAccel, HwDevice};
+use anyhow::{bail, Context as _, Result};
+use ffmpeg_next::{codec, decoder, format, frame, media, Packet};
+use ffmpeg_sys_next as sys;
+use std::path::Path;
+use void_core::{Rational, Time};
+
+/// Metadata of the frame most recently produced by [`VideoDecoder::next_frame`].
+#[derive(Copy, Clone, Debug)]
+pub struct DecodedFrame {
+    /// Presentation timestamp in stream time base units.
+    pub pts: i64,
+    /// Presentation time relative to the start of the stream.
+    pub time: Time,
+    /// Frame lives in GPU memory and needs [`VideoDecoder::download`] for CPU access.
+    pub is_hw: bool,
+}
+
+pub struct VideoDecoder {
+    input: format::context::Input,
+    stream_index: usize,
+    decoder: decoder::Video,
+    time_base: Rational,
+    frame_rate: Rational,
+    start_pts: i64,
+    accel: HwAccel,
+    // Keeps the device alive for the decoder's lifetime.
+    _device: Option<HwDevice>,
+    frame: frame::Video,
+    sw_frame: frame::Video,
+    sent_eof: bool,
+}
+
+// Raw FFmpeg pointers are owned exclusively by this struct.
+unsafe impl Send for VideoDecoder {}
+
+impl VideoDecoder {
+    /// Open the best video stream of `path`. Falls back to software decoding if
+    /// the requested hardware device can't be created.
+    pub fn open(path: &Path, accel: HwAccel) -> Result<Self> {
+        crate::init();
+        let input = format::input(path).with_context(|| format!("opening {}", path.display()))?;
+        let stream = input.streams().best(media::Type::Video).context("no video stream")?;
+        let stream_index = stream.index();
+        let time_base = crate::rational(stream.time_base());
+        let frame_rate = match crate::rational(stream.avg_frame_rate()) {
+            r if r.is_valid() => r,
+            _ => Rational::new(60, 1),
+        };
+        let start_pts = match stream.start_time() {
+            sys::AV_NOPTS_VALUE => 0,
+            t => t,
+        };
+
+        let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
+        let (device, accel) = match accel {
+            HwAccel::Software => (None, HwAccel::Software),
+            hw => match HwDevice::create(hw) {
+                Ok(dev) => (Some(dev), hw),
+                Err(e) => {
+                    log::warn!("{e:#}; falling back to software decoding");
+                    (None, HwAccel::Software)
+                }
+            },
+        };
+
+        unsafe {
+            let raw = ctx.as_mut_ptr();
+            match (&device, accel.pixel_format()) {
+                (Some(dev), Some(fmt)) => {
+                    (*raw).hw_device_ctx = sys::av_buffer_ref(dev.ctx);
+                    (*raw).opaque = fmt as i32 as isize as *mut _;
+                    (*raw).get_format = Some(get_hw_format);
+                }
+                _ => {
+                    // Frame + slice threading for CPU decode.
+                    (*raw).thread_count = 0;
+                    (*raw).thread_type = sys::FF_THREAD_FRAME | sys::FF_THREAD_SLICE;
+                }
+            }
+        }
+
+        let decoder = ctx.decoder().video()?;
+        Ok(Self {
+            input,
+            stream_index,
+            decoder,
+            time_base,
+            frame_rate,
+            start_pts,
+            accel,
+            _device: device,
+            frame: frame::Video::empty(),
+            sw_frame: frame::Video::empty(),
+            sent_eof: false,
+        })
+    }
+
+    pub fn accel(&self) -> HwAccel {
+        self.accel
+    }
+
+    pub fn time_base(&self) -> Rational {
+        self.time_base
+    }
+
+    pub fn frame_rate(&self) -> Rational {
+        self.frame_rate
+    }
+
+    pub fn width(&self) -> u32 {
+        self.decoder.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.decoder.height()
+    }
+
+    /// Decode the next frame in presentation order. `Ok(None)` at end of stream.
+    pub fn next_frame(&mut self) -> Result<Option<DecodedFrame>> {
+        loop {
+            match self.decoder.receive_frame(&mut self.frame) {
+                Ok(()) => {
+                    let pts = self.frame.timestamp().or(self.frame.pts()).unwrap_or(0);
+                    return Ok(Some(DecodedFrame {
+                        pts,
+                        time: Time::from_pts(pts - self.start_pts, self.time_base),
+                        is_hw: self.frame.format() == format::Pixel::VAAPI,
+                    }));
+                }
+                Err(ffmpeg_next::Error::Eof) => return Ok(None),
+                Err(ffmpeg_next::Error::Other { errno }) if errno == ffmpeg_next::error::EAGAIN => {}
+                Err(e) => return Err(e.into()),
+            }
+            if self.sent_eof {
+                return Ok(None);
+            }
+            let mut packet = Packet::empty();
+            match packet.read(&mut self.input) {
+                Ok(()) if packet.stream() == self.stream_index => self.decoder.send_packet(&packet)?,
+                Ok(()) => {}
+                Err(ffmpeg_next::Error::Eof) => {
+                    self.decoder.send_eof()?;
+                    self.sent_eof = true;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Seek to the keyframe at or before `time`. The next decoded frame will be
+    /// that keyframe.
+    pub fn seek_keyframe(&mut self, time: Time) -> Result<()> {
+        let ts = time.to_pts(self.time_base) + self.start_pts;
+        let ret = unsafe {
+            sys::av_seek_frame(self.input.as_mut_ptr(), self.stream_index as i32, ts, sys::AVSEEK_FLAG_BACKWARD)
+        };
+        if ret < 0 {
+            bail!("seek to {time} failed: {}", ffmpeg_next::Error::from(ret));
+        }
+        self.decoder.flush();
+        self.sent_eof = false;
+        Ok(())
+    }
+
+    /// Seek and decode forward to the frame displayed at `time` (frame-accurate).
+    pub fn seek_exact(&mut self, time: Time) -> Result<Option<DecodedFrame>> {
+        self.seek_keyframe(time)?;
+        let target = time.to_pts(self.time_base) + self.start_pts;
+        while let Some(f) = self.next_frame()? {
+            // Frames arrive in presentation order; the first one whose display
+            // interval reaches past `target` is the one on screen at `time`.
+            if f.pts + self.current_frame_duration() > target {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Duration of the current frame in stream time base units.
+    fn current_frame_duration(&self) -> i64 {
+        let dur = unsafe { (*self.frame.as_ptr()).duration };
+        if dur > 0 {
+            return dur;
+        }
+        let fps = self.frame_rate;
+        (self.time_base.den * fps.den / (self.time_base.num * fps.num)).max(1)
+    }
+
+    /// The most recently decoded frame (may be a GPU surface, see [`DecodedFrame::is_hw`]).
+    pub fn frame(&self) -> &frame::Video {
+        &self.frame
+    }
+
+    /// Copy the most recent frame to system memory (NV12 for 8-bit VAAPI) and
+    /// return it. For software frames this is a no-op.
+    pub fn download(&mut self) -> Result<&frame::Video> {
+        if self.frame.format() != format::Pixel::VAAPI {
+            return Ok(&self.frame);
+        }
+        unsafe {
+            sys::av_frame_unref(self.sw_frame.as_mut_ptr());
+            let ret = sys::av_hwframe_transfer_data(self.sw_frame.as_mut_ptr(), self.frame.as_ptr(), 0);
+            if ret < 0 {
+                bail!("GPU frame download failed: {}", ffmpeg_next::Error::from(ret));
+            }
+        }
+        Ok(&self.sw_frame)
+    }
+}
+
+/// FFmpeg `get_format` callback: pick the hardware pixel format stored in
+/// `opaque`, or fall back to the first (software) format offered.
+unsafe extern "C" fn get_hw_format(
+    ctx: *mut sys::AVCodecContext,
+    formats: *const sys::AVPixelFormat,
+) -> sys::AVPixelFormat {
+    unsafe {
+        let wanted = (*ctx).opaque as isize as i32;
+        let mut p = formats;
+        while *p != sys::AVPixelFormat::AV_PIX_FMT_NONE {
+            if *p as i32 == wanted {
+                return *p;
+            }
+            p = p.add(1);
+        }
+        log::warn!("hardware pixel format not offered; decoding in software");
+        *formats
+    }
+}

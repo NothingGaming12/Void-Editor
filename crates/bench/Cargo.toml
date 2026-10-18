@@ -1,0 +1,13 @@
+[package]
+name = "void-bench"
+description = "Decode / seek / scrub benchmarks for Void Editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+void-core.workspace = true
+void-media.workspace = true
+anyhow.workspace = true
+env_logger.workspace = true
