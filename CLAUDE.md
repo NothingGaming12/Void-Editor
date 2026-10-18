@@ -246,12 +246,52 @@ Diagnostics added: `--bench-start SECS`, `--bench-log` (per-second: position, sh
 - **Keymap** (`app::keymap`): the `actions!` table holds id, group, label and default bindings. `~/.config/void-editor/keymap.toml` uses `[bindings] split = ["S", "Ctrl+K"]` and replaces an action's bindings. Matching uses exact modifiers. Conflicts and parse errors are logged. The cheat sheet is generated from the same table.
 - **Gesture tests** (`timeline::gesture_tests`) drive the real widget headlessly with synthetic pointer events: trim, ripple trim, move with snapping, overlap rejection, drag onto a new track, click select/seek.
 
+## Proxies (Phase 4)
+**Format:** H.264 all-intra, **QP 34**, long side 960 px, source fps, source colour tags, no audio, VAAPI encode (libx264 fallback). QP 34 instead of 30 cuts size 37% (heavy 1080p120: 20.1 → 12.6 GB/hour), and seeks are slightly faster (1.7 ms p50). Paused frames come from the original anyway (below), so proxy quality only matters while moving.
+
+**Generation** (`engine/src/proxy.rs`, `ProxyManager`):
+- **Runs the `ffmpeg` CLI** as child processes (`nice -n 15 ionice -c 3`), not the libraries in-process. That's battle-tested (VAAPI filter graphs, muxing), cancellable, crash-isolated and easy to parallelise. Shotcut and Kdenlive do the same.
+- Children get `PR_SET_PDEATHSIG` (Linux) so they die with the app, even on SIGKILL. Windows needs a job object (Phase 9).
+- **Two parallel segments** for sources of 60 s or more, split just before a keyframe:
+  - The first part is decoded in hardware, the rest in software. The HW share is a per-codec prior: HEVC 0.42, H.264 0.2.
+  - Segments are concatenated with `-c copy`, which is exact because every proxy frame is a keyframe.
+  - Heavy HEVC builds at 1.3× realtime this way, against 0.6–0.85× for either decoder alone.
+- **Cache:** `~/.cache/void-editor/proxies/<stem>-<fnv64(canonical path, size, mtime, PROXY_VERSION)>.mp4`. Files are written as `.partial` and renamed; stale partials are removed at startup. Bump `PROXY_VERSION` when the format changes.
+- **Queue order:** `playback_risk(codec, bitrate, fps)` = bitrate × √(fps/60) / real-time capacity (HEVC 150, AV1 150, H.264 600 Mbit/s, others 100). Highest risk goes first. Risk above 1 shows **"heavy, may stutter until ready"** in the media list.
+
+**Playback/scrub integration** (`video_thread.rs`):
+- Decoders, decoder policy and cache entries are keyed by (source, proxy?).
+- `Player::set_proxies(ready, enabled)` is pushed whenever `ProxyManager::changes()` moves. Decoders whose choice changed are dropped.
+- **At rest, the original replaces the proxy.** After a proxy frame for an exact paused target, the worker waits `REFINE_DELAY` (120 ms) for new commands, then decodes the original frame. The decode checks for new commands between frames and aborts, so it never blocks a new scrub.
+- **Fixed-size output:** the renderer draws into a project-size output (`draw_into`) and keeps plane textures for two frame sizes, so proxy ↔ original swaps don't recreate textures.
+- **Catch-up lands on the next keyframe** (`keyframe_at_or_after`) instead of clock + 250 ms. That's 4× smoother raw playback of heavy originals while their proxy builds.
+- **UI:** media-list status (ready / % / queued / failed / heavy), right-click to rebuild or delete a proxy, **P** or the transport chip toggles proxies, and the F3 overlay shows whether the frame on screen is a proxy or the original.
+
+**Benchmarks** (all four proxies are frame-exact: frame counts and timestamps match the source; there's no visual offset at the segment boundary):
+| Source | Proxy build | Proxy size |
+|---|---|---|
+| HEVC 1080p120 335 Mbit/s, 3:00 (synthetic heavy) | 141 s, **1.3× realtime** | 12.6 GB/hour |
+| H.264 1080p120 199 Mbit/s dual audio, 6:08 | 103 s, 3.6× | 10.7 GB/hour |
+| HEVC 1080p60 6 Mbit/s, 1:52 | 9.4 s, 12× | 4.6 GB/hour |
+| H.264 1080p120 6 Mbit/s, 4:08 | 35 s, 7× | 8.2 GB/hour |
+
+Heavy HEVC 120 fps (`--bench-play 30 --bench-start 20`, `--bench-scrub`):
+| | Raw | With proxy |
+|---|---|---|
+| Playback, 60 fps timeline | 218/1740 frames shown, A/V −458 ms (870 frames / −74 ms after the keyframe catch-up) | **1740/1740, LATE 0**, decode max 14 ms |
+| Playback, 120 fps timeline | 481/3481, A/V −1274 ms | **3480/3481, LATE 0** |
+| Scrub forward (p50/p95 behind playhead) | 1108 / 1608 ms, UI 91 Hz | **67 / 117 ms (1 UI frame)**, 144 Hz |
+| Original shown at rest | — | ~1.5 s, the real cost of one exact frame of this original; the proxy shows meanwhile |
+
+- **Other clips with proxies:** scrubbing is 67/100–117 ms behind the playhead (forward and backward). The original frame appears 194 ms after the playhead rests. Playback has LATE 0 with decode max 3–4 ms, against up to 27 ms from originals.
+- **Known:** a single ~42 ms UI frame occurs while the heavy HEVC original decodes for the at-rest frame (VAAPI contention). The picture is static at that moment, so it isn't visible.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
 2. Timeline widget + scrubbing (cache, latest-wins requests), theme ✅
 3. Split/trim/ripple, move, snapping, undo/redo, keymap + cheat sheet ✅
-4. Background proxies, transparent switching
+4. Background proxies, transparent switching ✅
 5. Audio: multi-stream import, mixer, waveforms, meter
 6. Export (VAAPI H.264/HEVC, presets, background job)
 7. Overlays, text, zoom lane, transitions, blur, chroma key, crop, speed
@@ -260,7 +300,6 @@ Diagnostics added: `--bench-start SECS`, `--bench-log` (per-second: position, sh
 
 ## Open items
 - Need an OBS test clip with 2+ audio tracks (current clips have one stream each).
-- Proxies are not automatic yet (Phase 4). Proxy scrub numbers come from manually encoded proxy files imported as sources.
 
 ## Code style
 - Keep the code clean and documented (it may be open-sourced). Use small modules and doc comments on public items.

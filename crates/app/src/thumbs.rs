@@ -47,8 +47,4 @@ impl ThumbCache {
         };
         Some(pick.1.id())
     }
-
-    pub fn count(&self, source: SourceId) -> usize {
-        self.by_source.get(&source).map_or(0, |m| m.len())
-    }
 }

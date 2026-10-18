@@ -5,6 +5,7 @@
 //! void-bench decode <file> [--sw] [--download] [--seconds N]
 //! void-bench seek   <file> [--sw] [--download] [--count N]
 //! void-bench color  <file> [--sw] [--frame N] [--ref ORIGINAL]   (--ref: check a proxy)
+//! void-bench proxy  <files...>   generate proxies (fresh), report speed and frame counts
 //! void-bench all    <files...>
 //! ```
 
@@ -60,6 +61,7 @@ fn main() -> Result<()> {
             "probe" => print_probe(&void_media::probe(file)?),
             "decode" => bench_decode(file, opts.accel, opts.download, opts.seconds)?,
             "seek" => bench_seek(file, opts.accel, opts.download, opts.count)?,
+            "proxy" => bench_proxy(file)?,
             "color" => color::bench_color(file, opts.frame, opts.accel, opts.reference.as_deref())?,
             "all" => {
                 print_probe(&void_media::probe(file)?);
@@ -220,4 +222,68 @@ impl XorShift {
         self.0 ^= self.0 << 17;
         self.0
     }
+}
+
+/// Generate a proxy from scratch and check it frame-for-frame against the source.
+fn bench_proxy(file: &Path) -> Result<()> {
+    let mut source = void_engine::probe_source(file)?;
+    source.id = 1;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mgr = void_engine::ProxyManager::new(move || {
+        let _ = tx.send(());
+    });
+    mgr.delete(&source); // force regeneration
+    let v = source.video.as_ref().context("no video")?;
+    println!(
+        "  {} {:.0} Mbit/s @ {} fps, playback risk {:.2}",
+        v.codec,
+        v.bit_rate as f64 / 1e6,
+        v.frame_rate,
+        void_engine::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64())
+    );
+    let start = Instant::now();
+    mgr.request(&source);
+    let path = loop {
+        let _ = rx.recv_timeout(Duration::from_secs(1));
+        match mgr.status(source.id) {
+            Some(void_engine::ProxyStatus::Ready(p)) => break p,
+            Some(void_engine::ProxyStatus::Failed(e)) => bail!("proxy failed: {e}"),
+            _ => {}
+        }
+    };
+    let el = start.elapsed().as_secs_f64();
+    let src_info = void_media::probe(file)?;
+    let px_info = void_media::probe(&path)?;
+    let (sv, pv) = (src_info.video_streams().next().unwrap(), px_info.video_streams().next().unwrap());
+    let size = std::fs::metadata(&path)?.len();
+    println!(
+        "  proxy {}x{} in {el:.1}s = {:.1}x realtime, {:.0} MB ({:.1} GB/hour)",
+        pv.width,
+        pv.height,
+        source.duration.as_seconds() / el,
+        size as f64 / 1e6,
+        size as f64 / source.duration.as_seconds() * 3600.0 / 1e9
+    );
+    // Frame counts and timestamps must match exactly (no dropped/duplicated frames).
+    let count = |p: &Path| -> Result<Vec<Time>> {
+        let mut d = VideoDecoder::open(p, HwAccel::Software)?;
+        let mut v = vec![];
+        while let Some(f) = d.next_frame()? {
+            v.push(f.time);
+        }
+        Ok(v)
+    };
+    let (a, b) = (count(file)?, count(&path)?);
+    let fps = sv.frame_rate;
+    let mismatched = a.iter().zip(&b).filter(|(x, y)| x.to_frame(fps) != y.to_frame(fps)).count();
+    println!(
+        "  frames: source {} proxy {}  timestamp mismatches {}  color tags {} / {} / {}",
+        a.len(),
+        b.len(),
+        mismatched,
+        pv.color.matrix,
+        pv.color.range,
+        pv.color.chroma_location
+    );
+    Ok(())
 }

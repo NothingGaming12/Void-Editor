@@ -63,6 +63,8 @@ pub struct Bench {
     work: Vec<Duration>,
     /// Stats were reset once playback settled (excludes start-up).
     settled: bool,
+    /// Scrub: when the drag stopped, and when an original-resolution frame appeared.
+    rest: Option<(Instant, Option<Duration>)>,
     done: bool,
 }
 
@@ -82,6 +84,7 @@ impl Bench {
             ui_dt: vec![],
             work: vec![],
             settled: false,
+            rest: None,
             done: false,
         }
     }
@@ -100,8 +103,16 @@ impl Bench {
             return true;
         }
         let now = Instant::now();
-        if let (Some(last), Some(_)) = (self.last_tick.replace(now), self.started) {
+        if let (Some(last), Some(start)) = (self.last_tick.replace(now), self.started) {
             self.ui_dt.push(now - last);
+            if std::env::var_os("VOID_BENCH_HITCHES").is_some() && now - last > Duration::from_millis(25) {
+                eprintln!(
+                    "hitch {:.0} ms at {:.2}s (rest: {:?})",
+                    (now - last).as_secs_f64() * 1000.0,
+                    (now - start).as_secs_f64(),
+                    self.rest.map(|r| r.0.elapsed())
+                );
+            }
         }
         let fps = p.frame_rate();
         let Some(start) = self.started else {
@@ -121,7 +132,17 @@ impl Bench {
         let elapsed = start.elapsed().as_secs_f64();
         match self.kind {
             Kind::Play(secs) if elapsed >= secs => return self.finish(|b| b.report_play(p, elapsed)),
-            Kind::Scrub(secs) if elapsed >= secs => return self.finish(|b| b.report_scrub(p)),
+            // After the drag, rest (up to 5 s): the original should replace the proxy frame.
+            Kind::Scrub(secs) if elapsed >= secs => {
+                let (stopped, original_after) = *self.rest.get_or_insert((Instant::now(), None));
+                let full = p.project().width;
+                if original_after.is_none() && p.current_frame().is_some_and(|f| f.width >= full) {
+                    self.rest = Some((stopped, Some(stopped.elapsed())));
+                }
+                if self.rest.is_some_and(|r| r.1.is_some()) || stopped.elapsed() >= Duration::from_secs(5) {
+                    return self.finish(|b| b.report_scrub(p));
+                }
+            }
             Kind::Play(_) => {
                 if self.opts.log {
                     self.log_window(p);
@@ -270,6 +291,15 @@ impl Bench {
             println!();
         }
         println!("  cache: {} frames / {:.0} MB, hits {}", s.cache_frames, s.cache_mb, s.cache_hits);
+        match self.rest {
+            Some((_, Some(d))) => {
+                println!("  at rest: original frame shown {:.0} ms after the drag stopped", d.as_secs_f64() * 1000.0)
+            }
+            _ => println!(
+                "  at rest: frame on screen {}",
+                p.current_frame().map(|f| format!("{}x{} (not original)", f.width, f.height)).unwrap_or_default()
+            ),
+        }
     }
 
     fn report_ui(&mut self) {

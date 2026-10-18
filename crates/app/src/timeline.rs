@@ -723,7 +723,13 @@ mod gesture_tests {
                 path: "/nonexistent.mp4".into(),
                 name: "a".into(),
                 duration: Time::from_seconds(30.0),
-                video: Some(SourceVideo { width: 1920, height: 1080, frame_rate: Rational::new(60, 1) }),
+                video: Some(SourceVideo {
+                    width: 1920,
+                    height: 1080,
+                    frame_rate: Rational::new(60, 1),
+                    codec: "h264".into(),
+                    bit_rate: 0,
+                }),
                 audio: vec![],
             });
             for _ in 0..2 {

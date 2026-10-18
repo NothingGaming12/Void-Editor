@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use void_core::{ClipId, Edge, Project, SourceId, Time};
-use void_engine::{Player, ThumbnailWorker};
+use void_engine::{Player, ProxyManager, ThumbnailWorker};
 use void_media::{HwAccel, VideoFrame};
 use void_render::{VideoRenderer, YuvImage};
 
@@ -33,6 +33,10 @@ pub struct EditorApp {
     history: History,
     pub snapping: bool,
     show_cheat_sheet: bool,
+    pub proxies: ProxyManager,
+    /// Last proxy change pushed to the player.
+    proxy_changes: Option<u64>,
+    pub use_proxies: bool,
     pub status: Option<String>,
     pub show_stats: bool,
     ui_frames: FrameTimer,
@@ -76,6 +80,12 @@ impl EditorApp {
             history: History::default(),
             snapping: true,
             show_cheat_sheet: false,
+            proxies: {
+                let ctx = cc.egui_ctx.clone();
+                ProxyManager::new(move || ctx.request_repaint())
+            },
+            proxy_changes: None,
+            use_proxies: true,
             status: None,
             show_stats: false,
             ui_frames: FrameTimer::default(),
@@ -106,6 +116,9 @@ impl EditorApp {
                     let no_thumbs = std::env::var_os("VOID_NO_THUMBS").is_some(); // diagnostics
                     if !no_thumbs && self.project.source(id).is_some_and(|s| s.video.is_some()) {
                         self.thumb_worker.request(id, p, dur);
+                    }
+                    if let Some(src) = self.project.source(id) {
+                        self.proxies.request(src);
                     }
                     if append {
                         self.project.append_source(id);
@@ -178,6 +191,13 @@ impl EditorApp {
             return selected;
         }
         self.project.top_video_at(at).map(|h| self.project.with_links(&[h.clip.id])).unwrap_or_default()
+    }
+
+    /// Switch between proxies and originals (e.g. to check full quality while playing).
+    pub fn toggle_proxies(&mut self) {
+        self.use_proxies = !self.use_proxies;
+        self.proxy_changes = None; // push on the next frame
+        self.status = Some(format!("Proxies {}", if self.use_proxies { "on" } else { "off (originals)" }));
     }
 
     pub fn run_cheat_sheet_toggle(&mut self) {
@@ -253,6 +273,7 @@ impl EditorApp {
                 self.selection = self.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
             }
             Action::Deselect => self.selection.clear(),
+            Action::ToggleProxies => self.toggle_proxies(),
             Action::ToggleSnap => {
                 self.snapping = !self.snapping;
                 self.status = Some(format!("Snapping {}", if self.snapping { "on" } else { "off" }));
@@ -306,6 +327,12 @@ impl eframe::App for EditorApp {
         }
         self.handle_keys(&ctx);
         self.thumbs.ingest(&ctx, &self.thumb_worker);
+        // Hand newly ready proxies to the player.
+        let changes = self.proxies.changes();
+        if self.proxy_changes != Some(changes) {
+            self.proxy_changes = Some(changes);
+            self.player.set_proxies(self.proxies.ready(), self.use_proxies);
+        }
 
         if let Some(b) = &mut self.bench {
             if b.before_update(&mut self.player) {
@@ -414,6 +441,17 @@ impl EditorApp {
 
     fn stats_text(&self) -> String {
         let s = self.player.stats();
+        let shown = match self.player.current_frame() {
+            Some(f) if f.width < self.project.width && f.height < self.project.height => {
+                format!("frame {}×{} (proxy)", f.width, f.height)
+            }
+            Some(f) => format!("frame {}×{} (original)", f.width, f.height),
+            None => "no frame".into(),
+        };
+        format!("{shown}\n{}", self.stats_text_inner(&s))
+    }
+
+    fn stats_text_inner(&self, s: &void_engine::PlayerStats) -> String {
         format!(
             "presented {}  skipped {}  LATE {}  decoder switches {}  catch-ups {}\nA/V offset {:+.1} ms  audio latency {:.1} ms  underruns {}  clock ×{:.3}\ndecode slow {}  max {:.1} ms  queue min {}\ncache {} frames / {:.0} MB  hits {}\n{}\nF3 stats · Shift+F3 reset · F1 shortcuts",
             s.presented,
@@ -455,7 +493,7 @@ fn upload(
                 planes: vf.plane_refs(),
                 color: vf.color,
             };
-            renderer.draw(&rs.device, &rs.queue, &img)
+            renderer.draw_into(&rs.device, &rs.queue, &img, width, height)
         }
         None => renderer.draw_black(&rs.device, &rs.queue, width, height),
     };
