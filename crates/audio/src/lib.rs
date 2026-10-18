@@ -10,8 +10,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Channels in the queue. Devices with more channels get stereo on the first two.
@@ -159,17 +159,18 @@ where
             }
             shared.frames_played.fetch_add(played, Ordering::AcqRel);
             if played > 0
-                && let Some(mut last) = shared.last_callback.try_lock() {
-                    let now = Instant::now();
-                    // Diagnostic for clock stalls (device suspended / xrun storms).
-                    if let Some((prev, _)) = *last {
-                        let gap = now - prev;
-                        if gap.as_millis() > 100 {
-                            log::warn!("audio callback gap of {} ms; playback clock stalled", gap.as_millis());
-                        }
+                && let Some(mut last) = shared.last_callback.try_lock()
+            {
+                let now = Instant::now();
+                // Diagnostic for clock stalls (device suspended / xrun storms).
+                if let Some((prev, _)) = *last {
+                    let gap = now - prev;
+                    if gap.as_millis() > 100 {
+                        log::warn!("audio callback gap of {} ms; playback clock stalled", gap.as_millis());
                     }
-                    *last = Some((now, played));
                 }
+                *last = Some((now, played));
+            }
         },
         |err| log::warn!("audio stream: {err}"),
         None,

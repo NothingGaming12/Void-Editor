@@ -1,12 +1,12 @@
 //! Colour accuracy check: render a frame through our GPU pipeline and compare it
 //! pixel-by-pixel against an FFmpeg/zimg reference conversion of the same frame.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
 use void_core::Time;
-use void_media::{HwAccel, VideoDecoder, VideoFrame};
 use void_core::{ChromaLocation, ColorMatrix, ColorSpace};
+use void_media::{HwAccel, VideoDecoder, VideoFrame};
 use void_render::{VideoRenderer, YuvImage};
 
 /// Reference RGB24 for frame `n` from FFmpeg's software scaler, with the matrix

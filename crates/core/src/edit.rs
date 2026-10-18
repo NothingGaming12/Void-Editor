@@ -7,8 +7,8 @@
 //! with the footage. A ripple that would make clips collide is reduced to the
 //! largest amount that fits.
 
-use crate::project::{Clip, ClipId, LinkId, Project, TrackId};
 use crate::Time;
+use crate::project::{Clip, ClipId, LinkId, Project, TrackId};
 use std::collections::{BTreeSet, HashMap};
 
 /// Which end of a clip.
@@ -35,7 +35,8 @@ impl Project {
 
     /// Sorted, de-duplicated clip edges (for jumping between edit points).
     pub fn edit_points(&self) -> Vec<Time> {
-        let set: BTreeSet<Time> = self.tracks.iter().flat_map(|t| t.clips.iter().flat_map(|c| [c.start, c.end()])).collect();
+        let set: BTreeSet<Time> =
+            self.tracks.iter().flat_map(|t| t.clips.iter().flat_map(|c| [c.start, c.end()])).collect();
         set.into_iter().collect()
     }
 
@@ -96,7 +97,8 @@ impl Project {
     pub fn ripple_delete(&mut self, ids: &[ClipId]) {
         let ids = self.with_links(ids);
         // Group spans; process latest first so earlier shifts don't disturb later ones.
-        let mut spans: Vec<(Time, Time)> = ids.iter().filter_map(|&id| self.clip(id)).map(|(_, c)| (c.start, c.end())).collect();
+        let mut spans: Vec<(Time, Time)> =
+            ids.iter().filter_map(|&id| self.clip(id)).map(|(_, c)| (c.start, c.end())).collect();
         self.delete(&ids);
         spans.sort();
         let merged = merge_spans(spans);
@@ -165,7 +167,12 @@ impl Project {
                 Edge::End => {
                     let mut m = self.source_remaining(c) - c.duration;
                     if !ripple {
-                        let next = track.clips.iter().filter(|o| o.start >= c.end() && !group.contains(&o.id)).map(|o| o.start).min();
+                        let next = track
+                            .clips
+                            .iter()
+                            .filter(|o| o.start >= c.end() && !group.contains(&o.id))
+                            .map(|o| o.start)
+                            .min();
                         if let Some(n) = next {
                             m = m.min(n - c.end());
                         }
@@ -175,7 +182,12 @@ impl Project {
                 Edge::Start => {
                     let mut m = c.source_in;
                     if !ripple {
-                        let prev = track.clips.iter().filter(|o| o.end() <= c.start && !group.contains(&o.id)).map(|o| o.end()).max();
+                        let prev = track
+                            .clips
+                            .iter()
+                            .filter(|o| o.end() <= c.start && !group.contains(&o.id))
+                            .map(|o| o.end())
+                            .max();
                         m = m.min(c.start - prev.unwrap_or(Time::ZERO));
                     }
                     m
@@ -223,7 +235,8 @@ impl Project {
     /// V1/A1 boundary). New tracks are created as needed. Returns false (and
     /// changes nothing) if the result would overlap other clips or start before zero.
     pub fn move_clips(&mut self, ids: &[ClipId], delta: Time, video_tracks: i32, audio_tracks: i32) -> bool {
-        let moving: Vec<(TrackId, Clip)> = ids.iter().filter_map(|&id| self.clip(id).map(|(t, c)| (t.id, c.clone()))).collect();
+        let moving: Vec<(TrackId, Clip)> =
+            ids.iter().filter_map(|&id| self.clip(id).map(|(t, c)| (t.id, c.clone()))).collect();
         if moving.is_empty() || moving.iter().any(|(_, c)| c.start + delta < Time::ZERO) {
             return false;
         }
@@ -322,11 +335,23 @@ mod tests {
     }
 
     fn v1(p: &Project) -> Vec<(f64, f64, f64)> {
-        p.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| (c.start.as_seconds(), c.duration.as_seconds(), c.source_in.as_seconds())).collect()
+        p.tracks_of(TrackKind::Video)
+            .next()
+            .unwrap()
+            .clips
+            .iter()
+            .map(|c| (c.start.as_seconds(), c.duration.as_seconds(), c.source_in.as_seconds()))
+            .collect()
     }
 
     fn a1(p: &Project) -> Vec<(f64, f64)> {
-        p.tracks_of(TrackKind::Audio).next().unwrap().clips.iter().map(|c| (c.start.as_seconds(), c.duration.as_seconds())).collect()
+        p.tracks_of(TrackKind::Audio)
+            .next()
+            .unwrap()
+            .clips
+            .iter()
+            .map(|c| (c.start.as_seconds(), c.duration.as_seconds()))
+            .collect()
     }
 
     #[test]

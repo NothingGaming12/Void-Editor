@@ -6,7 +6,7 @@
 //! when no GPU adapter is available.
 
 use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
-use void_render::{displayed_rgb, headless_device, VideoRenderer, YuvImage};
+use void_render::{VideoRenderer, YuvImage, displayed_rgb, headless_device};
 
 const W: u32 = 16;
 const H: u32 = 16;
@@ -34,13 +34,7 @@ fn render(device: &wgpu::Device, queue: &wgpu::Queue, yuv: [u8; 3], layout: Pixe
         PixelLayout::Yuv420p => (vec![yuv[1]; cw * ch], vec![yuv[2]; cw * ch]),
     };
     let stride1 = if layout == PixelLayout::Nv12 { cw * 2 } else { cw };
-    let img = YuvImage {
-        width: W,
-        height: H,
-        layout,
-        planes: [(&y, W as usize), (&p1, stride1), (&p2, cw)],
-        color,
-    };
+    let img = YuvImage { width: W, height: H, layout, planes: [(&y, W as usize), (&p1, stride1), (&p2, cw)], color };
     let mut r = VideoRenderer::new(device);
     r.draw(device, queue, &img);
     let shown = displayed_rgb(&r.read_output(device, queue).unwrap());
@@ -78,7 +72,9 @@ fn known_colors_reach_the_screen_unchanged() {
                     // 8-bit YUV quantisation alone can cost up to ~2 levels per channel.
                     let worst = (0..3).map(|c| got[c].abs_diff(rgb[c])).max().unwrap();
                     if worst > 2 {
-                        failures.push(format!("{name} {matrix:?} full={full} {layout:?}: want {rgb:?} got {got:?} (yuv {yuv:?})"));
+                        failures.push(format!(
+                            "{name} {matrix:?} full={full} {layout:?}: want {rgb:?} got {got:?} (yuv {yuv:?})"
+                        ));
                     }
                 }
             }

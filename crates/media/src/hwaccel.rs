@@ -3,7 +3,7 @@
 //! Each platform backend maps to an FFmpeg `AVHWDeviceType`. Adding Windows later
 //! means adding a `D3d11va` variant here; callers don't change.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use ffmpeg_sys_next as sys;
 use std::ptr;
 

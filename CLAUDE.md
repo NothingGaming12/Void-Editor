@@ -23,6 +23,14 @@ License: GPL-3.0-or-later.
 - Nice-to-have after v1: local Whisper captions, silence removal.
 - Process: build in phases, each ending in something runnable. Give short, direct updates. Ask before assuming anything important.
 
+## Git workflow (mandatory)
+- Repo: https://github.com/NothingGaming12/Void-Editor (`origin`). `main` received the initial history push. **Never push to `main` again**, and never merge PRs; the owner reviews and merges.
+- **Every phase or fix gets its own branch** off the latest `main`: `phase-4-proxies`, `fix-<short-description>`, `docs`, etc. Push it and open a PR against `main`.
+- PR description: what changed, how it was tested (commands and results), and benchmark numbers for anything touching decode/render/playback. End it with the attribution line.
+- CI (`.github/workflows/ci.yml`, Arch Linux container) runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`. Run the same three locally before pushing.
+- Formatting: `rustfmt.toml` (120 columns). Run `cargo fmt` before every commit.
+- README.md, CONTRIBUTING.md and `docs/screenshot.png` are user-facing. Update the README status table when a phase lands.
+
 ## Architecture
 | Area | Decision |
 |---|---|

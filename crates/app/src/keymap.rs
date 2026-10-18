@@ -156,7 +156,10 @@ impl Keymap {
             .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).expect("valid default binding")).collect()))
             .collect();
         if let Some(path) = Self::user_path().filter(|p| p.exists()) {
-            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| toml::from_str::<KeymapFile>(&s).map_err(|e| e.to_string())) {
+            match std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|s| toml::from_str::<KeymapFile>(&s).map_err(|e| e.to_string()))
+            {
                 Ok(file) => {
                     for (id, keys) in file.bindings {
                         let Some(&action) = Action::ALL.iter().find(|a| a.id() == id) else {
@@ -165,10 +168,12 @@ impl Keymap {
                         };
                         let parsed: Vec<Binding> = keys
                             .iter()
-                            .filter_map(|k| Binding::parse(k).or_else(|| {
-                                log::error!("keymap: can't parse `{k}` for `{id}`");
-                                None
-                            }))
+                            .filter_map(|k| {
+                                Binding::parse(k).or_else(|| {
+                                    log::error!("keymap: can't parse `{k}` for `{id}`");
+                                    None
+                                })
+                            })
                             .collect();
                         bindings.insert(action, parsed);
                     }
@@ -208,7 +213,9 @@ impl Keymap {
         for ev in &input.events {
             let egui::Event::Key { key, pressed: true, modifiers, .. } = ev else { continue };
             for (&action, list) in &self.bindings {
-                if list.iter().any(|b| b.key == *key && modifiers.matches_exact(b.modifiers())) && !out.contains(&action) {
+                if list.iter().any(|b| b.key == *key && modifiers.matches_exact(b.modifiers()))
+                    && !out.contains(&action)
+                {
                     out.push(action);
                 }
             }
@@ -219,34 +226,47 @@ impl Keymap {
     /// The cheat-sheet window.
     pub fn cheat_sheet(&self, ctx: &egui::Context, open: &mut bool, theme: &crate::theme::Theme) {
         let r = &theme.roles;
-        egui::Window::new("Keyboard shortcuts").open(open).collapsible(false).resizable(true).default_width(520.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let mut group = "";
-                egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).striped(false).show(ui, |ui| {
-                    for &a in Action::ALL {
-                        if a.group() != group {
-                            group = a.group();
-                            ui.label(egui::RichText::new(group).strong().color(r.accent));
+        egui::Window::new("Keyboard shortcuts")
+            .open(open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut group = "";
+                    egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).striped(false).show(ui, |ui| {
+                        for &a in Action::ALL {
+                            if a.group() != group {
+                                group = a.group();
+                                ui.label(egui::RichText::new(group).strong().color(r.accent));
+                                ui.end_row();
+                            }
+                            ui.label(egui::RichText::new(a.label()).color(r.text));
+                            let keys: Vec<String> = self.bindings(a).iter().map(|b| b.label()).collect();
+                            ui.label(
+                                egui::RichText::new(if keys.is_empty() { "—".into() } else { keys.join("   ") })
+                                    .monospace()
+                                    .color(r.text_secondary),
+                            );
                             ui.end_row();
                         }
-                        ui.label(egui::RichText::new(a.label()).color(r.text));
-                        let keys: Vec<String> = self.bindings(a).iter().map(|b| b.label()).collect();
-                        ui.label(egui::RichText::new(if keys.is_empty() { "—".into() } else { keys.join("   ") }).monospace().color(r.text_secondary));
+                        ui.label(egui::RichText::new("Mouse").strong().color(r.accent));
                         ui.end_row();
-                    }
-                    ui.label(egui::RichText::new("Mouse").strong().color(r.accent));
-                    ui.end_row();
-                    for (gesture, what) in MOUSE {
-                        ui.label(egui::RichText::new(*what).color(r.text));
-                        ui.label(egui::RichText::new(*gesture).monospace().color(r.text_secondary));
-                        ui.end_row();
-                    }
+                        for (gesture, what) in MOUSE {
+                            ui.label(egui::RichText::new(*what).color(r.text));
+                            ui.label(egui::RichText::new(*gesture).monospace().color(r.text_secondary));
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let path = Self::user_path().map(|p| p.display().to_string()).unwrap_or_default();
+                    ui.label(
+                        egui::RichText::new(format!("Remap in {path} ([bindings] action = [\"Ctrl+K\"]), then F5."))
+                            .size(11.0)
+                            .color(r.text_hint),
+                    );
                 });
-                ui.add_space(8.0);
-                let path = Self::user_path().map(|p| p.display().to_string()).unwrap_or_default();
-                ui.label(egui::RichText::new(format!("Remap in {path} ([bindings] action = [\"Ctrl+K\"]), then F5.")).size(11.0).color(r.text_hint));
             });
-        });
     }
 }
 
@@ -257,7 +277,10 @@ mod tests {
     #[test]
     fn all_defaults_parse_and_dont_conflict() {
         let km = Keymap {
-            bindings: Action::ALL.iter().map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect())).collect(),
+            bindings: Action::ALL
+                .iter()
+                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect()))
+                .collect(),
         };
         assert!(km.conflicts().is_empty(), "{:?}", km.conflicts());
     }

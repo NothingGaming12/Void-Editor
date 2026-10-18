@@ -165,9 +165,10 @@ impl TimelineView {
         let primary_started = resp.drag_started_by(egui::PointerButton::Primary);
 
         if let Some(p) = hover.filter(|_| matches!(self.drag, Drag::None))
-            && let Some(Hit { edge: Some(_), .. }) = self.hit(base, &base_layout, lanes, p) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
+            && let Some(Hit { edge: Some(_), .. }) = self.hit(base, &base_layout, lanes, p)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
 
         // Hit-test where the button went down, not where the drag was recognised.
         if primary_started && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
@@ -186,7 +187,11 @@ impl TimelineView {
                         selection.extend(group);
                     }
                     let kind = base.clip(clip).map(|(t, _)| t.kind).unwrap_or(TrackKind::Video);
-                    let ids: Vec<ClipId> = if modifiers.alt { vec![clip] } else { base.with_links(&selection.iter().copied().collect::<Vec<_>>()) };
+                    let ids: Vec<ClipId> = if modifiers.alt {
+                        vec![clip]
+                    } else {
+                        base.with_links(&selection.iter().copied().collect::<Vec<_>>())
+                    };
                     self.drag = Drag::Move { ids, grab: self.time_at(lanes, p.x), row, kind };
                 }
                 None if lanes.union(ruler).contains(p) => {
@@ -198,7 +203,9 @@ impl TimelineView {
                 }
                 None => {}
             }
-        } else if resp.clicked() && let Some(p) = resp.interact_pointer_pos() {
+        } else if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
             match hit {
                 Some(Hit { clip, .. }) => {
@@ -347,14 +354,27 @@ impl TimelineView {
             if let Some(track) = track {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 for clip in &track.clips {
-                    self.draw_clip(&lane_painter, theme, project, lanes, lane, track, clip, selection.contains(&clip.id), thumbs);
+                    self.draw_clip(
+                        &lane_painter,
+                        theme,
+                        project,
+                        lanes,
+                        lane,
+                        track,
+                        clip,
+                        selection.contains(&clip.id),
+                        thumbs,
+                    );
                 }
             }
         }
         if let Some(ghosts) = invalid_ghost {
             for (row, s, e) in ghosts {
                 let Some(l) = base_layout.get(row) else { continue };
-                let rect = Rect::from_min_max(Pos2::new(self.x(lanes, s), l.rect.top() + 1.0), Pos2::new(self.x(lanes, e), l.rect.bottom() - 1.0));
+                let rect = Rect::from_min_max(
+                    Pos2::new(self.x(lanes, s), l.rect.top() + 1.0),
+                    Pos2::new(self.x(lanes, e), l.rect.bottom() - 1.0),
+                );
                 rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
             }
         }
@@ -362,7 +382,10 @@ impl TimelineView {
             let x = self.x(lanes, t);
             painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(1.0, r.warning));
         }
-        painter.line_segment([Pos2::new(lanes_x, body.top()), Pos2::new(lanes_x, body.bottom())], Stroke::new(1.0, r.border));
+        painter.line_segment(
+            [Pos2::new(lanes_x, body.top()), Pos2::new(lanes_x, body.bottom())],
+            Stroke::new(1.0, r.border),
+        );
 
         // Drop target for media-list items.
         if let Some(src) = resp.dnd_hover_payload::<SourceId>()
@@ -372,7 +395,13 @@ impl TimelineView {
             let x = self.x(lanes, t);
             painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
             if let Some(s) = base.source(*src) {
-                painter.text(Pos2::new(x + 6.0, body.top() + 4.0), Align2::LEFT_TOP, &s.name, FontId::proportional(12.0), r.text);
+                painter.text(
+                    Pos2::new(x + 6.0, body.top() + 4.0),
+                    Align2::LEFT_TOP,
+                    &s.name,
+                    FontId::proportional(12.0),
+                    r.text,
+                );
             }
         }
         if let Some(src) = resp.dnd_release_payload::<SourceId>()
@@ -386,7 +415,8 @@ impl TimelineView {
         let x = self.x(lanes, playhead);
         if x >= lanes.left() && x <= lanes.right() {
             painter.line_segment([Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())], Stroke::new(1.5, r.accent));
-            let head = vec![Pos2::new(x - 6.0, ruler.top()), Pos2::new(x + 6.0, ruler.top()), Pos2::new(x, ruler.top() + 9.0)];
+            let head =
+                vec![Pos2::new(x - 6.0, ruler.top()), Pos2::new(x + 6.0, ruler.top()), Pos2::new(x, ruler.top() + 9.0)];
             painter.add(egui::Shape::convex_polygon(head, r.accent, Stroke::NONE));
         }
         action
@@ -439,7 +469,14 @@ impl TimelineView {
     }
 
     /// Track offsets for a vertical move: `(video, audio)`, positive = away from V1/A1.
-    fn track_deltas(&self, project: &Project, layout: &[RowLayout], p: Pos2, grab_row: usize, kind: TrackKind) -> (i32, i32) {
+    fn track_deltas(
+        &self,
+        project: &Project,
+        layout: &[RowLayout],
+        p: Pos2,
+        grab_row: usize,
+        kind: TrackKind,
+    ) -> (i32, i32) {
         let videos = project.tracks_of(TrackKind::Video).count() as i32;
         // Row under the pointer; above everything counts as "one more track up".
         let row = layout.iter().position(|l| p.y < l.rect.bottom() + ROW_GAP).map_or(layout.len() as i32, |r| r as i32);
@@ -474,14 +511,26 @@ impl TimelineView {
 
     /// Quantise to a timeline frame and (if enabled) snap within a few pixels.
     /// Returns the time and the snap point used, if any.
-    fn snap(&self, project: &Project, t: Time, exclude: &[ClipId], playhead: Time, snapping: bool) -> (Time, Option<Time>) {
+    fn snap(
+        &self,
+        project: &Project,
+        t: Time,
+        exclude: &[ClipId],
+        playhead: Time,
+        snapping: bool,
+    ) -> (Time, Option<Time>) {
         let fps = project.frame_rate;
         let t = Time::from_frame(t.to_frame(fps).max(0), fps);
         if !snapping {
             return (t, None);
         }
         let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
-        match self.snap_targets(project, exclude, playhead).into_iter().filter(|e| (*e - t).0.abs() <= tol.0).min_by_key(|e| (*e - t).0.abs()) {
+        match self
+            .snap_targets(project, exclude, playhead)
+            .into_iter()
+            .filter(|e| (*e - t).0.abs() <= tol.0)
+            .min_by_key(|e| (*e - t).0.abs())
+        {
             Some(e) => (e, Some(e)),
             None => (t, None),
         }
@@ -494,8 +543,24 @@ impl TimelineView {
         // Smallest "nice" major step at least 90 px apart.
         let frame = 1.0 / fps;
         let candidates = [
-            frame, 2.0 * frame, 5.0 * frame, 10.0 * frame, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
-            600.0, 900.0, 1800.0, 3600.0,
+            frame,
+            2.0 * frame,
+            5.0 * frame,
+            10.0 * frame,
+            0.5,
+            1.0,
+            2.0,
+            5.0,
+            10.0,
+            15.0,
+            30.0,
+            60.0,
+            120.0,
+            300.0,
+            600.0,
+            900.0,
+            1800.0,
+            3600.0,
         ];
         let major = candidates.iter().copied().find(|s| s * self.px_per_sec as f64 >= 90.0).unwrap_or(3600.0);
         let minor = major / if major * self.px_per_sec as f64 >= 200.0 { 10.0 } else { 5.0 };
@@ -510,7 +575,10 @@ impl TimelineView {
             }
             let is_major = i % per_major == 0;
             let (h, color) = if is_major { (10.0, r.tick_major) } else { (4.0, r.tick_minor) };
-            painter.line_segment([Pos2::new(x, ruler.bottom() - h), Pos2::new(x, ruler.bottom())], Stroke::new(1.0, color));
+            painter.line_segment(
+                [Pos2::new(x, ruler.bottom() - h), Pos2::new(x, ruler.bottom())],
+                Stroke::new(1.0, color),
+            );
             if is_major {
                 painter.text(
                     Pos2::new(x + 4.0, ruler.top() + 3.0),
@@ -542,7 +610,8 @@ impl TimelineView {
         if x1 < lanes.left() || x0 > lanes.right() {
             return;
         }
-        let rect = Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
+        let rect =
+            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
         let kind = match track.kind {
             TrackKind::Video => ClipKind::Video,
             TrackKind::Audio => ClipKind::Audio,
@@ -552,23 +621,30 @@ impl TimelineView {
 
         let source = project.source(clip.source);
         // Filmstrip: thumbnails tiled across the clip body below the label.
-        if kind == ClipKind::Video && rect.width() > 24.0
-            && let Some(source) = source {
-                let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 1.0));
-                let tile_w = body.height() * 16.0 / 9.0;
-                let visible = body.intersect(lanes);
-                let first = ((visible.left() - body.left()) / tile_w).floor().max(0.0) as i64;
-                let last = ((visible.right() - body.left()) / tile_w).ceil() as i64;
-                let thumb_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
-                for i in first..last {
-                    let tx = body.left() + i as f32 * tile_w;
-                    let at = clip.source_time(self.time_at(lanes, tx + tile_w / 2.0).min(clip.end()));
-                    if let Some(tex) = thumbs.nearest(source.id, at) {
-                        let tile = Rect::from_min_size(Pos2::new(tx, body.top()), Vec2::new(tile_w, body.height()));
-                        thumb_painter.image(tex, tile, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), crate::theme::NO_TINT);
-                    }
+        if kind == ClipKind::Video
+            && rect.width() > 24.0
+            && let Some(source) = source
+        {
+            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 1.0));
+            let tile_w = body.height() * 16.0 / 9.0;
+            let visible = body.intersect(lanes);
+            let first = ((visible.left() - body.left()) / tile_w).floor().max(0.0) as i64;
+            let last = ((visible.right() - body.left()) / tile_w).ceil() as i64;
+            let thumb_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
+            for i in first..last {
+                let tx = body.left() + i as f32 * tile_w;
+                let at = clip.source_time(self.time_at(lanes, tx + tile_w / 2.0).min(clip.end()));
+                if let Some(tex) = thumbs.nearest(source.id, at) {
+                    let tile = Rect::from_min_size(Pos2::new(tx, body.top()), Vec2::new(tile_w, body.height()));
+                    thumb_painter.image(
+                        tex,
+                        tile,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        crate::theme::NO_TINT,
+                    );
                 }
             }
+        }
 
         // Top stripe + label.
         let stripe = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0));
@@ -583,7 +659,13 @@ impl TimelineView {
                 (None, _) => "missing".into(),
             };
             let text_pos = Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0);
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(text_pos, Align2::LEFT_TOP, label, FontId::proportional(11.5), r.text);
+            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
+                text_pos,
+                Align2::LEFT_TOP,
+                label,
+                FontId::proportional(11.5),
+                r.text,
+            );
         }
         let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
         painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
@@ -646,7 +728,12 @@ mod gesture_tests {
             });
             for _ in 0..2 {
                 let ids = project.append_source(src);
-                project.trim(ids[0], Edge::End, project.clip(ids[0]).unwrap().1.start + Time::from_seconds(10.0), false);
+                project.trim(
+                    ids[0],
+                    Edge::End,
+                    project.clip(ids[0]).unwrap().1.start + Time::from_seconds(10.0),
+                    false,
+                );
             }
             let mut player = Player::new(void_media::HwAccel::Software, || {}).unwrap();
             player.set_project(std::sync::Arc::new(project.clone()));
@@ -677,7 +764,15 @@ mod gesture_tests {
             let project = self.project.clone();
             let mut out = self.ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                    action = self.view.show(ui, &self.theme, &project, &mut self.player, &mut self.selection, &self.thumbs, true);
+                    action = self.view.show(
+                        ui,
+                        &self.theme,
+                        &project,
+                        &mut self.player,
+                        &mut self.selection,
+                        &self.thumbs,
+                        true,
+                    );
                 });
             });
             out.textures_delta.clear(); // no renderer here
@@ -686,7 +781,12 @@ mod gesture_tests {
 
         /// Press at `from`, drag in steps to `to`, release. Returns the last action.
         fn drag(&mut self, from: Pos2, to: Pos2, modifiers: egui::Modifiers) -> Option<TimelineAction> {
-            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
             self.frame(vec![egui::Event::PointerMoved(from)], modifiers);
             self.frame(vec![button(from, true)], modifiers);
             let mut last = None;
@@ -699,7 +799,12 @@ mod gesture_tests {
         }
 
         fn click(&mut self, at: Pos2, modifiers: egui::Modifiers) {
-            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers };
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
             self.frame(vec![egui::Event::PointerMoved(at)], modifiers);
             self.frame(vec![button(true)], modifiers);
             self.frame(vec![button(false)], modifiers);
@@ -718,7 +823,14 @@ mod gesture_tests {
         }
 
         fn v1(&self) -> Vec<(f64, f64)> {
-            self.project.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| (c.start.as_seconds(), c.duration.as_seconds())).collect()
+            self.project
+                .tracks_of(TrackKind::Video)
+                .next()
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| (c.start.as_seconds(), c.duration.as_seconds()))
+                .collect()
         }
     }
 

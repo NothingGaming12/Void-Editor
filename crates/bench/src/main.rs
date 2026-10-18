@@ -10,7 +10,7 @@
 
 mod color;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use void_core::Time;
@@ -30,7 +30,15 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
-    let mut opts = Opts { accel: HwAccel::platform_default(), download: false, seconds: 20.0, count: 100, frame: 300, reference: None, files: vec![] };
+    let mut opts = Opts {
+        accel: HwAccel::platform_default(),
+        download: false,
+        seconds: 20.0,
+        count: 100,
+        frame: 300,
+        reference: None,
+        files: vec![],
+    };
     while let Some(a) = args.next() {
         match a.as_str() {
             "--sw" => opts.accel = HwAccel::Software,
@@ -128,7 +136,12 @@ fn bench_decode(file: &Path, accel: HwAccel, download: bool, seconds: f64) -> Re
         win_frames += 1;
         if f.time - win_media >= window {
             let el = win_start.elapsed().as_secs_f64();
-            println!("    media {:>7} .. {:>7}: {:>6.0} fps", win_media.to_string(), f.time.to_string(), win_frames as f64 / el);
+            println!(
+                "    media {:>7} .. {:>7}: {:>6.0} fps",
+                win_media.to_string(),
+                f.time.to_string(),
+                win_frames as f64 / el
+            );
             (win_start, win_frames, win_media) = (Instant::now(), 0, f.time);
         }
         if f.time >= limit {
@@ -169,9 +182,8 @@ fn bench_seek(file: &Path, accel: HwAccel, download: bool, count: usize) -> Resu
         Ok(el)
     };
 
-    let random: Vec<_> = (0..count)
-        .map(|_| seek_to(&mut dec, (rng.next() % total_frames as u64) as i64))
-        .collect::<Result<_>>()?;
+    let random: Vec<_> =
+        (0..count).map(|_| seek_to(&mut dec, (rng.next() % total_frames as u64) as i64)).collect::<Result<_>>()?;
     report(&format!("seek random {lbl}"), random);
 
     // Simulated mouse drag: playhead moves ~4 frames per UI update, like a slow scrub.

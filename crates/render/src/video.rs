@@ -171,7 +171,10 @@ impl VideoRenderer {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -223,7 +226,9 @@ impl VideoRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: OUTPUT_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
@@ -247,8 +252,12 @@ impl VideoRenderer {
         };
         let y = tex("y", img.width, img.height, wgpu::TextureFormat::R8Unorm);
         let (u, v) = match img.layout {
-            PixelLayout::Nv12 => (tex("uv", cw, ch, wgpu::TextureFormat::Rg8Unorm), tex("unused", 1, 1, wgpu::TextureFormat::R8Unorm)),
-            PixelLayout::Yuv420p => (tex("u", cw, ch, wgpu::TextureFormat::R8Unorm), tex("v", cw, ch, wgpu::TextureFormat::R8Unorm)),
+            PixelLayout::Nv12 => {
+                (tex("uv", cw, ch, wgpu::TextureFormat::Rg8Unorm), tex("unused", 1, 1, wgpu::TextureFormat::R8Unorm))
+            }
+            PixelLayout::Yuv420p => {
+                (tex("u", cw, ch, wgpu::TextureFormat::R8Unorm), tex("v", cw, ch, wgpu::TextureFormat::R8Unorm))
+            }
         };
         let views = [&y, &u, &v].map(|t| t.create_view(&Default::default()));
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -276,7 +285,12 @@ fn params_for(color: ColorSpace, width: u32, height: u32) -> [[f32; 4]; 4] {
 fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, (data, stride): (&[u8], usize), w: u32, h: u32, bpp: u32) {
     let needed = stride * (h as usize - 1) + (w * bpp) as usize;
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
         &data[..needed],
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride as u32), rows_per_image: Some(h) },
         wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },

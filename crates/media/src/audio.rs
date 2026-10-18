@@ -1,7 +1,7 @@
 //! Audio decoding to interleaved f32 at a fixed output rate/channel count.
 
-use anyhow::{bail, Context as _, Result};
-use ffmpeg_next::{codec, decoder, format, frame, media, software::resampling, ChannelLayout, Packet};
+use anyhow::{Context as _, Result, bail};
+use ffmpeg_next::{ChannelLayout, Packet, codec, decoder, format, frame, media, software::resampling};
 use ffmpeg_sys_next as sys;
 use std::path::Path;
 use void_core::{Rational, Time};

@@ -50,7 +50,11 @@ impl FrameCache {
         let after = self.keys.range((source, frame)..=(source, frame + max_distance)).next().copied();
         let best = match (before, after) {
             (Some(b), Some(a)) => {
-                if frame - b.1 <= a.1 - frame { b } else { a }
+                if frame - b.1 <= a.1 - frame {
+                    b
+                } else {
+                    a
+                }
             }
             (b, a) => b.or(a)?,
         };
