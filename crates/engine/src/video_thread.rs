@@ -10,12 +10,19 @@
 //! 3. Otherwise seek to the keyframe and send it at once as a preview.
 //! 4. While decoding forward, send a preview frame every ~30 ms so the picture
 //!    keeps moving during a fast drag, then the exact frame.
+//!
+//! Proxies: when a source has a ready proxy (and proxies are enabled), playback
+//! and scrubbing decode the proxy instead. Once the playhead rests for
+//! [`REFINE_DELAY`] on a proxy frame, the full-quality original frame replaces
+//! it, so proxies are only ever visible while moving. Decoders and cached
+//! frames are keyed by (source, proxy?), so the two never mix.
 
 use crate::cache::FrameCache;
 use crate::stats::DecodeStats;
 use anyhow::Result;
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TryRecvError};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use void_core::{Project, Source, SourceId, Time};
@@ -25,7 +32,9 @@ use void_media::{HwAccel, VideoDecoder, VideoFrame};
 const FORWARD_WINDOW: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
 /// Interval between preview frames while decoding toward a scrub target.
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(30);
-const MAX_OPEN_DECODERS: usize = 4;
+const MAX_OPEN_DECODERS: usize = 6;
+/// Show the original instead of the proxy once the playhead rests this long.
+const REFINE_DELAY: Duration = Duration::from_millis(120);
 /// Playback frames per decoder-performance measurement.
 const PERF_WINDOW: u32 = 120;
 /// Switch decoders when decoding uses more than this share of the frame budget.
@@ -49,6 +58,30 @@ pub(crate) enum VideoCmd {
         generation: u64,
     },
     Pause,
+    /// Ready proxies and whether to use them.
+    Proxies {
+        ready: HashMap<SourceId, PathBuf>,
+        enabled: bool,
+    },
+}
+
+/// Decoders and policies are per (source, proxy?).
+type DecKey = (SourceId, bool);
+
+/// What to decode for a source: its proxy or its original.
+#[derive(Clone)]
+struct Media {
+    key: DecKey,
+    path: PathBuf,
+    name: String,
+    fps: void_core::Rational,
+}
+
+/// A proxy frame was shown for an exact paused target; replace it with the original.
+struct Refine {
+    source: Source,
+    t: Time,
+    st: Time,
 }
 
 pub(crate) struct TaggedFrame {
@@ -89,9 +122,11 @@ struct DecoderPolicy {
 struct Worker {
     project: Arc<Project>,
     accel: HwAccel,
-    decoders: HashMap<SourceId, OpenDecoder>,
-    policy: HashMap<SourceId, DecoderPolicy>,
+    decoders: HashMap<DecKey, OpenDecoder>,
+    policy: HashMap<DecKey, DecoderPolicy>,
     cache: FrameCache,
+    proxies: HashMap<SourceId, PathBuf>,
+    use_proxies: bool,
     cmds: Receiver<VideoCmd>,
     out: Sender<TaggedFrame>,
     notify: Box<dyn Fn() + Send>,
@@ -116,6 +151,8 @@ pub(crate) fn run(
         decoders: HashMap::new(),
         policy: HashMap::new(),
         cache: FrameCache::new(CACHE_BUDGET),
+        proxies: HashMap::new(),
+        use_proxies: true,
         cmds,
         out,
         notify: Box::new(notify),
@@ -139,8 +176,14 @@ impl Worker {
                 }
             }
             if let Some(t) = self.pending_seek.take() {
-                if let Err(e) = self.scrub_to(t) {
-                    log::warn!("scrub to {t}: {e:#}");
+                match self.scrub_to(t) {
+                    Ok(Some(refine)) if self.pending_seek.is_none() && !self.playing => {
+                        if let Err(e) = self.refine(refine) {
+                            log::warn!("original frame for {t}: {e:#}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => log::warn!("scrub to {t}: {e:#}"),
                 }
                 continue;
             }
@@ -162,7 +205,7 @@ impl Worker {
         match cmd {
             VideoCmd::Project(p) => {
                 // Drop decoders for sources that no longer exist.
-                self.decoders.retain(|id, _| p.source(*id).is_some());
+                self.decoders.retain(|k, _| p.source(k.0).is_some());
                 self.project = p;
             }
             VideoCmd::Seek { time, generation } => {
@@ -181,6 +224,29 @@ impl Worker {
                 self.play_frame = time.to_frame(self.project.frame_rate);
             }
             VideoCmd::Pause => self.playing = false,
+            VideoCmd::Proxies { ready, enabled } => {
+                // Drop decoders whose proxy/original choice changed.
+                let changed: Vec<SourceId> = self
+                    .decoders
+                    .keys()
+                    .map(|k| k.0)
+                    .filter(|id| {
+                        (enabled && ready.contains_key(id)) != (self.use_proxies && self.proxies.contains_key(id))
+                    })
+                    .collect();
+                self.decoders.retain(|k, _| !(k.1 && changed.contains(&k.0)));
+                self.proxies = ready;
+                self.use_proxies = enabled;
+            }
+        }
+    }
+
+    /// The proxy (if ready and enabled, and `original` isn't forced) or the original.
+    fn media(&self, source: &Source, original: bool) -> Media {
+        let fps = source.video.as_ref().map(|v| v.frame_rate).unwrap_or(self.project.frame_rate);
+        match self.proxies.get(&source.id).filter(|_| self.use_proxies && !original) {
+            Some(p) => Media { key: (source.id, true), path: p.clone(), name: format!("{} (proxy)", source.name), fps },
+            None => Media { key: (source.id, false), path: source.path.clone(), name: source.name.clone(), fps },
         }
     }
 
@@ -204,17 +270,17 @@ impl Worker {
         }
     }
 
-    fn decoder(&mut self, source: &Source) -> Result<&mut OpenDecoder> {
-        if !self.decoders.contains_key(&source.id) {
+    fn decoder(&mut self, media: &Media) -> Result<&mut OpenDecoder> {
+        if !self.decoders.contains_key(&media.key) {
             if self.decoders.len() >= MAX_OPEN_DECODERS {
                 let oldest = *self.decoders.iter().min_by_key(|(_, d)| d.last_used).unwrap().0;
                 self.decoders.remove(&oldest);
             }
-            let accel = self.policy.get(&source.id).map_or(self.accel, |p| p.accel);
-            let dec = VideoDecoder::open(&source.path, accel)?;
-            log::info!("opened {} ({:?})", source.name, dec.accel());
+            let accel = self.policy.get(&media.key).map_or(self.accel, |p| p.accel);
+            let dec = VideoDecoder::open(&media.path, accel)?;
+            log::info!("opened {} ({:?})", media.name, dec.accel());
             self.decoders.insert(
-                source.id,
+                media.key,
                 OpenDecoder {
                     dec,
                     last_used: Instant::now(),
@@ -224,7 +290,7 @@ impl Worker {
                 },
             );
         }
-        let d = self.decoders.get_mut(&source.id).unwrap();
+        let d = self.decoders.get_mut(&media.key).unwrap();
         d.last_used = Instant::now();
         Ok(d)
     }
@@ -242,7 +308,24 @@ impl Worker {
         // jump ahead and resync instead.
         let clock = Time(self.stats.clock.load(std::sync::atomic::Ordering::Relaxed));
         if clock - t > Time::from_frame(CATCHUP_FRAMES, fps) {
-            self.play_frame = (clock + CATCHUP_LEAD).to_frame(fps);
+            // Land on the next keyframe past clock + lead: resuming there costs
+            // one decode, while resuming mid-GOP means re-decoding up to a GOP
+            // of frames and falling behind again (heavy originals while their
+            // proxy is still building).
+            let mut target = clock + CATCHUP_LEAD;
+            let project = self.project.clone();
+            if let Some(hit) = project.top_video_at(target) {
+                let media = self.media(hit.source, false);
+                if let Ok(d) = self.decoder(&media)
+                    && let Some(k) = d.dec.keyframe_at_or_after(hit.source_time)
+                {
+                    let at = hit.clip.start + (k - hit.clip.source_in);
+                    if at < hit.clip.end() {
+                        target = at;
+                    }
+                }
+            }
+            self.play_frame = target.to_frame(fps);
             self.stats.catchups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             log::warn!("playback {:.0} ms behind the clock; skipping ahead", (clock - t).as_seconds() * 1000.0);
             return Ok(());
@@ -253,7 +336,8 @@ impl Worker {
         let us = start.elapsed().as_micros() as u64;
         self.stats.record_play(us, budget as u64);
         if let Some(hit) = self.project.clone().top_video_at(t) {
-            self.adapt_decoder(hit.source, us, budget)?;
+            let media = self.media(hit.source, false);
+            self.adapt_decoder(&media, us, budget)?;
         }
         if self.send(TaggedFrame { generation: self.generation, time: t, frame }) {
             self.play_frame += 1;
@@ -262,10 +346,10 @@ impl Worker {
     }
 
     /// Re-evaluate the decoder choice for `source` from playback cost.
-    fn adapt_decoder(&mut self, source: &Source, us: u64, budget_us: f64) -> Result<()> {
+    fn adapt_decoder(&mut self, media: &Media, us: u64, budget_us: f64) -> Result<()> {
         let policy =
-            *self.policy.entry(source.id).or_insert(DecoderPolicy { accel: self.accel, hw_cost: None, settled: false });
-        let Some(d) = self.decoders.get_mut(&source.id) else { return Ok(()) };
+            *self.policy.entry(media.key).or_insert(DecoderPolicy { accel: self.accel, hw_cost: None, settled: false });
+        let Some(d) = self.decoders.get_mut(&media.key) else { return Ok(()) };
         // VOID_NO_ADAPT=1 pins the initial choice (diagnostics/benchmarks).
         if policy.settled || std::env::var_os("VOID_NO_ADAPT").is_some() {
             return Ok(());
@@ -290,7 +374,7 @@ impl Worker {
             (accel, _) if accel != HwAccel::Software && falling_behind && mean > PERF_THRESHOLD * budget_us => {
                 log::warn!(
                     "{}: hardware decode {:.1} ms/frame exceeds {:.0}% of the {:.1} ms budget; trying software",
-                    source.name,
+                    media.name,
                     mean / 1000.0,
                     PERF_THRESHOLD * 100.0,
                     budget_us / 1000.0
@@ -302,7 +386,7 @@ impl Worker {
                 let keep_sw = mean < hw;
                 log::warn!(
                     "{}: software {:.1} ms/frame vs hardware {:.1} ms/frame; using {}",
-                    source.name,
+                    media.name,
                     mean / 1000.0,
                     hw / 1000.0,
                     if keep_sw { "software" } else { "hardware" }
@@ -317,13 +401,13 @@ impl Worker {
             _ => None,
         };
         let Some(next) = next else { return Ok(()) };
-        self.policy.insert(source.id, next);
+        self.policy.insert(media.key, next);
         if next.accel != d.dec.accel() {
             // Reopen; the next frame request seeks the new decoder into place.
             let last_frame = d.last_frame.take();
-            let dec = VideoDecoder::open(&source.path, next.accel)?;
+            let dec = VideoDecoder::open(&media.path, next.accel)?;
             self.decoders.insert(
-                source.id,
+                media.key,
                 OpenDecoder {
                     dec,
                     last_used: Instant::now(),
@@ -340,13 +424,13 @@ impl Worker {
     fn frame_at(&mut self, t: Time) -> Result<Option<Arc<VideoFrame>>> {
         let project = self.project.clone();
         let Some(hit) = project.top_video_at(t) else { return Ok(None) };
-        let fps = hit.source.video.as_ref().map(|v| v.frame_rate).unwrap_or(project.frame_rate);
-        let key = (hit.source.id, hit.source_time.to_frame(fps));
+        let media = self.media(hit.source, false);
+        let key = (media.key.0, media.key.1, hit.source_time.to_frame(media.fps));
         if let Some(f) = self.cache.get(key) {
             return Ok(Some(f));
         }
         let st = hit.source_time;
-        let d = self.decoder(hit.source)?;
+        let d = self.decoder(&media)?;
         if d.dec.current_covers(st)
             && let Some(f) = &d.last_frame
         {
@@ -365,38 +449,41 @@ impl Worker {
         Ok(d.last_frame.clone())
     }
 
-    /// Paused seek / scrub: see the module docs.
-    fn scrub_to(&mut self, mut t: Time) -> Result<()> {
+    /// Paused seek / scrub: see the module docs. Returns a [`Refine`] when the
+    /// exact frame shown came from a proxy.
+    fn scrub_to(&mut self, mut t: Time) -> Result<Option<Refine>> {
         let project = self.project.clone();
         let Some(hit) = project.top_video_at(t) else {
             self.send(TaggedFrame { generation: self.generation, time: t, frame: None });
-            return Ok(());
+            return Ok(None);
         };
         let source = hit.source.clone();
         let clip = hit.clip.clone();
-        let fps = source.video.as_ref().map(|v| v.frame_rate).unwrap_or(project.frame_rate);
+        let media = self.media(&source, false);
+        let (fps, (id, is_proxy)) = (media.fps, media.key);
         let mut st = hit.source_time;
+        let refine = |t: Time, st: Time| is_proxy.then(|| Refine { source: source.clone(), t, st });
 
-        if let Some(f) = self.cache.get((source.id, st.to_frame(fps))) {
+        if let Some(f) = self.cache.get((id, is_proxy, st.to_frame(fps))) {
             self.stats.cache_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.send(TaggedFrame { generation: self.generation, time: t, frame: Some(f) });
-            return Ok(());
+            return Ok(refine(t, st));
         }
 
         // Nearest cached frame first (within half a second), refined below.
         let half_second = (fps.num / fps.den / 2).max(1);
-        if let Some((n, f)) = self.cache.nearest((source.id, st.to_frame(fps)), half_second) {
+        if let Some((n, f)) = self.cache.nearest((id, is_proxy, st.to_frame(fps)), half_second) {
             let time = clip.start + (Time::from_frame(n, fps) - clip.source_in);
             self.send(TaggedFrame { generation: self.generation, time, frame: Some(f) });
         }
 
-        let d = self.decoder(&source)?;
+        let d = self.decoder(&media)?;
         let forward = d.dec.can_decode_forward_to(st, FORWARD_WINDOW);
         if d.dec.current_covers(st)
             && let Some(f) = d.last_frame.clone()
         {
             self.send(TaggedFrame { generation: self.generation, time: t, frame: Some(f) });
-            return Ok(());
+            return Ok(refine(t, st));
         }
         // After a keyframe seek, the first decoded frame is shown immediately.
         let mut preview_due = !forward;
@@ -406,27 +493,30 @@ impl Worker {
         let mut last_preview = Instant::now();
 
         loop {
-            let d = self.decoders.get_mut(&source.id).unwrap();
+            let d = self.decoders.get_mut(&media.key).unwrap();
             let Some(f) = d.dec.next_frame()? else {
                 // End of stream: show the last frame we have.
                 if let Some(frame) = d.last_frame.clone() {
                     self.send(TaggedFrame { generation: self.generation, time: t, frame: Some(frame) });
                 }
-                return Ok(());
+                return Ok(None);
             };
             let exact = d.dec.current_covers(st) || f.time > st;
             if exact || preview_due || last_preview.elapsed() >= PREVIEW_INTERVAL {
                 let frame = Arc::new(d.dec.take_frame(f)?);
                 d.last_frame = Some(frame.clone());
-                self.cache.put((source.id, f.time.to_frame(fps)), frame.clone());
+                self.cache.put((id, is_proxy, f.time.to_frame(fps)), frame.clone());
                 self.stats.cache_frames.store(self.cache.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 self.stats.cache_bytes.store(self.cache.bytes() as u64, std::sync::atomic::Ordering::Relaxed);
                 let shown_at = clip.start + (f.time - clip.source_in);
                 let generation = self.generation;
                 let sent =
                     self.send(TaggedFrame { generation, time: if exact { t } else { shown_at }, frame: Some(frame) });
-                if exact || !sent {
-                    return Ok(());
+                if exact {
+                    return Ok(if sent { refine(t, st) } else { None });
+                }
+                if !sent {
+                    return Ok(None);
                 }
                 preview_due = false;
                 last_preview = Instant::now();
@@ -438,7 +528,7 @@ impl Worker {
                 match self.cmds.try_recv() {
                     Ok(VideoCmd::Seek { time, generation }) => {
                         self.generation = generation;
-                        let d = &self.decoders[&source.id].dec;
+                        let d = &self.decoders[&media.key].dec;
                         let retarget = project.top_video_at(time).filter(|h| {
                             h.source.id == source.id && d.can_decode_forward_to(h.source_time, FORWARD_WINDOW)
                         });
@@ -449,19 +539,66 @@ impl Worker {
                             }
                             None => {
                                 self.pending_seek = Some(time);
-                                return Ok(());
+                                return Ok(None);
                             }
                         }
                     }
                     Ok(cmd) => {
                         self.apply(cmd);
                         if self.playing || self.pending_seek.is_some() {
-                            return Ok(());
+                            return Ok(None);
                         }
                     }
                     Err(_) => break,
                 }
             }
         }
+    }
+
+    /// The playhead rests on a proxy frame: after [`REFINE_DELAY`] without new
+    /// commands, show the original frame at full quality.
+    fn refine(&mut self, r: Refine) -> Result<()> {
+        match self.cmds.recv_timeout(REFINE_DELAY) {
+            Ok(cmd) => {
+                self.apply(cmd);
+                return Ok(());
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        let media = self.media(&r.source, true);
+        let key = (media.key.0, false, r.st.to_frame(media.fps));
+        let frame = match self.cache.get(key) {
+            Some(f) => f,
+            None => {
+                let cmds = self.cmds.clone();
+                let d = self.decoder(&media)?;
+                if !d.dec.can_decode_forward_to(r.st, FORWARD_WINDOW) {
+                    d.dec.seek_keyframe(r.st)?;
+                }
+                // Interruptible: decoding an exact frame of a heavy original can
+                // take seconds (long GOP), and a new scrub must not wait for it.
+                let mut found = None;
+                while let Some(f) = d.dec.next_frame()? {
+                    if d.dec.current_covers(r.st) || f.time > r.st {
+                        found = Some(f);
+                        break;
+                    }
+                    if !cmds.is_empty() {
+                        return Ok(());
+                    }
+                }
+                let Some(f) = found else { return Ok(()) };
+                let frame = Arc::new(d.dec.take_frame(f)?);
+                d.last_frame = Some(frame.clone());
+                self.cache.put(key, frame.clone());
+                frame
+            }
+        };
+        // Still the latest request? (A command may have arrived while decoding.)
+        if self.cmds.is_empty() {
+            self.send(TaggedFrame { generation: self.generation, time: r.t, frame: Some(frame) });
+        }
+        Ok(())
     }
 }

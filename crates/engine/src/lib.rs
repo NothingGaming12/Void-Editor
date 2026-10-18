@@ -4,11 +4,13 @@
 mod audio_thread;
 mod cache;
 mod player;
+mod proxy;
 mod stats;
 mod thumbs;
 mod video_thread;
 
 pub use player::{Player, PlayerStats};
+pub use proxy::{ProxyManager, ProxyStatus, playback_risk, proxy_path};
 pub use thumbs::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail, ThumbnailWorker};
 
 use anyhow::{Context, Result};
@@ -18,8 +20,13 @@ use void_core::{Source, SourceAudio, SourceVideo};
 /// Probe a file into a project [`Source`] (id assigned by the project).
 pub fn probe_source(path: &Path) -> Result<Source> {
     let info = void_media::probe(path)?;
-    let video =
-        info.video_streams().next().map(|v| SourceVideo { width: v.width, height: v.height, frame_rate: v.frame_rate });
+    let video = info.video_streams().next().map(|v| SourceVideo {
+        width: v.width,
+        height: v.height,
+        frame_rate: v.frame_rate,
+        codec: v.codec.clone(),
+        bit_rate: v.bit_rate,
+    });
     let audio = info
         .audio_streams()
         .map(|a| SourceAudio {

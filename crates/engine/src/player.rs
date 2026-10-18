@@ -135,6 +135,20 @@ impl Player {
         })
     }
 
+    /// Ready proxies (from the [`crate::ProxyManager`]) and whether to use them.
+    /// Takes effect on the next frame request; refreshes the paused picture.
+    pub fn set_proxies(
+        &mut self,
+        ready: std::collections::HashMap<void_core::SourceId, std::path::PathBuf>,
+        enabled: bool,
+    ) {
+        let _ = self.video_cmds.send(VideoCmd::Proxies { ready, enabled });
+        if !self.playing {
+            let pos = self.position();
+            self.seek(pos);
+        }
+    }
+
     /// Replace the project snapshot (after an import or edit) and refresh the picture.
     pub fn set_project(&mut self, project: Arc<Project>) {
         self.project = project.clone();

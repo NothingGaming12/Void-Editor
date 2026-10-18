@@ -18,7 +18,7 @@ Early development. It already plays, scrubs and cuts footage, but can't export y
 | 1 | GPU playback window, audio-clocked A/V sync, correct colour | done |
 | 2 | Timeline, scrubbing with frame cache, theme, thumbnails | done |
 | 3 | Split, trim, ripple, move, undo/redo, remappable keymap | done |
-| 4 | Background proxies with transparent switching | in progress |
+| 4 | Background proxies with transparent switching | done (in review) |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | planned |
 | 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | planned |
 | 7 | Overlays, text, zooms, transitions, blur, chroma key, crop, speed | planned |
@@ -29,7 +29,8 @@ Early development. It already plays, scrubs and cuts footage, but can't export y
 
 - **Playback.** Hardware-decoded (VAAPI), with audio as the master clock and frame-accurate seeking. 60 and 120 fps sources play without late frames, even under full CPU load.
 - **Adaptive decoding.** If the hardware decoder can't keep up with a very high bitrate source, playback switches that source to software decoding automatically.
-- **Scrubbing.** Latest-wins seeking with a frame cache, keyframe-aware decode-or-seek decisions, and preview frames during fast drags. On low-res all-intra proxies the picture stays about one UI frame behind the mouse.
+- **Proxies.** Generated automatically in the background as 960 px all-intra H.264 (VAAPI), with the heaviest sources first. Playback and scrubbing switch to a proxy as soon as it's ready. When you stop on a frame, the full-quality original replaces the proxy frame. Export always uses originals. Press **P** to toggle proxies.
+- **Scrubbing.** Latest-wins seeking with a frame cache, keyframe-aware decode-or-seek decisions, and preview frames during fast drags. With proxies the picture stays about one UI frame behind the mouse, whatever the source codec or bitrate.
 - **Timeline.**
   - Multiple video and audio tracks, with filmstrip thumbnails, zoom and pan, and snapping to clip edges and the playhead.
   - Each audio stream of a source file (e.g. OBS game and mic tracks) gets its own audio track, linked to the video.
@@ -53,6 +54,8 @@ sudo pacman -S --needed rust clang pkgconf ffmpeg libva mesa vulkan-radeon alsa-
 - `libva` and `mesa` provide VAAPI decoding (AMD/Intel). Use `libva-mesa-driver` or your distro's equivalent if VAAPI isn't available.
 - `vulkan-radeon` is the Vulkan driver for AMD. Use `vulkan-intel` or the NVIDIA driver on other GPUs.
 - `alsa-lib` is for audio output. PipeWire users should also have `pipewire-alsa`.
+
+Proxy generation also uses the `ffmpeg` command-line tool, from the same `ffmpeg` package.
 
 Build and run:
 
@@ -94,6 +97,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | File | Purpose |
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
+| `~/.cache/void-editor/proxies/` | Proxy cache (~4–13 GB per hour of footage, depending on frame rate and content). Safe to delete. Right-click a media item to rebuild or delete its proxy. |
 | `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]`. Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
 
 Press **F5** to reload both without restarting.
@@ -103,7 +107,7 @@ Press **F5** to reload both without restarting.
 Developed and benchmarked on an AMD Ryzen 7 5800X with a Radeon RX 9070 XT (Mesa radeonsi/RADV, VAAPI H.264/HEVC/AV1) under Hyprland/Wayland, with 1080p60 and 1080p120 OBS recordings.
 
 - **Decoding.** Hardware decoders have a fixed bitstream throughput, about 170–210 Mbit/s for H.264 on this GPU. Above that, Void Editor falls back to software decoding.
-- **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Proxies (Phase 4) cover that case.
+- **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Such sources are flagged "heavy" in the media list and get their proxy first; with the proxy they play and scrub smoothly.
 - **Recording settings.** For editing originals directly, record at 50–100 Mbit/s (H.264) or 40–80 Mbit/s (HEVC).
 
 Other GPUs should work through wgpu (Vulkan) and VAAPI, but haven't been tested. Windows support is planned.

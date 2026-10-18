@@ -319,7 +319,13 @@ mod tests {
             path: "a.mp4".into(),
             name: "a".into(),
             duration: secs(30.0),
-            video: Some(SourceVideo { width: 1920, height: 1080, frame_rate: Rational::new(60, 1) }),
+            video: Some(SourceVideo {
+                width: 1920,
+                height: 1080,
+                frame_rate: Rational::new(60, 1),
+                codec: "h264".into(),
+                bit_rate: 0,
+            }),
             audio: vec![SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None }],
         });
         let mut videos = vec![];

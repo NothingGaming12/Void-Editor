@@ -14,3 +14,7 @@ log.workspace = true
 crossbeam-channel.workspace = true
 parking_lot.workspace = true
 lru.workspace = true
+dirs.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

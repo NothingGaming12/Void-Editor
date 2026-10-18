@@ -198,6 +198,17 @@ impl VideoDecoder {
         Some(Time::from_pts(unsafe { (*entry).timestamp } - self.start_pts, self.time_base))
     }
 
+    /// Time of the first keyframe at or after `time`, from the container index.
+    pub fn keyframe_at_or_after(&self, time: Time) -> Option<Time> {
+        let stream = self.input.stream(self.stream_index)?;
+        let ts = time.to_pts(self.time_base) + self.start_pts;
+        let entry = unsafe { sys::avformat_index_get_entry_from_timestamp(stream.as_ptr() as *mut _, ts, 0) };
+        if entry.is_null() {
+            return None;
+        }
+        Some(Time::from_pts(unsafe { (*entry).timestamp } - self.start_pts, self.time_base))
+    }
+
     /// True if reaching `target` from the current position means decoding
     /// forward through no keyframe (so seeking wouldn't skip any work).
     pub fn can_decode_forward_to(&self, target: Time, window: Time) -> bool {
