@@ -2,13 +2,16 @@
 //! thumbnails, zoom lane, playhead; zoom/pan and mouse scrubbing.
 //!
 //! Mouse: drag on the ruler or empty lane space to scrub · click a clip to
-//! select · wheel pans · Ctrl+wheel zooms at the cursor · Shift+wheel scrolls
-//! tracks · middle-drag pans.
+//! select (Shift/Ctrl adds) · drag a clip to move it (Alt: ignore links) ·
+//! drag an edge to trim (Ctrl: ripple) · wheel pans · Ctrl+wheel zooms at the
+//! cursor · Shift+wheel scrolls tracks · middle-drag pans. Gestures preview
+//! live and become one undoable edit on release.
 
 use crate::theme::{ClipKind, Theme};
 use crate::thumbs::ThumbCache;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use void_core::{Clip, ClipId, Project, SourceId, StreamRef, Time, Track, TrackKind};
+use std::collections::BTreeSet;
+use void_core::{Clip, ClipId, Edge, Project, SourceId, StreamRef, Time, Track, TrackId, TrackKind};
 use void_engine::Player;
 
 const HEADER_W: f32 = 88.0;
@@ -21,10 +24,35 @@ const LABEL_H: f32 = 15.0;
 const MIN_PX_PER_SEC: f32 = 0.05;
 const MAX_PX_PER_SEC: f32 = 4000.0;
 
+const EDGE_PX: f32 = 6.0;
+const SNAP_PX: f32 = 8.0;
+
 /// Something the timeline asks the app to do.
 pub enum TimelineAction {
     /// A media-list item was dropped at this timeline time.
     PlaceSource(SourceId, Time),
+    /// A finished gesture produced this edited project (label for undo).
+    Edit(&'static str, Project),
+}
+
+/// The mouse gesture in progress.
+enum Drag {
+    None,
+    Scrub,
+    Move { ids: Vec<ClipId>, grab: Time, row: usize, kind: TrackKind },
+    Trim { clip: ClipId, edge: Edge, ripple: bool },
+}
+
+struct RowLayout {
+    /// `None` = zoom lane.
+    track: Option<TrackId>,
+    rect: Rect,
+}
+
+struct Hit {
+    clip: ClipId,
+    edge: Option<Edge>,
+    row: usize,
 }
 
 pub struct TimelineView {
@@ -34,7 +62,7 @@ pub struct TimelineView {
     pub scroll: f64,
     /// Vertical scroll of the track rows, pixels.
     pub scroll_y: f32,
-    scrubbing: bool,
+    drag: Drag,
     lanes_width: f32,
     /// Fit this duration into view once the lane width is known.
     fit_request: Option<Time>,
@@ -42,14 +70,8 @@ pub struct TimelineView {
 
 impl Default for TimelineView {
     fn default() -> Self {
-        Self { px_per_sec: 20.0, scroll: 0.0, scroll_y: 0.0, scrubbing: false, lanes_width: 800.0, fit_request: None }
+        Self { px_per_sec: 20.0, scroll: 0.0, scroll_y: 0.0, drag: Drag::None, lanes_width: 800.0, fit_request: None }
     }
-}
-
-/// One drawn row.
-enum Row<'a> {
-    Zoom,
-    Track(&'a Track),
 }
 
 impl TimelineView {
@@ -87,14 +109,16 @@ impl TimelineView {
         self.scroll = 0.0;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         theme: &Theme,
-        project: &Project,
+        base: &Project,
         player: &mut Player,
-        selection: &mut Option<ClipId>,
+        selection: &mut BTreeSet<ClipId>,
         thumbs: &ThumbCache,
+        snapping: bool,
     ) -> Option<TimelineAction> {
         let r = &theme.roles;
         let full = ui.available_rect_before_wrap();
@@ -112,22 +136,11 @@ impl TimelineView {
         let body = Rect::from_min_max(Pos2::new(full.left(), ruler.bottom()), full.max);
         let lanes = Rect::from_min_max(Pos2::new(lanes_x, body.top()), body.max);
 
-        let rows: Vec<Row> = std::iter::once(Row::Zoom)
-            .chain(project.tracks_of(TrackKind::Video).rev().map(Row::Track))
-            .chain(project.tracks_of(TrackKind::Audio).map(Row::Track))
-            .collect();
-        let row_h = |row: &Row| match row {
-            Row::Zoom => ZOOM_LANE_H,
-            Row::Track(t) if t.kind == TrackKind::Video => VIDEO_H,
-            Row::Track(_) => AUDIO_H,
-        };
-        let content_h: f32 = rows.iter().map(|r| row_h(r) + ROW_GAP).sum();
-        self.scroll_y = self.scroll_y.clamp(0.0, (content_h - body.height()).max(0.0));
-
-        // ---- Input ------------------------------------------------------------
+        // ---- Navigation input ---------------------------------------------------
         let resp = ui.interact(full, ui.scope_id().with("timeline"), Sense::click_and_drag());
         let hover = resp.hover_pos();
-        let (scroll_delta, zoom_delta, modifiers) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers));
+        let (scroll_delta, zoom_delta, modifiers, pointer) =
+            ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.pointer.interact_pos()));
         if let Some(pos) = hover.filter(|p| lanes.union(ruler).contains(*p)) {
             if modifiers.command && scroll_delta.y != 0.0 {
                 self.zoom_at(lanes, pos.x, (scroll_delta.y / 200.0).exp());
@@ -145,55 +158,157 @@ impl TimelineView {
             self.scroll_y -= resp.drag_delta().y;
         }
 
-        // Which clip (if any) is under the pointer.
-        let mut y = body.top() - self.scroll_y;
-        let mut row_rects = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let h = row_h(row);
-            row_rects.push(Rect::from_min_max(Pos2::new(full.left(), y), Pos2::new(full.right(), y + h)));
-            y += h + ROW_GAP;
-        }
-        let clip_under = |p: Pos2| -> Option<ClipId> {
-            if !lanes.contains(p) {
-                return None;
-            }
-            let t = self.time_at(lanes, p.x);
-            rows.iter().zip(&row_rects).find_map(|(row, rect)| match row {
-                Row::Track(tr) if rect.contains(p) => tr.clip_at(t).map(|c| c.id),
-                _ => None,
-            })
-        };
+        // ---- Edit gestures (hit-tested against the committed project) ----------
+        let base_layout = self.layout(base, body);
+        let playhead = player.position();
+        let mut action = None;
+        let primary_started = resp.drag_started_by(egui::PointerButton::Primary);
 
-        let press = resp.interact_pointer_pos();
-        if (resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked())
-            && let Some(p) = press {
-                match clip_under(p) {
-                    Some(id) if !ruler.contains(p) => {
-                        *selection = Some(id);
-                        self.scrubbing = false;
-                    }
-                    _ if lanes.union(ruler).contains(p)
-                        && (resp.clicked() || resp.drag_started()) => {
-                            if !ruler.contains(p) {
-                                *selection = None;
-                            }
-                            player.pause();
-                            self.scrubbing = true;
+        if let Some(p) = hover.filter(|_| matches!(self.drag, Drag::None))
+            && let Some(Hit { edge: Some(_), .. }) = self.hit(base, &base_layout, lanes, p) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+
+        // Hit-test where the button went down, not where the drag was recognised.
+        if primary_started && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+            let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
+            match hit {
+                Some(Hit { clip, edge: Some(edge), .. }) => {
+                    *selection = base.with_links(&[clip]).into_iter().collect();
+                    self.drag = Drag::Trim { clip, edge, ripple: modifiers.command };
+                }
+                Some(Hit { clip, row, .. }) => {
+                    let group = if modifiers.alt { vec![clip] } else { base.with_links(&[clip]) };
+                    if !selection.contains(&clip) {
+                        if !(modifiers.shift || modifiers.command) {
+                            selection.clear();
                         }
-                    _ => {}
+                        selection.extend(group);
+                    }
+                    let kind = base.clip(clip).map(|(t, _)| t.kind).unwrap_or(TrackKind::Video);
+                    let ids: Vec<ClipId> = if modifiers.alt { vec![clip] } else { base.with_links(&selection.iter().copied().collect::<Vec<_>>()) };
+                    self.drag = Drag::Move { ids, grab: self.time_at(lanes, p.x), row, kind };
+                }
+                None if lanes.union(ruler).contains(p) => {
+                    if lanes.contains(p) && !modifiers.shift {
+                        selection.clear();
+                    }
+                    player.pause();
+                    self.drag = Drag::Scrub;
+                }
+                None => {}
+            }
+        } else if resp.clicked() && let Some(p) = resp.interact_pointer_pos() {
+            let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
+            match hit {
+                Some(Hit { clip, .. }) => {
+                    let group = if modifiers.alt { vec![clip] } else { base.with_links(&[clip]) };
+                    if modifiers.shift || modifiers.command {
+                        if selection.contains(&clip) {
+                            for id in group {
+                                selection.remove(&id);
+                            }
+                        } else {
+                            selection.extend(group);
+                        }
+                    } else {
+                        *selection = group.into_iter().collect();
+                    }
+                }
+                None if lanes.union(ruler).contains(p) => {
+                    if lanes.contains(p) && !modifiers.shift {
+                        selection.clear();
+                    }
+                    player.pause();
+                    player.seek(self.time_at(lanes, p.x).max(Time::ZERO));
+                }
+                None => {}
+            }
+        }
+
+        // Live preview of the gesture.
+        let mut preview: Option<Project> = None;
+        let mut invalid_ghost: Option<Vec<(usize, Time, Time)>> = None;
+        let mut snap_line: Option<Time> = None;
+        let released = !resp.dragged_by(egui::PointerButton::Primary) && !primary_started;
+        match &self.drag {
+            Drag::None => {}
+            Drag::Scrub => {
+                if let Some(p) = pointer {
+                    player.seek(self.time_at(lanes, p.x).max(Time::ZERO));
                 }
             }
-        if self.scrubbing {
-            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                player.seek(self.time_at(lanes, p.x).max(Time::ZERO));
+            Drag::Trim { clip, edge, ripple } => {
+                if let (Some(p), Some((_, c))) = (pointer, base.clip(*clip)) {
+                    let group = base.with_links(&[*clip]);
+                    let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &group, playhead, snapping);
+                    snap_line = snapped;
+                    let mut edited = base.clone();
+                    let _ = c;
+                    edited.trim(*clip, *edge, t, *ripple);
+                    preview = Some(edited);
+                }
             }
-            if !resp.dragged() {
-                self.scrubbing = false;
+            Drag::Move { ids, grab, row, kind } => {
+                if let Some(p) = pointer {
+                    let fps = base.frame_rate;
+                    let raw = self.time_at(lanes, p.x) - *grab;
+                    let mut delta = Time::from_frame(raw.to_frame(fps), fps);
+                    // Snap whichever moving edge lands closest to a snap point.
+                    if snapping {
+                        let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
+                        let targets = self.snap_targets(base, ids, playhead);
+                        let mut best: Option<(Time, Time)> = None;
+                        for id in ids {
+                            let Some((_, c)) = base.clip(*id) else { continue };
+                            for e in [c.start + delta, c.end() + delta] {
+                                for &t in &targets {
+                                    let d = t - e;
+                                    if d.0.abs() <= tol.0 && best.is_none_or(|(bd, _)| d.0.abs() < bd.0.abs()) {
+                                        best = Some((d, t));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((d, t)) = best {
+                            delta += d;
+                            snap_line = Some(t);
+                        }
+                    }
+                    let (vt, at) = self.track_deltas(base, &base_layout, p, *row, *kind);
+                    let mut edited = base.clone();
+                    if edited.move_clips(ids, delta, vt, at) {
+                        preview = Some(edited);
+                    } else {
+                        // Show where it would go, in the danger colour.
+                        invalid_ghost = Some(
+                            ids.iter()
+                                .filter_map(|id| base.clip(*id))
+                                .filter_map(|(t, c)| {
+                                    let row = base_layout.iter().position(|l| l.track == Some(t.id))?;
+                                    Some((row, c.start + delta, c.end() + delta))
+                                })
+                                .collect(),
+                        );
+                    }
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
             }
+        }
+        if released && !matches!(self.drag, Drag::None) {
+            let label = match &self.drag {
+                Drag::Trim { ripple: true, .. } => Some("Ripple trim"),
+                Drag::Trim { .. } => Some("Trim"),
+                Drag::Move { .. } => Some("Move"),
+                _ => None,
+            };
+            if let (Some(label), Some(edited)) = (label, preview.take()) {
+                action = Some(TimelineAction::Edit(label, edited));
+            }
+            self.drag = Drag::None;
         }
 
         // Keep the playhead in view while playing (page-style).
-        let playhead = player.position();
         if player.is_playing() {
             let x = self.x(lanes, playhead);
             if x > lanes.right() - 20.0 || x < lanes.left() {
@@ -201,12 +316,15 @@ impl TimelineView {
             }
         }
 
-        // ---- Drawing ------------------------------------------------------------
+        // ---- Drawing (the preview while a gesture is live) ----------------------
+        let project = preview.as_ref().unwrap_or(base);
+        let layout = self.layout(project, body);
         self.draw_ruler(&painter, theme, ruler, project);
         let rows_painter = painter.with_clip_rect(body);
         // Gaps between rows show `letterbox`, separating tracks.
         rows_painter.rect_filled(body, 0.0, r.letterbox);
-        for (row, rect) in rows.iter().zip(&row_rects) {
+        for row in &layout {
+            let rect = row.rect;
             if rect.bottom() < body.top() || rect.top() > body.bottom() {
                 continue;
             }
@@ -214,41 +332,55 @@ impl TimelineView {
             let lane = Rect::from_min_max(Pos2::new(lanes_x, rect.top()), rect.max);
             rows_painter.rect_filled(header, 0.0, r.panel);
             rows_painter.rect_filled(lane, 0.0, r.lanes);
-            let (name, color) = match row {
-                Row::Zoom => ("Zoom".to_string(), r.text_hint),
-                Row::Track(t) => (t.name.clone(), r.text_secondary),
+            let track = row.track.and_then(|id| project.track(id));
+            let (name, color) = match track {
+                None => ("Zoom".to_string(), r.text_hint),
+                Some(t) => (t.name.clone(), r.text_secondary),
             };
             rows_painter.text(
                 header.left_center() + Vec2::new(10.0, 0.0),
                 Align2::LEFT_CENTER,
                 name,
-                FontId::proportional(if matches!(row, Row::Zoom) { 11.0 } else { 13.0 }),
+                FontId::proportional(if track.is_none() { 11.0 } else { 13.0 }),
                 color,
             );
-            if let Row::Track(track) = row {
+            if let Some(track) = track {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 for clip in &track.clips {
-                    self.draw_clip(&lane_painter, theme, project, lanes, lane, track, clip, *selection == Some(clip.id), thumbs);
+                    self.draw_clip(&lane_painter, theme, project, lanes, lane, track, clip, selection.contains(&clip.id), thumbs);
                 }
             }
+        }
+        if let Some(ghosts) = invalid_ghost {
+            for (row, s, e) in ghosts {
+                let Some(l) = base_layout.get(row) else { continue };
+                let rect = Rect::from_min_max(Pos2::new(self.x(lanes, s), l.rect.top() + 1.0), Pos2::new(self.x(lanes, e), l.rect.bottom() - 1.0));
+                rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
+            }
+        }
+        if let Some(t) = snap_line {
+            let x = self.x(lanes, t);
+            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(1.0, r.warning));
         }
         painter.line_segment([Pos2::new(lanes_x, body.top()), Pos2::new(lanes_x, body.bottom())], Stroke::new(1.0, r.border));
 
         // Drop target for media-list items.
-        let mut action = None;
         if let Some(src) = resp.dnd_hover_payload::<SourceId>()
-            && let Some(p) = hover.filter(|p| lanes.contains(*p)) {
-                let t = self.snap(project, self.time_at(lanes, p.x));
-                let x = self.x(lanes, t);
-                painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
-                if let Some(s) = project.source(*src) {
-                    painter.text(Pos2::new(x + 6.0, body.top() + 4.0), Align2::LEFT_TOP, &s.name, FontId::proportional(12.0), r.text);
-                }
+            && let Some(p) = hover.filter(|p| lanes.contains(*p))
+        {
+            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
+            let x = self.x(lanes, t);
+            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
+            if let Some(s) = base.source(*src) {
+                painter.text(Pos2::new(x + 6.0, body.top() + 4.0), Align2::LEFT_TOP, &s.name, FontId::proportional(12.0), r.text);
             }
+        }
         if let Some(src) = resp.dnd_release_payload::<SourceId>()
-            && let Some(p) = hover.filter(|p| lanes.contains(*p)) {
-                action = Some(TimelineAction::PlaceSource(*src, self.snap(project, self.time_at(lanes, p.x))));
-            }
+            && let Some(p) = hover.filter(|p| lanes.contains(*p))
+        {
+            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
+            action = Some(TimelineAction::PlaceSource(*src, t));
+        }
 
         // Playhead on top of everything.
         let x = self.x(lanes, playhead);
@@ -260,16 +392,99 @@ impl TimelineView {
         action
     }
 
-    /// Snap to whole timeline frames, and to clip edges / zero within 8 px.
-    fn snap(&self, project: &Project, t: Time) -> Time {
+    /// Row rectangles, top to bottom: zoom lane, Vn..V1, A1..An.
+    fn layout(&mut self, project: &Project, body: Rect) -> Vec<RowLayout> {
+        let tracks = std::iter::once(None)
+            .chain(project.tracks_of(TrackKind::Video).rev().map(|t| Some((t.id, VIDEO_H))))
+            .chain(project.tracks_of(TrackKind::Audio).map(|t| Some((t.id, AUDIO_H))));
+        let mut rows = vec![];
+        let mut y = body.top() - self.scroll_y;
+        for t in tracks {
+            let h = t.map_or(ZOOM_LANE_H, |(_, h)| h);
+            rows.push(RowLayout {
+                track: t.map(|(id, _)| id),
+                rect: Rect::from_min_max(Pos2::new(body.left(), y), Pos2::new(body.right(), y + h)),
+            });
+            y += h + ROW_GAP;
+        }
+        let content_h = y + self.scroll_y - body.top();
+        self.scroll_y = self.scroll_y.clamp(0.0, (content_h - body.height()).max(0.0));
+        rows
+    }
+
+    /// Clip (and edge, if within grabbing distance) under `p`.
+    fn hit(&self, project: &Project, layout: &[RowLayout], lanes: Rect, p: Pos2) -> Option<Hit> {
+        if !lanes.contains(p) {
+            return None;
+        }
+        let (row, l) = layout.iter().enumerate().find(|(_, l)| l.rect.contains(p))?;
+        let track = project.track(l.track?)?;
+        let t = self.time_at(lanes, p.x);
+        let tol = Time::from_seconds((EDGE_PX / self.px_per_sec) as f64);
+        // Edges first (a hit just outside the clip still grabs its edge).
+        for c in &track.clips {
+            let (x0, x1) = (self.x(lanes, c.start), self.x(lanes, c.end()));
+            if x1 - x0 < 3.0 * EDGE_PX {
+                continue;
+            }
+            if (p.x - x0).abs() <= EDGE_PX {
+                return Some(Hit { clip: c.id, edge: Some(Edge::Start), row });
+            }
+            if (p.x - x1).abs() <= EDGE_PX {
+                return Some(Hit { clip: c.id, edge: Some(Edge::End), row });
+            }
+        }
+        let _ = tol;
+        track.clip_at(t).map(|c| Hit { clip: c.id, edge: None, row })
+    }
+
+    /// Track offsets for a vertical move: `(video, audio)`, positive = away from V1/A1.
+    fn track_deltas(&self, project: &Project, layout: &[RowLayout], p: Pos2, grab_row: usize, kind: TrackKind) -> (i32, i32) {
+        let videos = project.tracks_of(TrackKind::Video).count() as i32;
+        // Row under the pointer; above everything counts as "one more track up".
+        let row = layout.iter().position(|l| p.y < l.rect.bottom() + ROW_GAP).map_or(layout.len() as i32, |r| r as i32);
+        let row = if p.y < layout.first().map_or(0.0, |l| l.rect.top()) { -1 } else { row };
+        match kind {
+            // Video rows are 1..=videos (top = Vn); index from V1 = videos - row.
+            TrackKind::Video => {
+                let idx = |r: i32| (videos - r.clamp(0, videos)).max(0);
+                (idx(row) - idx(grab_row as i32), 0)
+            }
+            TrackKind::Audio => {
+                let audios = project.tracks_of(TrackKind::Audio).count() as i32;
+                let idx = |r: i32| (r - 1 - videos).clamp(0, audios);
+                (0, idx(row) - idx(grab_row as i32))
+            }
+        }
+    }
+
+    /// Snap points: clip edges (except `exclude`'s), the playhead and zero.
+    fn snap_targets(&self, project: &Project, exclude: &[ClipId], playhead: Time) -> Vec<Time> {
+        let mut v: Vec<Time> = project
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| !exclude.contains(&c.id))
+            .flat_map(|c| [c.start, c.end()])
+            .collect();
+        v.push(playhead);
+        v.push(Time::ZERO);
+        v
+    }
+
+    /// Quantise to a timeline frame and (if enabled) snap within a few pixels.
+    /// Returns the time and the snap point used, if any.
+    fn snap(&self, project: &Project, t: Time, exclude: &[ClipId], playhead: Time, snapping: bool) -> (Time, Option<Time>) {
         let fps = project.frame_rate;
         let t = Time::from_frame(t.to_frame(fps).max(0), fps);
-        let tolerance = Time::from_seconds((8.0 / self.px_per_sec) as f64);
-        std::iter::once(Time::ZERO)
-            .chain(project.tracks.iter().flat_map(|tr| tr.clips.iter().flat_map(|c| [c.start, c.end()])))
-            .filter(|e| (*e - t).0.abs() <= tolerance.0)
-            .min_by_key(|e| (*e - t).0.abs())
-            .unwrap_or(t)
+        if !snapping {
+            return (t, None);
+        }
+        let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
+        match self.snap_targets(project, exclude, playhead).into_iter().filter(|e| (*e - t).0.abs() <= tol.0).min_by_key(|e| (*e - t).0.abs()) {
+            Some(e) => (e, Some(e)),
+            None => (t, None),
+        }
     }
 
     fn draw_ruler(&self, painter: &egui::Painter, theme: &Theme, ruler: Rect, project: &Project) {
@@ -386,5 +601,188 @@ fn ruler_label(secs: f64, show_frames: bool, fps: f64) -> String {
         format!("{base}:{f:02}")
     } else {
         base
+    }
+}
+
+/// Gesture tests: drive the real widget with synthetic pointer input (no
+/// window, no GPU) and check the edits it produces.
+#[cfg(test)]
+mod gesture_tests {
+    use super::*;
+    use void_core::{Rational, Source, SourceVideo};
+
+    const W: f32 = 1200.0;
+    const H: f32 = 400.0;
+    // Layout: ruler 0..26, zoom lane 26..44, V1 46..108, A1 110..154; lanes from x=88.
+    const V1_Y: f32 = 77.0;
+    const PX_PER_SEC: f32 = 50.0;
+
+    fn x_at(secs: f32) -> f32 {
+        HEADER_W + secs * PX_PER_SEC
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        view: TimelineView,
+        project: Project,
+        player: Player,
+        selection: BTreeSet<ClipId>,
+        thumbs: ThumbCache,
+        theme: Theme,
+        time: f64,
+    }
+
+    impl Harness {
+        /// Two back-to-back 10 s video clips on V1 (no audio, nothing decoded).
+        fn new() -> Self {
+            let mut project = Project::default();
+            let src = project.add_source(Source {
+                id: 0,
+                path: "/nonexistent.mp4".into(),
+                name: "a".into(),
+                duration: Time::from_seconds(30.0),
+                video: Some(SourceVideo { width: 1920, height: 1080, frame_rate: Rational::new(60, 1) }),
+                audio: vec![],
+            });
+            for _ in 0..2 {
+                let ids = project.append_source(src);
+                project.trim(ids[0], Edge::End, project.clip(ids[0]).unwrap().1.start + Time::from_seconds(10.0), false);
+            }
+            let mut player = Player::new(void_media::HwAccel::Software, || {}).unwrap();
+            player.set_project(std::sync::Arc::new(project.clone()));
+            let view = TimelineView { px_per_sec: PX_PER_SEC, ..Default::default() };
+            Self {
+                ctx: egui::Context::default(),
+                view,
+                project,
+                player,
+                selection: BTreeSet::new(),
+                thumbs: ThumbCache::default(),
+                theme: Theme::load(),
+                time: 0.0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Option<TimelineAction> {
+            self.time += 1.0 / 60.0;
+            let mut all = vec![egui::Event::ModifiersChanged(modifiers)];
+            all.extend(events);
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(W, H))),
+                time: Some(self.time),
+                events: all,
+                ..Default::default()
+            };
+            let mut action = None;
+            let project = self.project.clone();
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    action = self.view.show(ui, &self.theme, &project, &mut self.player, &mut self.selection, &self.thumbs, true);
+                });
+            });
+            out.textures_delta.clear(); // no renderer here
+            action
+        }
+
+        /// Press at `from`, drag in steps to `to`, release. Returns the last action.
+        fn drag(&mut self, from: Pos2, to: Pos2, modifiers: egui::Modifiers) -> Option<TimelineAction> {
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+            self.frame(vec![egui::Event::PointerMoved(from)], modifiers);
+            self.frame(vec![button(from, true)], modifiers);
+            let mut last = None;
+            for i in 1..=8 {
+                let p = from + (to - from) * (i as f32 / 8.0);
+                last = self.frame(vec![egui::Event::PointerMoved(p)], modifiers).or(last);
+            }
+            last = self.frame(vec![button(to, false)], modifiers).or(last);
+            last.or_else(|| self.frame(vec![], modifiers))
+        }
+
+        fn click(&mut self, at: Pos2, modifiers: egui::Modifiers) {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers };
+            self.frame(vec![egui::Event::PointerMoved(at)], modifiers);
+            self.frame(vec![button(true)], modifiers);
+            self.frame(vec![button(false)], modifiers);
+            self.frame(vec![], modifiers);
+        }
+
+        fn apply(&mut self, action: Option<TimelineAction>) -> &'static str {
+            match action {
+                Some(TimelineAction::Edit(label, p)) => {
+                    self.project = p;
+                    label
+                }
+                Some(TimelineAction::PlaceSource(..)) => "place",
+                None => "none",
+            }
+        }
+
+        fn v1(&self) -> Vec<(f64, f64)> {
+            self.project.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| (c.start.as_seconds(), c.duration.as_seconds())).collect()
+        }
+    }
+
+    fn pos(secs: f32, y: f32) -> Pos2 {
+        Pos2::new(x_at(secs), y)
+    }
+
+    #[test]
+    fn drag_end_edge_trims() {
+        let mut h = Harness::new();
+        let a = h.drag(pos(10.0, V1_Y) - Vec2::new(3.0, 0.0), pos(8.0, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Trim");
+        assert_eq!(h.v1(), vec![(0.0, 8.0), (10.0, 10.0)]);
+    }
+
+    #[test]
+    fn ctrl_drag_edge_ripple_trims() {
+        let mut h = Harness::new();
+        let a = h.drag(pos(10.0, V1_Y) - Vec2::new(3.0, 0.0), pos(8.0, V1_Y), egui::Modifiers::COMMAND);
+        assert_eq!(h.apply(a), "Ripple trim");
+        assert_eq!(h.v1(), vec![(0.0, 8.0), (8.0, 10.0)]);
+    }
+
+    #[test]
+    fn drag_body_moves_and_snaps() {
+        let mut h = Harness::new();
+        // Move clip 2 right by ~2 s.
+        let a = h.drag(pos(15.0, V1_Y), pos(17.0, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Move");
+        assert_eq!(h.v1(), vec![(0.0, 10.0), (12.0, 10.0)]);
+        // Drag it back to within a few px of clip 1's end: snaps exactly onto it.
+        let a = h.drag(pos(15.0, V1_Y), pos(13.0 + 0.06, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Move");
+        assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)]);
+    }
+
+    #[test]
+    fn overlapping_move_is_rejected() {
+        let mut h = Harness::new();
+        let a = h.drag(pos(5.0, V1_Y), pos(7.0, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "none");
+        assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)]);
+    }
+
+    #[test]
+    fn drag_up_moves_to_new_track() {
+        let mut h = Harness::new();
+        // Drop over the zoom lane (above V1): one track up → V2 is created.
+        let a = h.drag(pos(5.0, V1_Y), pos(5.0, 35.0), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Move");
+        assert_eq!(h.project.tracks_of(TrackKind::Video).count(), 2);
+        assert_eq!(h.v1(), vec![(10.0, 10.0)]);
+    }
+
+    #[test]
+    fn clicks_select_and_seek() {
+        let mut h = Harness::new();
+        h.click(pos(5.0, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.selection.len(), 1);
+        h.click(pos(15.0, V1_Y), egui::Modifiers::SHIFT);
+        assert_eq!(h.selection.len(), 2, "shift-click adds");
+        // Click on empty lane space: deselects and moves the playhead.
+        h.click(pos(4.0, 130.0), egui::Modifiers::NONE);
+        assert!(h.selection.is_empty());
+        assert!((h.player.position().as_seconds() - 4.0).abs() < 0.05, "playhead at {}", h.player.position());
     }
 }

@@ -6,6 +6,8 @@
 
 mod app;
 mod bench;
+mod history;
+mod keymap;
 mod panels;
 mod theme;
 mod thumbs;

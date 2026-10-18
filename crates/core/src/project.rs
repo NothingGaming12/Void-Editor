@@ -108,7 +108,7 @@ impl Track {
         self.clips.iter().all(|c| c.end() <= start || c.start >= end)
     }
 
-    fn insert(&mut self, clip: Clip) {
+    pub(crate) fn insert(&mut self, clip: Clip) {
         let i = self.clips.partition_point(|c| c.start < clip.start);
         self.clips.insert(i, clip);
     }
@@ -147,7 +147,7 @@ impl Project {
         p
     }
 
-    fn next_id(&mut self) -> u64 {
+    pub(crate) fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id - 1
     }
@@ -178,7 +178,7 @@ impl Project {
         self.tracks.iter().find(|t| t.id == id)
     }
 
-    fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
+    pub(crate) fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
         self.tracks.iter_mut().find(|t| t.id == id)
     }
 
@@ -246,7 +246,7 @@ impl Project {
         }
     }
 
-    fn insert_clip(&mut self, track: TrackId, source: SourceId, stream: StreamRef, start: Time, duration: Time, link: Option<LinkId>) -> ClipId {
+    pub(crate) fn insert_clip(&mut self, track: TrackId, source: SourceId, stream: StreamRef, start: Time, duration: Time, link: Option<LinkId>) -> ClipId {
         let id = self.next_id();
         let clip = Clip { id, source, stream, start, source_in: Time::ZERO, duration, link };
         self.track_mut(track).expect("track exists").insert(clip);

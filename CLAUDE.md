@@ -36,12 +36,12 @@ License: GPL-3.0-or-later.
 | Text | `glyphon`. File dialogs: `rfd`. |
 
 ### Crates (`crates/`)
-- `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), time, and color descriptors. Edit ops, undo and RON I/O come later. **No media/GPU/GUI deps.**
+- `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), **edit ops** (`edit.rs`), time, and color descriptors. RON I/O comes later. **No media/GPU/GUI deps.**
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
 - `audio` (`void-audio`): cpal output, sample queue, and the master clock (`heard_seconds`, interpolated between device callbacks).
 - `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
-- `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, keys), `timeline` (widget), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
+- `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, action dispatch, edits), `timeline` (widget and gestures, with headless gesture tests), `keymap` (action registry, `keymap.toml`, cheat sheet), `history` (undo/redo), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
 - Planned: proxy manager (engine), mixer and waveforms (audio), compositor layers (render). The preview currently shows the **topmost** video clip only; compositing arrives in Phase 7.
 
@@ -59,8 +59,19 @@ cargo run --release -- <file> --bench-scrub 8                         # real-win
 ```
 App: `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]`. Files on the command line are imported and appended to the timeline. The project defaults to 1920×1080 @ 60 fps; `--fps` overrides the rate until project settings exist.
 
-Keys: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · Home/End · `=`/`-` zoom · `\` fit · Ctrl+I import · F3 stats · F5 reload theme · R reset stats. (Remappable keymap and cheat sheet arrive in Phase 3.)
-Timeline mouse: drag on the ruler or empty lane space to scrub · click a clip to select · wheel pans · Ctrl+wheel zooms at the cursor · Shift+wheel scrolls tracks · middle-drag pans. Drag a media-list item onto the timeline (snaps to frames and clip edges) or double-click it to append. Overlapping drops go to the next free video track. Dropping files on the window imports them, and appends them if the timeline is empty.
+Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 or `?`):
+- Playback: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · ↑/↓ previous/next edit point · Home/End.
+- Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping.
+- View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
+
+Timeline mouse:
+- Drag on the ruler or empty lane space to scrub.
+- Click a clip to select it with its links (Shift/Ctrl adds or removes; Alt ignores links).
+- **Drag a clip to move it**, including onto other tracks; dragging above the top track creates a new one. Alt moves it without its links. Moves that would overlap show a red outline and are rejected.
+- **Drag a clip edge to trim; Ctrl+drag for a ripple trim.**
+- Wheel pans · Ctrl+wheel zooms at the cursor · Shift+wheel scrolls tracks · middle-drag pans.
+
+Gestures preview live and become one undo step on release. Drag a media-list item onto the timeline (snaps to frames and clip edges) or double-click it to append. Overlapping drops go to the next free video track. Dropping files on the window imports them, and appends them if the timeline is empty.
 `testclips/` holds the owner's real footage. It is gitignored, so never commit it.
 
 ## Benchmarks (RX 9070 XT, 1080p, Phase 0)
@@ -215,11 +226,23 @@ Proxies (Phase 4, 540p all-intra) remove the dependence on source bitrate for pl
 
 Diagnostics added: `--bench-start SECS`, `--bench-log` (per-second: position, shown/s, late, skipped, decode/s, decode max, queue min, UI work max), `--max-audio-streams N`, and a per-30 s window breakdown in `void-bench decode`.
 
+## Editing model (Phase 3)
+- **Edit ops** live in `void_core::edit` as pure functions on `Project`, unit-tested: `split`, `split_all_at`, `trim(edge, to, ripple)`, `delete`, `ripple_delete`, `move_clips(ids, Δt, video_tracks, audio_tracks)`, `shift_after`, `with_links`, `edit_points`.
+- **Links:** operations expand to link groups (video plus its audio streams), so trims and splits keep them in sync. Split halves get a *new* shared link id.
+- **Ripple = sync-lock:** ripple edits shift clips after the edit point on **all** tracks, so overlays and SFX stay aligned. A ripple that would collide on any track is reduced to the largest amount that fits; it never overwrites.
+- **Ripple start** (Q, or Ctrl+drag on a start edge) keeps the clip's position and trims its head; later clips shift left.
+- **Normal trims** stop at neighbours and at source media bounds, with a minimum of 1 frame.
+- **Moves** never overwrite. Overlapping drops are rejected (red ghost outline), and dragging above the top track adds a new one. Overwrite/insert edit modes may come later.
+- **Snapping** (N to toggle) targets clip edges, the playhead and 0, within 8 px. Trims and moves are always frame-quantised.
+- **Undo** (`app::history`): whole-project snapshots before each edit, with a 500-step limit and labels shown in the status line. All edits go through `EditorApp::edit(label, f)` or `apply_edited` (timeline gestures), then `commit()` pushes the snapshot to the engine.
+- **Keymap** (`app::keymap`): the `actions!` table holds id, group, label and default bindings. `~/.config/void-editor/keymap.toml` uses `[bindings] split = ["S", "Ctrl+K"]` and replaces an action's bindings. Matching uses exact modifiers. Conflicts and parse errors are logged. The cheat sheet is generated from the same table.
+- **Gesture tests** (`timeline::gesture_tests`) drive the real widget headlessly with synthetic pointer events: trim, ripple trim, move with snapping, overlap rejection, drag onto a new track, click select/seek.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
 2. Timeline widget + scrubbing (cache, latest-wins requests), theme ✅
-3. Split/trim/ripple, snapping, keymap + cheat sheet
+3. Split/trim/ripple, move, snapping, undo/redo, keymap + cheat sheet ✅
 4. Background proxies, transparent switching
 5. Audio: multi-stream import, mixer, waveforms, meter
 6. Export (VAAPI H.264/HEVC, presets, background job)

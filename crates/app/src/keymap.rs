@@ -1,0 +1,274 @@
+//! Keyboard actions, default bindings, user overrides and the cheat sheet.
+//!
+//! Every shortcut is an [`Action`] with an id (the key used in
+//! `~/.config/void-editor/keymap.toml`), a label and default bindings. The
+//! in-app cheat sheet (F1 / ?) is generated from the same table, so it can't
+//! drift from what the keys actually do.
+//!
+//! ```toml
+//! # ~/.config/void-editor/keymap.toml
+//! [bindings]
+//! split = ["S", "Ctrl+K"]
+//! ripple_delete = ["Shift+Delete"]
+//! ```
+
+use egui::{Key, Modifiers};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+macro_rules! actions {
+    ($( $variant:ident, $id:literal, $group:literal, $label:literal, [$($key:literal),*]; )*) => {
+        #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Action { $($variant,)* }
+
+        impl Action {
+            pub const ALL: &'static [Action] = &[$(Action::$variant,)*];
+
+            pub fn id(self) -> &'static str {
+                match self { $(Action::$variant => $id,)* }
+            }
+
+            pub fn group(self) -> &'static str {
+                match self { $(Action::$variant => $group,)* }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self { $(Action::$variant => $label,)* }
+            }
+
+            fn defaults(self) -> &'static [&'static str] {
+                match self { $(Action::$variant => &[$($key),*],)* }
+            }
+        }
+    };
+}
+
+actions! {
+    PlayPause,       "play_pause",        "Playback", "Play / pause",                     ["Space"];
+    StepBack,        "step_back",         "Playback", "Previous frame",                   ["Left"];
+    StepForward,     "step_forward",      "Playback", "Next frame",                       ["Right"];
+    StepBackSecond,  "step_back_second",  "Playback", "Back 1 second",                    ["Shift+Left"];
+    StepForwardSecond, "step_forward_second", "Playback", "Forward 1 second",            ["Shift+Right"];
+    PrevEdit,        "prev_edit",         "Playback", "Previous edit point",              ["Up"];
+    NextEdit,        "next_edit",         "Playback", "Next edit point",                  ["Down"];
+    GoStart,         "go_start",          "Playback", "Go to start",                      ["Home"];
+    GoEnd,           "go_end",            "Playback", "Go to end",                        ["End"];
+    Split,           "split",             "Editing",  "Split at playhead (selection, or all tracks)", ["S", "Ctrl+K"];
+    RippleTrimStart, "ripple_trim_start", "Editing",  "Ripple-trim clip start to playhead", ["Q"];
+    RippleTrimEnd,   "ripple_trim_end",   "Editing",  "Ripple-trim clip end to playhead", ["W"];
+    Delete,          "delete",            "Editing",  "Delete (leave gap)",               ["Delete", "Backspace"];
+    RippleDelete,    "ripple_delete",     "Editing",  "Ripple delete (close gap)",        ["Shift+Delete", "Shift+Backspace"];
+    Undo,            "undo",              "Editing",  "Undo",                             ["Ctrl+Z"];
+    Redo,            "redo",              "Editing",  "Redo",                             ["Ctrl+Shift+Z", "Ctrl+Y"];
+    SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
+    Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
+    ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
+    ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
+    ZoomOut,         "zoom_out",          "View",     "Zoom timeline out",                ["Minus"];
+    ZoomFit,         "zoom_fit",          "View",     "Fit timeline",                     ["Backslash"];
+    CheatSheet,      "cheat_sheet",       "View",     "Keyboard shortcuts",               ["F1", "Shift+Questionmark", "Questionmark"];
+    ToggleStats,     "toggle_stats",      "View",     "Performance overlay",              ["F3"];
+    ResetStats,      "reset_stats",       "View",     "Reset performance counters",       ["Shift+F3"];
+    ReloadTheme,     "reload_theme",      "View",     "Reload theme and keymap",          ["F5"];
+    Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];
+}
+
+/// Mouse gestures (listed in the cheat sheet; not remappable).
+pub const MOUSE: &[(&str, &str)] = &[
+    ("Drag ruler / empty lane", "Scrub"),
+    ("Click clip", "Select (with its linked clips)"),
+    ("Shift/Ctrl + click clip", "Add to / remove from selection"),
+    ("Drag clip", "Move (Alt: ignore links)"),
+    ("Drag clip edge", "Trim (Ctrl: ripple trim)"),
+    ("Wheel", "Pan timeline"),
+    ("Ctrl + wheel", "Zoom at cursor"),
+    ("Shift + wheel", "Scroll tracks"),
+    ("Middle drag", "Pan"),
+    ("Drag from media list", "Place on timeline"),
+    ("Double-click media", "Append to timeline"),
+];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub key: Key,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Binding {
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut b = Binding { key: Key::Space, ctrl: false, shift: false, alt: false };
+        let parts: Vec<&str> = s.split('+').map(str::trim).collect();
+        // A lone "+" or a trailing "++" means the Plus key.
+        let (mods, key) = match parts.as_slice() {
+            [.., "", ""] => (&parts[..parts.len() - 2], "Plus"),
+            [mods @ .., key] => (mods, *key),
+            [] => return None,
+        };
+        for m in mods {
+            match m.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" | "cmd" => b.ctrl = true,
+                "shift" => b.shift = true,
+                "alt" => b.alt = true,
+                _ => return None,
+            }
+        }
+        b.key = Key::from_name(key).or_else(|| Key::from_name(&key.to_ascii_uppercase()))?;
+        Some(b)
+    }
+
+    fn modifiers(self) -> Modifiers {
+        Modifiers { alt: self.alt, ctrl: self.ctrl, shift: self.shift, mac_cmd: false, command: self.ctrl }
+    }
+
+    pub fn label(self) -> String {
+        let mut s = String::new();
+        for (on, name) in [(self.ctrl, "Ctrl+"), (self.shift, "Shift+"), (self.alt, "Alt+")] {
+            if on {
+                s.push_str(name);
+            }
+        }
+        s.push_str(self.key.symbol_or_name());
+        s
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct KeymapFile {
+    #[serde(default)]
+    bindings: BTreeMap<String, Vec<String>>,
+}
+
+pub struct Keymap {
+    bindings: BTreeMap<Action, Vec<Binding>>,
+}
+
+impl Keymap {
+    pub fn user_path() -> Option<std::path::PathBuf> {
+        dirs::config_dir().map(|d| d.join("void-editor").join("keymap.toml"))
+    }
+
+    /// Defaults, overridden per action by the user's keymap.toml.
+    pub fn load() -> Self {
+        let mut bindings: BTreeMap<Action, Vec<Binding>> = Action::ALL
+            .iter()
+            .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).expect("valid default binding")).collect()))
+            .collect();
+        if let Some(path) = Self::user_path().filter(|p| p.exists()) {
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| toml::from_str::<KeymapFile>(&s).map_err(|e| e.to_string())) {
+                Ok(file) => {
+                    for (id, keys) in file.bindings {
+                        let Some(&action) = Action::ALL.iter().find(|a| a.id() == id) else {
+                            log::error!("keymap: unknown action `{id}`");
+                            continue;
+                        };
+                        let parsed: Vec<Binding> = keys
+                            .iter()
+                            .filter_map(|k| Binding::parse(k).or_else(|| {
+                                log::error!("keymap: can't parse `{k}` for `{id}`");
+                                None
+                            }))
+                            .collect();
+                        bindings.insert(action, parsed);
+                    }
+                    log::info!("keymap: loaded {}", path.display());
+                }
+                Err(e) => log::error!("keymap {}: {e}; using defaults", path.display()),
+            }
+        }
+        let km = Self { bindings };
+        for (a, b, binding) in km.conflicts() {
+            log::warn!("keymap: {} is bound to both `{}` and `{}`", binding.label(), a.id(), b.id());
+        }
+        km
+    }
+
+    fn conflicts(&self) -> Vec<(Action, Action, Binding)> {
+        let mut seen: Vec<(Binding, Action)> = vec![];
+        let mut out = vec![];
+        for (&a, list) in &self.bindings {
+            for &b in list {
+                if let Some(&(_, other)) = seen.iter().find(|(x, _)| *x == b) {
+                    out.push((other, a, b));
+                }
+                seen.push((b, a));
+            }
+        }
+        out
+    }
+
+    pub fn bindings(&self, action: Action) -> &[Binding] {
+        self.bindings.get(&action).map_or(&[], Vec::as_slice)
+    }
+
+    /// Actions triggered this frame (exact modifier match, key repeats included).
+    pub fn triggered(&self, input: &egui::InputState) -> Vec<Action> {
+        let mut out = vec![];
+        for ev in &input.events {
+            let egui::Event::Key { key, pressed: true, modifiers, .. } = ev else { continue };
+            for (&action, list) in &self.bindings {
+                if list.iter().any(|b| b.key == *key && modifiers.matches_exact(b.modifiers())) && !out.contains(&action) {
+                    out.push(action);
+                }
+            }
+        }
+        out
+    }
+
+    /// The cheat-sheet window.
+    pub fn cheat_sheet(&self, ctx: &egui::Context, open: &mut bool, theme: &crate::theme::Theme) {
+        let r = &theme.roles;
+        egui::Window::new("Keyboard shortcuts").open(open).collapsible(false).resizable(true).default_width(520.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let mut group = "";
+                egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).striped(false).show(ui, |ui| {
+                    for &a in Action::ALL {
+                        if a.group() != group {
+                            group = a.group();
+                            ui.label(egui::RichText::new(group).strong().color(r.accent));
+                            ui.end_row();
+                        }
+                        ui.label(egui::RichText::new(a.label()).color(r.text));
+                        let keys: Vec<String> = self.bindings(a).iter().map(|b| b.label()).collect();
+                        ui.label(egui::RichText::new(if keys.is_empty() { "—".into() } else { keys.join("   ") }).monospace().color(r.text_secondary));
+                        ui.end_row();
+                    }
+                    ui.label(egui::RichText::new("Mouse").strong().color(r.accent));
+                    ui.end_row();
+                    for (gesture, what) in MOUSE {
+                        ui.label(egui::RichText::new(*what).color(r.text));
+                        ui.label(egui::RichText::new(*gesture).monospace().color(r.text_secondary));
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(8.0);
+                let path = Self::user_path().map(|p| p.display().to_string()).unwrap_or_default();
+                ui.label(egui::RichText::new(format!("Remap in {path} ([bindings] action = [\"Ctrl+K\"]), then F5.")).size(11.0).color(r.text_hint));
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_defaults_parse_and_dont_conflict() {
+        let km = Keymap {
+            bindings: Action::ALL.iter().map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect())).collect(),
+        };
+        assert!(km.conflicts().is_empty(), "{:?}", km.conflicts());
+    }
+
+    #[test]
+    fn parse_modifiers_and_names() {
+        let b = Binding::parse("Ctrl+Shift+Z").unwrap();
+        assert!(b.ctrl && b.shift && !b.alt && b.key == Key::Z);
+        assert_eq!(Binding::parse("s").unwrap().key, Key::S);
+        assert_eq!(Binding::parse("Ctrl++").unwrap().key, Key::Plus);
+        assert!(Binding::parse("Hyper+X").is_none());
+        assert!(Binding::parse("Ctrl+Nope").is_none());
+    }
+}

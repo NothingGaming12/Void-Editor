@@ -1,16 +1,19 @@
 //! The editor window: media list, preview + transport, properties, timeline.
 
 use crate::bench::Bench;
+use crate::history::History;
+use crate::keymap::{Action, Keymap};
 use crate::panels;
 use crate::theme::Theme;
 use crate::thumbs::ThumbCache;
 use crate::timeline::{TimelineAction, TimelineView};
 use anyhow::{Context as _, Result};
-use egui::{Key, Pos2, Rect, Vec2};
+use egui::{Pos2, Rect, Vec2};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use void_core::{ClipId, Project, SourceId, Time};
+use void_core::{ClipId, Edge, Project, SourceId, Time};
 use void_engine::{Player, ThumbnailWorker};
 use void_media::{HwAccel, VideoFrame};
 use void_render::{VideoRenderer, YuvImage};
@@ -25,7 +28,11 @@ pub struct EditorApp {
     renderer: VideoRenderer,
     texture: Option<egui::TextureId>,
     pub timeline: TimelineView,
-    pub selection: Option<ClipId>,
+    pub selection: BTreeSet<ClipId>,
+    pub keymap: Keymap,
+    history: History,
+    pub snapping: bool,
+    show_cheat_sheet: bool,
     pub status: Option<String>,
     pub show_stats: bool,
     ui_frames: FrameTimer,
@@ -64,7 +71,11 @@ impl EditorApp {
             renderer: VideoRenderer::new(&rs.device),
             texture: None,
             timeline: TimelineView::default(),
-            selection: None,
+            selection: BTreeSet::new(),
+            keymap: Keymap::load(),
+            history: History::default(),
+            snapping: true,
+            show_cheat_sheet: false,
             status: None,
             show_stats: false,
             ui_frames: FrameTimer::default(),
@@ -109,13 +120,148 @@ impl EditorApp {
     }
 
     pub fn append(&mut self, source: SourceId) {
-        self.project.append_source(source);
+        self.edit("Append clip", |p| !p.append_source(source).is_empty());
+    }
+
+    /// Apply an undoable edit. `f` returns whether it changed anything.
+    pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Project) -> bool) {
+        let before = self.project.clone();
+        if f(&mut self.project) {
+            self.history.push(label, before);
+            self.status = None;
+            self.commit();
+        }
+    }
+
+    /// Replace the project with an edited copy (from a timeline gesture).
+    fn apply_edited(&mut self, label: &str, edited: Project) {
+        let before = std::mem::replace(&mut self.project, edited);
+        self.history.push(label, before);
         self.commit();
     }
 
-    /// Push the working project to the engine. (Undo snapshots hook in here in Phase 8.)
+    /// Push the working project to the engine.
     pub fn commit(&mut self) {
+        // Forget selected clips that no longer exist.
+        let project = &self.project;
+        self.selection.retain(|id| project.clip(*id).is_some());
         self.player.set_project(Arc::new(self.project.clone()));
+    }
+
+    fn undo(&mut self) {
+        if let Some((label, before)) = self.history.undo(&self.project) {
+            self.project = before;
+            self.status = Some(format!("Undo: {label}"));
+            self.commit();
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some((label, after)) = self.history.redo(&self.project) {
+            self.project = after;
+            self.status = Some(format!("Redo: {label}"));
+            self.commit();
+        }
+    }
+
+    /// Clips an edit at the playhead applies to: selected clips under the
+    /// playhead, or else the topmost video clip there (with its links).
+    fn targets_at_playhead(&self) -> Vec<ClipId> {
+        let at = self.player.position();
+        let selected: Vec<ClipId> = self.selection.iter().copied().filter(|id| self.project.clip(*id).is_some_and(|(_, c)| c.contains(at))).collect();
+        if !selected.is_empty() {
+            return selected;
+        }
+        self.project.top_video_at(at).map(|h| self.project.with_links(&[h.clip.id])).unwrap_or_default()
+    }
+
+    pub fn run_cheat_sheet_toggle(&mut self) {
+        self.show_cheat_sheet = !self.show_cheat_sheet;
+    }
+
+    fn run(&mut self, action: Action, ctx: &egui::Context) {
+        let fps = self.player.frame_rate();
+        let second = (fps.num / fps.den).max(1);
+        let at = self.player.position();
+        match action {
+            Action::PlayPause => self.player.toggle(),
+            Action::StepBack => self.player.step(-1),
+            Action::StepForward => self.player.step(1),
+            Action::StepBackSecond => self.player.step(-second),
+            Action::StepForwardSecond => self.player.step(second),
+            Action::GoStart => self.player.seek(Time::ZERO),
+            Action::GoEnd => self.player.seek(self.player.duration()),
+            Action::PrevEdit => {
+                if let Some(&t) = self.project.edit_points().iter().rev().find(|&&t| t < at) {
+                    self.player.pause();
+                    self.player.seek(t);
+                }
+            }
+            Action::NextEdit => {
+                if let Some(&t) = self.project.edit_points().iter().find(|&&t| t > at) {
+                    self.player.pause();
+                    self.player.seek(t);
+                }
+            }
+            Action::Split => {
+                let selected: Vec<ClipId> = self.selection.iter().copied().collect();
+                self.edit("Split", |p| {
+                    let created = if selected.iter().any(|id| p.clip(*id).is_some_and(|(_, c)| c.contains(at))) {
+                        p.split(&selected, at)
+                    } else {
+                        p.split_all_at(at)
+                    };
+                    !created.is_empty()
+                });
+            }
+            Action::RippleTrimStart => {
+                let targets = self.targets_at_playhead();
+                let Some(start) = targets.first().and_then(|id| self.project.clip(*id)).map(|(_, c)| c.start) else { return };
+                self.edit("Ripple trim start", |p| p.trim(targets[0], Edge::Start, at, true) != Time::ZERO);
+                // The frame that was under the playhead now sits at the clip start.
+                self.player.seek(start);
+            }
+            Action::RippleTrimEnd => {
+                let targets = self.targets_at_playhead();
+                let Some(&id) = targets.first() else { return };
+                self.edit("Ripple trim end", |p| p.trim(id, Edge::End, at, true) != Time::ZERO);
+            }
+            Action::Delete => {
+                let ids = self.project.with_links(&self.selection.iter().copied().collect::<Vec<_>>());
+                self.edit("Delete", |p| {
+                    p.delete(&ids);
+                    !ids.is_empty()
+                });
+            }
+            Action::RippleDelete => {
+                let ids: Vec<ClipId> = self.selection.iter().copied().collect();
+                self.edit("Ripple delete", |p| {
+                    p.ripple_delete(&ids);
+                    !ids.is_empty()
+                });
+            }
+            Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
+            Action::SelectAll => self.selection = self.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect(),
+            Action::Deselect => self.selection.clear(),
+            Action::ToggleSnap => {
+                self.snapping = !self.snapping;
+                self.status = Some(format!("Snapping {}", if self.snapping { "on" } else { "off" }));
+            }
+            Action::ZoomIn => self.timeline.zoom_keyboard(1.5, at),
+            Action::ZoomOut => self.timeline.zoom_keyboard(1.0 / 1.5, at),
+            Action::ZoomFit => self.timeline.fit(self.player.duration()),
+            Action::CheatSheet => self.show_cheat_sheet = !self.show_cheat_sheet,
+            Action::ToggleStats => self.show_stats = !self.show_stats,
+            Action::ResetStats => self.player.reset_stats(),
+            Action::ReloadTheme => {
+                self.theme = Theme::load();
+                ctx.set_visuals(self.theme.visuals());
+                self.keymap = Keymap::load();
+                self.status = Some("Reloaded theme and keymap".into());
+            }
+            Action::Import => self.open_import_dialog(),
+        }
     }
 
     pub fn open_import_dialog(&mut self) {
@@ -133,60 +279,9 @@ impl EditorApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let fps = self.player.frame_rate();
-        let second = (fps.num / fps.den).max(1);
-        let (mut zoom, mut fit, mut reload, mut import) = (None, false, false, false);
-        ctx.input(|i| {
-            let p = &mut self.player;
-            if i.key_pressed(Key::Space) {
-                p.toggle();
-            }
-            if i.key_pressed(Key::ArrowRight) {
-                p.step(if i.modifiers.shift { second } else { 1 });
-            }
-            if i.key_pressed(Key::ArrowLeft) {
-                p.step(if i.modifiers.shift { -second } else { -1 });
-            }
-            if i.key_pressed(Key::Home) {
-                p.seek(Time::ZERO);
-            }
-            if i.key_pressed(Key::End) {
-                p.seek(p.duration());
-            }
-            if i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus) {
-                zoom = Some(1.5);
-            }
-            if i.key_pressed(Key::Minus) {
-                zoom = Some(1.0 / 1.5);
-            }
-            if i.key_pressed(Key::Backslash) {
-                fit = true;
-            }
-            if i.key_pressed(Key::F3) {
-                self.show_stats = !self.show_stats;
-            }
-            if i.key_pressed(Key::F5) {
-                reload = true;
-            }
-            if i.key_pressed(Key::R) && !i.modifiers.command {
-                p.reset_stats();
-            }
-            if i.key_pressed(Key::I) && i.modifiers.command {
-                import = true;
-            }
-        });
-        if let Some(z) = zoom {
-            self.timeline.zoom_keyboard(z, self.player.position());
-        }
-        if fit {
-            self.timeline.fit(self.player.duration());
-        }
-        if reload {
-            self.theme = Theme::load();
-            ctx.set_visuals(self.theme.visuals());
-        }
-        if import {
-            self.open_import_dialog();
+        let actions = ctx.input(|i| self.keymap.triggered(i));
+        for a in actions {
+            self.run(a, ctx);
         }
     }
 }
@@ -232,13 +327,17 @@ impl eframe::App for EditorApp {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let project = self.player.project().clone();
-                self.timeline.show(ui, &self.theme, &project, &mut self.player, &mut self.selection, &self.thumbs)
+                self.timeline.show(ui, &self.theme, &project, &mut self.player, &mut self.selection, &self.thumbs, self.snapping)
             })
             .inner;
-        if let Some(TimelineAction::PlaceSource(src, at)) = action {
-            self.project.place_source(src, at);
-            self.commit();
+        match action {
+            Some(TimelineAction::PlaceSource(src, at)) => self.edit("Place clip", |p| !p.place_source(src, at).is_empty()),
+            Some(TimelineAction::Edit(label, edited)) => self.apply_edited(label, edited),
+            None => {}
         }
+        let mut open = self.show_cheat_sheet;
+        self.keymap.cheat_sheet(&ctx, &mut open, &self.theme);
+        self.show_cheat_sheet = open;
         egui::Panel::bottom("transport").exact_size(34.0).show(ui, |ui| panels::transport(self, ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
@@ -265,7 +364,7 @@ impl EditorApp {
                 painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), crate::theme::NO_TINT);
             }
             None => {
-                let msg = self.status.clone().unwrap_or_else(|| "Drop video files here, or Ctrl+I to import".into());
+                let msg = self.status.clone().unwrap_or_else(|| "Drop video files here, or Ctrl+I to import · F1 for shortcuts".into());
                 painter.text(area.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(15.0), r.text_hint);
             }
         }
@@ -281,7 +380,7 @@ impl EditorApp {
     fn stats_text(&self) -> String {
         let s = self.player.stats();
         format!(
-            "presented {}  skipped {}  LATE {}  decoder switches {}  catch-ups {}\nA/V offset {:+.1} ms  audio latency {:.1} ms  underruns {}  clock ×{:.3}\ndecode slow {}  max {:.1} ms  queue min {}\ncache {} frames / {:.0} MB  hits {}\n{}\nF3 stats · R reset · F5 reload theme",
+            "presented {}  skipped {}  LATE {}  decoder switches {}  catch-ups {}\nA/V offset {:+.1} ms  audio latency {:.1} ms  underruns {}  clock ×{:.3}\ndecode slow {}  max {:.1} ms  queue min {}\ncache {} frames / {:.0} MB  hits {}\n{}\nF3 stats · Shift+F3 reset · F1 shortcuts",
             s.presented,
             s.skipped,
             s.late,

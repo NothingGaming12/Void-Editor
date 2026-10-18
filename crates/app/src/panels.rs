@@ -83,7 +83,13 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v).color(r.text)));
         });
     };
-    match app.selection.and_then(|id| project.clip(id)) {
+    let first = app.selection.iter().next().copied();
+    if app.selection.len() > 1 {
+        let n = app.selection.len();
+        ui.label(RichText::new(format!("{n} clips selected")).color(r.text_hint));
+        ui.add_space(4.0);
+    }
+    match first.and_then(|id| project.clip(id)) {
         Some((track, clip)) => {
             let source = project.source(clip.source);
             ui.label(RichText::new(source.map_or("missing", |s| s.name.as_str())).color(r.text).strong());
@@ -123,7 +129,16 @@ pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
         ui.label(RichText::new(format!("/ {}", app.player.duration())).monospace().color(r.text_hint));
         ui.label(RichText::new(format!("frame {}", pos.to_frame(fps))).monospace().color(r.text_disabled));
         if let Some(status) = &app.status {
-            ui.label(RichText::new(status.lines().next().unwrap_or_default()).color(r.danger));
+            ui.label(RichText::new(status.lines().next().unwrap_or_default()).color(r.text_hint));
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let snap = if app.snapping { "Snap on" } else { "Snap off" };
+            if ui.selectable_label(app.snapping, snap).on_hover_text("Toggle snapping (N)").clicked() {
+                app.snapping = !app.snapping;
+            }
+            if ui.button("Shortcuts").on_hover_text("F1").clicked() {
+                app.run_cheat_sheet_toggle();
+            }
+        });
     });
 }
