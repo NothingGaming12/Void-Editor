@@ -157,6 +157,23 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             row(ui, "Project", format!("{}×{} @ {} fps", project.width, project.height, project.frame_rate));
             row(ui, "Duration", project.duration().to_string());
+            ui.add_space(12.0);
+            ui.label(RichText::new("Proxy quality").color(r.text_hint));
+            let current = app.proxies.resolution();
+            let mut chosen = current;
+            ui.horizontal(|ui| {
+                for res in void_engine::ProxyResolution::ALL {
+                    ui.selectable_value(&mut chosen, res, res.label());
+                }
+            });
+            ui.label(
+                RichText::new(format!("Used while scrubbing. Cache: {:.1} GB", app.proxies.cache_bytes() as f64 / 1e9))
+                    .size(10.5)
+                    .color(r.text_disabled),
+            );
+            if chosen != current {
+                app.set_proxy_resolution(chosen);
+            }
         }
     }
 }

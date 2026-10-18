@@ -229,7 +229,9 @@ fn bench_proxy(file: &Path) -> Result<()> {
     let mut source = void_engine::probe_source(file)?;
     source.id = 1;
     let (tx, rx) = std::sync::mpsc::channel();
-    let mgr = void_engine::ProxyManager::new(move || {
+    let res =
+        std::env::var("VOID_PROXY_RES").ok().and_then(|s| void_engine::ProxyResolution::parse(&s)).unwrap_or_default();
+    let mgr = void_engine::ProxyManager::new(res, move || {
         let _ = tx.send(());
     });
     mgr.delete(&source); // force regeneration
@@ -264,6 +266,10 @@ fn bench_proxy(file: &Path) -> Result<()> {
         size as f64 / 1e6,
         size as f64 / source.duration.as_seconds() * 3600.0 / 1e9
     );
+    println!("  proxy file: {}", path.display());
+    if std::env::var_os("VOID_SKIP_FRAMECHECK").is_some() {
+        return Ok(());
+    }
     // Frame counts and timestamps must match exactly (no dropped/duplicated frames).
     let count = |p: &Path| -> Result<Vec<Time>> {
         let mut d = VideoDecoder::open(p, HwAccel::Software)?;

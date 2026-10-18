@@ -48,6 +48,8 @@ pub struct PlayerStats {
     pub decoder_switches: u64,
     /// Times playback fell behind and skipped ahead to stay in sync.
     pub catchups: u64,
+    /// What playback decodes for the current clip and why ("original (hardware decode)", "proxy (heavy source)").
+    pub playback_source: String,
 }
 
 struct Audio {
@@ -191,6 +193,7 @@ impl Player {
         s.cache_hits = d.cache_hits.load(Ordering::Relaxed);
         s.decoder_switches = d.decoder_switches.load(Ordering::Relaxed);
         s.catchups = d.catchups.load(Ordering::Relaxed);
+        s.playback_source = d.source.lock().clone();
         s.cache_frames = d.cache_frames.load(Ordering::Relaxed);
         s.cache_mb = d.cache_bytes.load(Ordering::Relaxed) as f64 / (1 << 20) as f64;
         if s.queue_min == usize::MAX {
@@ -263,8 +266,23 @@ impl Player {
         if let Some(a) = &self.audio {
             a.output.set_playing(false);
         }
-        // Show exactly the paused frame.
-        self.seek(pos);
+        // Keep the frame on screen: it's the full-quality frame at the paused
+        // position already. Re-seeking would flash a proxy frame before the
+        // original came back. Frames still queued from playback are dropped
+        // (older generation).
+        let fps = self.frame_rate();
+        self.base = match self.shown_time() {
+            Some(t) if (pos - t).0.abs() <= Time::from_frame(2, fps).0 => t,
+            _ => Time::from_frame(pos.to_frame(fps), fps),
+        };
+        self.generation += 1;
+        self.current_generation = self.generation;
+        self.upcoming.clear();
+        // A proxy frame (heavy sources play from the proxy): seek, so the usual
+        // at-rest swap to the original happens.
+        if self.current.is_none() || self.current_frame().is_some_and(|f| f.proxy) {
+            self.seek(self.base);
+        }
     }
 
     pub fn toggle(&mut self) {

@@ -10,7 +10,7 @@ mod thumbs;
 mod video_thread;
 
 pub use player::{Player, PlayerStats};
-pub use proxy::{ProxyManager, ProxyStatus, playback_risk, proxy_path};
+pub use proxy::{ProxyManager, ProxyResolution, ProxyStatus, playback_risk, proxy_path};
 pub use thumbs::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail, ThumbnailWorker};
 
 use anyhow::{Context, Result};

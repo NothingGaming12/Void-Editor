@@ -37,6 +37,7 @@ pub struct EditorApp {
     /// Last proxy change pushed to the player.
     proxy_changes: Option<u64>,
     pub use_proxies: bool,
+    pub settings: crate::settings::Settings,
     pub status: Option<String>,
     pub show_stats: bool,
     ui_frames: FrameTimer,
@@ -55,7 +56,10 @@ impl EditorApp {
         bench: Option<(crate::bench::Kind, crate::bench::Options)>,
         fps: Option<i64>,
         max_audio_streams: Option<usize>,
+        proxy_res: Option<void_engine::ProxyResolution>,
     ) -> Result<Self> {
+        let settings = crate::settings::Settings::load();
+        let proxy_res = proxy_res.unwrap_or(settings.proxy_resolution());
         let rs = cc.wgpu_render_state.as_ref().context("wgpu renderer unavailable")?;
         let info = rs.adapter.get_info();
         log::info!("GPU: {} ({:?})", info.name, info.backend);
@@ -82,10 +86,11 @@ impl EditorApp {
             show_cheat_sheet: false,
             proxies: {
                 let ctx = cc.egui_ctx.clone();
-                ProxyManager::new(move || ctx.request_repaint())
+                ProxyManager::new(proxy_res, move || ctx.request_repaint())
             },
             proxy_changes: None,
             use_proxies: true,
+            settings,
             status: None,
             show_stats: false,
             ui_frames: FrameTimer::default(),
@@ -191,6 +196,19 @@ impl EditorApp {
             return selected;
         }
         self.project.top_video_at(at).map(|h| self.project.with_links(&[h.clip.id])).unwrap_or_default()
+    }
+
+    /// Change the proxy resolution (saved): existing proxies at other
+    /// resolutions are deleted and regenerated.
+    pub fn set_proxy_resolution(&mut self, res: void_engine::ProxyResolution) {
+        if res == self.proxies.resolution() {
+            return;
+        }
+        self.proxies.set_resolution(res);
+        self.settings.set_proxy_resolution(res);
+        self.settings.save();
+        self.proxy_changes = None;
+        self.status = Some(format!("Proxy quality {}: regenerating proxies", res.label()));
     }
 
     /// Switch between proxies and originals (e.g. to check full quality while playing).
@@ -426,6 +444,18 @@ impl EditorApp {
                 );
             }
         }
+        // Not full quality? Say so (proxy frames: scrubbing, or heavy sources in playback).
+        if self.player.current_frame().is_some_and(|f| f.proxy) {
+            let label = format!("proxy {}", self.proxies.resolution().label());
+            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), r.text);
+            let pos = rect.right_top() + Vec2::new(-galley.size().x - 10.0, 8.0);
+            painter.rect_filled(
+                Rect::from_min_size(pos, galley.size()).expand(4.0),
+                3.0,
+                crate::theme::with_alpha(r.letterbox, 0.75),
+            );
+            painter.galley(pos, galley, r.proxy_building);
+        }
         if self.show_stats {
             let text = self.stats_text();
             let pos = area.left_top() + Vec2::new(6.0, 6.0);
@@ -442,12 +472,15 @@ impl EditorApp {
     fn stats_text(&self) -> String {
         let s = self.player.stats();
         let shown = match self.player.current_frame() {
-            Some(f) if f.width < self.project.width && f.height < self.project.height => {
-                format!("frame {}×{} (proxy)", f.width, f.height)
+            Some(f) if f.proxy => {
+                format!("frame {}×{} (proxy {})", f.width, f.height, self.proxies.resolution().label())
             }
             Some(f) => format!("frame {}×{} (original)", f.width, f.height),
             None => "no frame".into(),
         };
+        let source =
+            if s.playback_source.is_empty() { String::new() } else { format!("\nplayback: {}", s.playback_source) };
+        let shown = format!("{shown}{source}");
         format!("{shown}\n{}", self.stats_text_inner(&s))
     }
 

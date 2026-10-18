@@ -35,9 +35,51 @@ use void_core::{Source, SourceId, Time};
 use void_media::HwAccel;
 
 /// Bump when the proxy format changes, so old proxies are regenerated.
-const PROXY_VERSION: u32 = 1;
-/// Long side of a proxy, in pixels.
-const PROXY_LONG_SIDE: u32 = 960;
+/// v2: resolution became a setting and part of the cache key.
+const PROXY_VERSION: u32 = 2;
+
+/// Proxy resolution (the short side of a landscape frame).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ProxyResolution {
+    P540,
+    #[default]
+    P720,
+    P1080,
+}
+
+impl ProxyResolution {
+    pub const ALL: [ProxyResolution; 3] = [ProxyResolution::P540, ProxyResolution::P720, ProxyResolution::P1080];
+
+    /// Short side in pixels (540 / 720 / 1080).
+    pub fn short_side(self) -> u32 {
+        match self {
+            ProxyResolution::P540 => 540,
+            ProxyResolution::P720 => 720,
+            ProxyResolution::P1080 => 1080,
+        }
+    }
+
+    /// Long side in pixels (960 / 1280 / 1920).
+    pub fn long_side(self) -> u32 {
+        self.short_side() * 16 / 9
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProxyResolution::P540 => "540p",
+            ProxyResolution::P720 => "720p",
+            ProxyResolution::P1080 => "1080p",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.label().eq_ignore_ascii_case(s.trim()))
+    }
+
+    fn from_short_side(px: u32) -> Self {
+        Self::ALL.into_iter().find(|r| r.short_side() == px).unwrap_or_default()
+    }
+}
 /// Sources shorter than this are encoded in one segment.
 const SPLIT_MIN: Time = Time(60 * void_core::time::TICKS_PER_SECOND);
 
@@ -52,6 +94,7 @@ pub enum ProxyStatus {
 }
 
 struct Job {
+    res: ProxyResolution,
     source: SourceId,
     path: PathBuf,
     duration: Time,
@@ -65,6 +108,8 @@ struct Job {
 struct Shared {
     status: HashMap<SourceId, ProxyStatus>,
     queue: Vec<Job>,
+    /// Every source requested so far (re-queued when the resolution changes).
+    sources: HashMap<SourceId, Source>,
 }
 
 /// Owns the proxy worker thread.
@@ -75,23 +120,56 @@ pub struct ProxyManager {
     /// Bumped on every status change, so the UI can cheaply tell when to refresh.
     changes: Arc<AtomicU64>,
     cache_dir: PathBuf,
+    /// Current resolution (short side, px).
+    resolution: Arc<std::sync::atomic::AtomicU32>,
+    /// Ask the running build to stop (resolution changed).
+    abort_current: Arc<AtomicBool>,
 }
 
 impl ProxyManager {
     /// `notify` is called (from the worker) whenever a status changes.
-    pub fn new(notify: impl Fn() + Send + 'static) -> Self {
+    pub fn new(resolution: ProxyResolution, notify: impl Fn() + Send + 'static) -> Self {
         let cache_dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("proxies");
         remove_partials(&cache_dir);
+        remove_other_resolutions(&cache_dir, resolution);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (wake, rx) = crossbeam_channel::unbounded::<()>();
         let cancel = Arc::new(AtomicBool::new(false));
         let changes = Arc::new(AtomicU64::new(0));
-        let (s, c, ch, dir) = (shared.clone(), cancel.clone(), changes.clone(), cache_dir.clone());
+        let abort_current = Arc::new(AtomicBool::new(false));
+        let (s, c, ch, dir, ab) =
+            (shared.clone(), cancel.clone(), changes.clone(), cache_dir.clone(), abort_current.clone());
         std::thread::Builder::new()
             .name("proxies".into())
-            .spawn(move || worker(s, rx, c, ch, dir, notify))
+            .spawn(move || worker(s, rx, c, ab, ch, dir, notify))
             .expect("spawn proxy thread");
-        Self { shared, wake, cancel, changes, cache_dir }
+        let resolution = Arc::new(std::sync::atomic::AtomicU32::new(resolution.short_side()));
+        Self { shared, wake, cancel, changes, cache_dir, resolution, abort_current }
+    }
+
+    pub fn resolution(&self) -> ProxyResolution {
+        ProxyResolution::from_short_side(self.resolution.load(Ordering::Relaxed))
+    }
+
+    /// Change the proxy resolution: proxies at other resolutions are deleted
+    /// and every known source is queued again at the new one.
+    pub fn set_resolution(&self, res: ProxyResolution) {
+        if res == self.resolution() {
+            return;
+        }
+        self.resolution.store(res.short_side(), Ordering::Relaxed);
+        let sources: Vec<Source> = {
+            let mut sh = self.shared.lock();
+            sh.queue.clear();
+            sh.status.clear();
+            sh.sources.values().cloned().collect()
+        };
+        self.abort_current.store(true, Ordering::Relaxed);
+        remove_other_resolutions(&self.cache_dir, res);
+        for s in &sources {
+            self.request(s);
+        }
+        self.changes.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -101,13 +179,16 @@ impl ProxyManager {
     /// Ensure `source` has a proxy: reuse a cached one or queue generation.
     pub fn request(&self, source: &Source) {
         let Some(video) = &source.video else { return };
-        let Ok(final_path) = proxy_path(&self.cache_dir, &source.path) else { return };
+        let res = self.resolution();
+        let Ok(final_path) = proxy_path(&self.cache_dir, &source.path, res) else { return };
         let mut sh = self.shared.lock();
+        sh.sources.insert(source.id, source.clone());
         if final_path.exists() {
             sh.status.insert(source.id, ProxyStatus::Ready(final_path));
         } else if !sh.queue.iter().any(|j| j.source == source.id) {
             let risk = playback_risk(&video.codec, video.bit_rate, video.frame_rate.as_f64());
             sh.queue.push(Job {
+                res,
                 source: source.id,
                 path: source.path.clone(),
                 duration: source.duration,
@@ -131,7 +212,7 @@ impl ProxyManager {
 
     /// Delete the cached proxy; the source plays from the original.
     pub fn delete(&self, source: &Source) {
-        if let Ok(p) = proxy_path(&self.cache_dir, &source.path) {
+        if let Ok(p) = proxy_path(&self.cache_dir, &source.path, self.resolution()) {
             let _ = std::fs::remove_file(p);
         }
         let mut sh = self.shared.lock();
@@ -196,8 +277,9 @@ pub fn playback_risk(codec: &str, bit_rate: u64, fps: f64) -> f64 {
     mbps * fps_factor / capacity
 }
 
-/// Cache path for a source: hash of canonical path, size, mtime, format version.
-pub fn proxy_path(cache_dir: &Path, source: &Path) -> Result<PathBuf> {
+/// Cache path for a source at a resolution: `<stem>-<res>-<hash>.mp4`, where
+/// the hash covers canonical path, size, mtime, resolution and format version.
+pub fn proxy_path(cache_dir: &Path, source: &Path, res: ProxyResolution) -> Result<PathBuf> {
     let canonical = source.canonicalize().with_context(|| format!("{}", source.display()))?;
     let meta = std::fs::metadata(&canonical)?;
     let mtime =
@@ -207,10 +289,11 @@ pub fn proxy_path(cache_dir: &Path, source: &Path) -> Result<PathBuf> {
     h.write(&meta.len().to_le_bytes());
     h.write(&mtime.to_le_bytes());
     h.write(&PROXY_VERSION.to_le_bytes());
+    h.write(&res.short_side().to_le_bytes());
     let stem = canonical.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let stem: String =
         stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect();
-    Ok(cache_dir.join(format!("{stem}-{:016x}.mp4", h.finish())))
+    Ok(cache_dir.join(format!("{stem}-{}-{:016x}.mp4", res.label(), h.finish())))
 }
 
 /// FNV-1a: tiny, stable across Rust versions (unlike `DefaultHasher`).
@@ -237,6 +320,7 @@ fn worker(
     shared: Arc<Mutex<Shared>>,
     wake: crossbeam_channel::Receiver<()>,
     cancel: Arc<AtomicBool>,
+    abort_current: Arc<AtomicBool>,
     changes: Arc<AtomicU64>,
     cache_dir: PathBuf,
     notify: impl Fn(),
@@ -263,8 +347,10 @@ fn worker(
             continue;
         };
         set(job.source, ProxyStatus::Building(0.0));
+        abort_current.store(false, Ordering::Relaxed);
         let started = Instant::now();
-        let result = build(&job, &cache_dir, &cancel, &|p| {
+        let stop = || cancel.load(Ordering::Relaxed) || abort_current.load(Ordering::Relaxed);
+        let result = build(&job, &cache_dir, &stop, &|p| {
             // Only report while this job is still wanted (not deleted meanwhile).
             let mut sh = shared.lock();
             if let Some(st @ ProxyStatus::Building(_)) = sh.status.get_mut(&job.source) {
@@ -305,9 +391,9 @@ struct Segment {
     out: PathBuf,
 }
 
-fn build(job: &Job, cache_dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32)) -> Result<PathBuf> {
+fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn(f32)) -> Result<PathBuf> {
     std::fs::create_dir_all(cache_dir)?;
-    let final_path = proxy_path(cache_dir, &job.path)?;
+    let final_path = proxy_path(cache_dir, &job.path, job.res)?;
     let partial = final_path.with_extension("partial.mp4");
     let info = void_media::probe(&job.path)?;
     let tags = info.video_streams().next().map(|v| v.color.clone()).unwrap_or_default();
@@ -351,7 +437,7 @@ fn build(job: &Job, cache_dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32
         vec![Segment { start: None, len: None, decode, out: partial.clone() }]
     };
 
-    let (w, h) = proxy_size(job.width, job.height);
+    let (w, h) = proxy_size(job.width, job.height, job.res);
     let total = job.duration.as_seconds().max(0.001);
     let done: Vec<Arc<Mutex<f64>>> = segments.iter().map(|_| Arc::new(Mutex::new(0.0))).collect();
     let report = || progress((done.iter().map(|d| *d.lock()).sum::<f64>() / total).min(0.99) as f32);
@@ -363,7 +449,7 @@ fn build(job: &Job, cache_dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32
     }
     let mut ok = vec![false; segments.len()];
     loop {
-        if cancel.load(Ordering::Relaxed) {
+        if stop() {
             for (c, _) in &mut children {
                 let _ = c.kill();
             }
@@ -420,6 +506,20 @@ fn build(job: &Job, cache_dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32
     Ok(final_path)
 }
 
+/// Delete proxies at any other resolution, and pre-v2 proxies (no resolution
+/// in the name). Called at startup and when the setting changes.
+fn remove_other_resolutions(dir: &Path, res: ProxyResolution) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let tag = format!("-{}-", res.label());
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".mp4") && !name.contains(&tag) {
+            log::info!("removing proxy at another resolution: {name}");
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Delete leftovers of interrupted builds (`*.partial*`).
 fn remove_partials(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -452,14 +552,16 @@ fn die_with_parent(_cmd: &mut Command) {
     // Windows: use a job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (Phase 9).
 }
 
-/// Proxy dimensions: long side 960 px, even numbers, aspect preserved.
-fn proxy_size(w: u32, h: u32) -> (u32, u32) {
+/// Proxy dimensions: long side 960/1280/1920 px for 540p/720p/1080p, never
+/// larger than the source, even numbers, aspect preserved.
+fn proxy_size(w: u32, h: u32, res: ProxyResolution) -> (u32, u32) {
     let even = |x: f64| ((x / 2.0).round() as u32 * 2).max(2);
+    let long = res.long_side();
     if w >= h {
-        let pw = PROXY_LONG_SIDE.min(w);
+        let pw = long.min(w);
         (even(pw as f64), even(pw as f64 * h as f64 / w as f64))
     } else {
-        let ph = PROXY_LONG_SIDE.min(h);
+        let ph = long.min(h);
         (even(ph as f64 * w as f64 / h as f64), even(ph as f64))
     }
 }
@@ -578,10 +680,28 @@ mod tests {
 
     #[test]
     fn proxy_sizes() {
-        assert_eq!(proxy_size(1920, 1080), (960, 540));
-        assert_eq!(proxy_size(1080, 1920), (540, 960));
-        assert_eq!(proxy_size(640, 360), (640, 360));
-        assert_eq!(proxy_size(2560, 1080), (960, 406));
+        use ProxyResolution::*;
+        assert_eq!(proxy_size(1920, 1080, P540), (960, 540));
+        assert_eq!(proxy_size(1920, 1080, P720), (1280, 720));
+        assert_eq!(proxy_size(1920, 1080, P1080), (1920, 1080));
+        assert_eq!(proxy_size(1080, 1920, P720), (720, 1280));
+        assert_eq!(proxy_size(640, 360, P720), (640, 360));
+        assert_eq!(proxy_size(2560, 1080, P540), (960, 406));
+    }
+
+    #[test]
+    fn other_resolutions_are_cleaned_up() {
+        let dir = std::env::temp_dir().join(format!("void-proxy-clean-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a-540p-1.mp4", "a-720p-1.mp4", "a-1080p-1.mp4", "old-0123456789abcdef.mp4", "notes.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        remove_other_resolutions(&dir, ProxyResolution::P720);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, vec!["a-720p-1.mp4", "notes.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -590,10 +710,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("clip.mp4");
         std::fs::write(&f, b"one").unwrap();
-        let a = proxy_path(&dir, &f).unwrap();
-        assert_eq!(a, proxy_path(&dir, &f).unwrap(), "stable");
+        let res = ProxyResolution::P720;
+        let a = proxy_path(&dir, &f, res).unwrap();
+        assert_eq!(a, proxy_path(&dir, &f, res).unwrap(), "stable");
+        assert_ne!(a, proxy_path(&dir, &f, ProxyResolution::P540).unwrap(), "resolution is part of the key");
+        assert!(a.file_name().unwrap().to_string_lossy().contains("-720p-"));
         std::fs::write(&f, b"different length").unwrap();
-        assert_ne!(a, proxy_path(&dir, &f).unwrap(), "size change → new key");
+        assert_ne!(a, proxy_path(&dir, &f, res).unwrap(), "size change → new key");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -65,6 +65,12 @@ pub struct Bench {
     settled: bool,
     /// Scrub: when the drag stopped, and when an original-resolution frame appeared.
     rest: Option<(Instant, Option<Duration>)>,
+    /// Play: when play was pressed, and how long until the first frame showed.
+    play_pressed: Option<Instant>,
+    start_latency: Option<Duration>,
+    /// Play: after pausing at the end, when, and whether a proxy frame ever appeared.
+    paused: Option<(Instant, bool)>,
+    played_stats: Option<(f64, String)>,
     done: bool,
 }
 
@@ -85,6 +91,10 @@ impl Bench {
             work: vec![],
             settled: false,
             rest: None,
+            play_pressed: None,
+            start_latency: None,
+            paused: None,
+            played_stats: None,
             done: false,
         }
     }
@@ -123,6 +133,7 @@ impl Bench {
                 p.seek(Time::from_seconds(self.scrub_pos));
                 if let Kind::Play(_) = self.kind {
                     p.play();
+                    self.play_pressed = Some(Instant::now());
                 }
                 p.reset_stats();
                 self.shown = None;
@@ -131,12 +142,57 @@ impl Bench {
         };
         let elapsed = start.elapsed().as_secs_f64();
         match self.kind {
-            Kind::Play(secs) if elapsed >= secs => return self.finish(|b| b.report_play(p, elapsed)),
+            // After playing, pause and watch 0.5 s: the frame on screen must stay
+            // full quality (no flash back to the proxy).
+            Kind::Play(secs) if elapsed >= secs => {
+                let (at, saw_proxy) = *self.paused.get_or_insert_with(|| {
+                    self.played_stats = Some((elapsed, String::new()));
+                    (Instant::now(), false)
+                });
+                if at.elapsed() < Duration::from_millis(5) {
+                    // First frame of the pause phase: freeze the playback report now.
+                    let report = self.play_report(p, elapsed);
+                    self.played_stats = Some((elapsed, report));
+                    p.pause();
+                }
+                let proxy_now = p.current_frame().is_some_and(|f| f.proxy);
+                self.paused = Some((at, saw_proxy || proxy_now));
+                // Proxy-played sources: wait (up to 4 s) for the original to replace it.
+                let proxy_played =
+                    self.played_stats.as_ref().is_some_and(|(_, r)| r.contains("playback source: proxy"));
+                if proxy_played && !proxy_now && self.rest.is_none() {
+                    self.rest = Some((at, Some(at.elapsed())));
+                }
+                let wait = if proxy_played && self.rest.is_none() {
+                    Duration::from_secs(4)
+                } else {
+                    Duration::from_millis(500)
+                };
+                if at.elapsed() >= wait {
+                    return self.finish(|b| {
+                        if let Some((_, report)) = &b.played_stats {
+                            print!("{report}");
+                        }
+                        let proxy_played =
+                            b.played_stats.as_ref().is_some_and(|(_, r)| r.contains("playback source: proxy"));
+                        match (proxy_played, b.rest) {
+                            (true, Some((_, Some(d)))) => println!(
+                                "  after pause: original replaced the proxy frame after {:.0} ms",
+                                d.as_secs_f64() * 1000.0
+                            ),
+                            (true, _) => println!("  after pause: still the proxy after 4 s"),
+                            (false, _) if b.paused.is_some_and(|p| p.1) => {
+                                println!("  after pause: a PROXY frame was shown")
+                            }
+                            (false, _) => println!("  after pause: full-quality frame kept (no proxy flash)"),
+                        }
+                    });
+                }
+            }
             // After the drag, rest (up to 5 s): the original should replace the proxy frame.
             Kind::Scrub(secs) if elapsed >= secs => {
                 let (stopped, original_after) = *self.rest.get_or_insert((Instant::now(), None));
-                let full = p.project().width;
-                if original_after.is_none() && p.current_frame().is_some_and(|f| f.width >= full) {
+                if original_after.is_none() && p.current_frame().is_some_and(|f| !f.proxy) {
                     self.rest = Some((stopped, Some(stopped.elapsed())));
                 }
                 if self.rest.is_some_and(|r| r.1.is_some()) || stopped.elapsed() >= Duration::from_secs(5) {
@@ -231,6 +287,9 @@ impl Bench {
         }
         let _ = p;
         self.shown = Some(time);
+        if let (Some(pressed), None) = (self.play_pressed, self.start_latency) {
+            self.start_latency = Some(pressed.elapsed());
+        }
         if let Some((target, at)) = self.target
             && target == time
         {
@@ -240,8 +299,13 @@ impl Bench {
         }
     }
 
-    fn report_play(&self, p: &Player, elapsed: f64) {
+    fn play_report(&self, p: &Player, elapsed: f64) -> String {
+        use std::fmt::Write;
         let s = p.stats();
+        let mut out = String::new();
+        macro_rules! println {
+            ($($t:tt)*) => {{ let _ = writeln!(out, $($t)*); }};
+        }
         let expected = elapsed * p.frame_rate().as_f64();
         let expected = expected - p.frame_rate().as_f64();
         println!(
@@ -255,10 +319,18 @@ impl Bench {
             "  decode: slow {} (over one frame interval), max {:.1} ms, queue min {} frames, decoder switches {}, catch-ups {}",
             s.decode_slow, s.decode_max_ms, s.queue_min, s.decoder_switches, s.catchups
         );
+        println!("  playback source: {}", if s.playback_source.is_empty() { "-" } else { &s.playback_source });
+        if let Some(d) = self.start_latency {
+            println!(
+                "  play pressed → first frame: {:.0} ms (clock held meanwhile, so no A/V drift)",
+                d.as_secs_f64() * 1000.0
+            );
+        }
         println!(
             "  last A/V offset {:+.1} ms, audio latency {:.1} ms, underruns {}, clock rate ×{:.4}",
             s.last_offset_ms, s.audio_latency_ms, s.audio_underruns, s.clock_rate
         );
+        out
     }
 
     fn report_scrub(&mut self, p: &Player) {
@@ -297,7 +369,7 @@ impl Bench {
             }
             _ => println!(
                 "  at rest: frame on screen {}",
-                p.current_frame().map(|f| format!("{}x{} (not original)", f.width, f.height)).unwrap_or_default()
+                p.current_frame().map(|f| format!("{}x{} (still the proxy)", f.width, f.height)).unwrap_or_default()
             ),
         }
     }
