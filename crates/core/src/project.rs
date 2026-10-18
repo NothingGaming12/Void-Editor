@@ -18,6 +18,10 @@ pub struct SourceVideo {
     pub width: u32,
     pub height: u32,
     pub frame_rate: Rational,
+    /// FFmpeg codec name ("h264", "hevc", "av1", ...).
+    pub codec: String,
+    /// Average video bitrate in bit/s (0 if unknown).
+    pub bit_rate: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -272,7 +276,13 @@ mod tests {
             path: "x.mp4".into(),
             name: "x".into(),
             duration: Time::from_seconds(secs),
-            video: Some(SourceVideo { width: 1920, height: 1080, frame_rate: Rational::new(60, 1) }),
+            video: Some(SourceVideo {
+                width: 1920,
+                height: 1080,
+                frame_rate: Rational::new(60, 1),
+                codec: "h264".into(),
+                bit_rate: 0,
+            }),
             audio: (0..audio_streams)
                 .map(|i| SourceAudio { stream: i + 1, channels: 2, sample_rate: 48000, title: None })
                 .collect(),

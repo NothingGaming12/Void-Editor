@@ -63,6 +63,7 @@ actions! {
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
     ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
+    ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
     ZoomOut,         "zoom_out",          "View",     "Zoom timeline out",                ["Minus"];
     ZoomFit,         "zoom_fit",          "View",     "Fit timeline",                     ["Backslash"];
@@ -129,7 +130,15 @@ impl Binding {
                 s.push_str(name);
             }
         }
-        s.push_str(self.key.symbol_or_name());
+        // egui's default fonts have no arrow glyphs (⏴⏵⏶⏷ render as boxes),
+        // so spell arrows out; everything else uses egui's symbol or name.
+        s.push_str(match self.key {
+            Key::ArrowLeft => "Left",
+            Key::ArrowRight => "Right",
+            Key::ArrowUp => "Up",
+            Key::ArrowDown => "Down",
+            key => key.symbol_or_name(),
+        });
         s
     }
 }
@@ -283,6 +292,29 @@ mod tests {
                 .collect(),
         };
         assert!(km.conflicts().is_empty(), "{:?}", km.conflicts());
+    }
+
+    #[test]
+    fn labels_use_renderable_text() {
+        assert_eq!(Binding::parse("Shift+Left").unwrap().label(), "Shift+Left");
+        assert_eq!(Binding::parse("Down").unwrap().label(), "Down");
+        // Every default label must be drawable with egui's built-in fonts.
+        let fonts = egui::FontDefinitions::default();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear(); // no renderer in tests
+        for &a in Action::ALL {
+            for k in a.defaults() {
+                let label = Binding::parse(k).unwrap().label();
+                for ch in label.chars() {
+                    assert!(
+                        ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::monospace(12.0), ch)),
+                        "no glyph for {ch:?} in {label}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

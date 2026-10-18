@@ -3016,7 +3016,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "log",
  "void-core",
+ "void-engine",
  "void-media",
  "void-render",
 ]
@@ -3053,6 +3055,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
+ "dirs",
+ "libc",
  "log",
  "lru",
  "parking_lot",

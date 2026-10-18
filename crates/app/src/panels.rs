@@ -54,15 +54,29 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                         n => info.push(format!("{n} audio tracks")),
                     }
                     ui.label(RichText::new(info.join(" · ")).size(11.0).color(r.text_hint));
-                    if s.video.is_some() {
-                        let n = app.thumbs.count(s.id);
-                        if n > 0 {
-                            ui.label(RichText::new(format!("{n} thumbnails")).size(10.0).color(r.text_disabled));
-                        }
+                    if let Some(v) = &s.video {
+                        proxy_line(
+                            ui,
+                            &r,
+                            app.proxies.status(s.id),
+                            void_engine::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()),
+                        );
                     }
                 })
                 .response;
             let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
+            if s.video.is_some() {
+                resp.context_menu(|ui| {
+                    if ui.button("Rebuild proxy").clicked() {
+                        app.proxies.rebuild(s);
+                        ui.close();
+                    }
+                    if ui.button("Delete proxy (play original)").clicked() {
+                        app.proxies.delete(s);
+                        ui.close();
+                    }
+                });
+            }
             if resp.double_clicked() {
                 append = Some(s.id);
             }
@@ -72,6 +86,27 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     });
     if let Some(id) = append {
         app.append(id);
+    }
+}
+
+/// One line of proxy status under a media item.
+fn proxy_line(ui: &mut egui::Ui, r: &crate::theme::Roles, status: Option<void_engine::ProxyStatus>, risk: f64) {
+    use void_engine::ProxyStatus;
+    // Sources that can't play smoothly from the original get a warning until
+    // their proxy is ready (they're also generated first).
+    let heavy = risk > 1.0;
+    let (text, color) = match &status {
+        Some(ProxyStatus::Ready(_)) => ("proxy ready".to_string(), r.proxy_ready),
+        Some(ProxyStatus::Building(p)) => (format!("proxy {:.0}%", p * 100.0), r.proxy_building),
+        Some(ProxyStatus::Queued) => ("proxy queued".to_string(), r.text_disabled),
+        Some(ProxyStatus::Failed(_)) => ("proxy failed".to_string(), r.danger),
+        None => ("no proxy".to_string(), r.text_disabled),
+    };
+    let ready = matches!(status, Some(ProxyStatus::Ready(_)));
+    let text = if heavy && !ready { format!("{text} · heavy, may stutter until ready") } else { text };
+    let resp = ui.label(RichText::new(text).size(10.5).color(if heavy && !ready { r.warning } else { color }));
+    if let Some(ProxyStatus::Failed(e)) = &status {
+        resp.on_hover_text(e);
     }
 }
 
@@ -142,6 +177,14 @@ pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.label(RichText::new(status.lines().next().unwrap_or_default()).color(r.text_hint));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let proxies = if app.use_proxies { "Proxies on" } else { "Proxies off" };
+            if ui
+                .selectable_label(app.use_proxies, proxies)
+                .on_hover_text("Use proxies for playback and scrubbing (P)")
+                .clicked()
+            {
+                app.toggle_proxies();
+            }
             let snap = if app.snapping { "Snap on" } else { "Snap off" };
             if ui.selectable_label(app.snapping, snap).on_hover_text("Toggle snapping (N)").clicked() {
                 app.snapping = !app.snapping;

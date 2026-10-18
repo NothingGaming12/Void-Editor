@@ -32,7 +32,8 @@ pub struct VideoRenderer {
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     params_key: Option<(ColorSpace, u32, u32)>,
-    planes: Option<Planes>,
+    /// Plane textures for recently seen frame sizes (proxy + original), newest first.
+    planes: Vec<Planes>,
     output: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
@@ -119,7 +120,7 @@ impl VideoRenderer {
             sampler,
             params,
             params_key: None,
-            planes: None,
+            planes: Vec::new(),
             output: None,
         }
     }
@@ -133,21 +134,44 @@ impl VideoRenderer {
         self.output.as_ref().map(|(t, _)| [t.width(), t.height()])
     }
 
-    /// Upload `img` and convert it into the output texture. Returns `true` if the
-    /// output texture was (re)created and must be re-registered with the UI.
+    /// Upload `img` and convert it into an output texture of the same size.
+    /// Returns `true` if the output texture was (re)created and must be
+    /// re-registered with the UI.
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &YuvImage) -> bool {
+        self.draw_into(device, queue, img, img.width, img.height)
+    }
+
+    /// Upload `img` and convert it into a `out_w`×`out_h` output (scaling on
+    /// the GPU). With a fixed output size, switching between proxy and
+    /// original frames never recreates the output texture or plane textures
+    /// (both sizes stay allocated), so the swap costs nothing.
+    pub fn draw_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        img: &YuvImage,
+        out_w: u32,
+        out_h: u32,
+    ) -> bool {
         let key = (img.color, img.width, img.height);
         if self.params_key != Some(key) {
             queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params_for(img.color, img.width, img.height)));
             self.params_key = Some(key);
         }
-        let planes = match &self.planes {
-            Some(p) if p.width == img.width && p.height == img.height && p.layout == img.layout => p,
-            _ => {
-                self.planes = Some(self.create_planes(device, img));
-                self.planes.as_ref().unwrap()
+        match self.planes.iter().position(|p| p.width == img.width && p.height == img.height && p.layout == img.layout)
+        {
+            Some(0) => {}
+            Some(i) => {
+                let p = self.planes.remove(i);
+                self.planes.insert(0, p);
             }
-        };
+            None => {
+                let p = self.create_planes(device, img);
+                self.planes.insert(0, p);
+                self.planes.truncate(2);
+            }
+        }
+        let planes = &self.planes[0];
 
         let (cw, ch) = (img.width.div_ceil(2), img.height.div_ceil(2));
         upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
@@ -159,9 +183,9 @@ impl VideoRenderer {
             }
         }
 
-        let recreated = self.ensure_output(device, img.width, img.height);
+        let recreated = self.ensure_output(device, out_w, out_h);
 
-        let planes = self.planes.as_ref().unwrap();
+        let planes = &self.planes[0];
         let (_, view) = self.output.as_ref().unwrap();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("yuv") });
         {

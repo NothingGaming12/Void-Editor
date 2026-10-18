@@ -12,3 +12,5 @@ void-media.workspace = true
 anyhow.workspace = true
 env_logger.workspace = true
 void-render.workspace = true
+void-engine.workspace = true
+log.workspace = true

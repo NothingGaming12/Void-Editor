@@ -1,0 +1,599 @@
+//! Background proxy generation and the proxy cache.
+//!
+//! Proxies are H.264 all-intra files (QP 34) at most 960 px on the long side, at the
+//! source frame rate, with the source's colour tags and no audio. Every frame
+//! is a keyframe, so an exact seek decodes one small frame (~2 ms): scrubbing
+//! and playback no longer depend on the source's codec, bitrate or GOP. Export
+//! always reads the originals.
+//!
+//! Generation runs the `ffmpeg` CLI as low-priority child processes (`nice`,
+//! idle I/O class), so it never competes with playback. Encoding uses VAAPI,
+//! falling back to libx264 if VAAPI encode is unavailable. Long sources are
+//! split at a keyframe into two segments, one decoded in hardware and one in
+//! software, which run in parallel. High-bitrate HEVC decodes below real time
+//! on either decoder alone (72 / 101 fps at 343 Mbit/s); together they are
+//! faster. The segments are concatenated losslessly (all-intra, `-c copy`).
+//!
+//! Cache: `~/.cache/void-editor/proxies/<key>.mp4`. The key hashes the source's
+//! canonical path, size, mtime and the proxy format version, so an edited
+//! source gets a new proxy and an existing proxy is reused on the next import.
+//! Files are written as `.partial` and renamed when complete.
+//!
+//! Queue order: sources that can't play smoothly from the original come
+//! first (see [`playback_risk`]).
+
+use anyhow::{Context, Result, bail};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
+use void_core::{Source, SourceId, Time};
+use void_media::HwAccel;
+
+/// Bump when the proxy format changes, so old proxies are regenerated.
+const PROXY_VERSION: u32 = 1;
+/// Long side of a proxy, in pixels.
+const PROXY_LONG_SIDE: u32 = 960;
+/// Sources shorter than this are encoded in one segment.
+const SPLIT_MIN: Time = Time(60 * void_core::time::TICKS_PER_SECOND);
+
+/// Proxy state of one source.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProxyStatus {
+    Queued,
+    /// Progress 0..=1.
+    Building(f32),
+    Ready(PathBuf),
+    Failed(String),
+}
+
+struct Job {
+    source: SourceId,
+    path: PathBuf,
+    duration: Time,
+    risk: f64,
+    codec: String,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Default)]
+struct Shared {
+    status: HashMap<SourceId, ProxyStatus>,
+    queue: Vec<Job>,
+}
+
+/// Owns the proxy worker thread.
+pub struct ProxyManager {
+    shared: Arc<Mutex<Shared>>,
+    wake: crossbeam_channel::Sender<()>,
+    cancel: Arc<AtomicBool>,
+    /// Bumped on every status change, so the UI can cheaply tell when to refresh.
+    changes: Arc<AtomicU64>,
+    cache_dir: PathBuf,
+}
+
+impl ProxyManager {
+    /// `notify` is called (from the worker) whenever a status changes.
+    pub fn new(notify: impl Fn() + Send + 'static) -> Self {
+        let cache_dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("proxies");
+        remove_partials(&cache_dir);
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (wake, rx) = crossbeam_channel::unbounded::<()>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let changes = Arc::new(AtomicU64::new(0));
+        let (s, c, ch, dir) = (shared.clone(), cancel.clone(), changes.clone(), cache_dir.clone());
+        std::thread::Builder::new()
+            .name("proxies".into())
+            .spawn(move || worker(s, rx, c, ch, dir, notify))
+            .expect("spawn proxy thread");
+        Self { shared, wake, cancel, changes, cache_dir }
+    }
+
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    /// Ensure `source` has a proxy: reuse a cached one or queue generation.
+    pub fn request(&self, source: &Source) {
+        let Some(video) = &source.video else { return };
+        let Ok(final_path) = proxy_path(&self.cache_dir, &source.path) else { return };
+        let mut sh = self.shared.lock();
+        if final_path.exists() {
+            sh.status.insert(source.id, ProxyStatus::Ready(final_path));
+        } else if !sh.queue.iter().any(|j| j.source == source.id) {
+            let risk = playback_risk(&video.codec, video.bit_rate, video.frame_rate.as_f64());
+            sh.queue.push(Job {
+                source: source.id,
+                path: source.path.clone(),
+                duration: source.duration,
+                risk,
+                codec: video.codec.clone(),
+                width: video.width,
+                height: video.height,
+            });
+            sh.status.insert(source.id, ProxyStatus::Queued);
+        }
+        drop(sh);
+        self.changes.fetch_add(1, Ordering::Relaxed);
+        let _ = self.wake.send(());
+    }
+
+    /// Delete the cached proxy (if any) and generate it again.
+    pub fn rebuild(&self, source: &Source) {
+        self.delete(source);
+        self.request(source);
+    }
+
+    /// Delete the cached proxy; the source plays from the original.
+    pub fn delete(&self, source: &Source) {
+        if let Ok(p) = proxy_path(&self.cache_dir, &source.path) {
+            let _ = std::fs::remove_file(p);
+        }
+        let mut sh = self.shared.lock();
+        sh.queue.retain(|j| j.source != source.id);
+        sh.status.remove(&source.id);
+        drop(sh);
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn status(&self, source: SourceId) -> Option<ProxyStatus> {
+        self.shared.lock().status.get(&source).cloned()
+    }
+
+    /// Ready proxies, for the player.
+    pub fn ready(&self) -> HashMap<SourceId, PathBuf> {
+        self.shared
+            .lock()
+            .status
+            .iter()
+            .filter_map(|(id, s)| match s {
+                ProxyStatus::Ready(p) => Some((*id, p.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Changes counter (compare with a previous value to detect updates).
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    /// Total size of the proxy cache, in bytes.
+    pub fn cache_bytes(&self) -> u64 {
+        std::fs::read_dir(&self.cache_dir)
+            .map(|d| d.filter_map(|e| e.ok()?.metadata().ok()).map(|m| m.len()).sum())
+            .unwrap_or(0)
+    }
+}
+
+impl Drop for ProxyManager {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let _ = self.wake.send(());
+    }
+}
+
+/// How likely a source is to stutter when played from the original, relative
+/// to the decoder's real-time capacity (measured on an RX 9070 XT + 5800X;
+/// see CLAUDE.md). Above 1.0 means "proxy needed for smooth playback";
+/// higher scores are generated first.
+pub fn playback_risk(codec: &str, bit_rate: u64, fps: f64) -> f64 {
+    let mbps = bit_rate as f64 / 1e6;
+    // Best real-time bitrate capacity (Mbit/s) across hardware and software decode.
+    let capacity = match codec {
+        "hevc" => 150.0, // both decoders top out near this at 1080p120
+        "h264" => 600.0, // software fallback handles very high bitrates
+        "av1" => 150.0,
+        _ => 100.0,
+    };
+    // Frame-rate pressure: per-frame overhead matters at 120 fps.
+    let fps_factor = (fps / 60.0).max(1.0).sqrt();
+    mbps * fps_factor / capacity
+}
+
+/// Cache path for a source: hash of canonical path, size, mtime, format version.
+pub fn proxy_path(cache_dir: &Path, source: &Path) -> Result<PathBuf> {
+    let canonical = source.canonicalize().with_context(|| format!("{}", source.display()))?;
+    let meta = std::fs::metadata(&canonical)?;
+    let mtime =
+        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let mut h = Fnv64::new();
+    h.write(canonical.as_os_str().as_encoded_bytes());
+    h.write(&meta.len().to_le_bytes());
+    h.write(&mtime.to_le_bytes());
+    h.write(&PROXY_VERSION.to_le_bytes());
+    let stem = canonical.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem: String =
+        stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect();
+    Ok(cache_dir.join(format!("{stem}-{:016x}.mp4", h.finish())))
+}
+
+/// FNV-1a: tiny, stable across Rust versions (unlike `DefaultHasher`).
+struct Fnv64(u64);
+
+impl Fnv64 {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= *b as u64;
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+fn worker(
+    shared: Arc<Mutex<Shared>>,
+    wake: crossbeam_channel::Receiver<()>,
+    cancel: Arc<AtomicBool>,
+    changes: Arc<AtomicU64>,
+    cache_dir: PathBuf,
+    notify: impl Fn(),
+) {
+    let set = |id: SourceId, st: ProxyStatus| {
+        shared.lock().status.insert(id, st);
+        changes.fetch_add(1, Ordering::Relaxed);
+        notify();
+    };
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        // Highest playback risk first; ties in import order.
+        let job = {
+            let mut sh = shared.lock();
+            let best = sh.queue.iter().enumerate().max_by(|a, b| a.1.risk.total_cmp(&b.1.risk).then(b.0.cmp(&a.0)));
+            best.map(|(i, _)| i).map(|i| sh.queue.remove(i))
+        };
+        let Some(job) = job else {
+            if wake.recv().is_err() {
+                return;
+            }
+            continue;
+        };
+        set(job.source, ProxyStatus::Building(0.0));
+        let started = Instant::now();
+        let result = build(&job, &cache_dir, &cancel, &|p| {
+            // Only report while this job is still wanted (not deleted meanwhile).
+            let mut sh = shared.lock();
+            if let Some(st @ ProxyStatus::Building(_)) = sh.status.get_mut(&job.source) {
+                *st = ProxyStatus::Building(p);
+                drop(sh);
+                changes.fetch_add(1, Ordering::Relaxed);
+                notify();
+            }
+        });
+        let still_wanted = matches!(shared.lock().status.get(&job.source), Some(ProxyStatus::Building(_)));
+        match result {
+            Ok(path) if still_wanted => {
+                log::info!(
+                    "proxy for {} ready in {:.1}s ({:.1}× realtime)",
+                    job.path.display(),
+                    started.elapsed().as_secs_f64(),
+                    job.duration.as_seconds() / started.elapsed().as_secs_f64()
+                );
+                set(job.source, ProxyStatus::Ready(path));
+            }
+            Ok(path) => {
+                let _ = std::fs::remove_file(path);
+            }
+            Err(e) if still_wanted && !cancel.load(Ordering::Relaxed) => {
+                log::error!("proxy for {}: {e:#}", job.path.display());
+                set(job.source, ProxyStatus::Failed(format!("{e:#}")));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// One encode job for a time range of the source.
+struct Segment {
+    start: Option<Time>,
+    len: Option<Time>,
+    decode: HwAccel,
+    out: PathBuf,
+}
+
+fn build(job: &Job, cache_dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32)) -> Result<PathBuf> {
+    std::fs::create_dir_all(cache_dir)?;
+    let final_path = proxy_path(cache_dir, &job.path)?;
+    let partial = final_path.with_extension("partial.mp4");
+    let info = void_media::probe(&job.path)?;
+    let tags = info.video_streams().next().map(|v| v.color.clone()).unwrap_or_default();
+
+    // Split long sources at a keyframe: hardware decodes the first part,
+    // software the rest, in parallel. The hardware share is a per-codec prior
+    // from measured decode speeds (HEVC: HW 72 vs SW 101 fps; H.264: 92 vs 351).
+    let segments = if job.duration >= SPLIT_MIN {
+        let hw_share = match job.codec.as_str() {
+            "hevc" => 0.42,
+            "h264" => 0.2,
+            _ => 0.5,
+        };
+        let target = Time((job.duration.0 as f64 * hw_share) as i64);
+        // Cut just before a keyframe, so segment 2 starts exactly on it and no
+        // frame is duplicated or lost at the boundary.
+        let dec = void_media::VideoDecoder::open(&job.path, HwAccel::Software)?;
+        let key = dec.keyframe_at_or_before(target).filter(|k| *k > Time::ZERO);
+        match key {
+            Some(k) => {
+                let cut = k - Time(dec.frame_duration().0 / 2);
+                vec![
+                    Segment {
+                        start: None,
+                        len: Some(cut),
+                        decode: HwAccel::platform_default(),
+                        out: partial.with_extension("seg0.mp4"),
+                    },
+                    Segment {
+                        start: Some(cut),
+                        len: None,
+                        decode: HwAccel::Software,
+                        out: partial.with_extension("seg1.mp4"),
+                    },
+                ]
+            }
+            None => vec![Segment { start: None, len: None, decode: HwAccel::Software, out: partial.clone() }],
+        }
+    } else {
+        let decode = if job.codec == "h264" { HwAccel::Software } else { HwAccel::platform_default() };
+        vec![Segment { start: None, len: None, decode, out: partial.clone() }]
+    };
+
+    let (w, h) = proxy_size(job.width, job.height);
+    let total = job.duration.as_seconds().max(0.001);
+    let done: Vec<Arc<Mutex<f64>>> = segments.iter().map(|_| Arc::new(Mutex::new(0.0))).collect();
+    let report = || progress((done.iter().map(|d| *d.lock()).sum::<f64>() / total).min(0.99) as f32);
+
+    // Run all segments in parallel; retry each once with a software encoder.
+    let mut children: Vec<(Child, std::thread::JoinHandle<()>)> = vec![];
+    for (seg, d) in segments.iter().zip(&done) {
+        children.push(spawn_segment(&job.path, seg, w, h, &tags, true, d.clone())?);
+    }
+    let mut ok = vec![false; segments.len()];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            for (c, _) in &mut children {
+                let _ = c.kill();
+            }
+            bail!("cancelled");
+        }
+        let mut all_done = true;
+        for (i, (child, _)) in children.iter_mut().enumerate() {
+            match child.try_wait()? {
+                Some(status) => ok[i] = status.success(),
+                None => all_done = false,
+            }
+        }
+        report();
+        if all_done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    for (i, seg) in segments.iter().enumerate() {
+        if !ok[i] {
+            log::warn!("proxy segment {i} failed with VAAPI encode; retrying with libx264");
+            let (mut child, reader) = spawn_segment(&job.path, seg, w, h, &tags, false, done[i].clone())?;
+            if !child.wait()?.success() {
+                bail!("ffmpeg failed for {}", job.path.display());
+            }
+            let _ = reader.join();
+        }
+    }
+
+    if segments.len() > 1 {
+        let list = partial.with_extension("txt");
+        let body: String = segments
+            .iter()
+            .map(|s| format!("file '{}'\n", s.out.display().to_string().replace('\'', "'\\''")))
+            .collect();
+        std::fs::write(&list, body)?;
+        let status = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+            .arg(&list)
+            .args(["-c", "copy", "-movflags", "+faststart"])
+            .arg(&partial)
+            .status()
+            .context("running ffmpeg concat")?;
+        let _ = std::fs::remove_file(&list);
+        for s in &segments {
+            let _ = std::fs::remove_file(&s.out);
+        }
+        if !status.success() {
+            bail!("concatenating proxy segments failed");
+        }
+    }
+    std::fs::rename(&partial, &final_path)?;
+    progress(1.0);
+    Ok(final_path)
+}
+
+/// Delete leftovers of interrupted builds (`*.partial*`).
+fn remove_partials(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().contains(".partial") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Make a child process die with us. On Linux the kernel sends it SIGKILL
+/// when the thread that spawned it exits, even if we're killed outright. The
+/// flag survives the `nice` → `ionice` → `ffmpeg` exec chain.
+#[cfg(target_os = "linux")]
+fn die_with_parent(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: prctl is async-signal-safe and only affects the child.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn die_with_parent(_cmd: &mut Command) {
+    // Windows: use a job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (Phase 9).
+}
+
+/// Proxy dimensions: long side 960 px, even numbers, aspect preserved.
+fn proxy_size(w: u32, h: u32) -> (u32, u32) {
+    let even = |x: f64| ((x / 2.0).round() as u32 * 2).max(2);
+    if w >= h {
+        let pw = PROXY_LONG_SIDE.min(w);
+        (even(pw as f64), even(pw as f64 * h as f64 / w as f64))
+    } else {
+        let ph = PROXY_LONG_SIDE.min(h);
+        (even(ph as f64 * w as f64 / h as f64), even(ph as f64))
+    }
+}
+
+/// First VAAPI render node.
+fn render_node() -> String {
+    (128..136)
+        .map(|n| format!("/dev/dri/renderD{n}"))
+        .find(|p| Path::new(p).exists())
+        .unwrap_or_else(|| "/dev/dri/renderD128".into())
+}
+
+fn spawn_segment(
+    src: &Path,
+    seg: &Segment,
+    w: u32,
+    h: u32,
+    tags: &void_media::ColorTags,
+    vaapi_encode: bool,
+    done: Arc<Mutex<f64>>,
+) -> Result<(Child, std::thread::JoinHandle<()>)> {
+    // Low CPU and idle I/O priority: playback always wins.
+    let mut cmd = Command::new("nice");
+    cmd.args(["-n", "15", "ionice", "-c", "3", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+    cmd.args(["-progress", "pipe:1", "-nostats"]);
+    let hw_decode = seg.decode != HwAccel::Software;
+    if vaapi_encode || hw_decode {
+        cmd.args(["-init_hw_device", &format!("vaapi=va:{}", render_node()), "-filter_hw_device", "va"]);
+    }
+    if hw_decode {
+        cmd.args(["-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi"]);
+    } else {
+        // Leave cores for playback.
+        cmd.args(["-threads", "8"]);
+    }
+    if let Some(s) = seg.start {
+        cmd.args(["-ss", &format!("{:.6}", s.as_seconds())]);
+    }
+    if let Some(l) = seg.len {
+        cmd.args(["-t", &format!("{:.6}", l.as_seconds())]);
+    }
+    cmd.arg("-i").arg(src);
+    cmd.args(["-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough"]);
+    let range = if tags.range == "pc" { "pc" } else { "tv" };
+    let vf = match (hw_decode, vaapi_encode) {
+        (true, true) => format!("scale_vaapi=w={w}:h={h}:format=nv12:out_range={range}"),
+        (false, true) => format!("scale={w}:{h}:flags=area,format=nv12,hwupload"),
+        (true, false) => format!("hwdownload,format=nv12,scale={w}:{h}:flags=area"),
+        (false, false) => format!("scale={w}:{h}:flags=area,format=yuv420p"),
+    };
+    cmd.args(["-vf", &vf]);
+    if vaapi_encode {
+        cmd.args(["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", "34", "-g", "1", "-bf", "0"]);
+    } else {
+        cmd.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-tune",
+            "fastdecode",
+            "-crf",
+            "24",
+            "-g",
+            "1",
+            "-bf",
+            "0",
+        ]);
+    }
+    // Carry the source's colour description so proxies look identical.
+    for (flag, value) in [
+        ("-color_range", tags.range.as_str()),
+        ("-colorspace", tags.matrix.as_str()),
+        ("-color_primaries", tags.primaries.as_str()),
+        ("-color_trc", tags.transfer.as_str()),
+        ("-chroma_sample_location", tags.chroma_location.as_str()),
+    ] {
+        if value != "unknown" && !value.is_empty() {
+            cmd.args([flag, value]);
+        }
+    }
+    cmd.arg(&seg.out);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    die_with_parent(&mut cmd);
+    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<i64>().ok()) {
+                *done.lock() = us.max(0) as f64 / 1e6;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            log::warn!("ffmpeg: {line}");
+        }
+    });
+    Ok((child, reader))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn risk_flags_heavy_hevc_first() {
+        let heavy_hevc = playback_risk("hevc", 340_000_000, 120.0);
+        let heavy_h264 = playback_risk("h264", 270_000_000, 120.0);
+        let light = playback_risk("hevc", 6_000_000, 60.0);
+        assert!(heavy_hevc > 1.0, "{heavy_hevc}");
+        assert!(heavy_h264 < 1.0, "software fallback handles it: {heavy_h264}");
+        assert!(heavy_hevc > heavy_h264 && heavy_h264 > light);
+    }
+
+    #[test]
+    fn proxy_sizes() {
+        assert_eq!(proxy_size(1920, 1080), (960, 540));
+        assert_eq!(proxy_size(1080, 1920), (540, 960));
+        assert_eq!(proxy_size(640, 360), (640, 360));
+        assert_eq!(proxy_size(2560, 1080), (960, 406));
+    }
+
+    #[test]
+    fn cache_key_changes_with_content() {
+        let dir = std::env::temp_dir().join(format!("void-proxy-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("clip.mp4");
+        std::fs::write(&f, b"one").unwrap();
+        let a = proxy_path(&dir, &f).unwrap();
+        assert_eq!(a, proxy_path(&dir, &f).unwrap(), "stable");
+        std::fs::write(&f, b"different length").unwrap();
+        assert_ne!(a, proxy_path(&dir, &f).unwrap(), "size change → new key");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

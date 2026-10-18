@@ -28,6 +28,8 @@ pub struct VideoStreamInfo {
     pub time_base: Rational,
     pub pixel_format: String,
     pub frame_count: i64,
+    /// Average bitrate in bit/s: the stream's own, else the container's (0 if unknown).
+    pub bit_rate: u64,
     /// Colour tags as FFmpeg names them ("bt709", "tv", "left", ...; "unknown" if untagged).
     pub color: ColorTags,
 }
@@ -97,6 +99,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     time_base,
                     pixel_format: format!("{pixel_format:?}").to_lowercase(),
                     frame_count,
+                    bit_rate: if raw.bit_rate > 0 { raw.bit_rate as u64 } else { input.bit_rate().max(0) as u64 },
                     color: color_tags(raw),
                 }));
             }

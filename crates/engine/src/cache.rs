@@ -7,7 +7,8 @@ use std::sync::Arc;
 use void_core::SourceId;
 use void_media::VideoFrame;
 
-pub(crate) type FrameKey = (SourceId, i64);
+/// (source, from proxy?, source frame index).
+pub(crate) type FrameKey = (SourceId, bool, i64);
 
 pub(crate) struct FrameCache {
     lru: LruCache<FrameKey, Arc<VideoFrame>>,
@@ -45,12 +46,14 @@ impl FrameCache {
 
     /// Closest cached frame of `key.0` within `max_distance` frames of `key.1`.
     pub fn nearest(&mut self, key: FrameKey, max_distance: i64) -> Option<(i64, Arc<VideoFrame>)> {
-        let (source, frame) = key;
-        let before = self.keys.range((source, frame - max_distance)..=(source, frame)).next_back().copied();
-        let after = self.keys.range((source, frame)..=(source, frame + max_distance)).next().copied();
+        let (source, proxy, frame) = key;
+        let lo = (source, proxy, frame - max_distance);
+        let hi = (source, proxy, frame + max_distance);
+        let before = self.keys.range(lo..=key).next_back().copied();
+        let after = self.keys.range(key..=hi).next().copied();
         let best = match (before, after) {
             (Some(b), Some(a)) => {
-                if frame - b.1 <= a.1 - frame {
+                if frame - b.2 <= a.2 - frame {
                     b
                 } else {
                     a
@@ -58,7 +61,7 @@ impl FrameCache {
             }
             (b, a) => b.or(a)?,
         };
-        self.get(best).map(|f| (best.1, f))
+        self.get(best).map(|f| (best.2, f))
     }
 
     pub fn len(&self) -> usize {
