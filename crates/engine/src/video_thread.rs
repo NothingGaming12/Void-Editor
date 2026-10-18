@@ -11,11 +11,18 @@
 //! 4. While decoding forward, send a preview frame every ~30 ms so the picture
 //!    keeps moving during a fast drag, then the exact frame.
 //!
-//! Proxies: when a source has a ready proxy (and proxies are enabled), playback
-//! and scrubbing decode the proxy instead. Once the playhead rests for
-//! [`REFINE_DELAY`] on a proxy frame, the full-quality original frame replaces
-//! it, so proxies are only ever visible while moving. Decoders and cached
-//! frames are keyed by (source, proxy?), so the two never mix.
+//! Proxies:
+//! - **Scrubbing** decodes the proxy when one is ready (every frame a
+//!   keyframe, so seeks cost ~2 ms). Once the playhead rests for
+//!   [`REFINE_DELAY`] on a proxy frame, the full-quality original replaces it.
+//! - **Playback** decodes the *original* whenever it can sustain the timeline
+//!   frame rate, so playback is full quality. The proxy is used only for
+//!   sources that can't: "heavy" sources (`playback_risk` > 1) and sources
+//!   whose measured decode cost stayed over budget even after the HW/SW
+//!   decoder trial (`DecoderPolicy::too_slow`).
+//!
+//! Decoders and cached frames are keyed by (source, proxy?), so the two never
+//! mix, and every frame carries a `proxy` flag for the UI indicator.
 
 use crate::cache::FrameCache;
 use crate::stats::DecodeStats;
@@ -115,8 +122,11 @@ struct DecoderPolicy {
     accel: HwAccel,
     /// Mean µs per playback frame measured with hardware, when it fell behind.
     hw_cost: Option<f64>,
-    /// Decision made; stop re-evaluating.
+    /// Decision made; stop re-evaluating HW vs SW.
     settled: bool,
+    /// Even the faster decoder can't sustain playback from this source; play
+    /// from its proxy (when ready).
+    too_slow: bool,
 }
 
 struct Worker {
@@ -250,6 +260,31 @@ impl Worker {
         }
     }
 
+    /// What playback decodes for `source`: the original if it can sustain real
+    /// time, else the proxy (when ready). See the module docs.
+    fn playback_media(&self, source: &Source) -> Media {
+        let heavy = source
+            .video
+            .as_ref()
+            .is_some_and(|v| crate::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()) > 1.0);
+        let too_slow = self.policy.get(&(source.id, false)).is_some_and(|p| p.too_slow);
+        self.media(source, !(heavy || too_slow))
+    }
+
+    /// Why playback uses what it uses (for the stats overlay).
+    fn playback_reason(&self, source: &Source, media: &Media) -> String {
+        if media.key.1 {
+            let heavy = source
+                .video
+                .as_ref()
+                .is_some_and(|v| crate::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()) > 1.0);
+            return format!("proxy ({})", if heavy { "heavy source" } else { "original too slow" });
+        }
+        let accel = self.decoders.get(&media.key).map(|d| d.dec.accel()).unwrap_or(self.accel);
+        let note = if self.proxies.contains_key(&source.id) || !self.use_proxies { "" } else { ", no proxy yet" };
+        format!("original ({}{note})", if accel == HwAccel::Software { "software decode" } else { "hardware decode" })
+    }
+
     /// Send a frame, waiting for room but giving up if a command arrives.
     fn send(&mut self, frame: TaggedFrame) -> bool {
         let mut frame = frame;
@@ -336,8 +371,13 @@ impl Worker {
         let us = start.elapsed().as_micros() as u64;
         self.stats.record_play(us, budget as u64);
         if let Some(hit) = self.project.clone().top_video_at(t) {
-            let media = self.media(hit.source, false);
+            let media = self.playback_media(hit.source);
             self.adapt_decoder(&media, us, budget)?;
+            let reason = self.playback_reason(hit.source, &media);
+            let mut cur = self.stats.source.lock();
+            if *cur != reason {
+                *cur = reason;
+            }
         }
         if self.send(TaggedFrame { generation: self.generation, time: t, frame }) {
             self.play_frame += 1;
@@ -347,11 +387,15 @@ impl Worker {
 
     /// Re-evaluate the decoder choice for `source` from playback cost.
     fn adapt_decoder(&mut self, media: &Media, us: u64, budget_us: f64) -> Result<()> {
-        let policy =
-            *self.policy.entry(media.key).or_insert(DecoderPolicy { accel: self.accel, hw_cost: None, settled: false });
+        let policy = *self.policy.entry(media.key).or_insert(DecoderPolicy {
+            accel: self.accel,
+            hw_cost: None,
+            settled: false,
+            too_slow: false,
+        });
         let Some(d) = self.decoders.get_mut(&media.key) else { return Ok(()) };
         // VOID_NO_ADAPT=1 pins the initial choice (diagnostics/benchmarks).
-        if policy.settled || std::env::var_os("VOID_NO_ADAPT").is_some() {
+        if policy.too_slow || (policy.settled && media.key.1) || std::env::var_os("VOID_NO_ADAPT").is_some() {
             return Ok(());
         }
         if d.warmup > 0 {
@@ -369,6 +413,19 @@ impl Worker {
         // the screen dropped below half.
         let falling_behind = d.perf.2 < self.out.capacity().unwrap_or(32) / 2;
         d.perf = (0, 0, usize::MAX);
+        // Once HW/SW is settled, only watch for "even the faster decoder can't
+        // keep up" (then playback moves to the proxy).
+        if policy.settled {
+            if !media.key.1 && falling_behind && mean > PERF_THRESHOLD * budget_us {
+                log::warn!(
+                    "{}: original can't keep up ({:.1} ms/frame); playing from proxy",
+                    media.name,
+                    mean / 1000.0
+                );
+                self.policy.insert(media.key, DecoderPolicy { too_slow: true, ..policy });
+            }
+            return Ok(());
+        }
         let next = match (d.dec.accel(), policy.hw_cost) {
             // Hardware falling behind: try software.
             (accel, _) if accel != HwAccel::Software && falling_behind && mean > PERF_THRESHOLD * budget_us => {
@@ -379,7 +436,7 @@ impl Worker {
                     PERF_THRESHOLD * 100.0,
                     budget_us / 1000.0
                 );
-                Some(DecoderPolicy { accel: HwAccel::Software, hw_cost: Some(mean), settled: false })
+                Some(DecoderPolicy { accel: HwAccel::Software, hw_cost: Some(mean), settled: false, too_slow: false })
             }
             // Software trial finished: keep the faster one.
             (HwAccel::Software, Some(hw)) => {
@@ -392,17 +449,26 @@ impl Worker {
                     if keep_sw { "software" } else { "hardware" }
                 );
                 self.stats.decoder_switches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let best = mean.min(hw);
+                let too_slow = !media.key.1 && best > PERF_THRESHOLD * budget_us;
+                if too_slow {
+                    log::warn!(
+                        "{}: original too slow for real time with either decoder; playing from proxy",
+                        media.name
+                    );
+                }
                 Some(DecoderPolicy {
                     accel: if keep_sw { HwAccel::Software } else { self.accel },
                     hw_cost: Some(hw),
                     settled: true,
+                    too_slow,
                 })
             }
             _ => None,
         };
         let Some(next) = next else { return Ok(()) };
         self.policy.insert(media.key, next);
-        if next.accel != d.dec.accel() {
+        if next.accel != d.dec.accel() && !next.too_slow {
             // Reopen; the next frame request seeks the new decoder into place.
             let last_frame = d.last_frame.take();
             let dec = VideoDecoder::open(&media.path, next.accel)?;
@@ -424,7 +490,7 @@ impl Worker {
     fn frame_at(&mut self, t: Time) -> Result<Option<Arc<VideoFrame>>> {
         let project = self.project.clone();
         let Some(hit) = project.top_video_at(t) else { return Ok(None) };
-        let media = self.media(hit.source, false);
+        let media = self.playback_media(hit.source);
         let key = (media.key.0, media.key.1, hit.source_time.to_frame(media.fps));
         if let Some(f) = self.cache.get(key) {
             return Ok(Some(f));
@@ -441,7 +507,7 @@ impl Worker {
         }
         while let Some(f) = d.dec.next_frame()? {
             if d.dec.current_covers(st) || f.time > st {
-                let frame = Arc::new(d.dec.take_frame(f)?);
+                let frame = tagged(d.dec.take_frame(f)?, media.key.1);
                 d.last_frame = Some(frame.clone());
                 return Ok(Some(frame));
             }
@@ -503,7 +569,7 @@ impl Worker {
             };
             let exact = d.dec.current_covers(st) || f.time > st;
             if exact || preview_due || last_preview.elapsed() >= PREVIEW_INTERVAL {
-                let frame = Arc::new(d.dec.take_frame(f)?);
+                let frame = tagged(d.dec.take_frame(f)?, is_proxy);
                 d.last_frame = Some(frame.clone());
                 self.cache.put((id, is_proxy, f.time.to_frame(fps)), frame.clone());
                 self.stats.cache_frames.store(self.cache.len() as u64, std::sync::atomic::Ordering::Relaxed);
@@ -589,7 +655,7 @@ impl Worker {
                     }
                 }
                 let Some(f) = found else { return Ok(()) };
-                let frame = Arc::new(d.dec.take_frame(f)?);
+                let frame = tagged(d.dec.take_frame(f)?, false);
                 d.last_frame = Some(frame.clone());
                 self.cache.put(key, frame.clone());
                 frame
@@ -601,4 +667,10 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+/// Wrap a decoded frame, marking whether it came from a proxy.
+fn tagged(mut frame: VideoFrame, proxy: bool) -> Arc<VideoFrame> {
+    frame.proxy = proxy;
+    Arc::new(frame)
 }

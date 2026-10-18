@@ -288,6 +288,44 @@ Heavy HEVC 120 fps (`--bench-play 30 --bench-start 20`, `--bench-scrub`):
 - **Other clips with proxies:** scrubbing is 67/100–117 ms behind the playhead (forward and backward). The original frame appears 194 ms after the playhead rests. Playback has LATE 0 with decode max 3–4 ms, against up to 27 ms from originals.
 - **Known:** a single ~42 ms UI frame occurs while the heavy HEVC original decodes for the at-rest frame (VAAPI contention). The picture is static at that moment, so it isn't visible.
 
+## Proxy quality and playback source policy (fix-playback-quality)
+**Why:** playing from 540p proxies upscaled to 1080p was visibly soft. Playback should be full quality whenever the hardware can manage it.
+
+**Playback source policy** (`video_thread.rs`: `playback_media`, `DecoderPolicy::too_slow`):
+- **Playback** decodes the **original** unless the source is *heavy* (`playback_risk` > 1, e.g. HEVC 1080p120 above ~150 Mbit/s) or *too slow*. Too slow means the HW/SW trial settled and even the faster decoder's cost stayed over 80% of the frame budget while the queue drained. In both cases playback uses the proxy, if ready; otherwise the original with keyframe catch-up.
+- **Scrubbing** uses the proxy as before. The original replaces it after the playhead rests (`REFINE_DELAY`, interruptible).
+- **Play start:** the clock is held until the first original frame decodes (measured 6–23 ms), so there's no A/V drift and no hitch.
+- **Pause** keeps the full-quality frame on screen (no re-seek through the proxy). Only if the frame on screen is a proxy frame (heavy sources) does it seek, so the at-rest swap happens.
+- Once settled, the policy only watches for "too slow". It no longer re-trials HW/SW, which had looped: 35 switches in one run before the fix.
+- **Indicators:** every `VideoFrame` carries `proxy: bool`. The preview shows a **"proxy <res>"** badge for proxy frames. F3 shows `playback: original (hardware decode)` / `original (software decode)` / `proxy (heavy source)` / `proxy (original too slow)`.
+
+**Proxy resolution setting** (`ProxyResolution`, default **720p**):
+- Stored as `proxy_resolution` in `~/.config/void-editor/settings.toml` (`app::settings`). Change it in the properties panel (nothing selected) or with `--proxy-res` for one run.
+- Resolution is part of the cache key and the file name (`<stem>-720p-<hash>.mp4`, `PROXY_VERSION` 2). At startup and on change, `remove_other_resolutions` deletes proxies at other resolutions and pre-v2 files. A change also aborts the running build and re-queues every known source.
+
+Benchmarks on the four 1080p120 clips (`void-bench proxy` with `VOID_PROXY_RES`, `void-bench decode/seek` on the proxy, `--bench-scrub 8` with `--proxy-res`):
+| | 540p | **720p** | 1080p |
+|---|---|---|---|
+| Decode (HW + download), ms/frame | 1.2–1.9 | 1.8–2.2 | 3.7–5.5 |
+| Exact seek p50 / p95, ms | 1.2–2.0 / 2.5–2.7 | 2.0–3.0 / 2.8–3.5 | 3.2–6.0 / 4.5–9.1 |
+| Scrub lag p50 / p95 (fwd) | 67 / 117 ms (1.0 / 1.8 UI frames) | **67 / 117 ms (1.0 / 1.8)** | 83–100 / 200–283 ms (1.2–1.5 / 3.0–4.2) |
+| Build speed (heavy HEVC / 199 Mbit/s H.264 / CBR 80 / 6 Mbit/s) | 1.3× / 3.6× / 5.7× / 7.9× | 1.3× / 3.6× / 5.5× / 7.0× | 1.2× / 3.2× / 4.1× / 4.7× |
+| Disk, GB/hour (same order) | 12.6 / 10.7 / 9.3 / 8.2 | 17.3 / 14.4 / 12.8 / 10.7 | 37.0 / 30.9 / 26.2 / 18.7 |
+
+**Decision: 720p.** Scrubbing is identical to 540p and builds are just as fast; disk use is about +37%. 1080p roughly doubles size again and noticeably hurts scrubbing at the p95. All 720p proxies are frame-exact (frame counts and timestamps match the source).
+
+**OBS CBR 80 Mbit/s clip** (`testclip 120fps cbr80.mp4`): H.264 High L5.0, 1080p120, 1 s GOP, no B-frames, 2 AAC streams. Per-second bitrate is 69–91 Mbit/s (mean 80.0, σ 4.1), so it's steady. Decode: HW 232 fps, SW 775 fps. Raw HW playback (adaptation pinned): 3/3 runs with LATE 0 and the queue full. One earlier run had a 16-frame burst, right after the file was copied in (cold cache).
+
+**Playback with the new policy** (40 s from 20 s, 60 / 120 fps timelines, 720p proxies): **LATE 0 in all 8 runs.**
+- 6 Mbit/s HEVC 60: original (HW).
+- 199 Mbit/s H.264 dual audio: original. HW on the 60 fps timeline. On the 120 fps timeline the decoder trial picks SW, with one switch.
+- CBR 80: original (HW).
+- Heavy HEVC 335 Mbit/s: proxy 720p.
+
+A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there were 0 UI frames over 20 ms. Pausing original-played clips kept the full-quality frame (no proxy flash). Heavy HEVC swaps to the original ~2.4 s after pausing.
+
+**Scrubbing unchanged vs Phase 4:** 67 / 100–117 ms behind the playhead on every clip. The original appears 146–181 ms after the playhead rests, or ~1.9 s for heavy HEVC.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅

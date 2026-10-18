@@ -65,6 +65,8 @@ pub struct VideoFrame {
     /// `(data, stride)` per plane; 2 planes for NV12, 3 for YUV420P.
     pub planes: Vec<(Vec<u8>, usize)>,
     pub color: ColorSpace,
+    /// Decoded from a proxy (reduced quality) rather than the original.
+    pub proxy: bool,
 }
 
 impl VideoFrame {
@@ -119,6 +121,7 @@ impl VideoFrame {
             layout,
             planes,
             color: ColorSpace { matrix, full_range: full_range_fmt || range == color::Range::JPEG, chroma },
+            proxy: false,
         })
     }
 

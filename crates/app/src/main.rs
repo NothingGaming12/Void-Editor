@@ -1,7 +1,8 @@
 //! Void Editor — a fast, native video editor.
 //!
 //! `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]
-//!   [--bench-start SECS] [--bench-log] [--max-audio-streams N] [--no-proxies]`
+//!   [--bench-start SECS] [--bench-log] [--max-audio-streams N] [--no-proxies]
+//!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
 //! Files given on the command line are imported and appended to the timeline.
 
 mod app;
@@ -9,6 +10,7 @@ mod bench;
 mod history;
 mod keymap;
 mod panels;
+mod settings;
 mod theme;
 mod thumbs;
 mod timeline;
@@ -27,12 +29,14 @@ fn main() -> Result<()> {
     let mut bench_opts = bench::Options::default();
     let mut max_audio_streams = None;
     let mut no_proxies = false;
+    let mut proxy_res = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let secs = |a: Option<String>| a.and_then(|s| s.parse().ok()).unwrap_or(10.0);
         match arg.as_str() {
             "--sw" => accel = HwAccel::Software,
             "--no-proxies" => no_proxies = true,
+            "--proxy-res" => proxy_res = args.next().and_then(|s| void_engine::ProxyResolution::parse(&s)),
             "--bench-start" => bench_opts.start = args.next().and_then(|s| s.parse().ok()),
             "--bench-log" => bench_opts.log = true,
             "--max-audio-streams" => max_audio_streams = args.next().and_then(|s| s.parse().ok()),
@@ -57,8 +61,15 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             Ok(Box::new({
-                let mut app =
-                    app::EditorApp::new(cc, files, accel, bench.map(|k| (k, bench_opts)), fps, max_audio_streams)?;
+                let mut app = app::EditorApp::new(
+                    cc,
+                    files,
+                    accel,
+                    bench.map(|k| (k, bench_opts)),
+                    fps,
+                    max_audio_streams,
+                    proxy_res,
+                )?;
                 app.use_proxies = !no_proxies;
                 app
             }))

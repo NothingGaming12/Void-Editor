@@ -29,7 +29,10 @@ Early development. It already plays, scrubs and cuts footage, but can't export y
 
 - **Playback.** Hardware-decoded (VAAPI), with audio as the master clock and frame-accurate seeking. 60 and 120 fps sources play without late frames, even under full CPU load.
 - **Adaptive decoding.** If the hardware decoder can't keep up with a very high bitrate source, playback switches that source to software decoding automatically.
-- **Proxies.** Generated automatically in the background as 960 px all-intra H.264 (VAAPI), with the heaviest sources first. Playback and scrubbing switch to a proxy as soon as it's ready. When you stop on a frame, the full-quality original replaces the proxy frame. Export always uses originals. Press **P** to toggle proxies.
+- **Proxies.** Generated automatically in the background as all-intra H.264 (VAAPI) at 540p, 720p (default) or 1080p, with the heaviest sources first. Export always uses originals. Press **P** to toggle proxies.
+  - **Scrubbing** uses the proxy, so the picture keeps up with the mouse. When you stop on a frame, the full-quality original replaces it.
+  - **Playback** uses the **original** whenever it can sustain the timeline frame rate, so playback is full quality. Only sources that can't (e.g. very high-bitrate HEVC) play from their proxy.
+  - A **"proxy"** badge in the preview shows whenever you're not seeing full quality, and the F3 overlay says what playback is decoding and why.
 - **Scrubbing.** Latest-wins seeking with a frame cache, keyframe-aware decode-or-seek decisions, and preview frames during fast drags. With proxies the picture stays about one UI frame behind the mouse, whatever the source codec or bitrate.
 - **Timeline.**
   - Multiple video and audio tracks, with filmstrip thumbnails, zoom and pan, and snapping to clip edges and the playhead.
@@ -66,7 +69,7 @@ cargo run --release -- path/to/video.mp4 [more files...]
 
 Files given on the command line are imported and appended to the timeline. You can also start without arguments and drop files onto the window, or press Ctrl+I.
 
-Options: `--fps N` sets the timeline frame rate (default 60). `--sw` forces software decoding.
+Options: `--fps N` sets the timeline frame rate (default 60). `--sw` forces software decoding. `--proxy-res 540p|720p|1080p` overrides the proxy setting for one run.
 
 ## Usage
 
@@ -97,7 +100,8 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | File | Purpose |
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
-| `~/.cache/void-editor/proxies/` | Proxy cache (~4–13 GB per hour of footage, depending on frame rate and content). Safe to delete. Right-click a media item to rebuild or delete its proxy. |
+| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
+| `~/.cache/void-editor/proxies/` | Proxy cache. Per hour of 1080p120 footage it takes about 8–13 GB at 540p, **11–17 GB at 720p** and 19–37 GB at 1080p, depending on content. Safe to delete. Right-click a media item to rebuild or delete its proxy. |
 | `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]`. Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
 
 Press **F5** to reload both without restarting.
@@ -107,7 +111,8 @@ Press **F5** to reload both without restarting.
 Developed and benchmarked on an AMD Ryzen 7 5800X with a Radeon RX 9070 XT (Mesa radeonsi/RADV, VAAPI H.264/HEVC/AV1) under Hyprland/Wayland, with 1080p60 and 1080p120 OBS recordings.
 
 - **Decoding.** Hardware decoders have a fixed bitstream throughput, about 170–210 Mbit/s for H.264 on this GPU. Above that, Void Editor falls back to software decoding.
-- **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Such sources are flagged "heavy" in the media list and get their proxy first; with the proxy they play and scrub smoothly.
+- **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Such sources are flagged "heavy" in the media list, get their proxy first, and play from it (720p by default) with 0 late frames.
+- **OBS CBR 80 Mbit/s** (H.264, 1080p120, 1 s keyframes, no B-frames) plays from the original on the hardware decoder with about 2× headroom (232 fps decode against 120 needed).
 - **Recording settings.** For editing originals directly, record at 50–100 Mbit/s (H.264) or 40–80 Mbit/s (HEVC).
 
 Other GPUs should work through wgpu (Vulkan) and VAAPI, but haven't been tested. Windows support is planned.

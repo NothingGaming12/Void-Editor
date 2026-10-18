@@ -21,6 +21,8 @@ pub(crate) struct DecodeStats {
     /// Current playback clock (timeline ticks), published by the player so the
     /// decoder can tell when it has fallen behind.
     pub clock: std::sync::atomic::AtomicI64,
+    /// What playback is decoding for the current clip, and why.
+    pub source: parking_lot::Mutex<String>,
 }
 
 impl DecodeStats {
