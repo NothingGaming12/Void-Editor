@@ -2,11 +2,14 @@
 //!
 //! `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]
 //!   [--bench-start SECS] [--bench-log] [--max-audio-streams N] [--no-proxies]
+//!   [--bench-export PATH]  (export the timeline while the bench runs)
 //!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
 //! Files given on the command line are imported and appended to the timeline.
 
 mod app;
 mod bench;
+mod export_ui;
+mod file_dialog;
 mod history;
 mod keymap;
 mod panels;
@@ -29,6 +32,7 @@ fn main() -> Result<()> {
     let mut bench_opts = bench::Options::default();
     let mut max_audio_streams = None;
     let mut no_proxies = false;
+    let mut bench_export = None;
     let mut proxy_res = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -43,6 +47,7 @@ fn main() -> Result<()> {
             "--fps" => fps = args.next().and_then(|s| s.parse::<i64>().ok()),
             "--bench-play" => bench = Some(bench::Kind::Play(secs(args.next()))),
             "--bench-scrub" => bench = Some(bench::Kind::Scrub(secs(args.next()))),
+            "--bench-export" => bench_export = args.next().map(PathBuf::from),
             _ => files.push(PathBuf::from(arg)),
         }
     }
@@ -71,6 +76,7 @@ fn main() -> Result<()> {
                     proxy_res,
                 )?;
                 app.use_proxies = !no_proxies;
+                app.bench_export = bench_export;
                 app
             }))
         }),

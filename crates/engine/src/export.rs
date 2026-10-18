@@ -1,0 +1,797 @@
+//! Export: render the timeline from the **original** media to an MP4/MKV file.
+//!
+//! Pipeline (background thread, its own GPU device and decoders):
+//! 1. **Audio** is mixed offline with [`TimelineAudio`] (the same code as live
+//!    playback) to raw f32 files: one stereo mixdown, or one per audible
+//!    audio track with *separate tracks*.
+//! 2. **Video**: for each output frame, the source frame at that timeline time
+//!    (same mapping as the preview) is decoded from the original, drawn by the
+//!    preview's [`VideoRenderer`] (with crop/fit for other aspect ratios), and
+//!    converted to NV12 BT.709 limited range on the GPU ([`Nv12Converter`]).
+//! 3. Frames are piped to an `ffmpeg` child that encodes (VAAPI H.264/HEVC,
+//!    or x264/x265), adds the audio as AAC 48 kHz and muxes with
+//!    `+faststart`. The output is tagged BT.709 / limited range.
+//!
+//! The file is written as `<name>.partial.<ext>` and renamed only on success;
+//! cancel or failure deletes it. Partial files are listed in a registry so a
+//! crash or kill is cleaned up on the next start ([`cleanup_stale`]).
+
+use crate::audio_render::{CHANNELS, TimelineAudio};
+use crate::proxy::{die_with_parent, render_node};
+use anyhow::{Context, Result, bail};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use void_core::{Project, Rational, SourceId, Time, TrackKind};
+use void_media::{HwAccel, VideoDecoder};
+use void_render::{Nv12Converter, VideoRenderer, YuvImage};
+
+/// Audio sample rate of exports.
+pub const AUDIO_RATE: u32 = 48_000;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Hevc,
+}
+
+impl Codec {
+    pub fn label(self) -> &'static str {
+        match self {
+            Codec::H264 => "H.264",
+            Codec::Hevc => "HEVC",
+        }
+    }
+}
+
+/// Output size and frame rate.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub name: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub fps: i64,
+    /// Default video bitrate / cap (kbit/s) per codec: (H.264, HEVC).
+    pub bitrate_kbps: (u32, u32),
+}
+
+impl Preset {
+    /// YouTube 1080p60: 2× YouTube's 12 Mbit/s upload recommendation, so the
+    /// upload isn't the quality bottleneck before YouTube re-encodes.
+    pub const YOUTUBE_1080P60: Preset =
+        Preset { name: "YouTube 1080p60", width: 1920, height: 1080, fps: 60, bitrate_kbps: (24_000, 16_000) };
+    /// Shorts / TikTok: 1080×1920 vertical, same pixel rate as 1080p60.
+    pub const SHORTS_1080X1920: Preset = Preset {
+        name: "YouTube Shorts 1080×1920 60 fps",
+        width: 1080,
+        height: 1920,
+        fps: 60,
+        bitrate_kbps: (24_000, 16_000),
+    };
+    /// 1080p120: twice the frames, ~1.7× the bitrate (inter-frame redundancy rises with fps).
+    pub const P1080_120: Preset =
+        Preset { name: "1080p120", width: 1920, height: 1080, fps: 120, bitrate_kbps: (40_000, 28_000) };
+
+    pub const ALL: [Preset; 3] = [Preset::YOUTUBE_1080P60, Preset::SHORTS_1080X1920, Preset::P1080_120];
+
+    pub fn default_kbps(&self, codec: Codec) -> u32 {
+        match codec {
+            Codec::H264 => self.bitrate_kbps.0,
+            Codec::Hevc => self.bitrate_kbps.1,
+        }
+    }
+}
+
+/// How the timeline frame is placed in an output of a different aspect ratio.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Framing {
+    /// Fill the output, cutting off the sides (or top/bottom). `offset` moves
+    /// the window: −1 = left/top edge, 0 = centre, 1 = right/bottom edge.
+    Crop { offset: f32 },
+    /// Show the whole frame with black bars.
+    Fit,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExportSettings {
+    pub path: PathBuf,
+    pub preset: Preset,
+    pub codec: Codec,
+    /// Average video bitrate (kbit/s); the peak is capped at 1.25×.
+    pub bitrate_kbps: u32,
+    /// Timeline range; `None` = the whole timeline.
+    pub range: Option<(Time, Time)>,
+    /// One AAC stream per audible audio track instead of a stereo mixdown.
+    pub separate_audio: bool,
+    pub framing: Framing,
+    /// Use x264/x265 if VAAPI encoding isn't available.
+    pub software_fallback: bool,
+    /// Force the software encoder (testing / user choice).
+    pub force_software: bool,
+}
+
+/// Where an export is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Preparing,
+    Audio,
+    Video,
+    Finishing,
+    Done,
+    Cancelled,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ExportProgress {
+    pub phase: Phase,
+    pub frames_done: u64,
+    pub frames_total: u64,
+    /// "VAAPI H.264" / "x264 (VAAPI unavailable: …)".
+    pub encoder: String,
+    pub started: Instant,
+    /// When the video phase started (for speed / ETA).
+    pub video_started: Option<Instant>,
+}
+
+impl ExportProgress {
+    /// Overall fraction 0..1 (audio counts as the first 5%).
+    pub fn fraction(&self) -> f32 {
+        match self.phase {
+            Phase::Preparing => 0.0,
+            Phase::Audio => 0.02,
+            Phase::Video => 0.05 + 0.93 * self.frames_done as f32 / self.frames_total.max(1) as f32,
+            Phase::Finishing => 0.99,
+            Phase::Done => 1.0,
+            _ => self.frames_done as f32 / self.frames_total.max(1) as f32,
+        }
+    }
+
+    /// Frames per second of the video phase so far.
+    pub fn fps(&self) -> f64 {
+        self.video_started.map_or(0.0, |t| self.frames_done as f64 / t.elapsed().as_secs_f64().max(1e-3))
+    }
+
+    pub fn eta(&self) -> Option<Duration> {
+        let fps = self.fps();
+        (fps > 0.0 && self.phase == Phase::Video)
+            .then(|| Duration::from_secs_f64((self.frames_total - self.frames_done) as f64 / fps))
+    }
+}
+
+/// A running export.
+pub struct ExportJob {
+    pub progress: Arc<Mutex<ExportProgress>>,
+    cancel: Arc<AtomicBool>,
+    pub settings: ExportSettings,
+}
+
+impl ExportJob {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn finished(&self) -> bool {
+        matches!(self.progress.lock().phase, Phase::Done | Phase::Cancelled | Phase::Failed(_))
+    }
+
+    /// Cancel and wait until the worker has stopped the encoder and removed
+    /// the partial file (at most `timeout`). Used on quit. Returns whether it finished.
+    pub fn cancel_and_wait(&self, timeout: Duration) -> bool {
+        self.cancel();
+        let until = Instant::now() + timeout;
+        while !self.finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.finished()
+    }
+}
+
+/// Start exporting `project` in the background. `notify` is called on progress.
+pub fn start_export(project: Arc<Project>, settings: ExportSettings, notify: impl Fn() + Send + 'static) -> ExportJob {
+    let progress = Arc::new(Mutex::new(ExportProgress {
+        phase: Phase::Preparing,
+        frames_done: 0,
+        frames_total: 0,
+        encoder: String::new(),
+        started: Instant::now(),
+        video_started: None,
+    }));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (p, c, s) = (progress.clone(), cancel.clone(), settings.clone());
+    std::thread::Builder::new()
+        .name("export".into())
+        .spawn(move || {
+            let result = run(&project, &s, &p, &c, &notify);
+            let mut pr = p.lock();
+            pr.phase = match result {
+                Ok(()) => Phase::Done,
+                Err(_) if c.load(Ordering::Relaxed) => Phase::Cancelled,
+                Err(e) => {
+                    log::error!("export failed: {e:#}");
+                    Phase::Failed(format!("{e:#}"))
+                }
+            };
+            drop(pr);
+            notify();
+        })
+        .expect("spawn export thread");
+    ExportJob { progress, cancel, settings }
+}
+
+/// Timeline range to export: `range` clamped to the timeline, snapped to frames.
+pub fn export_range(project: &Project, settings: &ExportSettings) -> (Time, Time) {
+    let fps = Rational::new(settings.preset.fps, 1);
+    let end = project.duration();
+    let (a, b) = settings.range.unwrap_or((Time::ZERO, end));
+    let snap = |t: Time| Time::from_frame(t.to_frame(fps), fps);
+    (snap(a.max(Time::ZERO)), snap(b.min(end)))
+}
+
+/// Normalised source rectangle for the framing (see [`Framing`]).
+pub fn framing_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32, framing: Framing) -> [f32; 4] {
+    let src_ar = src_w as f32 / src_h as f32;
+    let out_ar = out_w as f32 / out_h as f32;
+    if (src_ar - out_ar).abs() < 1e-3 {
+        return void_render::FULL_FRAME;
+    }
+    match framing {
+        Framing::Crop { offset } => {
+            let offset = offset.clamp(-1.0, 1.0);
+            if src_ar > out_ar {
+                let w = out_ar / src_ar;
+                [(1.0 - w) / 2.0 * (1.0 + offset), 0.0, w, 1.0]
+            } else {
+                let h = src_ar / out_ar;
+                [0.0, (1.0 - h) / 2.0 * (1.0 + offset), 1.0, h]
+            }
+        }
+        Framing::Fit => {
+            if src_ar > out_ar {
+                let h = src_ar / out_ar;
+                [0.0, (1.0 - h) / 2.0, 1.0, h]
+            } else {
+                let w = out_ar / src_ar;
+                [(1.0 - w) / 2.0, 0.0, w, 1.0]
+            }
+        }
+    }
+}
+
+// ---- Cleanup registry -----------------------------------------------------
+
+fn work_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("export")
+}
+
+fn registry() -> PathBuf {
+    work_dir().join("in-progress.txt")
+}
+
+/// Registry lines are `<pid>\t<partial path>`, so a second running instance's
+/// export is never mistaken for a stale one.
+fn register(path: &Path) {
+    let _ = std::fs::create_dir_all(work_dir());
+    let mut list = std::fs::read_to_string(registry()).unwrap_or_default();
+    list.push_str(&format!("{}\t{}\n", std::process::id(), path.display()));
+    let _ = std::fs::write(registry(), list);
+}
+
+fn unregister(path: &Path) {
+    let Ok(list) = std::fs::read_to_string(registry()) else { return };
+    let rest: String = list
+        .lines()
+        .filter(|l| l.split_once('\t').is_none_or(|(_, p)| Path::new(p) != path))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let _ = std::fs::write(registry(), rest);
+}
+
+fn pid_alive(pid: &str) -> bool {
+    pid.parse::<u32>().is_ok_and(|p| Path::new(&format!("/proc/{p}")).exists())
+}
+
+/// Delete partial outputs and temp audio left by an export whose process
+/// died (killed, crashed). Exports of other running instances are kept.
+/// Call at startup.
+pub fn cleanup_stale() {
+    if let Ok(list) = std::fs::read_to_string(registry()) {
+        let mut keep = String::new();
+        for line in list.lines().filter(|l| !l.is_empty()) {
+            match line.split_once('\t') {
+                Some((pid, _)) if pid_alive(pid) => keep.push_str(&format!("{line}\n")),
+                Some((_, path)) if std::fs::remove_file(path).is_ok() => {
+                    log::info!("removed partial export {path}");
+                }
+                _ => {}
+            }
+        }
+        let _ = std::fs::write(registry(), keep);
+    }
+    // Temp dirs are named `<pid>-<n>`.
+    for entry in std::fs::read_dir(work_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir() && name.split_once('-').is_some_and(|(pid, _)| !pid_alive(pid)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Partial path next to the final output: `clip.partial.mp4`.
+pub fn partial_path(path: &Path) -> PathBuf {
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
+    path.with_extension(format!("partial.{ext}"))
+}
+
+// ---- Worker -----------------------------------------------------------------
+
+fn run(
+    project: &Project,
+    s: &ExportSettings,
+    progress: &Mutex<ExportProgress>,
+    cancel: &AtomicBool,
+    notify: &dyn Fn(),
+) -> Result<()> {
+    let (start, end) = export_range(project, s);
+    if end <= start {
+        bail!("nothing to export (empty range)");
+    }
+    let fps = Rational::new(s.preset.fps, 1);
+    let total = (end - start).to_frame(fps) as u64;
+    {
+        let mut p = progress.lock();
+        p.frames_total = total;
+    }
+    std::fs::create_dir_all(work_dir())?;
+    let partial = partial_path(&s.path);
+    register(&partial);
+    static JOBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let job = JOBS.fetch_add(1, Ordering::Relaxed);
+    let tmp = work_dir().join(format!("{}-{job}", std::process::id()));
+    std::fs::create_dir_all(&tmp)?;
+    let result = (|| {
+        // 1. Audio.
+        progress.lock().phase = Phase::Audio;
+        notify();
+        let audio = render_audio(project, s, start, end, &tmp, cancel)?;
+
+        // 2. Encoder.
+        let vaapi_ok = !s.force_software && vaapi_works(s.codec, s.preset.width, s.preset.height);
+        let encoder = match (vaapi_ok, s.software_fallback || s.force_software) {
+            (true, _) => format!("VAAPI {}", s.codec.label()),
+            (false, true) if s.force_software => software_name(s.codec).to_string(),
+            (false, true) => format!("{} (VAAPI encode unavailable)", software_name(s.codec)),
+            (false, false) => bail!("VAAPI {} encoding isn't available (software fallback is off)", s.codec.label()),
+        };
+        progress.lock().encoder = encoder;
+
+        // 3. Video frames → ffmpeg.
+        {
+            let mut p = progress.lock();
+            p.phase = Phase::Video;
+            p.video_started = Some(Instant::now());
+        }
+        notify();
+        let mut child = spawn_ffmpeg(s, &audio, &partial, vaapi_ok)?;
+        let stderr = collect_stderr(&mut child);
+        let video = encode_video(project, s, start, total, &mut child, progress, cancel, notify);
+        // Close the pipe: ffmpeg sees end of input and finishes the file.
+        drop(child.stdin.take());
+        if let Err(e) = video {
+            let _ = child.kill();
+            let status = child.wait();
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            let encoder = progress.lock().encoder.clone();
+            let status = status.map_or_else(|e| e.to_string(), |s| s.to_string());
+            let mut msg = format!("{e:#}\nThe {encoder} encoder quit ({status}); nothing was written.");
+            for line in stderr.lock().iter() {
+                msg.push('\n');
+                msg.push_str(line);
+            }
+            bail!(msg);
+        }
+        progress.lock().phase = Phase::Finishing;
+        notify();
+        let status = child.wait()?;
+        if !status.success() {
+            bail!("the encoder failed ({status}):\n{}", stderr.lock().join("\n"));
+        }
+        // Sanity check before accepting the file.
+        let info = void_media::probe(&partial).context("checking the exported file")?;
+        let frames = info.video_streams().next().map_or(0, |v| v.frame_count) as u64;
+        if frames != total {
+            bail!("exported file has {frames} frames, expected {total}");
+        }
+        decode_check(&partial, (end - start).as_seconds()).context("checking the exported file")?;
+        std::fs::rename(&partial, &s.path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    unregister(&partial);
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
+
+/// Mix the range to raw f32 stereo files. Mixdown: one file; separate tracks:
+/// one per audible audio track (the track soloed alone, its volume applied).
+fn render_audio(
+    project: &Project,
+    s: &ExportSettings,
+    start: Time,
+    end: Time,
+    dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<(PathBuf, String)>> {
+    let tracks: Vec<_> = project.tracks_of(TrackKind::Audio).collect();
+    let audible = void_audio::mix::audible(&tracks.iter().map(|t| (t.mute, t.solo)).collect::<Vec<_>>());
+    let mut jobs: Vec<(Project, String)> = vec![];
+    if s.separate_audio {
+        for (t, _) in tracks.iter().zip(&audible).filter(|(_, a)| **a) {
+            let mut p = project.clone();
+            for other in p.tracks.iter_mut().filter(|o| o.kind == TrackKind::Audio) {
+                other.solo = other.id == t.id;
+            }
+            jobs.push((p, t.name.clone()));
+        }
+    }
+    if jobs.is_empty() {
+        jobs.push((project.clone(), "Mix".into()));
+    }
+    let frames_total = ((end - start).as_seconds() * AUDIO_RATE as f64).round() as usize;
+    let mut out = vec![];
+    for (i, (p, name)) in jobs.into_iter().enumerate() {
+        let path = dir.join(format!("audio{i}.f32"));
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&path)?);
+        let mut audio = TimelineAudio::new(Arc::new(p), AUDIO_RATE);
+        let mut buf = vec![0f32; 4096 * CHANNELS];
+        let (mut done, mut t) = (0usize, start);
+        while done < frames_total {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            let n = (frames_total - done).min(4096);
+            let chunk = &mut buf[..n * CHANNELS];
+            audio.render(t, chunk);
+            file.write_all(bytemuck_f32(chunk))?;
+            done += n;
+            // Exact sample positions (no accumulated rounding).
+            t = start + audio.frames_to_time(done);
+            // Close decoders of clips already passed (long timelines).
+            audio.prune(t);
+        }
+        file.flush()?;
+        out.push((path, name));
+    }
+    Ok(out)
+}
+
+fn bytemuck_f32(s: &[f32]) -> &[u8] {
+    // SAFETY: f32 has no invalid bit patterns; we only reinterpret as bytes.
+    unsafe { std::slice::from_raw_parts(s.as_ptr() as *const u8, std::mem::size_of_val(s)) }
+}
+
+fn software_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "x264 (software)",
+        Codec::Hevc => "x265 (software)",
+    }
+}
+
+/// Can this machine VAAPI-encode `codec` at `width`×`height`? Encodes a few
+/// frames at the real export size: hardware encoders have size limits (RDNA4
+/// HEVC: width ≥ 384), so a tiny probe frame would give the wrong answer.
+pub fn vaapi_works(codec: Codec, width: u32, height: u32) -> bool {
+    let enc = match codec {
+        Codec::H264 => "h264_vaapi",
+        Codec::Hevc => "hevc_vaapi",
+    };
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-init_hw_device"])
+        .arg(format!("vaapi=va:{}", render_node()))
+        .args(["-filter_hw_device", "va", "-f", "lavfi", "-i"])
+        .arg(format!("color=black:s={width}x{height}:d=0.1"))
+        .arg("-vf")
+        .args(["format=nv12,hwupload", "-c:v", enc, "-f", "null", "-"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    die_with_parent(&mut cmd);
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+fn spawn_ffmpeg(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, vaapi: bool) -> Result<Child> {
+    let mut cmd = ffmpeg_command(s, audio, out, vaapi);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    die_with_parent(&mut cmd);
+    cmd.spawn().context("starting ffmpeg (is it installed?)")
+}
+
+fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, vaapi: bool) -> Command {
+    let (w, h, fps) = (s.preset.width, s.preset.height, s.preset.fps);
+    let kbps = s.bitrate_kbps;
+    let max = kbps + kbps / 4;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+    if vaapi {
+        cmd.arg("-init_hw_device").arg(format!("vaapi=va:{}", render_node())).args(["-filter_hw_device", "va"]);
+    }
+    // Video from our pipe: NV12 already BT.709 limited range.
+    cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()]);
+    cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
+    cmd.args(["-i", "pipe:0"]);
+    for (path, _) in audio {
+        cmd.args(["-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i"]).arg(path);
+    }
+    cmd.args(["-map", "0:v:0"]);
+    for i in 0..audio.len() {
+        cmd.args(["-map", &format!("{}:a:0", i + 1)]);
+    }
+    let gop = (fps * 2).to_string();
+    match (vaapi, s.codec) {
+        (true, codec) => {
+            cmd.args(["-vf", "format=nv12,hwupload"]);
+            cmd.args(["-c:v", if codec == Codec::H264 { "h264_vaapi" } else { "hevc_vaapi" }]);
+            cmd.args(["-profile:v", if codec == Codec::H264 { "high" } else { "main" }]);
+            cmd.args(["-rc_mode", "VBR"]);
+            // HEVC keeps the default `hev1` tag: hevc_vaapi changes its PPS
+            // between GOPs, and under `hvc1` the muxer drops those in-band
+            // parameter sets, leaving an undecodable stream.
+        }
+        (false, Codec::H264) => {
+            cmd.args(["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-profile:v", "high"]);
+        }
+        (false, Codec::Hevc) => {
+            cmd.args(["-c:v", "libx265", "-preset", "medium", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"]);
+        }
+    }
+    cmd.args(["-b:v", &format!("{kbps}k"), "-maxrate", &format!("{max}k"), "-bufsize", &format!("{}k", max * 2)]);
+    cmd.args(["-g", &gop]);
+    cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
+    if !audio.is_empty() {
+        let audio_kbps = if audio.len() == 1 { "320k" } else { "256k" };
+        cmd.args(["-c:a", "aac", "-b:a", audio_kbps, "-ar", &AUDIO_RATE.to_string()]);
+        for (i, (_, name)) in audio.iter().enumerate() {
+            cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("title={name}"));
+        }
+    }
+    let is_mp4 = out.extension().is_none_or(|e| {
+        let e = e.to_string_lossy().to_ascii_lowercase();
+        e == "mp4" || e == "mov" || e == "m4v"
+    });
+    if is_mp4 {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    cmd.arg(out);
+    cmd
+}
+
+/// Decode a few seconds at the start, middle and end of the file and fail on
+/// any decoder error. Catches broken bitstreams that still have the right
+/// frame count (e.g. hevc_vaapi under the `hvc1` tag, whose in-band parameter
+/// sets the muxer drops).
+fn decode_check(path: &Path, seconds: f64) -> Result<()> {
+    let span = 2.0f64.min(seconds);
+    for at in [0.0, (seconds - span) / 2.0, seconds - span] {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{:.3}", at.max(0.0))]);
+        cmd.arg("-i").arg(path).args(["-t", &format!("{span:.3}"), "-an", "-f", "null", "-"]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        die_with_parent(&mut cmd);
+        let out = cmd.output().context("running ffmpeg")?;
+        let errors = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() || !errors.trim().is_empty() {
+            let first: Vec<&str> = errors.lines().take(3).collect();
+            bail!("the encoded video doesn't decode cleanly at {at:.1}s:\n{}", first.join("\n"));
+        }
+    }
+    Ok(())
+}
+
+/// Keep the last lines of the encoder's stderr for error messages.
+fn collect_stderr(child: &mut Child) -> Arc<Mutex<Vec<String>>> {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    if let Some(err) = child.stderr.take() {
+        let l = lines.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(err);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                let mut v = l.lock();
+                v.push(line.trim_end().to_string());
+                let excess = v.len().saturating_sub(12);
+                v.drain(..excess);
+                line.clear();
+            }
+            let mut rest = String::new();
+            let _ = reader.read_to_string(&mut rest);
+        });
+    }
+    lines
+}
+
+/// Decodes original source frames in timeline order.
+struct SourceFrames {
+    decoders: HashMap<SourceId, (VideoDecoder, Option<void_media::VideoFrame>)>,
+}
+
+impl SourceFrames {
+    /// The source frame shown at `source_time` of `source`.
+    fn frame(&mut self, source: &void_core::Source, source_time: Time) -> Result<Option<&void_media::VideoFrame>> {
+        let (dec, last) = match self.decoders.entry(source.id) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                // Software decode for H.264 (faster than VAAPI on this hardware at
+                // any bitrate); hardware for HEVC/AV1.
+                let accel = match source.video.as_ref().map(|v| v.codec.as_str()) {
+                    Some("h264") => HwAccel::Software,
+                    _ => HwAccel::platform_default(),
+                };
+                e.insert((VideoDecoder::open(&source.path, accel)?, None))
+            }
+        };
+        if dec.current_covers(source_time) && last.is_some() {
+            return Ok(last.as_ref());
+        }
+        if !dec.can_decode_forward_to(source_time, Time::from_seconds(3.0)) {
+            dec.seek_keyframe(source_time)?;
+        }
+        while let Some(f) = dec.next_frame()? {
+            if dec.current_covers(source_time) || f.time > source_time {
+                *last = Some(dec.take_frame(f)?);
+                return Ok(last.as_ref());
+            }
+        }
+        Ok(last.as_ref())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_video(
+    project: &Project,
+    s: &ExportSettings,
+    start: Time,
+    total: u64,
+    child: &mut Child,
+    progress: &Mutex<ExportProgress>,
+    cancel: &AtomicBool,
+    notify: &dyn Fn(),
+) -> Result<()> {
+    let (device, queue) = void_render::headless_device().context("no GPU adapter for export")?;
+    let mut renderer = VideoRenderer::new(&device);
+    let mut conv = Nv12Converter::new(&device);
+    let mut frames = SourceFrames { decoders: HashMap::new() };
+    let mut nv12 = Vec::new();
+    let stdin = child.stdin.as_mut().context("encoder stdin")?;
+    let fps = Rational::new(s.preset.fps, 1);
+    let (w, h) = (s.preset.width, s.preset.height);
+    let mut last_notify = Instant::now();
+    for i in 0..total {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        let t = start + Time::from_frame(i as i64, fps);
+        let hit = project.top_video_at(t);
+        match hit {
+            Some(hit) => {
+                let src = hit.source.clone();
+                match frames.frame(&src, hit.source_time)? {
+                    Some(vf) => {
+                        let img = YuvImage {
+                            width: vf.width,
+                            height: vf.height,
+                            layout: vf.layout,
+                            planes: vf.plane_refs(),
+                            color: vf.color,
+                        };
+                        let crop = framing_rect(vf.width, vf.height, w, h, s.framing);
+                        renderer.draw_cropped(&device, &queue, &img, w, h, crop);
+                    }
+                    None => {
+                        renderer.draw_black(&device, &queue, w, h);
+                    }
+                }
+            }
+            None => {
+                renderer.draw_black(&device, &queue, w, h);
+            }
+        }
+        conv.convert(&device, &queue, renderer.output_texture().context("render output")?, &mut nv12);
+        stdin.write_all(&nv12).context("the encoder stopped accepting frames")?;
+        progress.lock().frames_done = i + 1;
+        if last_notify.elapsed() >= Duration::from_millis(100) {
+            notify();
+            last_notify = Instant::now();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framing_rects() {
+        // 16:9 into 9:16, centre crop: a centred vertical strip.
+        let r = framing_rect(1920, 1080, 1080, 1920, Framing::Crop { offset: 0.0 });
+        assert!((r[2] - (1080.0 / 1920.0) / (1920.0 / 1080.0)).abs() < 1e-4);
+        assert!((r[0] - (1.0 - r[2]) / 2.0).abs() < 1e-4);
+        // Offset −1 / +1 reach the edges.
+        assert!(framing_rect(1920, 1080, 1080, 1920, Framing::Crop { offset: -1.0 })[0].abs() < 1e-6);
+        let right = framing_rect(1920, 1080, 1080, 1920, Framing::Crop { offset: 1.0 });
+        assert!((right[0] + right[2] - 1.0).abs() < 1e-4);
+        // Fit: full width, taller-than-source window (black bars above/below).
+        let fit = framing_rect(1920, 1080, 1080, 1920, Framing::Fit);
+        assert_eq!(fit[2], 1.0);
+        assert!(fit[3] > 1.0 && fit[1] < 0.0);
+        // Same aspect: full frame.
+        assert_eq!(framing_rect(1920, 1080, 1280, 720, Framing::Fit), void_render::FULL_FRAME);
+    }
+
+    #[test]
+    fn range_is_clamped_and_snapped() {
+        let p = Project::default();
+        let s = ExportSettings {
+            path: "x.mp4".into(),
+            preset: Preset::YOUTUBE_1080P60,
+            codec: Codec::H264,
+            bitrate_kbps: 1000,
+            range: Some((Time::from_seconds(-1.0), Time::from_seconds(5.0))),
+            separate_audio: false,
+            framing: Framing::Fit,
+            software_fallback: true,
+            force_software: false,
+        };
+        assert_eq!(export_range(&p, &s), (Time::ZERO, Time::ZERO), "empty project");
+    }
+
+    #[test]
+    fn encoder_arguments() {
+        let mut s = ExportSettings {
+            path: "x.mp4".into(),
+            preset: Preset::YOUTUBE_1080P60,
+            codec: Codec::Hevc,
+            bitrate_kbps: 16000,
+            range: None,
+            separate_audio: false,
+            framing: Framing::Fit,
+            software_fallback: true,
+            force_software: false,
+        };
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let args = |s: &ExportSettings, vaapi| -> Vec<String> {
+            ffmpeg_command(s, &audio, Path::new("x.partial.mp4"), vaapi)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |a: &[String], pair: [&str; 2]| a.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]);
+        let hevc = args(&s, true);
+        assert!(has(&hevc, ["-c:v", "hevc_vaapi"]));
+        // hvc1 makes the muxer drop hevc_vaapi's changing in-band PPS (broken stream).
+        assert!(!hevc.iter().any(|a| a == "hvc1"), "{hevc:?}");
+        for pair in [["-color_range", "tv"], ["-colorspace", "bt709"], ["-movflags", "+faststart"], ["-b:v", "16000k"]]
+        {
+            assert!(has(&hevc, pair), "missing {pair:?}");
+        }
+        // libx265's parameter sets are constant, so hvc1 (Apple-friendly) is safe.
+        assert!(args(&s, false).iter().any(|a| a == "hvc1"));
+        s.codec = Codec::H264;
+        assert!(has(&args(&s, true), ["-c:v", "h264_vaapi"]));
+        assert!(has(&args(&s, false), ["-c:v", "libx264"]));
+    }
+
+    #[test]
+    fn partial_names() {
+        assert_eq!(partial_path(Path::new("/a/b.mp4")), PathBuf::from("/a/b.partial.mp4"));
+        assert_eq!(partial_path(Path::new("/a/b.mkv")), PathBuf::from("/a/b.partial.mkv"));
+    }
+}

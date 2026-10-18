@@ -89,3 +89,41 @@ fn output_texture_is_not_srgb() {
     // linearised on sample and everything would look too dark.
     assert!(!void_render::OUTPUT_FORMAT.is_srgb());
 }
+
+/// Export path: YUV in → renderer (RGB) → `Nv12Converter` → NV12 out must give
+/// back the same BT.709 limited-range values (8-bit RGB in between costs ≤ 2).
+#[test]
+fn nv12_export_round_trip() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let color = ColorSpace { matrix: ColorMatrix::Bt709, full_range: false, chroma: ChromaLocation::Left };
+    let mut conv = void_render::Nv12Converter::new(&device);
+    let mut out = vec![];
+    let mut worst = 0u8;
+    for rgb in [[0u8, 0, 0], [255, 255, 255], [128, 128, 128], [191, 0, 0], [0xc1, 0x86, 0xf9], [224, 172, 105]] {
+        let yuv = rgb_to_yuv(rgb, ColorMatrix::Bt709, false);
+        let (cw, ch) = ((W / 2) as usize, (H / 2) as usize);
+        let y = vec![yuv[0]; (W * H) as usize];
+        let uv = [yuv[1], yuv[2]].repeat(cw * ch);
+        let img = YuvImage {
+            width: W,
+            height: H,
+            layout: PixelLayout::Nv12,
+            planes: [(&y, W as usize), (&uv, cw * 2), (&[], 0)],
+            color,
+        };
+        let mut r = VideoRenderer::new(&device);
+        r.draw(&device, &queue, &img);
+        conv.convert(&device, &queue, r.output_texture().unwrap(), &mut out);
+        assert_eq!(out.len(), (W * H * 3 / 2) as usize);
+        let centre_y = out[(H / 2 * W + W / 2) as usize];
+        let uv_off = (W * H) as usize + (ch / 2 * cw * 2 + cw / 2 * 2);
+        let got = [centre_y, out[uv_off], out[uv_off + 1]];
+        let err = (0..3).map(|i| got[i].abs_diff(yuv[i])).max().unwrap();
+        assert!(err <= 2, "{rgb:?}: yuv {yuv:?} came back as {got:?}");
+        worst = worst.max(err);
+    }
+    eprintln!("nv12 round trip worst error: {worst} levels");
+}
