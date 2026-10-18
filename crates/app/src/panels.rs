@@ -12,7 +12,11 @@ fn heading(ui: &mut egui::Ui, app: &EditorApp, text: &str) {
 
 fn fmt_duration(t: Time) -> String {
     let s = t.as_seconds().max(0.0) as u64;
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// Imported files. Drag an item onto the timeline, or double-click to append.
@@ -80,7 +84,9 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
     let row = |ui: &mut egui::Ui, k: &str, v: String| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(k).color(r.text_hint));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v).color(r.text)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(v).color(r.text))
+            });
         });
     };
     let first = app.selection.iter().next().copied();
@@ -95,10 +101,14 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.label(RichText::new(source.map_or("missing", |s| s.name.as_str())).color(r.text).strong());
             ui.add_space(4.0);
             row(ui, "Track", track.name.clone());
-            row(ui, "Stream", match clip.stream {
-                StreamRef::Video => "video".into(),
-                StreamRef::Audio(i) => format!("audio #{i}"),
-            });
+            row(
+                ui,
+                "Stream",
+                match clip.stream {
+                    StreamRef::Video => "video".into(),
+                    StreamRef::Audio(i) => format!("audio #{i}"),
+                },
+            );
             row(ui, "Start", clip.start.to_string());
             row(ui, "End", clip.end().to_string());
             row(ui, "Duration", clip.duration.to_string());

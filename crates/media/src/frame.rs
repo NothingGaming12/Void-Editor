@@ -1,6 +1,10 @@
 //! Owned decoded video frames in CPU memory, independent of FFmpeg types.
 
-use ffmpeg_next::{format::Pixel, frame, util::{chroma, color}};
+use ffmpeg_next::{
+    format::Pixel,
+    frame,
+    util::{chroma, color},
+};
 use std::sync::Mutex;
 use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout, Time};
 
@@ -38,11 +42,15 @@ static POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 const POOL_MAX: usize = 96;
 
 fn pooled_copy(src: &[u8]) -> Vec<u8> {
-    let mut buf = POOL.lock().ok().and_then(|mut p| {
-        // Prefer a buffer that already has the capacity.
-        let i = p.iter().position(|b| b.capacity() >= src.len())?;
-        Some(p.swap_remove(i))
-    }).unwrap_or_default();
+    let mut buf = POOL
+        .lock()
+        .ok()
+        .and_then(|mut p| {
+            // Prefer a buffer that already has the capacity.
+            let i = p.iter().position(|b| b.capacity() >= src.len())?;
+            Some(p.swap_remove(i))
+        })
+        .unwrap_or_default();
     buf.clear();
     buf.extend_from_slice(src);
     buf
@@ -110,11 +118,7 @@ impl VideoFrame {
             height: f.height(),
             layout,
             planes,
-            color: ColorSpace {
-                matrix,
-                full_range: full_range_fmt || range == color::Range::JPEG,
-                chroma,
-            },
+            color: ColorSpace { matrix, full_range: full_range_fmt || range == color::Range::JPEG, chroma },
         })
     }
 

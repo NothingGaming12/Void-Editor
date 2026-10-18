@@ -18,8 +18,7 @@ use std::path::PathBuf;
 use void_media::HwAccel;
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu=warn,naga=warn"))
-        .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu=warn,naga=warn")).init();
 
     let mut files = vec![];
     let mut accel = HwAccel::platform_default();
@@ -54,7 +53,9 @@ fn main() -> Result<()> {
     eframe::run_native(
         "void-editor",
         options,
-        Box::new(move |cc| Ok(Box::new(app::EditorApp::new(cc, files, accel, bench.map(|k| (k, bench_opts)), fps, max_audio_streams)?))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::EditorApp::new(cc, files, accel, bench.map(|k| (k, bench_opts)), fps, max_audio_streams)?))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }

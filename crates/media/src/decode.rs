@@ -1,9 +1,9 @@
 //! Video decoding with optional hardware acceleration and frame-accurate seeking.
 
-use crate::hwaccel::{HwAccel, HwDevice};
-use anyhow::{bail, Context as _, Result};
 use crate::frame::{StreamColor, VideoFrame};
-use ffmpeg_next::{codec, decoder, format, frame, media, software::scaling, Packet};
+use crate::hwaccel::{HwAccel, HwDevice};
+use anyhow::{Context as _, Result, bail};
+use ffmpeg_next::{Packet, codec, decoder, format, frame, media, software::scaling};
 use ffmpeg_sys_next as sys;
 use std::path::Path;
 use void_core::{Rational, Time};
@@ -254,7 +254,16 @@ impl VideoDecoder {
                 void_core::ColorMatrix::Bt2020 => sys::SWS_CS_BT2020,
                 void_core::ColorMatrix::Bt601 => sys::SWS_CS_ITU601,
             });
-            sys::sws_setColorspaceDetails(scaler.as_mut_ptr(), coeffs, full_range as i32, coeffs, 1, 0, 1 << 16, 1 << 16);
+            sys::sws_setColorspaceDetails(
+                scaler.as_mut_ptr(),
+                coeffs,
+                full_range as i32,
+                coeffs,
+                1,
+                0,
+                1 << 16,
+                1 << 16,
+            );
         }
         let mut out = frame::Video::empty();
         scaler.run(src, &mut out)?;
@@ -300,7 +309,15 @@ impl VideoDecoder {
         let (fmt, w, h) = (f.format(), f.width(), f.height());
         let scaler = match &mut self.scaler {
             Some(s) if s.input().format == fmt && s.input().width == w && s.input().height == h => s,
-            _ => self.scaler.insert(scaling::Context::get(fmt, w, h, format::Pixel::YUV420P, w, h, scaling::Flags::POINT)?),
+            _ => self.scaler.insert(scaling::Context::get(
+                fmt,
+                w,
+                h,
+                format::Pixel::YUV420P,
+                w,
+                h,
+                scaling::Flags::POINT,
+            )?),
         };
         let mut out = frame::Video::empty();
         let src = if self.frame.format() == format::Pixel::VAAPI { &self.sw_frame } else { &self.frame };

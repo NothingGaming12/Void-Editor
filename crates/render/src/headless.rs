@@ -23,7 +23,9 @@ pub fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
 pub fn displayed_rgb(raw_rgba: &[u8]) -> Vec<u8> {
     let srgb = OUTPUT_FORMAT.is_srgb();
     raw_rgba
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|px| {
             let f = |c: u8| -> u8 {
                 if !srgb {

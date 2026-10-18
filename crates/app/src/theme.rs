@@ -40,9 +40,31 @@ macro_rules! roles {
 }
 
 roles!(
-    letterbox, panel, lanes, widget, widget_hover, widget_active, border, clip_border, gridline, tick_minor,
-    tick_major, text_disabled, text_hint, text_secondary, text, accent, accent_hover, clip_video, clip_audio,
-    clip_text, clip_zoom, danger, warning, proxy_ready, proxy_building,
+    letterbox,
+    panel,
+    lanes,
+    widget,
+    widget_hover,
+    widget_active,
+    border,
+    clip_border,
+    gridline,
+    tick_minor,
+    tick_major,
+    text_disabled,
+    text_hint,
+    text_secondary,
+    text,
+    accent,
+    accent_hover,
+    clip_video,
+    clip_audio,
+    clip_text,
+    clip_zoom,
+    danger,
+    warning,
+    proxy_ready,
+    proxy_building,
 );
 
 #[allow(dead_code)]
@@ -75,7 +97,10 @@ impl Theme {
     pub fn load() -> Self {
         let default = Self::parse(DEFAULT_THEME, None).expect("built-in theme is valid");
         let Some(path) = Self::user_path().filter(|p| p.exists()) else { return default };
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Self::parse(DEFAULT_THEME, Some(&s))) {
+        match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| Self::parse(DEFAULT_THEME, Some(&s)))
+        {
             Ok(t) => {
                 log::info!("theme: loaded \"{}\" from {}", t.name, path.display());
                 t

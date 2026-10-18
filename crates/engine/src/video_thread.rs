@@ -14,7 +14,7 @@
 use crate::cache::FrameCache;
 use crate::stats::DecodeStats;
 use anyhow::Result;
-use crossbeam_channel::{Receiver, Sender, SendTimeoutError, TryRecvError};
+use crossbeam_channel::{Receiver, SendTimeoutError, Sender, TryRecvError};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,9 +39,15 @@ const CACHE_BUDGET: usize = 1536 << 20;
 pub(crate) enum VideoCmd {
     Project(Arc<Project>),
     /// Show the frame at timeline `time`; frames sent afterwards carry `generation`.
-    Seek { time: Time, generation: u64 },
+    Seek {
+        time: Time,
+        generation: u64,
+    },
     /// Play from timeline `time`.
-    Play { time: Time, generation: u64 },
+    Play {
+        time: Time,
+        generation: u64,
+    },
     Pause,
 }
 
@@ -207,7 +213,16 @@ impl Worker {
             let accel = self.policy.get(&source.id).map_or(self.accel, |p| p.accel);
             let dec = VideoDecoder::open(&source.path, accel)?;
             log::info!("opened {} ({:?})", source.name, dec.accel());
-            self.decoders.insert(source.id, OpenDecoder { dec, last_used: Instant::now(), last_frame: None, perf: (0, 0, usize::MAX), warmup: PERF_WINDOW });
+            self.decoders.insert(
+                source.id,
+                OpenDecoder {
+                    dec,
+                    last_used: Instant::now(),
+                    last_frame: None,
+                    perf: (0, 0, usize::MAX),
+                    warmup: PERF_WINDOW,
+                },
+            );
         }
         let d = self.decoders.get_mut(&source.id).unwrap();
         d.last_used = Instant::now();
@@ -248,7 +263,8 @@ impl Worker {
 
     /// Re-evaluate the decoder choice for `source` from playback cost.
     fn adapt_decoder(&mut self, source: &Source, us: u64, budget_us: f64) -> Result<()> {
-        let policy = *self.policy.entry(source.id).or_insert(DecoderPolicy { accel: self.accel, hw_cost: None, settled: false });
+        let policy =
+            *self.policy.entry(source.id).or_insert(DecoderPolicy { accel: self.accel, hw_cost: None, settled: false });
         let Some(d) = self.decoders.get_mut(&source.id) else { return Ok(()) };
         // VOID_NO_ADAPT=1 pins the initial choice (diagnostics/benchmarks).
         if policy.settled || std::env::var_os("VOID_NO_ADAPT").is_some() {
@@ -292,7 +308,11 @@ impl Worker {
                     if keep_sw { "software" } else { "hardware" }
                 );
                 self.stats.decoder_switches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Some(DecoderPolicy { accel: if keep_sw { HwAccel::Software } else { self.accel }, hw_cost: Some(hw), settled: true })
+                Some(DecoderPolicy {
+                    accel: if keep_sw { HwAccel::Software } else { self.accel },
+                    hw_cost: Some(hw),
+                    settled: true,
+                })
             }
             _ => None,
         };
@@ -302,7 +322,16 @@ impl Worker {
             // Reopen; the next frame request seeks the new decoder into place.
             let last_frame = d.last_frame.take();
             let dec = VideoDecoder::open(&source.path, next.accel)?;
-            self.decoders.insert(source.id, OpenDecoder { dec, last_used: Instant::now(), last_frame, perf: (0, 0, usize::MAX), warmup: PERF_WINDOW });
+            self.decoders.insert(
+                source.id,
+                OpenDecoder {
+                    dec,
+                    last_used: Instant::now(),
+                    last_frame,
+                    perf: (0, 0, usize::MAX),
+                    warmup: PERF_WINDOW,
+                },
+            );
         }
         Ok(())
     }
@@ -319,9 +348,10 @@ impl Worker {
         let st = hit.source_time;
         let d = self.decoder(hit.source)?;
         if d.dec.current_covers(st)
-            && let Some(f) = &d.last_frame {
-                return Ok(Some(f.clone()));
-            }
+            && let Some(f) = &d.last_frame
+        {
+            return Ok(Some(f.clone()));
+        }
         if !d.dec.can_decode_forward_to(st, FORWARD_WINDOW) {
             d.dec.seek_keyframe(st)?;
         }
@@ -363,10 +393,11 @@ impl Worker {
         let d = self.decoder(&source)?;
         let forward = d.dec.can_decode_forward_to(st, FORWARD_WINDOW);
         if d.dec.current_covers(st)
-            && let Some(f) = d.last_frame.clone() {
-                self.send(TaggedFrame { generation: self.generation, time: t, frame: Some(f) });
-                return Ok(());
-            }
+            && let Some(f) = d.last_frame.clone()
+        {
+            self.send(TaggedFrame { generation: self.generation, time: t, frame: Some(f) });
+            return Ok(());
+        }
         // After a keyframe seek, the first decoded frame is shown immediately.
         let mut preview_due = !forward;
         if !forward {
@@ -392,7 +423,8 @@ impl Worker {
                 self.stats.cache_bytes.store(self.cache.bytes() as u64, std::sync::atomic::Ordering::Relaxed);
                 let shown_at = clip.start + (f.time - clip.source_in);
                 let generation = self.generation;
-                let sent = self.send(TaggedFrame { generation, time: if exact { t } else { shown_at }, frame: Some(frame) });
+                let sent =
+                    self.send(TaggedFrame { generation, time: if exact { t } else { shown_at }, frame: Some(frame) });
                 if exact || !sent {
                     return Ok(());
                 }
@@ -407,9 +439,9 @@ impl Worker {
                     Ok(VideoCmd::Seek { time, generation }) => {
                         self.generation = generation;
                         let d = &self.decoders[&source.id].dec;
-                        let retarget = project
-                            .top_video_at(time)
-                            .filter(|h| h.source.id == source.id && d.can_decode_forward_to(h.source_time, FORWARD_WINDOW));
+                        let retarget = project.top_video_at(time).filter(|h| {
+                            h.source.id == source.id && d.can_decode_forward_to(h.source_time, FORWARD_WINDOW)
+                        });
                         match retarget {
                             Some(h) => {
                                 t = time;

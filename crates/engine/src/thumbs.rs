@@ -57,7 +57,13 @@ impl ThumbnailWorker {
     }
 }
 
-fn generate(id: SourceId, path: &Path, duration: Time, tx: &Sender<Thumbnail>, notify: &dyn Fn()) -> anyhow::Result<()> {
+fn generate(
+    id: SourceId,
+    path: &Path,
+    duration: Time,
+    tx: &Sender<Thumbnail>,
+    notify: &dyn Fn(),
+) -> anyhow::Result<()> {
     // Software decode: thumbnails are keyframes only (cheap on the CPU), and the
     // hardware decoder stays free for playback. With very high bitrate sources
     // the two otherwise compete for the GPU's fixed decode throughput.
@@ -72,13 +78,17 @@ fn generate(id: SourceId, path: &Path, duration: Time, tx: &Sender<Thumbnail>, n
         while t < duration {
             dec.seek_keyframe(t)?;
             if let Some(f) = dec.next_frame()?
-                && done.insert(f.time.0) {
-                    let rgba = dec.thumbnail(THUMB_WIDTH, THUMB_HEIGHT)?;
-                    if tx.send(Thumbnail { source: id, time: f.time, width: THUMB_WIDTH, height: THUMB_HEIGHT, rgba }).is_err() {
-                        return Ok(());
-                    }
-                    notify();
+                && done.insert(f.time.0)
+            {
+                let rgba = dec.thumbnail(THUMB_WIDTH, THUMB_HEIGHT)?;
+                if tx
+                    .send(Thumbnail { source: id, time: f.time, width: THUMB_WIDTH, height: THUMB_HEIGHT, rgba })
+                    .is_err()
+                {
+                    return Ok(());
                 }
+                notify();
+            }
             t += step;
         }
         if step <= min_step {

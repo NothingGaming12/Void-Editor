@@ -211,18 +211,24 @@ impl Bench {
         let _ = p;
         self.shown = Some(time);
         if let Some((target, at)) = self.target
-            && target == time {
-                let elapsed = self.started.unwrap().elapsed().as_secs_f64();
-                let forward = matches!(self.kind, Kind::Scrub(s) if elapsed < s / 2.0);
-                if forward { &mut self.forward } else { &mut self.backward }.exact.push(at.elapsed());
-            }
+            && target == time
+        {
+            let elapsed = self.started.unwrap().elapsed().as_secs_f64();
+            let forward = matches!(self.kind, Kind::Scrub(s) if elapsed < s / 2.0);
+            if forward { &mut self.forward } else { &mut self.backward }.exact.push(at.elapsed());
+        }
     }
 
     fn report_play(&self, p: &Player, elapsed: f64) {
         let s = p.stats();
         let expected = elapsed * p.frame_rate().as_f64();
         let expected = expected - p.frame_rate().as_f64();
-        println!("bench-play {:.1}s (stats over the last {:.1}s)  timeline {} fps", elapsed, elapsed - 1.0, p.frame_rate());
+        println!(
+            "bench-play {:.1}s (stats over the last {:.1}s)  timeline {} fps",
+            elapsed,
+            elapsed - 1.0,
+            p.frame_rate()
+        );
         println!("  frames due ~{expected:.0}, presented {}, skipped {}, LATE {}", s.presented, s.skipped, s.late);
         println!(
             "  decode: slow {} (over one frame interval), max {:.1} ms, queue min {} frames, decoder switches {}, catch-ups {}",

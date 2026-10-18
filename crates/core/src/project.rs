@@ -246,7 +246,15 @@ impl Project {
         }
     }
 
-    pub(crate) fn insert_clip(&mut self, track: TrackId, source: SourceId, stream: StreamRef, start: Time, duration: Time, link: Option<LinkId>) -> ClipId {
+    pub(crate) fn insert_clip(
+        &mut self,
+        track: TrackId,
+        source: SourceId,
+        stream: StreamRef,
+        start: Time,
+        duration: Time,
+        link: Option<LinkId>,
+    ) -> ClipId {
         let id = self.next_id();
         let clip = Clip { id, source, stream, start, source_in: Time::ZERO, duration, link };
         self.track_mut(track).expect("track exists").insert(clip);

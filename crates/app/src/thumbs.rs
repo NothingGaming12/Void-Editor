@@ -35,7 +35,11 @@ impl ThumbCache {
         let after = map.range(time.0..).next();
         let pick = match (before, after) {
             (Some(b), Some(a)) => {
-                if time.0 - b.0 <= a.0 - time.0 { b } else { a }
+                if time.0 - b.0 <= a.0 - time.0 {
+                    b
+                } else {
+                    a
+                }
             }
             (Some(b), None) => b,
             (None, Some(a)) => a,

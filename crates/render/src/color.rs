@@ -19,11 +19,7 @@ impl ColorSpaceExt for ColorSpace {
         };
         let kg = 1.0 - kr - kb;
         // Normalise range: y' = (y - yo) * ys, c' = (c - 0.5) * cs  (8-bit codes).
-        let (yo, ys, cs) = if self.full_range {
-            (0.0, 1.0, 1.0)
-        } else {
-            (16.0 / 255.0, 255.0 / 219.0, 255.0 / 224.0)
-        };
+        let (yo, ys, cs) = if self.full_range { (0.0, 1.0, 1.0) } else { (16.0 / 255.0, 255.0 / 219.0, 255.0 / 224.0) };
         let co = 128.0 / 255.0;
         // R = y' + rv*v'; G = y' + gu*u' + gv*v'; B = y' + bu*u'
         let rv = 2.0 * (1.0 - kr);

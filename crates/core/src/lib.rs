@@ -10,5 +10,7 @@ pub mod time;
 
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
-pub use project::{Clip, ClipId, Project, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Track, TrackId, TrackKind};
+pub use project::{
+    Clip, ClipId, Project, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Track, TrackId, TrackKind,
+};
 pub use time::{Rational, Time};

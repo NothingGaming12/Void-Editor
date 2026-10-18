@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # Arch Linux: same FFmpeg (9.x) and Rust as the development machine.
+    # Ubuntu's FFmpeg is too old for the ffmpeg-sys-next bindings we use.
+    container: archlinux:base-devel
+    steps:
+      - name: Install system dependencies
+        # rust: cargo, rustfmt, clippy · clang: bindgen · ffmpeg: linked libraries
+        # vulkan-swrast: Mesa lavapipe, so the GPU colour test runs on the CPU
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git rust clang pkgconf ffmpeg libva alsa-lib vulkan-icd-loader vulkan-swrast
+
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked

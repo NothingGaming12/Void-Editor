@@ -6,8 +6,8 @@
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use void_audio::{AudioOutput, CHANNELS};
 use void_core::time::TICKS_PER_SECOND;
@@ -55,7 +55,8 @@ pub(crate) fn run(output: Arc<AudioOutput>, cmds: Receiver<AudioCmd>, acked_gen:
         mix: vec![0.0; CHUNK * CHANNELS as usize],
     };
     loop {
-        let wait = if w.output.queued_seconds() < TARGET_QUEUE_SECONDS { Duration::ZERO } else { Duration::from_millis(5) };
+        let wait =
+            if w.output.queued_seconds() < TARGET_QUEUE_SECONDS { Duration::ZERO } else { Duration::from_millis(5) };
         match cmds.recv_timeout(wait) {
             Ok(cmd) => {
                 // Coalesce: apply everything queued, seek only to the latest target.
@@ -109,7 +110,9 @@ impl Worker {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
                         match AudioDecoder::open(&source.path, Some(stream), self.rate, CHANNELS) {
-                            Ok(dec) => e.insert(ClipReader { dec, next: Time(i64::MIN), buf: VecDeque::new(), eof: false }),
+                            Ok(dec) => {
+                                e.insert(ClipReader { dec, next: Time(i64::MIN), buf: VecDeque::new(), eof: false })
+                            }
                             Err(err) => {
                                 log::warn!("audio {}: {err:#}", source.name);
                                 continue;
@@ -140,7 +143,8 @@ impl Worker {
 
     /// Whole frames between two timeline times (rounded).
     fn frames_between(&self, a: Time, b: Time) -> usize {
-        (((b - a).0 as i128 * self.rate as i128 + TICKS_PER_SECOND as i128 / 2) / TICKS_PER_SECOND as i128).max(0) as usize
+        (((b - a).0 as i128 * self.rate as i128 + TICKS_PER_SECOND as i128 / 2) / TICKS_PER_SECOND as i128).max(0)
+            as usize
     }
 }
 

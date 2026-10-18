@@ -168,7 +168,12 @@ impl EditorApp {
     /// playhead, or else the topmost video clip there (with its links).
     fn targets_at_playhead(&self) -> Vec<ClipId> {
         let at = self.player.position();
-        let selected: Vec<ClipId> = self.selection.iter().copied().filter(|id| self.project.clip(*id).is_some_and(|(_, c)| c.contains(at))).collect();
+        let selected: Vec<ClipId> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|id| self.project.clip(*id).is_some_and(|(_, c)| c.contains(at)))
+            .collect();
         if !selected.is_empty() {
             return selected;
         }
@@ -216,7 +221,9 @@ impl EditorApp {
             }
             Action::RippleTrimStart => {
                 let targets = self.targets_at_playhead();
-                let Some(start) = targets.first().and_then(|id| self.project.clip(*id)).map(|(_, c)| c.start) else { return };
+                let Some(start) = targets.first().and_then(|id| self.project.clip(*id)).map(|(_, c)| c.start) else {
+                    return;
+                };
                 self.edit("Ripple trim start", |p| p.trim(targets[0], Edge::Start, at, true) != Time::ZERO);
                 // The frame that was under the playhead now sits at the clip start.
                 self.player.seek(start);
@@ -242,7 +249,9 @@ impl EditorApp {
             }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
-            Action::SelectAll => self.selection = self.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect(),
+            Action::SelectAll => {
+                self.selection = self.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
+            }
             Action::Deselect => self.selection.clear(),
             Action::ToggleSnap => {
                 self.snapping = !self.snapping;
@@ -319,7 +328,10 @@ impl eframe::App for EditorApp {
         }
 
         egui::Panel::left("media").resizable(true).default_size(230.0).show(ui, |ui| panels::media_list(self, ui));
-        egui::Panel::right("properties").resizable(true).default_size(230.0).show(ui, |ui| panels::properties(self, ui));
+        egui::Panel::right("properties")
+            .resizable(true)
+            .default_size(230.0)
+            .show(ui, |ui| panels::properties(self, ui));
         let action = egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(300.0)
@@ -327,11 +339,21 @@ impl eframe::App for EditorApp {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let project = self.player.project().clone();
-                self.timeline.show(ui, &self.theme, &project, &mut self.player, &mut self.selection, &self.thumbs, self.snapping)
+                self.timeline.show(
+                    ui,
+                    &self.theme,
+                    &project,
+                    &mut self.player,
+                    &mut self.selection,
+                    &self.thumbs,
+                    self.snapping,
+                )
             })
             .inner;
         match action {
-            Some(TimelineAction::PlaceSource(src, at)) => self.edit("Place clip", |p| !p.place_source(src, at).is_empty()),
+            Some(TimelineAction::PlaceSource(src, at)) => {
+                self.edit("Place clip", |p| !p.place_source(src, at).is_empty())
+            }
             Some(TimelineAction::Edit(label, edited)) => self.apply_edited(label, edited),
             None => {}
         }
@@ -364,15 +386,28 @@ impl EditorApp {
                 painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), crate::theme::NO_TINT);
             }
             None => {
-                let msg = self.status.clone().unwrap_or_else(|| "Drop video files here, or Ctrl+I to import · F1 for shortcuts".into());
-                painter.text(area.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(15.0), r.text_hint);
+                let msg = self
+                    .status
+                    .clone()
+                    .unwrap_or_else(|| "Drop video files here, or Ctrl+I to import · F1 for shortcuts".into());
+                painter.text(
+                    area.center(),
+                    egui::Align2::CENTER_CENTER,
+                    msg,
+                    egui::FontId::proportional(15.0),
+                    r.text_hint,
+                );
             }
         }
         if self.show_stats {
             let text = self.stats_text();
             let pos = area.left_top() + Vec2::new(6.0, 6.0);
             let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.5), r.text);
-            painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand(6.0), 4.0, crate::theme::with_alpha(r.letterbox, 0.8));
+            painter.rect_filled(
+                Rect::from_min_size(pos, galley.size()).expand(6.0),
+                4.0,
+                crate::theme::with_alpha(r.letterbox, 0.8),
+            );
             painter.galley(pos, galley, r.text);
         }
     }
@@ -413,7 +448,13 @@ fn upload(
     let Some(rs) = frame.wgpu_render_state() else { return };
     let recreated = match vf {
         Some(vf) => {
-            let img = YuvImage { width: vf.width, height: vf.height, layout: vf.layout, planes: vf.plane_refs(), color: vf.color };
+            let img = YuvImage {
+                width: vf.width,
+                height: vf.height,
+                layout: vf.layout,
+                planes: vf.plane_refs(),
+                color: vf.color,
+            };
             renderer.draw(&rs.device, &rs.queue, &img)
         }
         None => renderer.draw_black(&rs.device, &rs.queue, width, height),
@@ -449,16 +490,18 @@ impl FrameTimer {
         let now = Instant::now();
         self.work.push((now - start).as_secs_f64() * 1000.0);
         if let Some(last) = self.last_end.replace(now)
-            && continuous {
-                self.interval.push((now - last).as_secs_f64() * 1000.0);
-            }
+            && continuous
+        {
+            self.interval.push((now - last).as_secs_f64() * 1000.0);
+        }
         if !continuous {
             self.interval.clear();
             self.shown_interval = None;
         }
         let window = *self.window_start.get_or_insert(now);
         if (now - window).as_secs_f64() >= 1.0 {
-            let stats = |v: &[f64]| (v.iter().sum::<f64>() / v.len().max(1) as f64, v.iter().copied().fold(0.0, f64::max));
+            let stats =
+                |v: &[f64]| (v.iter().sum::<f64>() / v.len().max(1) as f64, v.iter().copied().fold(0.0, f64::max));
             self.shown_work = stats(&self.work);
             self.shown_interval = (!self.interval.is_empty()).then(|| stats(&self.interval));
             self.work.clear();
