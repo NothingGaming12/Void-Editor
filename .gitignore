@@ -1,3 +1,32 @@
+# Build output
 /target
+
+# Test footage and any media (never commit video)
 /testclips
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.m4v
+
+# Proxy and cache directories (the app writes proxies to ~/.cache/void-editor,
+# but keep stray local copies out too)
+/proxies
+/cache
+*.proxy.*
+
+# Projects and autosaves
+*.void
 *.void.autosave
+
+# Local configuration and tooling
+.claude/settings.local.json
+.env
+.env.*
+*.local.toml
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
