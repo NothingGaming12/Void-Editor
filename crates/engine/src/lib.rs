@@ -1,6 +1,7 @@
 //! Void Editor engine: timeline playback, decode threads, frame cache, A/V sync
 //! and background thumbnails.
 
+mod audio_render;
 mod audio_thread;
 mod cache;
 mod player;
@@ -8,10 +9,13 @@ mod proxy;
 mod stats;
 mod thumbs;
 mod video_thread;
+mod waveform;
 
+pub use audio_render::{MixLevels, TimelineAudio};
 pub use player::{Player, PlayerStats};
 pub use proxy::{ProxyManager, ProxyResolution, ProxyStatus, playback_risk, proxy_path};
 pub use thumbs::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail, ThumbnailWorker};
+pub use waveform::{Peaks, WaveformCache};
 
 use anyhow::{Context, Result};
 use std::path::Path;

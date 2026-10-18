@@ -280,6 +280,14 @@ pub fn playback_risk(codec: &str, bit_rate: u64, fps: f64) -> f64 {
 /// Cache path for a source at a resolution: `<stem>-<res>-<hash>.mp4`, where
 /// the hash covers canonical path, size, mtime, resolution and format version.
 pub fn proxy_path(cache_dir: &Path, source: &Path, res: ProxyResolution) -> Result<PathBuf> {
+    let (stem, hash) = cache_key(source, &[&PROXY_VERSION.to_le_bytes(), &res.short_side().to_le_bytes()])?;
+    Ok(cache_dir.join(format!("{stem}-{}-{hash:016x}.mp4", res.label())))
+}
+
+/// File-name-safe stem and a hash identifying this exact source file (canonical
+/// path, size, mtime) plus `extra` (format versions, parameters). Shared by
+/// every derived-media cache (proxies, waveform peaks).
+pub(crate) fn cache_key(source: &Path, extra: &[&[u8]]) -> Result<(String, u64)> {
     let canonical = source.canonicalize().with_context(|| format!("{}", source.display()))?;
     let meta = std::fs::metadata(&canonical)?;
     let mtime =
@@ -288,12 +296,13 @@ pub fn proxy_path(cache_dir: &Path, source: &Path, res: ProxyResolution) -> Resu
     h.write(canonical.as_os_str().as_encoded_bytes());
     h.write(&meta.len().to_le_bytes());
     h.write(&mtime.to_le_bytes());
-    h.write(&PROXY_VERSION.to_le_bytes());
-    h.write(&res.short_side().to_le_bytes());
+    for e in extra {
+        h.write(e);
+    }
     let stem = canonical.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let stem: String =
         stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect();
-    Ok(cache_dir.join(format!("{stem}-{}-{:016x}.mp4", res.label(), h.finish())))
+    Ok((stem, h.finish()))
 }
 
 /// FNV-1a: tiny, stable across Rust versions (unlike `DefaultHasher`).

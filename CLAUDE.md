@@ -49,7 +49,7 @@ License: GPL-3.0-or-later.
 - `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), **edit ops** (`edit.rs`), time, and color descriptors. RON I/O comes later. **No media/GPU/GUI deps.**
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
-- `audio` (`void-audio`): cpal output, sample queue, and the master clock (`heard_seconds`, interpolated between device callbacks).
+- `audio` (`void-audio`): cpal output, sample queue, the master clock (`heard_seconds`, interpolated between device callbacks), the scrub-snippet path, and `mix`: pure mixing math (dB↔gain, equal-power fades, mute/solo rules, peaks, clipping).
 - `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
 - `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, action dispatch, edits), `timeline` (widget and gestures, with headless gesture tests), `keymap` (action registry, `keymap.toml`, cheat sheet), `history` (undo/redo), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
@@ -326,13 +326,54 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 
 **Scrubbing unchanged vs Phase 4:** 67 / 100–117 ms behind the playhead on every clip. The original appears 146–181 ms after the playhead rests, or ~1.9 s for heavy HEVC.
 
+## Audio (Phase 5)
+- **Model** (`void-core`):
+  - `Track { volume_db, mute, solo }` and `Clip { gain_db, fade_in, fade_out }`.
+  - Ops: `set_track_volume/mute/solo`, `set_clip_gain`, `set_fade`, with clamping so `fade_in + fade_out <= duration`.
+  - Split gives the cut point no fade; each half keeps its outer fade. Trims shrink fades to fit.
+  - Volume range is −60…+12 dB (`MIN_GAIN_DB`/`MAX_GAIN_DB`); −60 means silent.
+- **Mixing math** (`void_audio::mix`, unit-tested):
+  - `db_to_gain` and `ClipEnvelope` (gain × sine/equal-power fades).
+  - `mix_clip` adds clip × envelope × track gain, with a fast path for chunks without fades.
+  - `audible`: solo silences the other tracks, and mute wins.
+  - `peaks` and `clip_to_unit`.
+- **Renderer** (`engine::TimelineAudio`, public):
+  - Renders any range of the timeline to stereo f32, per chunk: audible tracks → clips → reader → `mix_clip` → meter peaks → clamp.
+  - Clip readers stay open across seeks and re-seek only on a position mismatch. Before, every seek reopened all decoders.
+  - **Export (Phase 6) must use this same type.** It's already exercised offline by `void-bench mix` and `crates/engine/tests/mixer.rs`.
+- **Realtime worker** (`audio_thread.rs`):
+  - Keeps 0.15 s queued (was 0.25), so mixer changes are heard within 0.15 s.
+  - `MeterHistory` stores chunk levels by timeline time, so the meter shows what's being *heard*, not what's queued.
+  - Scrub snippets: 80 ms with 5 ms fades, via `AudioOutput::play_snippet`. They play only while paused, never count toward the clock, and a new one replaces the old.
+  - `Player::seek` sends at most one snippet per 40 ms, toggled with `set_audio_scrub` (Shift+S / transport chip, default on).
+- **Edits during playback:** `Player::set_project` no longer pauses and re-seeks while playing. Volume/mute/solo/fade changes are heard live.
+- **Continuous edits:** volume drags in headers and properties go through `TimelineAction::Live` / `EditorApp::apply_live`. Applied live, they become one undo step on release.
+- **Waveforms** (`engine::WaveformCache`):
+  - Background low-priority thread (`setpriority` +10). It decodes each audio stream once at 48 kHz and writes a peak file (`VEPK` v1: one byte per 256 frames = max |L|,|R|) to `~/.cache/void-editor/peaks/<stem>-s<stream>-<hash>.peaks`, using the same `cache_key` as proxies.
+  - Partial results are published every 250 ms. `Peaks` builds 4× mip levels for O(1)-ish lookups per pixel column. The UI draws them dB-scaled over the top 48 dB.
+- **UI:**
+  - Track headers are 132 px wide, with M (danger colour when on), S (warning colour) and a dB `DragValue`.
+  - Fade handles sit at the top corners of audio clips (`Drag::Fade`, priority over trim edges), with an equal-power shaded overlay. Clips on inaudible tracks are dimmed, and a clip-gain label shows when ≠ 0 dB.
+  - The master meter (L/R bars, −60…0 dBFS, 20 dB/s fall, 1 s peak hold, 1.5 s clip light) sits in the transport bar. Clip volume and fades are in the properties panel.
+- **Fixed along the way:**
+  - (1) PCM/WAV audio decoded to *silence*. Frames have an unspecified channel order, which the resampler rejected ("Input changed"); the layout is now normalised in `AudioDecoder::convert`. There's a regression test.
+  - (2) The reader's "no position" sentinel (`Time(i64::MIN)`) overflowed on subtraction (debug panic, wrong first read in release). It's an `Option` now.
+
+**Benchmarks** (dual-audio 199 Mbit/s clip and CBR 80 clip):
+- **Waveforms:**
+  - First load: 6:08 of audio in 2.1 s + 1.3 s (two streams; the 9 GB file has to be demuxed) and 1:27 in 0.2 s + 0.2 s.
+  - Cached load: < 0.1 ms. Files are ~69 KB per stream for 6 minutes.
+- **Mixer CPU during playback:** 0.46–0.69% of one core (2 streams, AAC decode included). Offline (`void-bench mix`, 60 s, gain + fades): 2 tracks 316× realtime (0.3% of a core in real time), 8 tracks 94× (1.1%), 32 tracks 25× (4.0%).
+- **A/V sync unchanged:** LATE 0, A/V offset −0.2…−5.4 ms, 0 underruns, clock ×1.0000, 0 UI frames over 20 ms, on both clips at 60 and 120 fps.
+- **Note:** the CBR test clip's first audio track is digital silence (−91 dB peak). That's in the recording (OBS track routing), not a decode problem.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
 2. Timeline widget + scrubbing (cache, latest-wins requests), theme ✅
 3. Split/trim/ripple, move, snapping, undo/redo, keymap + cheat sheet ✅
 4. Background proxies, transparent switching ✅
-5. Audio: multi-stream import, mixer, waveforms, meter
+5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
 6. Export (VAAPI H.264/HEVC, presets, background job)
 7. Overlays, text, zoom lane, transitions, blur, chroma key, crop, speed
 8. Project save/load, autosave, undo/redo UX

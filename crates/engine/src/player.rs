@@ -17,6 +17,9 @@ use void_audio::AudioOutput;
 use void_core::{Project, Rational, Time};
 use void_media::{HwAccel, VideoFrame};
 
+/// Minimum spacing of audio-scrub snippets (a new one replaces the old).
+const SCRUB_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+
 /// Frames buffered between the decode thread and the UI (~266 ms at 120 fps).
 const FRAME_QUEUE: usize = 32;
 
@@ -50,9 +53,12 @@ pub struct PlayerStats {
     pub catchups: u64,
     /// What playback decodes for the current clip and why ("original (hardware decode)", "proxy (heavy source)").
     pub playback_source: String,
+    /// Mixer CPU use: share of one core spent rendering audio (%).
+    pub mixer_cpu_pct: f64,
 }
 
 struct Audio {
+    meter: Arc<parking_lot::Mutex<audio_thread::MeterHistory>>,
     output: Arc<AudioOutput>,
     cmds: Sender<AudioCmd>,
     acked_gen: Arc<AtomicU64>,
@@ -88,6 +94,8 @@ pub struct Player {
     stats: PlayerStats,
     /// Clock start for measuring `clock_rate`.
     base_for_rate: Option<(Time, Instant)>,
+    audio_scrub: bool,
+    last_scrub: Option<(Time, Instant)>,
 }
 
 impl Player {
@@ -107,9 +115,12 @@ impl Player {
                 let output = Arc::new(output);
                 let (cmds, rx) = crossbeam_channel::unbounded();
                 let acked_gen = Arc::new(AtomicU64::new(0));
-                let (out, ack) = (output.clone(), acked_gen.clone());
-                std::thread::Builder::new().name("audio-mix".into()).spawn(move || audio_thread::run(out, rx, ack))?;
-                Some(Audio { output, cmds, acked_gen })
+                let meter = Arc::new(parking_lot::Mutex::new(audio_thread::MeterHistory::default()));
+                let (out, ack, m, st) = (output.clone(), acked_gen.clone(), meter.clone(), decode_stats.clone());
+                std::thread::Builder::new()
+                    .name("audio-mix".into())
+                    .spawn(move || audio_thread::run(out, rx, ack, m, st))?;
+                Some(Audio { output, cmds, acked_gen, meter })
             }
             Err(e) => {
                 log::warn!("no audio output, using wall clock: {e:#}");
@@ -134,6 +145,8 @@ impl Player {
             fresh: false,
             stats: PlayerStats { queue_min: usize::MAX, ..Default::default() },
             base_for_rate: None,
+            audio_scrub: true,
+            last_scrub: None,
         })
     }
 
@@ -158,11 +171,30 @@ impl Player {
         if let Some(a) = &self.audio {
             let _ = a.cmds.send(AudioCmd::Project(project));
         }
-        let pos = self.position();
-        if self.playing {
-            self.pause();
+        // While playing, keep playing: mixer changes are heard after the short
+        // output queue, and video picks up the new project within its queue.
+        // While paused, re-show the frame at the playhead.
+        if !self.playing {
+            let pos = self.position();
+            self.seek(pos);
         }
-        self.seek(pos);
+    }
+
+    /// Master levels being heard right now (zero while paused).
+    pub fn levels(&self) -> crate::audio_render::MixLevels {
+        match &self.audio {
+            Some(a) if self.playing => a.meter.lock().at(self.position()),
+            _ => Default::default(),
+        }
+    }
+
+    /// Play short audio snippets while scrubbing / stepping (paused seeks).
+    pub fn set_audio_scrub(&mut self, enabled: bool) {
+        self.audio_scrub = enabled;
+    }
+
+    pub fn audio_scrub(&self) -> bool {
+        self.audio_scrub
     }
 
     pub fn project(&self) -> &Arc<Project> {
@@ -194,6 +226,11 @@ impl Player {
         s.decoder_switches = d.decoder_switches.load(Ordering::Relaxed);
         s.catchups = d.catchups.load(Ordering::Relaxed);
         s.playback_source = d.source.lock().clone();
+        let (ns, frames) = (d.audio_render_ns.load(Ordering::Relaxed), d.audio_render_frames.load(Ordering::Relaxed));
+        if let (Some(a), true) = (&self.audio, frames > 0) {
+            let audio_secs = frames as f64 / a.output.sample_rate() as f64;
+            s.mixer_cpu_pct = ns as f64 / 1e9 / audio_secs * 100.0;
+        }
         s.cache_frames = d.cache_frames.load(Ordering::Relaxed);
         s.cache_mb = d.cache_bytes.load(Ordering::Relaxed) as f64 / (1 << 20) as f64;
         if s.queue_min == usize::MAX {
@@ -306,6 +343,11 @@ impl Player {
         let _ = self.video_cmds.send(VideoCmd::Seek { time, generation: self.generation });
         if let Some(a) = &self.audio {
             let _ = a.cmds.send(AudioCmd::Seek { time, generation: self.generation });
+            // Audio scrub: a snippet per new position, at most every SCRUB_INTERVAL.
+            if self.audio_scrub && self.last_scrub.is_none_or(|(t, at)| t != time && at.elapsed() >= SCRUB_INTERVAL) {
+                let _ = a.cmds.send(AudioCmd::Scrub { time });
+                self.last_scrub = Some((time, Instant::now()));
+            }
         }
     }
 

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use void_core::{ClipId, Edge, Project, SourceId, Time};
-use void_engine::{Player, ProxyManager, ThumbnailWorker};
+use void_engine::{Player, ProxyManager, ThumbnailWorker, WaveformCache};
 use void_media::{HwAccel, VideoFrame};
 use void_render::{VideoRenderer, YuvImage};
 
@@ -25,6 +25,11 @@ pub struct EditorApp {
     pub project: Project,
     thumb_worker: ThumbnailWorker,
     pub thumbs: ThumbCache,
+    pub waveforms: WaveformCache,
+    /// Project before the continuous edit in progress (volume drag, …).
+    live_before: Option<(String, Project)>,
+    /// Meter display state: smoothed level and peak hold per channel, clip light.
+    pub meter: crate::panels::MeterState,
     renderer: VideoRenderer,
     texture: Option<egui::TextureId>,
     pub timeline: TimelineView,
@@ -76,6 +81,12 @@ impl EditorApp {
             project: Project::new(void_core::Rational::new(fps.unwrap_or(60), 1), 1920, 1080),
             thumb_worker,
             thumbs: ThumbCache::default(),
+            waveforms: {
+                let ctx = cc.egui_ctx.clone();
+                WaveformCache::new(move || ctx.request_repaint())
+            },
+            live_before: None,
+            meter: Default::default(),
             renderer: VideoRenderer::new(&rs.device),
             texture: None,
             timeline: TimelineView::default(),
@@ -124,6 +135,9 @@ impl EditorApp {
                     }
                     if let Some(src) = self.project.source(id) {
                         self.proxies.request(src);
+                        for a in &src.audio {
+                            self.waveforms.request(id, a.stream, &src.path);
+                        }
                     }
                     if append {
                         self.project.append_source(id);
@@ -148,6 +162,19 @@ impl EditorApp {
             self.history.push(label, before);
             self.status = None;
             self.commit();
+        }
+    }
+
+    /// A continuous edit step (dragging a volume, …): applied and heard live;
+    /// `done` closes it as a single undo step.
+    pub fn apply_live(&mut self, label: &str, edited: Project, done: bool) {
+        let before = std::mem::replace(&mut self.project, edited);
+        if self.live_before.is_none() {
+            self.live_before = Some((label.to_string(), before));
+        }
+        self.commit();
+        if done && let Some((label, before)) = self.live_before.take() {
+            self.history.push(label, before);
         }
     }
 
@@ -209,6 +236,12 @@ impl EditorApp {
         self.settings.save();
         self.proxy_changes = None;
         self.status = Some(format!("Proxy quality {}: regenerating proxies", res.label()));
+    }
+
+    pub fn toggle_audio_scrub(&mut self) {
+        let on = !self.player.audio_scrub();
+        self.player.set_audio_scrub(on);
+        self.status = Some(format!("Audio scrubbing {}", if on { "on" } else { "off" }));
     }
 
     /// Switch between proxies and originals (e.g. to check full quality while playing).
@@ -292,6 +325,7 @@ impl EditorApp {
             }
             Action::Deselect => self.selection.clear(),
             Action::ToggleProxies => self.toggle_proxies(),
+            Action::ToggleAudioScrub => self.toggle_audio_scrub(),
             Action::ToggleSnap => {
                 self.snapping = !self.snapping;
                 self.status = Some(format!("Snapping {}", if self.snapping { "on" } else { "off" }));
@@ -391,6 +425,7 @@ impl eframe::App for EditorApp {
                     &mut self.player,
                     &mut self.selection,
                     &self.thumbs,
+                    &self.waveforms,
                     self.snapping,
                 )
             })
@@ -400,6 +435,7 @@ impl eframe::App for EditorApp {
                 self.edit("Place clip", |p| !p.place_source(src, at).is_empty())
             }
             Some(TimelineAction::Edit(label, edited)) => self.apply_edited(label, edited),
+            Some(TimelineAction::Live { label, project, done }) => self.apply_live(label, project, done),
             None => {}
         }
         let mut open = self.show_cheat_sheet;

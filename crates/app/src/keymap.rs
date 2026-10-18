@@ -63,6 +63,7 @@ actions! {
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
     ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
+    ToggleAudioScrub, "toggle_audio_scrub", "Playback", "Audio while scrubbing",         ["Shift+S"];
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
     ZoomOut,         "zoom_out",          "View",     "Zoom timeline out",                ["Minus"];

@@ -3042,6 +3042,7 @@ dependencies = [
  "rfd",
  "serde",
  "toml",
+ "void-audio",
  "void-core",
  "void-engine",
  "void-media",

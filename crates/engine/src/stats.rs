@@ -21,6 +21,9 @@ pub(crate) struct DecodeStats {
     /// Current playback clock (timeline ticks), published by the player so the
     /// decoder can tell when it has fallen behind.
     pub clock: std::sync::atomic::AtomicI64,
+    /// Time spent mixing, and frames mixed (for the mixer CPU figure).
+    pub audio_render_ns: AtomicU64,
+    pub audio_render_frames: AtomicU64,
     /// What playback is decoding for the current clip, and why.
     pub source: parking_lot::Mutex<String>,
 }
@@ -35,7 +38,15 @@ impl DecodeStats {
     }
 
     pub fn reset(&self) {
-        for c in [&self.play_frames, &self.play_slow, &self.play_max_us, &self.cache_hits, &self.catchups] {
+        for c in [
+            &self.play_frames,
+            &self.play_slow,
+            &self.play_max_us,
+            &self.cache_hits,
+            &self.catchups,
+            &self.audio_render_ns,
+            &self.audio_render_frames,
+        ] {
             c.store(0, Ordering::Relaxed);
         }
     }

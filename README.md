@@ -19,7 +19,7 @@ Early development. It already plays, scrubs and cuts footage, but can't export y
 | 2 | Timeline, scrubbing with frame cache, theme, thumbnails | done |
 | 3 | Split, trim, ripple, move, undo/redo, remappable keymap | done |
 | 4 | Background proxies with transparent switching | done (in review) |
-| 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | planned |
+| 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done (in review) |
 | 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | planned |
 | 7 | Overlays, text, zooms, transitions, blur, chroma key, crop, speed | planned |
 | 8 | Project save/load, autosave | planned |
@@ -41,6 +41,11 @@ Early development. It already plays, scrubs and cuts footage, but can't export y
   - Split at the playhead, trim, and ripple trim (including Q/W to the playhead).
   - Delete and ripple delete, which keeps overlays in sync across tracks.
   - Drag clips between tracks, multi-select, and undo/redo.
+- **Audio.**
+  - A real mixer: per-track volume, mute and solo (in the track headers), per-clip volume and fade in/out. Drag the small handles at the top corners of an audio clip to fade it, or use the properties panel.
+  - A master peak meter with clip light, and waveforms on audio clips (dB-scaled; cached, so they load instantly the second time).
+  - Audio scrubbing: short snippets while dragging the playhead or stepping frames. Toggle it with **Shift+S** or the transport chip.
+  - The same mixer code renders offline for export.
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -91,6 +96,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Delete / Shift+Delete | Delete (leave gap) / ripple delete |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | N | Toggle snapping |
+| Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |
 | Ctrl+I | Import |
 | F3 | Performance overlay |
@@ -101,6 +107,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
 | `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
+| `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |
 | `~/.cache/void-editor/proxies/` | Proxy cache. Per hour of 1080p120 footage it takes about 8–13 GB at 540p, **11–17 GB at 720p** and 19–37 GB at 1080p, depending on content. Safe to delete. Right-click a media item to rebuild or delete its proxy. |
 | `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]`. Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
 

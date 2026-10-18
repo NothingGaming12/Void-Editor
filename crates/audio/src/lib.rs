@@ -5,6 +5,8 @@
 //! read back how much has actually been heard. That count is the master clock
 //! for A/V sync. The multi-track mixer (Phase 5) will feed this same queue.
 
+pub mod mix;
+
 use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -28,6 +30,9 @@ struct Shared {
     /// When the last callback ran and how many frames it played, for
     /// interpolating the clock between callbacks.
     last_callback: Mutex<Option<(Instant, u64)>>,
+    /// Audio-scrub snippet, played only while paused and never counted by the
+    /// playback clock. A new snippet replaces the previous one.
+    snippet: Mutex<VecDeque<f32>>,
 }
 
 pub struct AudioOutput {
@@ -50,6 +55,7 @@ impl AudioOutput {
             latency_ns: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             last_callback: Mutex::new(None),
+            snippet: Mutex::new(VecDeque::new()),
         });
         let sample_rate = config.sample_rate();
         let stream = match config.sample_format() {
@@ -85,7 +91,18 @@ impl AudioOutput {
         *self.shared.last_callback.lock() = None;
     }
 
+    /// Play a short stereo snippet now (audio scrubbing). Only audible while
+    /// paused; replaces any snippet still playing.
+    pub fn play_snippet(&self, samples: &[f32]) {
+        let mut sn = self.shared.snippet.lock();
+        sn.clear();
+        sn.extend(samples.iter().copied());
+    }
+
     pub fn set_playing(&self, playing: bool) {
+        if playing {
+            self.shared.snippet.lock().clear();
+        }
         self.shared.playing.store(playing, Ordering::Release);
     }
 
@@ -129,7 +146,25 @@ where
             }
             let silence = T::from_sample(0.0f32);
             if !shared.playing.load(Ordering::Acquire) {
-                out.fill(silence);
+                // Paused: play the scrub snippet, if any (not part of the clock).
+                match shared.snippet.try_lock() {
+                    Some(mut sn) if !sn.is_empty() => {
+                        for frame in out.chunks_mut(channels) {
+                            let (l, r) = match (sn.pop_front(), sn.pop_front()) {
+                                (Some(l), Some(r)) => (l, r),
+                                _ => (0.0, 0.0),
+                            };
+                            for (i, s) in frame.iter_mut().enumerate() {
+                                *s = T::from_sample(match i {
+                                    0 => l,
+                                    1 => r,
+                                    _ => 0.0,
+                                });
+                            }
+                        }
+                    }
+                    _ => out.fill(silence),
+                }
                 return;
             }
             // Never block the audio thread; a contended lock is a (rare) dropout.

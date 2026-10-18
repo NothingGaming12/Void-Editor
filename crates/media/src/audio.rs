@@ -126,6 +126,17 @@ impl AudioDecoder {
         let pts = self.frame.timestamp().or(self.frame.pts()).unwrap_or(0);
         let mut time = Time::from_pts(pts - self.start_pts, self.time_base);
 
+        // PCM sources (WAV etc.) decode frames with an *unspecified* channel
+        // order, which the resampler rejects ("Input changed") against a
+        // configured layout. Give them the default layout for their count.
+        unsafe {
+            let raw = self.frame.as_mut_ptr();
+            if (*raw).ch_layout.order == sys::AVChannelOrder::AV_CHANNEL_ORDER_UNSPEC {
+                let n = (*raw).ch_layout.nb_channels;
+                sys::av_channel_layout_uninit(&mut (*raw).ch_layout);
+                sys::av_channel_layout_default(&mut (*raw).ch_layout, n);
+            }
+        }
         let out_layout = ChannelLayout::default(self.out_channels as i32);
         if self.resampler.is_none() {
             let mut in_layout = self.frame.channel_layout();

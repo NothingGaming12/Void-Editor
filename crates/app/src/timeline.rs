@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use void_core::{Clip, ClipId, Edge, Project, SourceId, StreamRef, Time, Track, TrackId, TrackKind};
 use void_engine::Player;
 
-const HEADER_W: f32 = 88.0;
+const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 26.0;
 const ZOOM_LANE_H: f32 = 18.0;
 const VIDEO_H: f32 = 62.0;
@@ -33,7 +33,16 @@ pub enum TimelineAction {
     PlaceSource(SourceId, Time),
     /// A finished gesture produced this edited project (label for undo).
     Edit(&'static str, Project),
+    /// A continuous edit (e.g. dragging a volume): apply live; `done` ends it
+    /// and makes it one undo step.
+    Live { label: &'static str, project: Project, done: bool },
 }
+
+/// Waveforms show the top this-many dB of level.
+const WAVEFORM_RANGE_DB: f32 = 48.0;
+
+/// Fade handle size and grab distance (px).
+const FADE_HANDLE: f32 = 7.0;
 
 /// The mouse gesture in progress.
 enum Drag {
@@ -41,6 +50,7 @@ enum Drag {
     Scrub,
     Move { ids: Vec<ClipId>, grab: Time, row: usize, kind: TrackKind },
     Trim { clip: ClipId, edge: Edge, ripple: bool },
+    Fade { clip: ClipId, edge: Edge },
 }
 
 struct RowLayout {
@@ -52,6 +62,8 @@ struct RowLayout {
 struct Hit {
     clip: ClipId,
     edge: Option<Edge>,
+    /// A fade handle (audio clips) rather than a trim edge.
+    fade: Option<Edge>,
     row: usize,
 }
 
@@ -118,6 +130,7 @@ impl TimelineView {
         player: &mut Player,
         selection: &mut BTreeSet<ClipId>,
         thumbs: &ThumbCache,
+        waveforms: &void_engine::WaveformCache,
         snapping: bool,
     ) -> Option<TimelineAction> {
         let r = &theme.roles;
@@ -165,7 +178,8 @@ impl TimelineView {
         let primary_started = resp.drag_started_by(egui::PointerButton::Primary);
 
         if let Some(p) = hover.filter(|_| matches!(self.drag, Drag::None))
-            && let Some(Hit { edge: Some(_), .. }) = self.hit(base, &base_layout, lanes, p)
+            && let Some(Hit { edge, fade, .. }) = self.hit(base, &base_layout, lanes, p)
+            && (edge.is_some() || fade.is_some())
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -174,6 +188,10 @@ impl TimelineView {
         if primary_started && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
             match hit {
+                Some(Hit { clip, fade: Some(edge), .. }) => {
+                    *selection = [clip].into_iter().collect();
+                    self.drag = Drag::Fade { clip, edge };
+                }
                 Some(Hit { clip, edge: Some(edge), .. }) => {
                     *selection = base.with_links(&[clip]).into_iter().collect();
                     self.drag = Drag::Trim { clip, edge, ripple: modifiers.command };
@@ -256,6 +274,21 @@ impl TimelineView {
                     preview = Some(edited);
                 }
             }
+            Drag::Fade { clip, edge } => {
+                if let (Some(p), Some((_, c))) = (pointer, base.clip(*clip)) {
+                    let fps = base.frame_rate;
+                    let t = self.time_at(lanes, p.x);
+                    let len = match edge {
+                        Edge::Start => t - c.start,
+                        Edge::End => c.end() - t,
+                    };
+                    let len = Time::from_frame(len.to_frame(fps).max(0), fps);
+                    let mut edited = base.clone();
+                    edited.set_fade(*clip, *edge, len);
+                    preview = Some(edited);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
             Drag::Move { ids, grab, row, kind } => {
                 if let Some(p) = pointer {
                     let fps = base.frame_rate;
@@ -307,6 +340,7 @@ impl TimelineView {
                 Drag::Trim { ripple: true, .. } => Some("Ripple trim"),
                 Drag::Trim { .. } => Some("Trim"),
                 Drag::Move { .. } => Some("Move"),
+                Drag::Fade { .. } => Some("Fade"),
                 _ => None,
             };
             if let (Some(label), Some(edited)) = (label, preview.take()) {
@@ -326,6 +360,13 @@ impl TimelineView {
         // ---- Drawing (the preview while a gesture is live) ----------------------
         let project = preview.as_ref().unwrap_or(base);
         let layout = self.layout(project, body);
+        let audio_tracks: Vec<_> = project.tracks_of(TrackKind::Audio).collect();
+        let heard = void_audio::mix::audible(&audio_tracks.iter().map(|t| (t.mute, t.solo)).collect::<Vec<_>>());
+        let audible: Vec<TrackId> = project
+            .tracks_of(TrackKind::Video)
+            .map(|t| t.id)
+            .chain(audio_tracks.iter().zip(&heard).filter(|(_, h)| **h).map(|(t, _)| t.id))
+            .collect();
         self.draw_ruler(&painter, theme, ruler, project);
         let rows_painter = painter.with_clip_rect(body);
         // Gaps between rows show `letterbox`, separating tracks.
@@ -344,13 +385,26 @@ impl TimelineView {
                 None => ("Zoom".to_string(), r.text_hint),
                 Some(t) => (t.name.clone(), r.text_secondary),
             };
+            let is_audio = track.is_some_and(|t| t.kind == TrackKind::Audio);
+            let name_pos = if is_audio {
+                header.left_top() + Vec2::new(10.0, 4.0)
+            } else {
+                header.left_center() + Vec2::new(10.0, 0.0)
+            };
             rows_painter.text(
-                header.left_center() + Vec2::new(10.0, 0.0),
-                Align2::LEFT_CENTER,
+                name_pos,
+                if is_audio { Align2::LEFT_TOP } else { Align2::LEFT_CENTER },
                 name,
                 FontId::proportional(if track.is_none() { 11.0 } else { 13.0 }),
                 color,
             );
+            // Audio track controls (only when the row is fully visible).
+            if let Some(t) = track.filter(|t| t.kind == TrackKind::Audio)
+                && body.contains_rect(header)
+                && let Some(a) = self.track_controls(ui, theme, base, t, header)
+            {
+                action = Some(a);
+            }
             if let Some(track) = track {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 for clip in &track.clips {
@@ -364,6 +418,8 @@ impl TimelineView {
                         clip,
                         selection.contains(&clip.id),
                         thumbs,
+                        waveforms,
+                        audible.contains(&track.id),
                     );
                 }
             }
@@ -451,6 +507,23 @@ impl TimelineView {
         let track = project.track(l.track?)?;
         let t = self.time_at(lanes, p.x);
         let tol = Time::from_seconds((EDGE_PX / self.px_per_sec) as f64);
+        // Fade handles (audio clips, top strip) take priority over trim edges.
+        if track.kind == TrackKind::Audio && p.y <= l.rect.top() + LABEL_H {
+            for c in &track.clips {
+                let (x0, x1) = (self.x(lanes, c.start), self.x(lanes, c.end()));
+                if x1 - x0 < 4.0 * FADE_HANDLE {
+                    continue;
+                }
+                let hx_in = x0 + (c.fade_in.as_seconds() as f32 * self.px_per_sec).max(FADE_HANDLE);
+                let hx_out = x1 - (c.fade_out.as_seconds() as f32 * self.px_per_sec).max(FADE_HANDLE);
+                if (p.x - hx_in).abs() <= FADE_HANDLE {
+                    return Some(Hit { clip: c.id, edge: None, fade: Some(Edge::Start), row });
+                }
+                if (p.x - hx_out).abs() <= FADE_HANDLE {
+                    return Some(Hit { clip: c.id, edge: None, fade: Some(Edge::End), row });
+                }
+            }
+        }
         // Edges first (a hit just outside the clip still grabs its edge).
         for c in &track.clips {
             let (x0, x1) = (self.x(lanes, c.start), self.x(lanes, c.end()));
@@ -458,14 +531,14 @@ impl TimelineView {
                 continue;
             }
             if (p.x - x0).abs() <= EDGE_PX {
-                return Some(Hit { clip: c.id, edge: Some(Edge::Start), row });
+                return Some(Hit { clip: c.id, edge: Some(Edge::Start), fade: None, row });
             }
             if (p.x - x1).abs() <= EDGE_PX {
-                return Some(Hit { clip: c.id, edge: Some(Edge::End), row });
+                return Some(Hit { clip: c.id, edge: Some(Edge::End), fade: None, row });
             }
         }
         let _ = tol;
-        track.clip_at(t).map(|c| Hit { clip: c.id, edge: None, row })
+        track.clip_at(t).map(|c| Hit { clip: c.id, edge: None, fade: None, row })
     }
 
     /// Track offsets for a vertical move: `(video, audio)`, positive = away from V1/A1.
@@ -604,6 +677,8 @@ impl TimelineView {
         clip: &Clip,
         selected: bool,
         thumbs: &ThumbCache,
+        waveforms: &void_engine::WaveformCache,
+        audible: bool,
     ) {
         let r = &theme.roles;
         let (x0, x1) = (self.x(lanes, clip.start), self.x(lanes, clip.end()));
@@ -646,6 +721,73 @@ impl TimelineView {
             }
         }
 
+        // Waveform: one vertical line per pixel column, mirrored around the middle.
+        if let (ClipKind::Audio, Some(source), StreamRef::Audio(stream)) = (kind, source, clip.stream)
+            && let Some(peaks) = waveforms.get(source.id, stream)
+        {
+            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 2.0));
+            let visible = body.intersect(lanes).intersect(painter.clip_rect());
+            let mid = body.center().y;
+            let half = body.height() / 2.0;
+            let color = crate::theme::with_alpha(theme.clip_color(kind), if audible { 0.85 } else { 0.35 });
+            let secs_per_px = 1.0 / self.px_per_sec as f64;
+            let mut x = visible.left().floor();
+            while x < visible.right() {
+                let t0 = clip.source_time(self.time_at(lanes, x)).as_seconds();
+                if t0 > peaks.duration_secs() {
+                    break;
+                }
+                // dB scale over the top 48 dB: quiet dialogue and game audio stay
+                // readable (linear amplitude would draw them as a flat line).
+                let v = peaks.peak(t0, t0 + secs_per_px);
+                let frac = ((void_audio::mix::gain_to_db(v) + WAVEFORM_RANGE_DB) / WAVEFORM_RANGE_DB).clamp(0.0, 1.0);
+                if frac > 0.0 {
+                    let h = (frac * half).max(0.5);
+                    painter.line_segment(
+                        [Pos2::new(x + 0.5, mid - h), Pos2::new(x + 0.5, mid + h)],
+                        Stroke::new(1.0, color),
+                    );
+                }
+                x += 1.0;
+            }
+        }
+
+        // Fades (audio): shade the faded part above an equal-power curve, and
+        // draw the handles used to drag them.
+        if kind == ClipKind::Audio && rect.width() > 4.0 * FADE_HANDLE {
+            let shade = crate::theme::with_alpha(r.letterbox, 0.55);
+            let curve = Stroke::new(1.0, crate::theme::with_alpha(r.text, 0.7));
+            let top = rect.top() + 2.0;
+            let fade_px = |len: Time| (len.as_seconds() as f32 * self.px_per_sec).min(rect.width());
+            for (len, from_left) in [(clip.fade_in, true), (clip.fade_out, false)] {
+                let w = fade_px(len);
+                if w < 1.0 {
+                    continue;
+                }
+                let steps = (w / 3.0).ceil().max(2.0) as usize;
+                let pt = |i: usize| {
+                    let u = i as f32 / steps as f32; // 0..1 across the fade
+                    let g = (u * std::f32::consts::FRAC_PI_2).sin();
+                    let x = if from_left { rect.left() + u * w } else { rect.right() - u * w };
+                    Pos2::new(x, rect.bottom() - g * (rect.bottom() - top))
+                };
+                let line: Vec<Pos2> = (0..=steps).map(pt).collect();
+                // Shade between the curve and the top edge.
+                for pair in line.windows(2) {
+                    let poly = vec![pair[0], pair[1], Pos2::new(pair[1].x, top), Pos2::new(pair[0].x, top)];
+                    painter.add(egui::Shape::convex_polygon(poly, shade, Stroke::NONE));
+                }
+                painter.add(egui::Shape::line(line, curve));
+            }
+            for (x, active) in [
+                (rect.left() + fade_px(clip.fade_in).max(FADE_HANDLE), clip.fade_in > Time::ZERO),
+                (rect.right() - fade_px(clip.fade_out).max(FADE_HANDLE), clip.fade_out > Time::ZERO),
+            ] {
+                let handle = Rect::from_center_size(Pos2::new(x, top + 4.0), Vec2::splat(FADE_HANDLE));
+                painter.rect_filled(handle, 1.0, if active { r.text } else { r.widget_active });
+            }
+        }
+
         // Top stripe + label.
         let stripe = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0));
         painter.rect_filled(stripe, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme.clip_color(kind));
@@ -658,6 +800,7 @@ impl TimelineView {
                 (Some(s), _) => s.name.clone(),
                 (None, _) => "missing".into(),
             };
+            let label = if clip.gain_db.abs() >= 0.05 { format!("{label}  {:+.1} dB", clip.gain_db) } else { label };
             let text_pos = Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0);
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
                 text_pos,
@@ -667,8 +810,72 @@ impl TimelineView {
                 r.text,
             );
         }
+        // Muted / not soloed: dim the whole clip.
+        if !audible {
+            painter.rect_filled(rect, radius, crate::theme::with_alpha(r.lanes, 0.55));
+        }
         let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
         painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+    }
+
+    /// Mute / solo toggles and a volume control in an audio track's header.
+    fn track_controls(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        base: &Project,
+        track: &Track,
+        header: Rect,
+    ) -> Option<TimelineAction> {
+        let r = &theme.roles;
+        let mut action = None;
+        let y = header.top() + 22.0;
+        let toggle = |ui: &mut egui::Ui, x: f32, label: &str, on: bool, on_color: egui::Color32, id: &str| {
+            let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(20.0, 16.0));
+            let resp = ui.interact(rect, ui.scope_id().with((track.id, id)), Sense::click());
+            let fill = if on {
+                on_color
+            } else if resp.hovered() {
+                r.widget_hover
+            } else {
+                r.widget
+            };
+            ui.painter().rect_filled(rect, 3.0, fill);
+            let text = if on { r.letterbox } else { r.text_secondary };
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), text);
+            resp
+        };
+        let mute = toggle(ui, 10.0, "M", track.mute, r.danger, "mute").on_hover_text("Mute track");
+        if mute.clicked() {
+            let mut p = base.clone();
+            p.set_track_mute(track.id, !track.mute);
+            action = Some(TimelineAction::Edit(if track.mute { "Unmute track" } else { "Mute track" }, p));
+        }
+        let solo = toggle(ui, 34.0, "S", track.solo, r.warning, "solo").on_hover_text("Solo track");
+        if solo.clicked() {
+            let mut p = base.clone();
+            p.set_track_solo(track.id, !track.solo);
+            action = Some(TimelineAction::Edit(if track.solo { "Unsolo track" } else { "Solo track" }, p));
+        }
+        let mut db = track.volume_db;
+        let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 58.0, y), Vec2::new(header.width() - 64.0, 16.0));
+        let resp = ui
+            .put(
+                vol_rect,
+                egui::DragValue::new(&mut db)
+                    .range(void_core::edit::MIN_GAIN_DB..=void_core::edit::MAX_GAIN_DB)
+                    .speed(0.25)
+                    .fixed_decimals(1)
+                    .suffix(" dB"),
+            )
+            .on_hover_text("Track volume (drag; −60 dB = silent)");
+        if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
+            let mut p = base.clone();
+            p.set_track_volume(track.id, db);
+            let done = !resp.dragged() && !resp.has_focus();
+            action = Some(TimelineAction::Live { label: "Track volume", project: p, done });
+        }
+        action
     }
 }
 
@@ -710,6 +917,7 @@ mod gesture_tests {
         player: Player,
         selection: BTreeSet<ClipId>,
         thumbs: ThumbCache,
+        waveforms: void_engine::WaveformCache,
         theme: Theme,
         time: f64,
     }
@@ -730,7 +938,7 @@ mod gesture_tests {
                     codec: "h264".into(),
                     bit_rate: 0,
                 }),
-                audio: vec![],
+                audio: vec![void_core::SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None }],
             });
             for _ in 0..2 {
                 let ids = project.append_source(src);
@@ -751,6 +959,7 @@ mod gesture_tests {
                 player,
                 selection: BTreeSet::new(),
                 thumbs: ThumbCache::default(),
+                waveforms: void_engine::WaveformCache::new(|| {}),
                 theme: Theme::load(),
                 time: 0.0,
             }
@@ -777,6 +986,7 @@ mod gesture_tests {
                         &mut self.player,
                         &mut self.selection,
                         &self.thumbs,
+                        &self.waveforms,
                         true,
                     );
                 });
@@ -811,16 +1021,20 @@ mod gesture_tests {
                 pressed,
                 modifiers,
             };
-            self.frame(vec![egui::Event::PointerMoved(at)], modifiers);
-            self.frame(vec![button(true)], modifiers);
-            self.frame(vec![button(false)], modifiers);
-            self.frame(vec![], modifiers);
+            for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+                let a = self.frame(events, modifiers);
+                self.apply(a);
+            }
         }
 
         fn apply(&mut self, action: Option<TimelineAction>) -> &'static str {
             match action {
                 Some(TimelineAction::Edit(label, p)) => {
                     self.project = p;
+                    label
+                }
+                Some(TimelineAction::Live { label, project, .. }) => {
+                    self.project = project;
                     label
                 }
                 Some(TimelineAction::PlaceSource(..)) => "place",
@@ -891,15 +1105,42 @@ mod gesture_tests {
         assert_eq!(h.v1(), vec![(10.0, 10.0)]);
     }
 
+    // A1 row: 110..154. Audio clip top = 111; fade handles sit ~4 px below it.
+    const A1_HANDLE_Y: f32 = 117.0;
+
+    #[test]
+    fn drag_fade_handle_sets_fade_on_that_clip() {
+        let mut h = Harness::new();
+        let audio_clip = h.project.tracks_of(TrackKind::Audio).next().unwrap().clips[1].id;
+        let a = h.drag(Pos2::new(x_at(10.0) + FADE_HANDLE, A1_HANDLE_Y), pos(12.0, A1_HANDLE_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Fade");
+        let c = h.project.clip(audio_clip).unwrap().1;
+        assert!((c.fade_in.as_seconds() - 2.0).abs() < 0.05, "fade-in {}", c.fade_in);
+        assert_eq!(c.start, Time::from_seconds(10.0), "clip didn't move");
+        let video = h.project.tracks_of(TrackKind::Video).next().unwrap().clips[1].clone();
+        assert_eq!(video.fade_in, Time::ZERO, "linked video untouched");
+    }
+
+    #[test]
+    fn header_mute_toggle() {
+        let mut h = Harness::new();
+        // A1 header: M button at x 10..30, y 132..148.
+        h.click(Pos2::new(20.0, 140.0), egui::Modifiers::NONE);
+        let a1 = h.project.tracks_of(TrackKind::Audio).next().unwrap().id;
+        assert!(h.project.track(a1).unwrap().mute, "track muted");
+    }
+
     #[test]
     fn clicks_select_and_seek() {
         let mut h = Harness::new();
         h.click(pos(5.0, V1_Y), egui::Modifiers::NONE);
-        assert_eq!(h.selection.len(), 1);
+        assert_eq!(h.selection.len(), 2, "clip + its linked audio");
         h.click(pos(15.0, V1_Y), egui::Modifiers::SHIFT);
-        assert_eq!(h.selection.len(), 2, "shift-click adds");
-        // Click on empty lane space: deselects and moves the playhead.
-        h.click(pos(4.0, 130.0), egui::Modifiers::NONE);
+        assert_eq!(h.selection.len(), 4, "shift-click adds the second pair");
+        h.click(pos(5.0, V1_Y), egui::Modifiers::ALT);
+        assert_eq!(h.selection.len(), 1, "Alt-click selects just that clip");
+        // Click on empty lane space (below the tracks): deselects and moves the playhead.
+        h.click(pos(4.0, 180.0), egui::Modifiers::NONE);
         assert!(h.selection.is_empty());
         assert!((h.player.position().as_seconds() - 4.0).abs() < 0.05, "playhead at {}", h.player.position());
     }
