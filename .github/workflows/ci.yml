@@ -19,7 +19,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             git rust clang pkgconf ffmpeg libva alsa-lib vulkan-icd-loader vulkan-swrast
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: Swatinem/rust-cache@v2
 
