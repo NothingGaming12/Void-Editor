@@ -158,8 +158,8 @@ where
                 shared.underruns.fetch_add(1, Ordering::Relaxed);
             }
             shared.frames_played.fetch_add(played, Ordering::AcqRel);
-            if played > 0 {
-                if let Some(mut last) = shared.last_callback.try_lock() {
+            if played > 0
+                && let Some(mut last) = shared.last_callback.try_lock() {
                     let now = Instant::now();
                     // Diagnostic for clock stalls (device suspended / xrun storms).
                     if let Some((prev, _)) = *last {
@@ -170,7 +170,6 @@ where
                     }
                     *last = Some((now, played));
                 }
-            }
         },
         |err| log::warn!("audio stream: {err}"),
         None,

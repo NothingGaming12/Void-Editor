@@ -10,3 +10,4 @@ void-core.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 log.workspace = true
+pollster.workspace = true

@@ -27,12 +27,20 @@ pub struct Bench {
     scrub_frame: i64,
     last_tick: Option<Instant>,
     ui_dt: Vec<Duration>,
+    work: Vec<Duration>,
     done: bool,
 }
 
 impl Bench {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, started: None, target: None, hit_latency: vec![], frame_lag: vec![], shown_frame: -1, scrub_frame: 0, last_tick: None, ui_dt: vec![], done: false }
+        Self { kind, started: None, target: None, hit_latency: vec![], frame_lag: vec![], shown_frame: -1, scrub_frame: 0, last_tick: None, ui_dt: vec![], work: vec![], done: false }
+    }
+
+    /// Time spent inside one `ui()` call (decode hand-off, upload, layout).
+    pub fn record_work(&mut self, d: Duration) {
+        if self.started.is_some() && !self.done {
+            self.work.push(d);
+        }
     }
 
     /// Drive the player for this UI frame. Returns true when done.
@@ -96,11 +104,10 @@ impl Bench {
             return;
         }
         self.shown_frame = time.to_frame(p.frame_rate());
-        if let Some((f, at)) = self.target {
-            if f == self.shown_frame {
+        if let Some((f, at)) = self.target
+            && f == self.shown_frame {
                 self.hit_latency.push(at.elapsed());
             }
-        }
     }
 
     fn report_play(&self, p: &Player, elapsed: f64) {
@@ -128,6 +135,16 @@ impl Bench {
             over(20.0),
             over(33.0)
         );
+        self.work.sort();
+        if let Some(max) = self.work.last() {
+            let n = self.work.len();
+            println!(
+                "  UI work per frame: p50 {:.2} ms  p95 {:.2} ms  max {:.2} ms",
+                ms(self.work[n / 2]),
+                ms(self.work[(n - 1) * 95 / 100]),
+                ms(*max)
+            );
+        }
     }
 
     fn report_scrub(&mut self) {

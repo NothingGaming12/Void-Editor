@@ -4,8 +4,11 @@
 //! void-bench probe  <files...>
 //! void-bench decode <file> [--sw] [--download] [--seconds N]
 //! void-bench seek   <file> [--sw] [--download] [--count N]
+//! void-bench color  <file> [--sw] [--frame N] [--ref ORIGINAL]   (--ref: check a proxy)
 //! void-bench all    <files...>
 //! ```
+
+mod color;
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -18,6 +21,8 @@ struct Opts {
     download: bool,
     seconds: f64,
     count: usize,
+    frame: i64,
+    reference: Option<PathBuf>,
     files: Vec<PathBuf>,
 }
 
@@ -25,13 +30,15 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();
-    let mut opts = Opts { accel: HwAccel::platform_default(), download: false, seconds: 20.0, count: 100, files: vec![] };
+    let mut opts = Opts { accel: HwAccel::platform_default(), download: false, seconds: 20.0, count: 100, frame: 300, reference: None, files: vec![] };
     while let Some(a) = args.next() {
         match a.as_str() {
             "--sw" => opts.accel = HwAccel::Software,
             "--download" => opts.download = true,
             "--seconds" => opts.seconds = args.next().context("--seconds N")?.parse()?,
             "--count" => opts.count = args.next().context("--count N")?.parse()?,
+            "--ref" => opts.reference = Some(args.next().context("--ref FILE")?.into()),
+            "--frame" => opts.frame = args.next().context("--frame N")?.parse()?,
             _ => opts.files.push(a.into()),
         }
     }
@@ -45,6 +52,7 @@ fn main() -> Result<()> {
             "probe" => print_probe(&void_media::probe(file)?),
             "decode" => bench_decode(file, opts.accel, opts.download, opts.seconds)?,
             "seek" => bench_seek(file, opts.accel, opts.download, opts.count)?,
+            "color" => color::bench_color(file, opts.frame, opts.accel, opts.reference.as_deref())?,
             "all" => {
                 print_probe(&void_media::probe(file)?);
                 for accel in [HwAccel::platform_default(), HwAccel::Software] {
@@ -68,8 +76,20 @@ fn print_probe(info: &MediaInfo) {
     for s in &info.streams {
         match s {
             StreamInfo::Video(v) => println!(
-                "  #{} video {} {}x{} @ {} fps, {}, ~{} frames, tb {}",
-                v.index, v.codec, v.width, v.height, v.frame_rate, v.pixel_format, v.frame_count, v.time_base
+                "  #{} video {} {}x{} @ {} fps, {}, ~{} frames, tb {}\n     color: matrix {} range {} transfer {} primaries {} chroma {}",
+                v.index,
+                v.codec,
+                v.width,
+                v.height,
+                v.frame_rate,
+                v.pixel_format,
+                v.frame_count,
+                v.time_base,
+                v.color.matrix,
+                v.color.range,
+                v.color.transfer,
+                v.color.primaries,
+                v.color.chroma_location
             ),
             StreamInfo::Audio(a) => println!(
                 "  #{} audio {} {} Hz, {} ch{}",

@@ -2,7 +2,7 @@
 
 use crate::hwaccel::{HwAccel, HwDevice};
 use anyhow::{bail, Context as _, Result};
-use crate::frame::VideoFrame;
+use crate::frame::{StreamColor, VideoFrame};
 use ffmpeg_next::{codec, decoder, format, frame, media, software::scaling, Packet};
 use ffmpeg_sys_next as sys;
 use std::path::Path;
@@ -33,6 +33,8 @@ pub struct VideoDecoder {
     sw_frame: frame::Video,
     sent_eof: bool,
     scaler: Option<scaling::Context>,
+    /// Container/bitstream-level colour tags, used when a frame is untagged.
+    stream_color: StreamColor,
 }
 
 // Raw FFmpeg pointers are owned exclusively by this struct.
@@ -56,6 +58,7 @@ impl VideoDecoder {
             t => t,
         };
 
+        let stream_color = StreamColor::from_parameters(unsafe { &*stream.parameters().as_ptr() });
         let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
         let (device, accel) = match accel {
             HwAccel::Software => (None, HwAccel::Software),
@@ -98,6 +101,7 @@ impl VideoDecoder {
             sw_frame: frame::Video::empty(),
             sent_eof: false,
             scaler: None,
+            stream_color,
         })
     }
 
@@ -196,8 +200,9 @@ impl VideoDecoder {
     /// from the GPU and converting unusual pixel formats (e.g. 10-bit) if needed.
     pub fn take_frame(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
         let time = decoded.time;
+        let stream_tags = self.stream_color;
         let f = self.download()?;
-        if let Some(vf) = VideoFrame::from_ffmpeg(f, time) {
+        if let Some(vf) = VideoFrame::from_ffmpeg(f, time, stream_tags) {
             return Ok(vf);
         }
         // Fallback: convert anything else (P010, 4:2:2, ...) to YUV420P on the CPU.
@@ -211,7 +216,7 @@ impl VideoDecoder {
         scaler.run(src, &mut out)?;
         out.set_color_space(src.color_space());
         out.set_color_range(src.color_range());
-        VideoFrame::from_ffmpeg(&out, time).context("pixel format conversion failed")
+        VideoFrame::from_ffmpeg(&out, time, stream_tags).context("pixel format conversion failed")
     }
 
     /// The most recently decoded frame (may be a GPU surface, see [`DecodedFrame::is_hw`]).
@@ -231,6 +236,9 @@ impl VideoDecoder {
             if ret < 0 {
                 bail!("GPU frame download failed: {}", ffmpeg_next::Error::from(ret));
             }
+            // The transfer copies pixels only; colour tags, pts etc. must be copied
+            // separately or every hardware-decoded frame looks untagged.
+            sys::av_frame_copy_props(self.sw_frame.as_mut_ptr(), self.frame.as_ptr());
         }
         Ok(&self.sw_frame)
     }

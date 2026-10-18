@@ -1,26 +1,17 @@
-//! YUV → RGB conversion matrices.
+//! YUV → RGB conversion math for [`ColorSpace`].
 
-/// Which YUV matrix the source was encoded with.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum ColorMatrix {
-    Bt601,
-    #[default]
-    Bt709,
-    Bt2020,
+use void_core::{ChromaLocation, ColorMatrix, ColorSpace};
+
+/// Conversion parameters derived from a [`ColorSpace`].
+pub trait ColorSpaceExt {
+    fn yuv_to_rgb_rows(self) -> [[f32; 4]; 3];
+    fn chroma_offset_px(self) -> [f32; 2];
 }
 
-/// Matrix + range of a YUV source.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub struct ColorSpace {
-    pub matrix: ColorMatrix,
-    /// Full (0–255, "PC") vs limited (16–235, "TV") range. OBS defaults to limited.
-    pub full_range: bool,
-}
-
-impl ColorSpace {
+impl ColorSpaceExt for ColorSpace {
     /// Rows of a 3×4 affine matrix mapping `(y, u, v, 1)` in normalised texture
     /// values to non-linear R'G'B'. Padded to `vec4` rows for WGSL uniform layout.
-    pub fn yuv_to_rgb_rows(self) -> [[f32; 4]; 3] {
+    fn yuv_to_rgb_rows(self) -> [[f32; 4]; 3] {
         let (kr, kb) = match self.matrix {
             ColorMatrix::Bt601 => (0.299, 0.114),
             ColorMatrix::Bt709 => (0.2126, 0.0722),
@@ -45,6 +36,16 @@ impl ColorSpace {
         };
         [row(0.0, rv), row(gu, gv), row(bu, 0.0)]
     }
+
+    /// Offset (in luma pixels) to add to a luma sample position to find the
+    /// matching position in a centre-sited chroma texture.
+    fn chroma_offset_px(self) -> [f32; 2] {
+        match self.chroma {
+            ChromaLocation::Center => [0.0, 0.0],
+            ChromaLocation::Left => [0.5, 0.0],
+            ChromaLocation::TopLeft => [0.5, 0.5],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -68,7 +69,7 @@ mod tests {
 
     #[test]
     fn full_range_grey() {
-        let cs = ColorSpace { matrix: ColorMatrix::Bt601, full_range: true };
+        let cs = ColorSpace { matrix: ColorMatrix::Bt601, full_range: true, ..Default::default() };
         for ch in apply(cs.yuv_to_rgb_rows(), 0.5, 128.0 / 255.0, 128.0 / 255.0) {
             assert!((ch - 0.5).abs() < 1e-4);
         }

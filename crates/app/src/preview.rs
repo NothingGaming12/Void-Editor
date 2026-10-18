@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 use void_core::Time;
 use void_engine::Player;
-use void_media::{FrameLayout, HwAccel, Matrix, VideoFrame};
-use void_render::{ColorMatrix, ColorSpace, PixelLayout, VideoRenderer, YuvImage};
+use void_media::{HwAccel, VideoFrame};
+use void_render::{VideoRenderer, YuvImage};
 
 pub struct PlayerApp {
     accel: HwAccel,
@@ -91,7 +91,7 @@ impl PlayerApp {
 impl eframe::App for PlayerApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.ui_frames.tick();
+        let frame_start = Instant::now();
 
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
             self.open(&ctx, path);
@@ -122,6 +122,12 @@ impl eframe::App for PlayerApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))
             .show(ui, |ui| self.preview(ui));
+
+        let continuous = self.player.as_ref().is_some_and(|p| p.is_playing()) || self.bench.is_some();
+        self.ui_frames.end_frame(frame_start, continuous);
+        if let Some(b) = &mut self.bench {
+            b.record_work(frame_start.elapsed());
+        }
     }
 }
 
@@ -138,12 +144,12 @@ impl PlayerApp {
             painter.text(area.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(16.0), Color32::GRAY);
         }
 
-        if self.show_stats {
-            if let Some(p) = &self.player {
+        if self.show_stats
+            && let Some(p) = &self.player {
                 let s = p.stats();
                 let v = p.info().video_streams().next();
                 let text = format!(
-                    "{}  {}\npresented {}  skipped {}  LATE {}\nA/V offset {:+.1} ms  audio latency {:.1} ms  underruns {}\nUI frame avg {:.2} ms  max {:.2} ms (last 1 s)\nF3 stats · R reset · Space play · ←/→ frame · Shift ±1 s",
+                    "{}  {}\npresented {}  skipped {}  LATE {}\nA/V offset {:+.1} ms  audio latency {:.1} ms  underruns {}\n{}\nF3 stats · R reset · Space play · ←/→ frame · Shift ±1 s",
                     s.decoder,
                     v.map(|v| format!("{} {}x{} @ {} fps", v.codec, v.width, v.height, v.frame_rate)).unwrap_or_default(),
                     s.presented,
@@ -152,15 +158,13 @@ impl PlayerApp {
                     s.last_offset_ms,
                     s.audio_latency_ms,
                     s.audio_underruns,
-                    self.ui_frames.avg_ms,
-                    self.ui_frames.max_ms,
+                    self.ui_frames.summary(),
                 );
                 let pos = area.left_top() + Vec2::new(10.0, 10.0);
                 let galley = painter.layout_no_wrap(text, egui::FontId::monospace(12.0), Color32::WHITE);
                 painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand(6.0), 4.0, Color32::from_black_alpha(170));
                 painter.galley(pos, galley, Color32::WHITE);
             }
-        }
     }
 
     fn transport(&mut self, ui: &mut egui::Ui) {
@@ -192,58 +196,59 @@ impl PlayerApp {
     }
 }
 
-/// Tracks UI frame intervals over a rolling one-second window.
+/// UI frame timing over a rolling one-second window.
+///
+/// Measures *work* time (inside `ui()`), which is what a stall would show up
+/// in. Frame-to-frame interval is only meaningful while repainting
+/// continuously (playing); when paused egui sleeps until the next input event,
+/// so intervals there are idle time and are not counted.
 #[derive(Default)]
 struct FrameTimer {
-    last: Option<Instant>,
     window_start: Option<Instant>,
-    sum: f64,
-    n: u32,
-    max: f64,
-    avg_ms: f64,
-    max_ms: f64,
+    last_end: Option<Instant>,
+    work: Vec<f64>,
+    interval: Vec<f64>,
+    shown_work: (f64, f64),
+    shown_interval: Option<(f64, f64)>,
 }
 
 impl FrameTimer {
-    fn tick(&mut self) {
+    fn end_frame(&mut self, start: Instant, continuous: bool) {
         let now = Instant::now();
-        if let Some(last) = self.last.replace(now) {
-            let dt = (now - last).as_secs_f64() * 1000.0;
-            self.sum += dt;
-            self.n += 1;
-            self.max = self.max.max(dt);
+        self.work.push((now - start).as_secs_f64() * 1000.0);
+        match self.last_end.replace(now) {
+            Some(last) if continuous => self.interval.push((now - last).as_secs_f64() * 1000.0),
+            _ => {}
         }
-        let start = *self.window_start.get_or_insert(now);
-        if (now - start).as_secs_f64() >= 1.0 && self.n > 0 {
-            self.avg_ms = self.sum / self.n as f64;
-            self.max_ms = self.max;
-            (self.sum, self.n, self.max) = (0.0, 0, 0.0);
+        if !continuous {
+            self.interval.clear();
+            self.shown_interval = None;
+        }
+        let window = *self.window_start.get_or_insert(now);
+        if (now - window).as_secs_f64() >= 1.0 {
+            let stats = |v: &[f64]| (v.iter().sum::<f64>() / v.len().max(1) as f64, v.iter().copied().fold(0.0, f64::max));
+            self.shown_work = stats(&self.work);
+            self.shown_interval = (!self.interval.is_empty()).then(|| stats(&self.interval));
+            self.work.clear();
+            self.interval.clear();
             self.window_start = Some(now);
         }
+    }
+
+    fn summary(&self) -> String {
+        let (wa, wm) = self.shown_work;
+        let interval = match self.shown_interval {
+            Some((a, m)) => format!("interval avg {a:.2} max {m:.2} ms"),
+            None => "interval: idle (repaint on input only)".into(),
+        };
+        format!("UI work avg {wa:.2} max {wm:.2} ms · {interval}")
     }
 }
 
 /// Upload a decoded frame to the GPU and (re)register the output with egui.
 fn upload(renderer: &mut VideoRenderer, texture: &mut Option<egui::TextureId>, frame: &mut eframe::Frame, vf: &VideoFrame) {
     let Some(rs) = frame.wgpu_render_state() else { return };
-    let plane = |i: usize| vf.planes.get(i).map(|(d, s)| (d.as_slice(), *s)).unwrap_or((&[][..], 0));
-    let img = YuvImage {
-        width: vf.width,
-        height: vf.height,
-        layout: match vf.layout {
-            FrameLayout::Nv12 => PixelLayout::Nv12,
-            FrameLayout::Yuv420p => PixelLayout::Yuv420p,
-        },
-        planes: [plane(0), plane(1), plane(2)],
-        color: ColorSpace {
-            matrix: match vf.matrix {
-                Matrix::Bt601 => ColorMatrix::Bt601,
-                Matrix::Bt709 => ColorMatrix::Bt709,
-                Matrix::Bt2020 => ColorMatrix::Bt2020,
-            },
-            full_range: vf.full_range,
-        },
-    };
+    let img = YuvImage { width: vf.width, height: vf.height, layout: vf.layout, planes: vf.plane_refs(), color: vf.color };
     let recreated = renderer.draw(&rs.device, &rs.queue, &img);
     if recreated || texture.is_none() {
         let view = renderer.output_view().expect("drawn");

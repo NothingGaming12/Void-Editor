@@ -52,6 +52,7 @@ cargo build --release
 cargo test
 cargo run --release -p void-bench -- probe testclips/*
 cargo run --release -p void-bench -- all testclips/* --seconds 30 --count 60
+cargo run --release -p void-bench -- color testclips/* --frame 300        # color accuracy vs FFmpeg
 cargo run --release -- "testclips/testclip 60fps hevc.mp4"            # player (or drag a file in)
 cargo run --release -- <file> --bench-play 15                         # real-window playback bench
 cargo run --release -- <file> --bench-scrub 8                         # real-window scrub bench
@@ -85,15 +86,39 @@ Takeaways:
 | 1280×720 all-intra, qp 24 | 17.7 | 4.2 / 5.2 ms |
 | 960×540 GOP 8, qp 24 | 4.3 | 5.3 / 8.7 ms |
 
-**Proxy format decision:** H.264 all-intra 960×540 at qp ~30, VAAPI encode and decode, source fps, no audio:
-`ffmpeg -vaapi_device /dev/dri/renderD128 -hwaccel vaapi -hwaccel_output_format vaapi -i IN -vf scale_vaapi=960:540 -c:v h264_vaapi -g 1 -qp 30 -an OUT.mp4`
+**Proxy format decision:** H.264 all-intra 960×540 at qp ~30, VAAPI encode and decode, source fps, no audio, color tags copied from the source (values below are for the OBS clips):
+`ffmpeg -vaapi_device /dev/dri/renderD128 -hwaccel vaapi -hwaccel_output_format vaapi -i IN -vf scale_vaapi=w=960:h=540:out_range=tv:out_color_matrix=bt709 -c:v h264_vaapi -g 1 -qp 30 -an -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -chroma_sample_location left OUT.mp4`
 
 ### Lessons learned
 - The audio device clock advances in callback-sized steps (10–20 ms). Interpolate it with wall time, or video frames come due in pairs and get skipped.
 - Hold the clock on play/seek until the first frame of the new generation is decoded. Otherwise playback starts with late frames.
 - While scrubbing, every UI frame issues a seek. Show any frame *newer than the one on screen*, not only the exact current target, or nothing ever displays mid-drag.
 - edition 2024 reserves `gen`, so name it `generation`.
+- The F3 overlay shows **UI work time** (inside `ui()`, ≤2 ms measured) and shows the frame interval only while repainting continuously. When paused, egui sleeps until input, so intervals there are idle time, not stalls.
 - One HEVC play run showed a stalled clock (356/900 frames presented, 0 late) and it did not reproduce in later runs. The audio callback now logs gaps over 100 ms; watch for `audio callback gap` warnings.
+
+## Color pipeline (decided after the "too dark" bug)
+Video is **display-referred**. The YUV→RGB matrix produces gamma-encoded R'G'B', which must reach the screen with **no sRGB decode or encode anywhere**.
+- `void_render::OUTPUT_FORMAT` is `Rgba8Unorm` (never `*Srgb`). egui-wgpu 0.37 treats every texture sample as gamma-encoded and expects `Rgba8Unorm` for native textures, so an sRGB view would linearize on sample. That was the bug: the picture averaged 6.4/255 against a 38.6/255 reference.
+- Tag resolution per frame: **frame tags → stream (codecpar) tags → defaults** (BT.709 if height ≥ 720, else BT.601; limited range; chroma `left` for MPEG codecs, `center` for JPEG formats). Implemented in `void_media::frame::VideoFrame::from_ffmpeg`.
+- `av_hwframe_transfer_data` copies pixels only. Always call `av_frame_copy_props` afterwards, or every VAAPI frame arrives untagged. Before this fix, 540p proxies were silently decoded as BT.601.
+- Chroma siting is honored: the shader offsets chroma texture coordinates (`left` = +0.5 luma px horizontally). OBS clips are tagged `left`.
+- Plain color/layout types (`PixelLayout`, `ColorMatrix`, `ChromaLocation`, `ColorSpace`) live in `void-core` and are shared by media and render.
+- The proxy encode must carry the tags explicitly (`-color_range`, `-colorspace`, `-color_primaries`, `-color_trc`, `-chroma_sample_location`, plus `out_range`/`out_color_matrix` on `scale_vaapi`).
+
+Both OBS test clips report: matrix bt709, range tv, transfer bt709, primaries bt709, chroma left.
+
+**Verification** (`void-bench color <file> [--sw] [--frame N] [--ref ORIGINAL]`): renders a frame through our GPU path, reads it back, models what egui shows (`void_render::displayed_rgb`), and diffs it against FFmpeg swscale (`bilinear+accurate_rnd+full_chroma_int`, explicit matrix/range).
+| Case | mean abs diff (R/G/B) | avg level ours/ref |
+|---|---|---|
+| Before fix (vs zimg ref) | 33.4 / 32.5 / 30.8 | 6.4 / 38.6 |
+| After, originals, HW+SW, both clips | 0.02–0.39 | equal within 0.1 |
+| After, with chroma forced to `center` (swscale's assumption) | 0.03–0.04, max 1 | equal |
+| After, 540p proxy vs scaled original | 1.8–4.9 (qp30 + scaler) | equal within 0.2 |
+
+The remaining max diffs (~30–46) against swscale are only at sharp chroma edges: swscale ignores chroma location and we honor `left`. Don't use zimg/zscale as the reference: with `dither=none` it truncates instead of rounding (Y=100 → 97, exact 97.8).
+
+**Regression test:** `crates/render/tests/known_colors.rs` renders solid frames of 10 known colors (BT.709/601 × limited/full × NV12/planar) on a headless GPU and asserts ≤2 levels error on screen. It skips without a GPU. A mutation check confirmed it fails on the old bug (mid grey 128 → 56).
 
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅

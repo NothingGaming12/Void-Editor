@@ -2907,6 +2907,7 @@ dependencies = [
  "env_logger",
  "void-core",
  "void-media",
+ "void-render",
 ]
 
 [[package]]
@@ -2961,6 +2962,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "log",
+ "pollster",
  "void-core",
  "wgpu",
 ]

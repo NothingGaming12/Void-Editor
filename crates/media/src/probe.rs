@@ -28,6 +28,17 @@ pub struct VideoStreamInfo {
     pub time_base: Rational,
     pub pixel_format: String,
     pub frame_count: i64,
+    /// Colour tags as FFmpeg names them ("bt709", "tv", "left", ...; "unknown" if untagged).
+    pub color: ColorTags,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ColorTags {
+    pub matrix: String,
+    pub range: String,
+    pub transfer: String,
+    pub primaries: String,
+    pub chroma_location: String,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +97,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     time_base,
                     pixel_format: format!("{pixel_format:?}").to_lowercase(),
                     frame_count,
+                    color: color_tags(raw),
                 }));
             }
             media::Type::Audio => {
@@ -103,4 +115,23 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         }
     }
     Ok(MediaInfo { duration, streams })
+}
+
+fn color_tags(p: &ffmpeg_next::ffi::AVCodecParameters) -> ColorTags {
+    use ffmpeg_next::ffi as sys;
+    fn name(ptr: *const std::os::raw::c_char) -> String {
+        if ptr.is_null() {
+            return "unknown".into();
+        }
+        unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+    }
+    unsafe {
+        ColorTags {
+            matrix: name(sys::av_color_space_name(p.color_space)),
+            range: name(sys::av_color_range_name(p.color_range)),
+            transfer: name(sys::av_color_transfer_name(p.color_trc)),
+            primaries: name(sys::av_color_primaries_name(p.color_primaries)),
+            chroma_location: name(sys::av_chroma_location_name(p.chroma_location)),
+        }
+    }
 }

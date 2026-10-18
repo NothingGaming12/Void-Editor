@@ -1,16 +1,8 @@
 //! Upload a YUV frame and convert it to an RGB output texture.
 
-use crate::{ColorSpace, OUTPUT_FORMAT};
+use crate::{ColorSpaceExt, OUTPUT_FORMAT};
+use void_core::{ColorSpace, PixelLayout};
 use wgpu::util::DeviceExt;
-
-/// Memory layout of a 4:2:0 frame.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum PixelLayout {
-    /// Y plane + interleaved UV plane (what VAAPI hands us).
-    Nv12,
-    /// Separate Y, U, V planes (software decoders).
-    Yuv420p,
-}
 
 /// A borrowed 8-bit 4:2:0 image in CPU memory.
 pub struct YuvImage<'a> {
@@ -39,7 +31,7 @@ pub struct VideoRenderer {
     planar: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
-    color: Option<ColorSpace>,
+    params_key: Option<(ColorSpace, u32, u32)>,
     planes: Option<Planes>,
     output: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
@@ -117,7 +109,7 @@ impl VideoRenderer {
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("yuv params"),
-            contents: bytemuck::cast_slice(&ColorSpace::default().yuv_to_rgb_rows()),
+            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Self {
@@ -126,7 +118,7 @@ impl VideoRenderer {
             layout,
             sampler,
             params,
-            color: None,
+            params_key: None,
             planes: None,
             output: None,
         }
@@ -144,9 +136,10 @@ impl VideoRenderer {
     /// Upload `img` and convert it into the output texture. Returns `true` if the
     /// output texture was (re)created and must be re-registered with the UI.
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &YuvImage) -> bool {
-        if self.color != Some(img.color) {
-            queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&img.color.yuv_to_rgb_rows()));
-            self.color = Some(img.color);
+        let key = (img.color, img.width, img.height);
+        if self.params_key != Some(key) {
+            queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params_for(img.color, img.width, img.height)));
+            self.params_key = Some(key);
         }
         let planes = match &self.planes {
             Some(p) if p.width == img.width && p.height == img.height && p.layout == img.layout => p,
@@ -175,7 +168,9 @@ impl VideoRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: OUTPUT_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
@@ -245,6 +240,13 @@ impl VideoRenderer {
     }
 }
 
+/// Shader uniform: 3 matrix rows + chroma offset (normalised to texture coords).
+fn params_for(color: ColorSpace, width: u32, height: u32) -> [[f32; 4]; 4] {
+    let [r, g, b] = color.yuv_to_rgb_rows();
+    let [ox, oy] = color.chroma_offset_px();
+    [r, g, b, [ox / width as f32, oy / height as f32, 0.0, 0.0]]
+}
+
 fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, (data, stride): (&[u8], usize), w: u32, h: u32, bpp: u32) {
     let needed = stride * (h as usize - 1) + (w * bpp) as usize;
     queue.write_texture(
@@ -253,4 +255,40 @@ fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, (data, stride): (&[u8], usiz
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride as u32), rows_per_image: Some(h) },
         wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
+}
+
+impl VideoRenderer {
+    /// Read the output texture back as tightly packed RGBA8 (the raw stored
+    /// bytes). Slow; for tests, benchmarks and (later) export.
+    pub fn read_output(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u8>> {
+        let (tex, _) = self.output.as_ref()?;
+        let (w, h) = (tex.width(), tex.height());
+        let row = w * 4;
+        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let data = slice.get_mapped_range().ok()?;
+        let mut out = Vec::with_capacity((row * h) as usize);
+        for y in 0..h as usize {
+            out.extend_from_slice(&data[y * padded as usize..][..row as usize]);
+        }
+        Some(out)
+    }
 }

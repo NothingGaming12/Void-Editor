@@ -5,11 +5,18 @@
 //! preview and export) grows out of this in later phases.
 
 mod color;
+mod headless;
 mod video;
 
-pub use color::{ColorMatrix, ColorSpace};
-pub use video::{PixelLayout, VideoRenderer, YuvImage};
+pub use color::ColorSpaceExt;
+pub use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
+pub use headless::{displayed_rgb, headless_device};
+pub use video::{VideoRenderer, YuvImage};
 
-/// Format of the offscreen output texture. sRGB so egui samples it exactly like
-/// its own textures.
-pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Format of the offscreen output texture.
+///
+/// **Not sRGB.** Video is display-referred: the YUV→RGB matrix yields
+/// gamma-encoded R'G'B', which must reach the screen untouched. egui-wgpu
+/// treats texture samples as gamma-encoded and expects `Rgba8Unorm`; an `*Srgb`
+/// view would linearise on sample and the picture would be far too dark.
+pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

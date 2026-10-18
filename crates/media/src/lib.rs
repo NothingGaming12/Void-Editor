@@ -11,9 +11,9 @@ pub mod probe;
 
 pub use audio::{AudioChunk, AudioDecoder};
 pub use decode::{DecodedFrame, VideoDecoder};
-pub use frame::{FrameLayout, Matrix, VideoFrame};
+pub use frame::VideoFrame;
 pub use hwaccel::HwAccel;
-pub use probe::{probe, AudioStreamInfo, MediaInfo, StreamInfo, VideoStreamInfo};
+pub use probe::{probe, AudioStreamInfo, ColorTags, MediaInfo, StreamInfo, VideoStreamInfo};
 
 use std::sync::Once;
 

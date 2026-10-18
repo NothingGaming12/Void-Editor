@@ -1,0 +1,95 @@
+//! Regression test for the colour pipeline: render solid YUV frames of known
+//! colours on the GPU and check what egui would put on screen.
+//!
+//! Expected YUV values come from the *forward* RGB→YUV equations here, which are
+//! independent of the renderer's YUV→RGB matrix code. Skipped (with a message)
+//! when no GPU adapter is available.
+
+use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
+use void_render::{displayed_rgb, headless_device, VideoRenderer, YuvImage};
+
+const W: u32 = 16;
+const H: u32 = 16;
+
+/// 8-bit Y'CbCr for gamma-encoded R'G'B' in 0..=255.
+fn rgb_to_yuv(rgb: [u8; 3], matrix: ColorMatrix, full: bool) -> [u8; 3] {
+    let (kr, kb) = match matrix {
+        ColorMatrix::Bt601 => (0.299, 0.114),
+        ColorMatrix::Bt709 => (0.2126, 0.0722),
+        ColorMatrix::Bt2020 => (0.2627, 0.0593),
+    };
+    let [r, g, b] = rgb.map(|c| c as f64 / 255.0);
+    let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+    let cb = (b - y) / (2.0 * (1.0 - kb));
+    let cr = (r - y) / (2.0 * (1.0 - kr));
+    let (ys, yo, cs) = if full { (255.0, 0.0, 255.0) } else { (219.0, 16.0, 224.0) };
+    [y * ys + yo, cb * cs + 128.0, cr * cs + 128.0].map(|v| v.round().clamp(0.0, 255.0) as u8)
+}
+
+fn render(device: &wgpu::Device, queue: &wgpu::Queue, yuv: [u8; 3], layout: PixelLayout, color: ColorSpace) -> [u8; 3] {
+    let (cw, ch) = ((W / 2) as usize, (H / 2) as usize);
+    let y = vec![yuv[0]; (W * H) as usize];
+    let (p1, p2) = match layout {
+        PixelLayout::Nv12 => ([yuv[1], yuv[2]].repeat(cw * ch), vec![]),
+        PixelLayout::Yuv420p => (vec![yuv[1]; cw * ch], vec![yuv[2]; cw * ch]),
+    };
+    let stride1 = if layout == PixelLayout::Nv12 { cw * 2 } else { cw };
+    let img = YuvImage {
+        width: W,
+        height: H,
+        layout,
+        planes: [(&y, W as usize), (&p1, stride1), (&p2, cw)],
+        color,
+    };
+    let mut r = VideoRenderer::new(device);
+    r.draw(device, queue, &img);
+    let shown = displayed_rgb(&r.read_output(device, queue).unwrap());
+    // Centre pixel (uniform frame, so any pixel works; avoid edges anyway).
+    let i = ((H / 2 * W + W / 2) * 3) as usize;
+    [shown[i], shown[i + 1], shown[i + 2]]
+}
+
+#[test]
+fn known_colors_reach_the_screen_unchanged() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let colors: [(&str, [u8; 3]); 10] = [
+        ("black", [0, 0, 0]),
+        ("white", [255, 255, 255]),
+        ("mid grey", [128, 128, 128]),
+        ("dark grey", [40, 40, 40]),
+        ("75% red", [191, 0, 0]),
+        ("75% green", [0, 191, 0]),
+        ("75% blue", [0, 0, 191]),
+        ("75% yellow", [191, 191, 0]),
+        ("mauve accent", [0xc1, 0x86, 0xf9]),
+        ("skin", [224, 172, 105]),
+    ];
+    let mut failures = vec![];
+    for matrix in [ColorMatrix::Bt709, ColorMatrix::Bt601] {
+        for full in [false, true] {
+            for layout in [PixelLayout::Nv12, PixelLayout::Yuv420p] {
+                let color = ColorSpace { matrix, full_range: full, chroma: ChromaLocation::Left };
+                for (name, rgb) in colors {
+                    let yuv = rgb_to_yuv(rgb, matrix, full);
+                    let got = render(&device, &queue, yuv, layout, color);
+                    // 8-bit YUV quantisation alone can cost up to ~2 levels per channel.
+                    let worst = (0..3).map(|c| got[c].abs_diff(rgb[c])).max().unwrap();
+                    if worst > 2 {
+                        failures.push(format!("{name} {matrix:?} full={full} {layout:?}: want {rgb:?} got {got:?} (yuv {yuv:?})"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "colour mismatches:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn output_texture_is_not_srgb() {
+    // egui-wgpu treats samples as gamma-encoded; an sRGB output texture would be
+    // linearised on sample and everything would look too dark.
+    assert!(!void_render::OUTPUT_FORMAT.is_srgb());
+}
