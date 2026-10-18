@@ -1,0 +1,73 @@
+# Void Editor theme: the "nothing" palette in the Catppuccin Mocha layout.
+#
+# To customise, copy this file to ~/.config/void-editor/theme.toml and edit it.
+# Missing keys fall back to these defaults. Press F5 in the app to reload.
+#
+# [roles] values are either a palette name below or a literal "#rrggbb".
+
+name = "nothing"
+
+[palette]
+rosewater = "#f5e0e8"
+flamingo = "#f2cdd9"
+pink = "#f5c2e7"
+mauve = "#c186f9"
+red = "#f59eb7"
+maroon = "#edabb6"
+peach = "#fbbe98"
+yellow = "#f9e2af"
+green = "#cef1cb"
+teal = "#afe9df"
+sky = "#a8e5f0"
+sapphire = "#93d3f0"
+blue = "#98befb"
+lavender = "#c4a8fb"
+text = "#e4ddf7"
+subtext1 = "#bfb5d9"
+subtext0 = "#aa9fc8"
+overlay2 = "#9082b0"
+overlay1 = "#7b6d9b"
+overlay0 = "#675a85"
+surface2 = "#51456d"
+surface1 = "#403558"
+surface0 = "#2e2542"
+base = "#1e172d"
+mantle = "#181224"
+crust = "#120e1c"
+
+[roles]
+# Backgrounds
+letterbox = "crust"        # behind the video, gaps between tracks
+panel = "mantle"           # media list, properties, track headers, transport
+lanes = "base"             # timeline lanes, window fill
+# Widgets
+widget = "surface0"        # idle widgets, ruler background
+widget_hover = "surface1"
+widget_active = "surface2" # pressed
+border = "surface1"        # separators, panel borders
+clip_border = "surface2"
+# Lines and text
+gridline = "overlay0"
+tick_minor = "overlay0"
+tick_major = "overlay1"
+text_disabled = "overlay0"
+text_hint = "subtext0"     # ruler timecodes, hints
+text_secondary = "subtext1" # track names, labels
+text = "text"
+# Accent
+accent = "mauve"           # playhead, selection, active toggles, focus
+accent_hover = "lavender"
+# Clips per track type
+clip_video = "blue"
+clip_audio = "teal"
+clip_text = "peach"
+clip_zoom = "pink"
+# Status
+danger = "red"             # mute active, errors
+warning = "yellow"         # solo active, warnings, snap line
+proxy_ready = "green"
+proxy_building = "peach"
+
+[style]
+clip_fill_mix = 0.30       # clip body = this much clip colour mixed into `lanes`
+selection_alpha = 0.20     # selection / in-out range fill opacity

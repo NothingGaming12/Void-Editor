@@ -28,6 +28,11 @@ cpal = "0.18"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
 pollster = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+rfd = "0.17"
+dirs = "7"
+lru = "0.18"
 bytemuck = { version = "1", features = ["derive"] }
 
 [profile.release]

@@ -159,23 +159,7 @@ impl VideoRenderer {
             }
         }
 
-        let recreated = self.output_size() != Some([img.width, img.height]);
-        if recreated {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("video output"),
-                size: wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: OUTPUT_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let view = tex.create_view(&Default::default());
-            self.output = Some((tex, view));
-        }
+        let recreated = self.ensure_output(device, img.width, img.height);
 
         let planes = self.planes.as_ref().unwrap();
         let (_, view) = self.output.as_ref().unwrap();
@@ -203,6 +187,48 @@ impl VideoRenderer {
         }
         queue.submit([enc.finish()]);
         recreated
+    }
+
+    /// Fill the output with black (video content in timeline gaps). Returns
+    /// `true` if the output texture was (re)created.
+    pub fn draw_black(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32) -> bool {
+        let recreated = self.ensure_output(device, width, height);
+        let (_, view) = self.output.as_ref().unwrap();
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("black") });
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("black"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        queue.submit([enc.finish()]);
+        recreated
+    }
+
+    fn ensure_output(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
+        if self.output_size() == Some([width, height]) {
+            return false;
+        }
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("video output"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OUTPUT_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        self.output = Some((tex, view));
+        true
     }
 
     fn create_planes(&self, device: &wgpu::Device, img: &YuvImage) -> Planes {

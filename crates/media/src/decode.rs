@@ -32,7 +32,10 @@ pub struct VideoDecoder {
     frame: frame::Video,
     sw_frame: frame::Video,
     sent_eof: bool,
+    /// Time of the last frame returned by `next_frame` (None right after open/seek).
+    position: Option<Time>,
     scaler: Option<scaling::Context>,
+    thumb_scaler: Option<scaling::Context>,
     /// Container/bitstream-level colour tags, used when a frame is untagged.
     stream_color: StreamColor,
 }
@@ -100,7 +103,9 @@ impl VideoDecoder {
             frame: frame::Video::empty(),
             sw_frame: frame::Video::empty(),
             sent_eof: false,
+            position: None,
             scaler: None,
+            thumb_scaler: None,
             stream_color,
         })
     }
@@ -131,11 +136,9 @@ impl VideoDecoder {
             match self.decoder.receive_frame(&mut self.frame) {
                 Ok(()) => {
                     let pts = self.frame.timestamp().or(self.frame.pts()).unwrap_or(0);
-                    return Ok(Some(DecodedFrame {
-                        pts,
-                        time: Time::from_pts(pts - self.start_pts, self.time_base),
-                        is_hw: self.frame.format() == format::Pixel::VAAPI,
-                    }));
+                    let time = Time::from_pts(pts - self.start_pts, self.time_base);
+                    self.position = Some(time);
+                    return Ok(Some(DecodedFrame { pts, time, is_hw: self.frame.format() == format::Pixel::VAAPI }));
                 }
                 Err(ffmpeg_next::Error::Eof) => return Ok(None),
                 Err(ffmpeg_next::Error::Other { errno }) if errno == ffmpeg_next::error::EAGAIN => {}
@@ -169,7 +172,88 @@ impl VideoDecoder {
         }
         self.decoder.flush();
         self.sent_eof = false;
+        self.position = None;
         Ok(())
+    }
+
+    /// Time of the last keyframe at or before `time`, from the container index
+    /// (no decoding). `None` if the format has no index.
+    pub fn keyframe_at_or_before(&self, time: Time) -> Option<Time> {
+        let stream = self.input.stream(self.stream_index)?;
+        let ts = time.to_pts(self.time_base) + self.start_pts;
+        let entry = unsafe {
+            sys::avformat_index_get_entry_from_timestamp(stream.as_ptr() as *mut _, ts, sys::AVSEEK_FLAG_BACKWARD)
+        };
+        if entry.is_null() {
+            return None;
+        }
+        // Index timestamps are DTS; close enough to PTS to compare GOPs.
+        Some(Time::from_pts(unsafe { (*entry).timestamp } - self.start_pts, self.time_base))
+    }
+
+    /// True if reaching `target` from the current position means decoding
+    /// forward through no keyframe (so seeking wouldn't skip any work).
+    pub fn can_decode_forward_to(&self, target: Time, window: Time) -> bool {
+        let Some(pos) = self.position else { return false };
+        if target < pos || target - pos >= window {
+            return false;
+        }
+        match self.keyframe_at_or_before(target) {
+            Some(k) => k <= pos,
+            None => true,
+        }
+    }
+
+    /// Time of the most recently decoded frame, if any since the last seek.
+    pub fn position(&self) -> Option<Time> {
+        self.position
+    }
+
+    /// Duration of one source frame.
+    pub fn frame_duration(&self) -> Time {
+        Time::from_frame(1, self.frame_rate)
+    }
+
+    /// True if the current frame is the one displayed at `time`.
+    pub fn current_covers(&self, time: Time) -> bool {
+        self.position.is_some_and(|p| p <= time && time < p + self.frame_duration())
+    }
+
+    /// Small RGBA thumbnail (`width`×`height`) of the current frame.
+    pub fn thumbnail(&mut self, width: u32, height: u32) -> Result<Vec<u8>> {
+        let full_range = {
+            let f = self.download()?;
+            f.color_range() == ffmpeg_next::util::color::Range::JPEG
+        };
+        let matrix = self.stream_color.matrix_for(self.height());
+        let src = if self.frame.format() == format::Pixel::VAAPI { &self.sw_frame } else { &self.frame };
+        let (fmt, w, h) = (src.format(), src.width(), src.height());
+        let scaler = match &mut self.thumb_scaler {
+            Some(s) if s.input().format == fmt && s.input().width == w && s.input().height == h => s,
+            _ => self.thumb_scaler.insert(scaling::Context::get(
+                fmt,
+                w,
+                h,
+                format::Pixel::RGBA,
+                width,
+                height,
+                scaling::Flags::AREA,
+            )?),
+        };
+        unsafe {
+            // Correct YUV matrix/range for the conversion (swscale defaults to BT.601).
+            let coeffs = sys::sws_getCoefficients(match matrix {
+                void_core::ColorMatrix::Bt709 => sys::SWS_CS_ITU709,
+                void_core::ColorMatrix::Bt2020 => sys::SWS_CS_BT2020,
+                void_core::ColorMatrix::Bt601 => sys::SWS_CS_ITU601,
+            });
+            sys::sws_setColorspaceDetails(scaler.as_mut_ptr(), coeffs, full_range as i32, coeffs, 1, 0, 1 << 16, 1 << 16);
+        }
+        let mut out = frame::Video::empty();
+        scaler.run(src, &mut out)?;
+        let stride = out.stride(0);
+        let row = width as usize * 4;
+        Ok((0..height as usize).flat_map(|y| out.data(0)[y * stride..][..row].iter().copied()).collect())
     }
 
     /// Seek and decode forward to the frame displayed at `time` (frame-accurate).

@@ -1,10 +1,28 @@
-//! Void Editor engine: playback scheduling, decode threads and A/V sync.
-//!
-//! Phase 1 plays a single file. The timeline-aware scheduler, frame cache and
-//! proxy manager build on the same pieces in later phases.
+//! Void Editor engine: timeline playback, decode threads, frame cache, A/V sync
+//! and background thumbnails.
 
 mod audio_thread;
+mod cache;
 mod player;
+mod stats;
+mod thumbs;
 mod video_thread;
 
 pub use player::{Player, PlayerStats};
+pub use thumbs::{Thumbnail, ThumbnailWorker, THUMB_HEIGHT, THUMB_WIDTH};
+
+use anyhow::{Context, Result};
+use std::path::Path;
+use void_core::{Source, SourceAudio, SourceVideo};
+
+/// Probe a file into a project [`Source`] (id assigned by the project).
+pub fn probe_source(path: &Path) -> Result<Source> {
+    let info = void_media::probe(path)?;
+    let video = info.video_streams().next().map(|v| SourceVideo { width: v.width, height: v.height, frame_rate: v.frame_rate });
+    let audio = info
+        .audio_streams()
+        .map(|a| SourceAudio { stream: a.index, channels: a.channels, sample_rate: a.sample_rate, title: a.title.clone() })
+        .collect();
+    let name = path.file_name().context("no file name")?.to_string_lossy().into_owned();
+    Ok(Source { id: 0, path: path.to_owned(), name, duration: info.duration, video, audio })
+}

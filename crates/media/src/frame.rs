@@ -1,6 +1,7 @@
 //! Owned decoded video frames in CPU memory, independent of FFmpeg types.
 
 use ffmpeg_next::{format::Pixel, frame, util::{chroma, color}};
+use std::sync::Mutex;
 use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout, Time};
 
 /// Stream-level colour tags (from codec parameters), the fallback for frames
@@ -13,13 +14,41 @@ pub(crate) struct StreamColor {
 }
 
 impl StreamColor {
+    /// Matrix from stream tags, defaulting by resolution.
+    pub(crate) fn matrix_for(&self, height: u32) -> ColorMatrix {
+        match self.space {
+            color::Space::BT709 => ColorMatrix::Bt709,
+            color::Space::BT470BG | color::Space::SMPTE170M => ColorMatrix::Bt601,
+            color::Space::BT2020NCL | color::Space::BT2020CL => ColorMatrix::Bt2020,
+            _ if height >= 720 => ColorMatrix::Bt709,
+            _ => ColorMatrix::Bt601,
+        }
+    }
+
     pub(crate) fn from_parameters(p: &ffmpeg_next::ffi::AVCodecParameters) -> Self {
         Self { space: p.color_space.into(), range: p.color_range.into(), chroma: p.chroma_location.into() }
     }
 }
 
+/// Recycled plane buffers. A 1080p plane is ~2 MB, above the allocator's mmap
+/// threshold, so allocating per frame means mmap/munmap and page faults on
+/// every frame (hundreds of MB/s at 120 fps). Frames return their buffers here
+/// on drop.
+static POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+const POOL_MAX: usize = 96;
+
+fn pooled_copy(src: &[u8]) -> Vec<u8> {
+    let mut buf = POOL.lock().ok().and_then(|mut p| {
+        // Prefer a buffer that already has the capacity.
+        let i = p.iter().position(|b| b.capacity() >= src.len())?;
+        Some(p.swap_remove(i))
+    }).unwrap_or_default();
+    buf.clear();
+    buf.extend_from_slice(src);
+    buf
+}
+
 /// A decoded 8-bit 4:2:0 frame.
-#[derive(Clone)]
 pub struct VideoFrame {
     pub time: Time,
     pub width: u32,
@@ -46,7 +75,7 @@ impl VideoFrame {
             .map(|i| {
                 let rows = if i == 0 { h } else { h.div_ceil(2) };
                 let stride = f.stride(i);
-                (f.data(i)[..stride * rows].to_vec(), stride)
+                (pooled_copy(&f.data(i)[..stride * rows]), stride)
             })
             .collect();
         let space = match f.color_space() {
@@ -97,5 +126,17 @@ impl VideoFrame {
     /// Size in bytes of the pixel data.
     pub fn byte_size(&self) -> usize {
         self.planes.iter().map(|(d, _)| d.len()).sum()
+    }
+}
+
+impl Drop for VideoFrame {
+    fn drop(&mut self) {
+        if let Ok(mut pool) = POOL.lock() {
+            for (buf, _) in self.planes.drain(..) {
+                if pool.len() < POOL_MAX {
+                    pool.push(buf);
+                }
+            }
+        }
     }
 }

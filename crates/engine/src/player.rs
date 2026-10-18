@@ -1,37 +1,49 @@
-//! Single-file player: owns the decode threads and decides which frame is on screen.
+//! Timeline player: owns the decode threads and decides which frame is on screen.
 //!
-//! Clock: while playing with audio, the position is `start + seconds heard`
-//! from the audio device, so video follows audio. Without audio it's wall time.
+//! Clock: while playing, the position is `base + seconds heard` from the audio
+//! device (audio is always rendered, silence included), so video follows audio.
+//! Without an audio device it falls back to wall time.
 
 use crate::audio_thread::{self, AudioCmd};
+use crate::stats::DecodeStats;
 use crate::video_thread::{self, TaggedFrame, VideoCmd};
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use void_audio::AudioOutput;
-use void_core::{Rational, Time};
-use void_media::{HwAccel, MediaInfo, VideoFrame};
+use void_core::{Project, Rational, Time};
+use void_media::{HwAccel, VideoFrame};
 
-/// Counters for the on-screen stats overlay.
+/// Frames buffered between the decode thread and the UI (~266 ms at 120 fps).
+const FRAME_QUEUE: usize = 32;
+
+/// Counters for the stats overlay and benchmarks.
 #[derive(Clone, Debug, Default)]
 pub struct PlayerStats {
     /// Frames shown on screen.
     pub presented: u64,
-    /// Frames decoded but replaced before they could be shown (expected when the
-    /// source fps exceeds the display refresh rate).
+    /// Frames replaced before they could be shown (expected when the timeline
+    /// fps exceeds the display refresh rate).
     pub skipped: u64,
-    /// Frames shown more than two frame durations after their due time (decode
-    /// couldn't keep up). This is the number that must stay at zero.
+    /// Frames shown more than two frame durations late. Must stay at zero.
     pub late: u64,
-    /// Video lead (+) or lag (−) relative to the clock of the frame last shown, ms.
+    /// Video lead (+) / lag (−) against the clock for the last frame shown, ms.
     pub last_offset_ms: f64,
     pub audio_underruns: u64,
     pub audio_latency_ms: f64,
-    pub decoder: String,
+    /// Playback frames that took longer than one frame interval to decode.
+    pub decode_slow: u64,
+    pub decode_max_ms: f64,
+    /// Fewest frames queued ahead during playback (0 = decoder starved).
+    pub queue_min: usize,
+    pub cache_hits: u64,
+    pub cache_frames: u64,
+    pub cache_mb: f64,
+    /// Ratio of clock advance to wall time while playing (should be 1.000).
+    pub clock_rate: f64,
 }
 
 struct Audio {
@@ -40,12 +52,18 @@ struct Audio {
     acked_gen: Arc<AtomicU64>,
 }
 
+/// What's on screen.
+struct Shown {
+    time: Time,
+    frame: Option<Arc<VideoFrame>>,
+}
+
 pub struct Player {
-    info: MediaInfo,
-    frame_rate: Rational,
+    project: Arc<Project>,
     video_cmds: Sender<VideoCmd>,
     frames: Receiver<TaggedFrame>,
     audio: Option<Audio>,
+    decode_stats: Arc<DecodeStats>,
     generation: u64,
     playing: bool,
     /// Playing, but holding the clock until the first frame of the current
@@ -53,60 +71,52 @@ pub struct Player {
     waiting_for_video: bool,
     /// Timeline position at the last play/seek.
     base: Time,
-    /// Wall time at the last play (clock fallback without audio).
+    /// Wall time when the clock last started.
     wall_start: Instant,
-    upcoming: VecDeque<VideoFrame>,
-    current: Option<VideoFrame>,
-    /// Generation of `current`. While paused (scrubbing), any frame from a newer
-    /// generation is worth showing even if the playhead has already moved on.
+    upcoming: VecDeque<TaggedFrame>,
+    current: Option<Shown>,
+    /// Generation of `current`. While paused, frames from this or any newer
+    /// generation are shown (scrub previews included).
     current_generation: u64,
-    /// `current` changed since the last `take_new_frame`.
     fresh: bool,
     stats: PlayerStats,
+    /// Clock start for measuring `clock_rate`.
+    base_for_rate: Option<(Time, Instant)>,
 }
 
 impl Player {
-    /// Open `path`. `notify` is called from decode threads whenever a new frame is
-    /// ready (use it to request a UI repaint).
-    pub fn open(path: &Path, accel: HwAccel, notify: impl Fn() + Send + 'static) -> Result<Self> {
-        let info = void_media::probe(path)?;
-        let video = info.video_streams().next().context("file has no video stream")?;
-        let frame_rate = video.frame_rate;
-
+    /// Start the engine threads. `notify` is called from them whenever a new
+    /// frame is ready (use it to request a UI repaint).
+    pub fn new(accel: HwAccel, notify: impl Fn() + Send + 'static) -> Result<Self> {
+        let decode_stats = Arc::new(DecodeStats::default());
         let (video_cmds, video_rx) = crossbeam_channel::unbounded();
-        let (frames_tx, frames) = crossbeam_channel::bounded(6);
-        let vpath = path.to_owned();
+        let (frames_tx, frames) = crossbeam_channel::bounded(FRAME_QUEUE);
+        let stats = decode_stats.clone();
         std::thread::Builder::new()
             .name("video-decode".into())
-            .spawn(move || video_thread::run(vpath, accel, video_rx, frames_tx, notify))?;
+            .spawn(move || video_thread::run(accel, video_rx, frames_tx, stats, notify))?;
 
-        let audio = if info.audio_streams().next().is_some() {
-            match AudioOutput::open() {
-                Ok(output) => {
-                    let output = Arc::new(output);
-                    let (cmds, rx) = crossbeam_channel::unbounded();
-                    let acked_gen = Arc::new(AtomicU64::new(0));
-                    let (apath, out, ack) = (path.to_owned(), output.clone(), acked_gen.clone());
-                    std::thread::Builder::new()
-                        .name("audio-decode".into())
-                        .spawn(move || audio_thread::run(apath, out, rx, ack))?;
-                    Some(Audio { output, cmds, acked_gen })
-                }
-                Err(e) => {
-                    log::warn!("no audio output: {e:#}");
-                    None
-                }
+        let audio = match AudioOutput::open() {
+            Ok(output) => {
+                let output = Arc::new(output);
+                let (cmds, rx) = crossbeam_channel::unbounded();
+                let acked_gen = Arc::new(AtomicU64::new(0));
+                let (out, ack) = (output.clone(), acked_gen.clone());
+                std::thread::Builder::new().name("audio-mix".into()).spawn(move || audio_thread::run(out, rx, ack))?;
+                Some(Audio { output, cmds, acked_gen })
             }
-        } else {
-            None
+            Err(e) => {
+                log::warn!("no audio output, using wall clock: {e:#}");
+                None
+            }
         };
 
         Ok(Self {
-            info,
-            frame_rate,
+            project: Arc::new(Project::default()),
             video_cmds,
             frames,
             audio,
+            decode_stats,
             generation: 0,
             playing: false,
             waiting_for_video: false,
@@ -116,20 +126,35 @@ impl Player {
             current: None,
             current_generation: 0,
             fresh: false,
-            stats: PlayerStats { decoder: format!("{accel:?}"), ..Default::default() },
+            stats: PlayerStats { queue_min: usize::MAX, ..Default::default() },
+            base_for_rate: None,
         })
     }
 
-    pub fn info(&self) -> &MediaInfo {
-        &self.info
+    /// Replace the project snapshot (after an import or edit) and refresh the picture.
+    pub fn set_project(&mut self, project: Arc<Project>) {
+        self.project = project.clone();
+        let _ = self.video_cmds.send(VideoCmd::Project(project.clone()));
+        if let Some(a) = &self.audio {
+            let _ = a.cmds.send(AudioCmd::Project(project));
+        }
+        let pos = self.position();
+        if self.playing {
+            self.pause();
+        }
+        self.seek(pos);
+    }
+
+    pub fn project(&self) -> &Arc<Project> {
+        &self.project
     }
 
     pub fn duration(&self) -> Time {
-        self.info.duration
+        self.project.duration()
     }
 
     pub fn frame_rate(&self) -> Rational {
-        self.frame_rate
+        self.project.frame_rate
     }
 
     pub fn is_playing(&self) -> bool {
@@ -142,7 +167,23 @@ impl Player {
             s.audio_underruns = a.output.underruns();
             s.audio_latency_ms = a.output.latency_seconds() * 1000.0;
         }
+        let d = &self.decode_stats;
+        s.decode_slow = d.play_slow.load(Ordering::Relaxed);
+        s.decode_max_ms = d.play_max_us.load(Ordering::Relaxed) as f64 / 1000.0;
+        s.cache_hits = d.cache_hits.load(Ordering::Relaxed);
+        s.cache_frames = d.cache_frames.load(Ordering::Relaxed);
+        s.cache_mb = d.cache_bytes.load(Ordering::Relaxed) as f64 / (1 << 20) as f64;
+        if s.queue_min == usize::MAX {
+            s.queue_min = 0;
+        }
         s
+    }
+
+    pub fn reset_stats(&mut self) {
+        self.stats = PlayerStats { queue_min: usize::MAX, ..Default::default() };
+        self.decode_stats.reset();
+        // Restart the clock-rate measurement from here (the clock itself is untouched).
+        self.base_for_rate = self.base_for_rate.map(|_| (self.position(), Instant::now()));
     }
 
     /// Current playback position.
@@ -160,7 +201,7 @@ impl Player {
     }
 
     pub fn play(&mut self) {
-        if self.playing {
+        if self.playing || self.duration() == Time::ZERO {
             return;
         }
         if self.base >= self.last_frame_time() {
@@ -168,13 +209,11 @@ impl Player {
         }
         self.playing = true;
         self.waiting_for_video = true;
-        // The video decoder already sits right after the frame on screen (every
-        // pause/seek leaves it there), so it just continues. Audio restarts its
-        // clock from `base`.
         self.generation += 1;
         self.upcoming.clear();
-        let _ = self.video_cmds.send(VideoCmd::Play { generation: self.generation });
+        let _ = self.video_cmds.send(VideoCmd::Play { time: self.base, generation: self.generation });
         if let Some(a) = &self.audio {
+            a.output.set_playing(false);
             let _ = a.cmds.send(AudioCmd::Seek { time: self.base, generation: self.generation });
         }
     }
@@ -183,7 +222,7 @@ impl Player {
         if !self.playing {
             return;
         }
-        self.base = self.position();
+        let pos = self.position();
         self.playing = false;
         self.waiting_for_video = false;
         let _ = self.video_cmds.send(VideoCmd::Pause);
@@ -191,39 +230,25 @@ impl Player {
             a.output.set_playing(false);
         }
         // Show exactly the paused frame.
-        self.reseek(self.base);
+        self.seek(pos);
     }
 
     pub fn toggle(&mut self) {
         if self.playing { self.pause() } else { self.play() }
     }
 
-    /// Jump to `time` (frame-accurate). Cheap to call every UI frame while scrubbing.
+    /// Jump to `time`, snapped to a timeline frame. Cheap to call every UI frame while scrubbing.
     pub fn seek(&mut self, time: Time) {
-        let time = time.clamp(Time::ZERO, self.last_frame_time());
-        self.base = time;
+        let fps = self.frame_rate();
+        let time = Time::from_frame(time.to_frame(fps), fps).clamp(Time::ZERO, self.last_frame_time());
         if self.playing {
-            self.waiting_for_video = true;
-            if let Some(a) = &self.audio {
-                a.output.set_playing(false);
-            }
+            // Seeking while playing restarts playback from the new spot.
+            self.base = time;
+            self.playing = false;
+            self.play();
+            return;
         }
-        self.reseek(time);
-    }
-
-    /// Step by `frames` (negative = backwards). Pauses playback.
-    pub fn step(&mut self, frames: i64) {
-        self.pause();
-        let frame = self.base.to_frame(self.frame_rate) + frames;
-        self.seek(Time::from_frame(frame.max(0), self.frame_rate));
-    }
-
-    fn last_frame_time(&self) -> Time {
-        let last = (self.duration().to_frame(self.frame_rate) - 1).max(0);
-        Time::from_frame(last, self.frame_rate)
-    }
-
-    fn reseek(&mut self, time: Time) {
+        self.base = time;
         self.generation += 1;
         self.upcoming.clear();
         let _ = self.video_cmds.send(VideoCmd::Seek { time, generation: self.generation });
@@ -232,51 +257,68 @@ impl Player {
         }
     }
 
-    /// Advance to the frame due at the current position. Call once per UI frame.
-    /// Returns the frame to display if it changed since the last call.
-    pub fn update(&mut self) -> Option<&VideoFrame> {
-        let now = self.position();
-        if self.playing && now >= self.duration() {
+    /// Step by `frames` timeline frames (negative = backwards). Pauses playback.
+    pub fn step(&mut self, frames: i64) {
+        self.pause();
+        let frame = self.base.to_frame(self.frame_rate()) + frames;
+        self.seek(Time::from_frame(frame.max(0), self.frame_rate()));
+    }
+
+    fn last_frame_time(&self) -> Time {
+        let fps = self.frame_rate();
+        let last = (self.duration().to_frame(fps) - 1).max(0);
+        Time::from_frame(last, fps)
+    }
+
+    /// Advance to the frame due now. Call once per UI frame; returns true if the
+    /// picture changed.
+    pub fn update(&mut self) -> bool {
+        if self.playing && self.position() >= self.duration() {
             self.pause();
+        }
+        if !self.playing {
+            return self.update_paused();
         }
 
         if self.waiting_for_video {
             while self.upcoming.is_empty() {
                 match self.frames.try_recv() {
-                    Ok(t) if t.generation == self.generation => self.upcoming.push_back(t.frame),
-                    Ok(_) => {} // stale
+                    Ok(t) if t.generation == self.generation => self.upcoming.push_back(t),
+                    Ok(_) => {}
                     Err(_) => break,
                 }
             }
             if self.upcoming.is_empty() {
-                return None;
+                return std::mem::take(&mut self.fresh);
             }
-            // First frame is here: start the clock.
             self.waiting_for_video = false;
             self.wall_start = Instant::now();
+            self.base_for_rate = Some((self.base, Instant::now()));
             if let Some(a) = &self.audio {
                 a.output.set_playing(true);
             }
         }
+
         let now = self.position();
-
-        if !self.playing {
-            return self.update_paused();
+        if let Some((b, at)) = self.base_for_rate {
+            let wall = at.elapsed().as_secs_f64();
+            if wall > 0.5 {
+                self.stats.clock_rate = (now - b).as_seconds() / wall;
+            }
         }
+        self.stats.queue_min = self.stats.queue_min.min(self.frames.len() + self.upcoming.len());
 
-        let frame_dur = Time::from_frame(1, self.frame_rate);
+        let frame_dur = Time::from_frame(1, self.frame_rate());
         let mut changed = None;
         loop {
-            // Pull from the channel only when we need more frames (keeps backpressure).
             if self.upcoming.back().is_none_or(|f| f.time <= now) {
                 match self.frames.try_recv() {
-                    Ok(t) if t.generation == self.generation => self.upcoming.push_back(t.frame),
-                    Ok(_) => continue, // stale (pre-seek) frame
+                    Ok(t) if t.generation == self.generation => self.upcoming.push_back(t),
+                    Ok(_) => continue,
                     Err(_) => {}
                 }
             }
-            let due = self.upcoming.front().is_some_and(|f| f.time <= now);
-            if !due {
+            if !self.upcoming.front().is_some_and(|f| f.time <= now) {
                 break;
             }
             if changed.is_some() {
@@ -284,49 +326,52 @@ impl Player {
             }
             changed = self.upcoming.pop_front();
         }
-
         if let Some(f) = changed {
-            let offset = f.time - now;
             self.stats.presented += 1;
-            self.stats.last_offset_ms = offset.as_seconds() * 1000.0;
+            self.stats.last_offset_ms = (f.time - now).as_seconds() * 1000.0;
             if now - f.time > frame_dur + frame_dur {
                 self.stats.late += 1;
             }
-            self.current = Some(f);
+            self.current = Some(Shown { time: f.time, frame: f.frame });
             self.current_generation = self.generation;
             self.fresh = true;
         }
-        if std::mem::take(&mut self.fresh) { self.current.as_ref() } else { None }
+        std::mem::take(&mut self.fresh)
     }
 
-    /// Paused / scrubbing: show the newest frame produced by any seek newer than
-    /// the one on screen. The exact target follows as soon as it's decoded.
-    fn update_paused(&mut self) -> Option<&VideoFrame> {
+    /// Paused / scrubbing: show the newest frame from this or a newer generation.
+    fn update_paused(&mut self) -> bool {
         self.upcoming.clear();
         let mut newest = None;
         while let Ok(t) = self.frames.try_recv() {
-            if t.generation > self.current_generation || (self.current.is_none() && newest.is_none()) {
+            if t.generation >= self.current_generation || self.current.is_none() {
                 if newest.is_some() {
                     self.stats.skipped += 1;
                 }
                 self.current_generation = t.generation;
-                newest = Some(t.frame);
+                newest = Some(t);
             }
         }
-        if let Some(f) = newest {
+        if let Some(t) = newest {
             self.stats.presented += 1;
-            self.current = Some(f);
+            self.current = Some(Shown { time: t.time, frame: t.frame });
             self.fresh = true;
         }
-        if std::mem::take(&mut self.fresh) { self.current.as_ref() } else { None }
+        std::mem::take(&mut self.fresh)
     }
 
-    /// The frame currently on screen.
-    pub fn current_frame(&self) -> Option<&VideoFrame> {
-        self.current.as_ref()
+    /// The frame on screen (`None` inside gaps = black).
+    pub fn current_frame(&self) -> Option<&Arc<VideoFrame>> {
+        self.current.as_ref().and_then(|s| s.frame.as_ref())
     }
 
-    pub fn reset_stats(&mut self) {
-        self.stats = PlayerStats { decoder: self.stats.decoder.clone(), ..Default::default() };
+    /// Timeline time of the frame on screen.
+    pub fn shown_time(&self) -> Option<Time> {
+        self.current.as_ref().map(|s| s.time)
+    }
+
+    /// True once anything has been shown.
+    pub fn has_picture(&self) -> bool {
+        self.current.is_some()
     }
 }

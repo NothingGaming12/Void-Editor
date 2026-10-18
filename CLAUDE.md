@@ -17,7 +17,7 @@ License: GPL-3.0-or-later.
 - Effects for v1: blur and chroma key only.
 - Zoom: no keyframes. Zooms live on a **zoom lane** above V1 as blocks with amount, ease in/out and a focus rect. Create one by selecting a range and pressing `Z`, or by holding `Z` and dragging a rectangle on the preview (3 s default). Drag the edges to resize.
 - Export: 1080p60 YouTube and 1080×1920 Shorts, up to 120 fps. Encode on the GPU (VAAPI now, AMF on Windows later), H.264 and HEVC. Export runs in the background and never freezes the UI.
-- UI: dark and minimal, with four panels: preview, timeline, a small context-sensitive properties panel and a media list. Theming is data-driven from the "nothing" palette (Catppuccin Mocha layout, mauve accent `#c186f9`). **Ask the owner for the palette hex values** when theming work starts.
+- UI: dark and minimal, with four panels: preview, timeline, a small context-sensitive properties panel and a media list. Theming is data-driven from the "nothing" palette (Catppuccin Mocha layout, mauve accent `#c186f9`). See "Theme" below. **No hardcoded colors in UI code.**
 - Keyboard-heavy but mouse-friendly. Keybinds are consistent, remappable via `~/.config/void-editor/keymap.toml`, and listed on an in-app cheat sheet generated from the action registry.
 - Projects: RON `.void` files with autosave and full undo/redo.
 - Nice-to-have after v1: local Whisper captions, silence removal.
@@ -36,14 +36,14 @@ License: GPL-3.0-or-later.
 | Text | `glyphon`. File dialogs: `rfd`. |
 
 ### Crates (`crates/`)
-- `core` (`void-core`): model, time, edit ops, undo, RON I/O. **No media/GPU/GUI deps.**
+- `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), time, and color descriptors. Edit ops, undo and RON I/O come later. **No media/GPU/GUI deps.**
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
 - `audio` (`void-audio`): cpal output, sample queue, and the master clock (`heard_seconds`, interpolated between device callbacks).
-- `engine` (`void-engine`): `Player` with video and audio decode threads, generation-tagged latest-wins seeks, and frame scheduling against the audio clock.
-- `app` (`void-editor`): the eframe window, with preview, scrub bar, stats overlay (F3) and in-app benchmarks.
+- `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache and scrub logic. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
+- `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, keys), `timeline` (widget), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
-- Planned: frame cache, proxy manager, timeline scheduler (engine); mixer and waveforms (audio); compositor layers (render).
+- Planned: proxy manager (engine), mixer and waveforms (audio), compositor layers (render). The preview currently shows the **topmost** video clip only; compositing arrives in Phase 7.
 
 ## Build / run
 Arch/Artix deps: `rust ffmpeg libva mesa clang` (bindgen needs clang).
@@ -57,7 +57,10 @@ cargo run --release -- "testclips/testclip 60fps hevc.mp4"            # player (
 cargo run --release -- <file> --bench-play 15                         # real-window playback bench
 cargo run --release -- <file> --bench-scrub 8                         # real-window scrub bench
 ```
-Player keys: Space play/pause, ←/→ step one frame, Shift+←/→ step 1 s, Home/End, F3 stats, R reset stats. `--sw` forces software decode.
+App: `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]`. Files on the command line are imported and appended to the timeline. The project defaults to 1920×1080 @ 60 fps; `--fps` overrides the rate until project settings exist.
+
+Keys: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · Home/End · `=`/`-` zoom · `\` fit · Ctrl+I import · F3 stats · F5 reload theme · R reset stats. (Remappable keymap and cheat sheet arrive in Phase 3.)
+Timeline mouse: drag on the ruler or empty lane space to scrub · click a clip to select · wheel pans · Ctrl+wheel zooms at the cursor · Shift+wheel scrolls tracks · middle-drag pans. Drag a media-list item onto the timeline (snaps to frames and clip edges) or double-click it to append. Overlapping drops go to the next free video track. Dropping files on the window imports them, and appends them if the timeline is empty.
 `testclips/` holds the owner's real footage. It is gitignored, so never commit it.
 
 ## Benchmarks (RX 9070 XT, 1080p, Phase 0)
@@ -120,10 +123,61 @@ The remaining max diffs (~30–46) against swscale are only at sharp chroma edge
 
 **Regression test:** `crates/render/tests/known_colors.rs` renders solid frames of 10 known colors (BT.709/601 × limited/full × NV12/planar) on a headless GPU and asserts ≤2 levels error on screen. It skips without a GPU. A mutation check confirmed it fails on the old bug (mid grey 128 → 56).
 
+## Theme
+- `crates/app/assets/theme.toml` is embedded as the default. A user override at `~/.config/void-editor/theme.toml` is merged key by key over it; press F5 to reload. A bad reference logs an error and falls back.
+- `[palette]` holds named hex colors. `[roles]` maps UI roles to palette names or `#rrggbb`, and `[style]` holds `clip_fill_mix` and `selection_alpha`.
+- Approved role mapping (Catppuccin Mocha layout):
+  - Backgrounds: crust = letterbox and track gaps, mantle = panels and headers, base = timeline lanes.
+  - Widgets: surface0 idle and ruler background, surface1 hover and borders, surface2 pressed and clip borders.
+  - Ticks and disabled text: overlay0 and overlay1.
+  - Text: subtext0 hints and ruler labels, subtext1 track names, text primary.
+  - Accent: mauve for playhead, selection and focus; lavender for accent hover.
+  - Clips: video blue, audio teal, text peach, zoom pink.
+  - Status: red danger/mute, yellow warning/solo/snap, green/peach proxy ready/building.
+- Clip body = clip color mixed 30% into `lanes`, with a full-color top stripe. `egui::Visuals` is built from the roles in `Theme::visuals()`.
+- UI code uses only `theme.roles.*`. The only literal is `theme::NO_TINT` (a neutral image multiplier). Video black in gaps comes from the renderer (`draw_black`), not the UI.
+
+## Timeline engine (Phase 2)
+- `Player::set_project(Arc<Project>)` sends a snapshot to both workers after every change (`EditorApp::commit`, where undo snapshots will hook in).
+- **Video worker** (`engine/src/video_thread.rs`): resolves `top_video_at(t)` → source frame. Playback decodes forward (a 120 fps source on a 60 fps timeline decodes and drops every other frame). Gaps send `None`, which shows as black.
+- **Scrubbing**, latest-wins, in order:
+  1. Exact cache hit.
+  2. Nearest cached frame within 0.5 s, shown immediately.
+  3. Decode forward only if **no keyframe lies between** the decoder position and the target (`VideoDecoder::can_decode_forward_to`, using the container index). Otherwise seek to the target's keyframe and show it at once.
+  4. Preview frames every 30 ms while decoding toward the target. Newer targets *retarget* the running decode when reachable by the same rule.
+- **Frame cache**: CPU LRU of `Arc<VideoFrame>` keyed by (source, source frame), 1.5 GB budget, plus an ordered key set for nearest lookups. Only scrub frames are cached; playback frames are not.
+- **Frame buffer pool** in `void_media::frame`: 1080p planes exceed the malloc mmap threshold, so per-frame allocation meant mmap/munmap and page faults at 120 fps.
+- Decode → UI queue holds 32 frames (533 ms at 60 fps, 266 ms at 120 fps). Player paused-mode shows any frame from the current *or newer* generation.
+- **Audio worker**: one `AudioDecoder` reader per clip, re-seeked when its position drifts more than 2 ms. All audio tracks are summed at unity gain, then clamped. It always renders, silence included, so the device clock drives playback.
+- **Thumbnails**: a separate worker takes keyframe thumbnails at 128×72, coarse to fine (8, 32, 128 … slots, at most 1000 per source, at least 1 s apart). The UI uploads at most 8 per frame.
+
+## Benchmarks (Phase 2, timeline, 144 Hz display)
+Playback (`--bench-play 12`, stats after the first second): **LATE 0, skipped 0, 0 slow decodes, queue full (33), clock rate ×1.0000**:
+- 60 fps HEVC, 120 fps H.264 and 120 fps HEVC on a 60 fps timeline.
+- Back-to-back clips across a clip boundary.
+- **Under full CPU load** (16 busy loops): LATE 0 on 60 and 120 fps timelines.
+- 120 fps timeline on a 144 Hz display: LATE 0. 5–15 skips per 11 s are inherent, because 120 fps isn't a divisor of 144 Hz.
+
+Scrub (`--bench-scrub 10`, drag ≈ 67 ms of video per UI frame, 9.6× realtime; forward for half, then back over the same stretch). Values are the picture's distance behind the playhead, p50/p95:
+| Source | Forward | Backward |
+|---|---|---|
+| 540p all-intra proxy (60 or 120 fps) | **67 / 117 ms (1.0 / 1.8 UI frames)** | **67 / 117 ms** |
+| HEVC 60 original (2 s GOP) | 233 / 817 ms | 517 / 1800 ms |
+| H.264 120 original (1 s GOP) | 375 / 875 ms | 267 / 850 ms |
+| HEVC 120 (synthetic, 2 s GOP) | 600 / 1325 ms | 492 / 1767 ms |
+
+Proxies track the mouse within one UI frame. Originals are GOP-bound, especially backward, which is the reason for Phase 4. Keyframe-aware seeking cut original forward lag ~3× (HEVC 60: 750 → 233 ms). Scrubbing originals shows ~1% UI frames over 20 ms, likely VAAPI decode/download contending with present on the same GPU. Proxies show 0.
+
+### HEVC investigation (the 356/900 run)
+- 12 repeated runs of the Phase 1 build (6 × 60 fps HEVC, 6 × synthetic 120 fps HEVC): 11 clean. The one failure (120 fps, LATE 174, video 383 ms behind) coincided with a parallel `cargo build`, so the 6-frame queue starved under CPU load.
+- **Fixed** with the 32-frame queue plus the buffer pool. HEVC at 60/120 fps now plays with LATE 0 even with all 16 threads busy.
+- The original 356/900 run (0 late, clock advancing slowly) never reproduced. `clock_rate` is now measured (×1.0000 in all runs) and audio callback gaps over 100 ms are logged. If it recurs, the overlay (F3) shows `clock ×…`.
+- Test clip: `ffmpeg -vaapi_device /dev/dri/renderD128 -hwaccel vaapi -hwaccel_output_format vaapi -i "testclips/testclip h.264 120fps.mp4" -t 120 -c:v hevc_vaapi -b:v 12M -g 240 -c:a copy hevc120.mp4`. Ask for a real 120 fps HEVC OBS clip if one becomes available.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
-2. Timeline widget + scrubbing (cache, latest-wins requests)
+2. Timeline widget + scrubbing (cache, latest-wins requests), theme ✅
 3. Split/trim/ripple, snapping, keymap + cheat sheet
 4. Background proxies, transparent switching
 5. Audio: multi-stream import, mixer, waveforms, meter
@@ -134,7 +188,7 @@ The remaining max diffs (~30–46) against swscale are only at sharp chroma edge
 
 ## Open items
 - Need an OBS test clip with 2+ audio tracks (current clips have one stream each).
-- Need the "nothing" palette hex values.
+- Proxies are not automatic yet (Phase 4). Proxy scrub numbers come from manually encoded proxy files imported as sources.
 
 ## Code style
 - Keep the code clean and documented (it may be open-sourced). Use small modules and doc comments on public items.
