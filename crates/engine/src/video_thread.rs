@@ -26,6 +26,14 @@ const FORWARD_WINDOW: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
 /// Interval between preview frames while decoding toward a scrub target.
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(30);
 const MAX_OPEN_DECODERS: usize = 4;
+/// Playback frames per decoder-performance measurement.
+const PERF_WINDOW: u32 = 120;
+/// Switch decoders when decoding uses more than this share of the frame budget.
+const PERF_THRESHOLD: f64 = 0.8;
+/// If playback falls this many frames behind the clock, jump ahead…
+const CATCHUP_FRAMES: i64 = 3;
+/// …to this far past the clock, so the decoder can build a lead again.
+const CATCHUP_LEAD: Time = Time(void_core::time::TICKS_PER_SECOND / 4);
 const CACHE_BUDGET: usize = 1536 << 20;
 
 pub(crate) enum VideoCmd {
@@ -50,12 +58,33 @@ struct OpenDecoder {
     last_used: Instant,
     /// The last frame we copied out of this decoder (to repeat without re-decoding).
     last_frame: Option<Arc<VideoFrame>>,
+    /// Rolling playback decode cost: (frames, total µs, lowest queue depth seen).
+    perf: (u32, u64, usize),
+    /// Playback frames to ignore before measuring (start-up seek, queue fill).
+    warmup: u32,
+}
+
+/// Per-source decoder choice, kept across decoder eviction.
+///
+/// Hardware decoders have a fixed bitstream throughput (RX 9070 XT H.264:
+/// ~170–210 Mbit/s), so very high bitrate sources can't keep up in hardware
+/// while a 16-thread software decoder can. Playback measures the real cost:
+/// if hardware exceeds [`PERF_THRESHOLD`] of the frame budget we try software,
+/// measure again, and keep whichever is faster.
+#[derive(Copy, Clone, Debug)]
+struct DecoderPolicy {
+    accel: HwAccel,
+    /// Mean µs per playback frame measured with hardware, when it fell behind.
+    hw_cost: Option<f64>,
+    /// Decision made; stop re-evaluating.
+    settled: bool,
 }
 
 struct Worker {
     project: Arc<Project>,
     accel: HwAccel,
     decoders: HashMap<SourceId, OpenDecoder>,
+    policy: HashMap<SourceId, DecoderPolicy>,
     cache: FrameCache,
     cmds: Receiver<VideoCmd>,
     out: Sender<TaggedFrame>,
@@ -79,6 +108,7 @@ pub(crate) fn run(
         project: Arc::new(Project::default()),
         accel,
         decoders: HashMap::new(),
+        policy: HashMap::new(),
         cache: FrameCache::new(CACHE_BUDGET),
         cmds,
         out,
@@ -135,6 +165,10 @@ impl Worker {
                 self.playing = false;
             }
             VideoCmd::Play { time, generation } => {
+                for d in self.decoders.values_mut() {
+                    d.warmup = PERF_WINDOW;
+                    d.perf = (0, 0, usize::MAX);
+                }
                 self.generation = generation;
                 self.pending_seek = None;
                 self.playing = true;
@@ -170,9 +204,10 @@ impl Worker {
                 let oldest = *self.decoders.iter().min_by_key(|(_, d)| d.last_used).unwrap().0;
                 self.decoders.remove(&oldest);
             }
-            let dec = VideoDecoder::open(&source.path, self.accel)?;
+            let accel = self.policy.get(&source.id).map_or(self.accel, |p| p.accel);
+            let dec = VideoDecoder::open(&source.path, accel)?;
             log::info!("opened {} ({:?})", source.name, dec.accel());
-            self.decoders.insert(source.id, OpenDecoder { dec, last_used: Instant::now(), last_frame: None });
+            self.decoders.insert(source.id, OpenDecoder { dec, last_used: Instant::now(), last_frame: None, perf: (0, 0, usize::MAX), warmup: PERF_WINDOW });
         }
         let d = self.decoders.get_mut(&source.id).unwrap();
         d.last_used = Instant::now();
@@ -187,12 +222,87 @@ impl Worker {
             self.playing = false;
             return Ok(());
         }
+        // Fallen behind the clock (decoder too slow for a stretch)? Showing every
+        // frame late would make video drift ever further behind the audio, so
+        // jump ahead and resync instead.
+        let clock = Time(self.stats.clock.load(std::sync::atomic::Ordering::Relaxed));
+        if clock - t > Time::from_frame(CATCHUP_FRAMES, fps) {
+            self.play_frame = (clock + CATCHUP_LEAD).to_frame(fps);
+            self.stats.catchups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            log::warn!("playback {:.0} ms behind the clock; skipping ahead", (clock - t).as_seconds() * 1000.0);
+            return Ok(());
+        }
         let start = Instant::now();
         let frame = self.frame_at(t)?;
         let budget = Time::from_frame(1, fps).as_seconds() * 1e6;
-        self.stats.record_play(start.elapsed().as_micros() as u64, budget as u64);
+        let us = start.elapsed().as_micros() as u64;
+        self.stats.record_play(us, budget as u64);
+        if let Some(hit) = self.project.clone().top_video_at(t) {
+            self.adapt_decoder(hit.source, us, budget)?;
+        }
         if self.send(TaggedFrame { generation: self.generation, time: t, frame }) {
             self.play_frame += 1;
+        }
+        Ok(())
+    }
+
+    /// Re-evaluate the decoder choice for `source` from playback cost.
+    fn adapt_decoder(&mut self, source: &Source, us: u64, budget_us: f64) -> Result<()> {
+        let policy = *self.policy.entry(source.id).or_insert(DecoderPolicy { accel: self.accel, hw_cost: None, settled: false });
+        let Some(d) = self.decoders.get_mut(&source.id) else { return Ok(()) };
+        // VOID_NO_ADAPT=1 pins the initial choice (diagnostics/benchmarks).
+        if policy.settled || std::env::var_os("VOID_NO_ADAPT").is_some() {
+            return Ok(());
+        }
+        if d.warmup > 0 {
+            d.warmup -= 1;
+            return Ok(());
+        }
+        d.perf.0 += 1;
+        d.perf.1 += us;
+        d.perf.2 = d.perf.2.min(self.out.len());
+        if d.perf.0 < PERF_WINDOW {
+            return Ok(());
+        }
+        let mean = d.perf.1 as f64 / d.perf.0 as f64;
+        // Only act when playback is really losing ground: the queue ahead of
+        // the screen dropped below half.
+        let falling_behind = d.perf.2 < self.out.capacity().unwrap_or(32) / 2;
+        d.perf = (0, 0, usize::MAX);
+        let next = match (d.dec.accel(), policy.hw_cost) {
+            // Hardware falling behind: try software.
+            (accel, _) if accel != HwAccel::Software && falling_behind && mean > PERF_THRESHOLD * budget_us => {
+                log::warn!(
+                    "{}: hardware decode {:.1} ms/frame exceeds {:.0}% of the {:.1} ms budget; trying software",
+                    source.name,
+                    mean / 1000.0,
+                    PERF_THRESHOLD * 100.0,
+                    budget_us / 1000.0
+                );
+                Some(DecoderPolicy { accel: HwAccel::Software, hw_cost: Some(mean), settled: false })
+            }
+            // Software trial finished: keep the faster one.
+            (HwAccel::Software, Some(hw)) => {
+                let keep_sw = mean < hw;
+                log::warn!(
+                    "{}: software {:.1} ms/frame vs hardware {:.1} ms/frame; using {}",
+                    source.name,
+                    mean / 1000.0,
+                    hw / 1000.0,
+                    if keep_sw { "software" } else { "hardware" }
+                );
+                self.stats.decoder_switches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some(DecoderPolicy { accel: if keep_sw { HwAccel::Software } else { self.accel }, hw_cost: Some(hw), settled: true })
+            }
+            _ => None,
+        };
+        let Some(next) = next else { return Ok(()) };
+        self.policy.insert(source.id, next);
+        if next.accel != d.dec.accel() {
+            // Reopen; the next frame request seeks the new decoder into place.
+            let last_frame = d.last_frame.take();
+            let dec = VideoDecoder::open(&source.path, next.accel)?;
+            self.decoders.insert(source.id, OpenDecoder { dec, last_used: Instant::now(), last_frame, perf: (0, 0, usize::MAX), warmup: PERF_WINDOW });
         }
         Ok(())
     }

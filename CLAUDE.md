@@ -40,7 +40,7 @@ License: GPL-3.0-or-later.
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
 - `audio` (`void-audio`): cpal output, sample queue, and the master clock (`heard_seconds`, interpolated between device callbacks).
-- `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache and scrub logic. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
+- `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
 - `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, keys), `timeline` (widget), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
 - Planned: proxy manager (engine), mixer and waveforms (audio), compositor layers (render). The preview currently shows the **topmost** video clip only; compositing arrives in Phase 7.
@@ -173,6 +173,47 @@ Proxies track the mouse within one UI frame. Originals are GOP-bound, especially
 - **Fixed** with the 32-frame queue plus the buffer pool. HEVC at 60/120 fps now plays with LATE 0 even with all 16 threads busy.
 - The original 356/900 run (0 late, clock advancing slowly) never reproduced. `clock_rate` is now measured (×1.0000 in all runs) and audio callback gaps over 100 ms are logged. If it recurs, the overlay (F3) shows `clock ×…`.
 - Test clip: `ffmpeg -vaapi_device /dev/dri/renderD128 -hwaccel vaapi -hwaccel_output_format vaapi -i "testclips/testclip h.264 120fps.mp4" -t 120 -c:v hevc_vaapi -b:v 12M -g 240 -c:a copy hevc120.mp4`. Ask for a real 120 fps HEVC OBS clip if one becomes available.
+
+## High-bitrate playback (dual-audio clip investigation)
+`testclips/testclip 120fps h.264 dual audio.mp4` is H.264 High 1080p120 with a 1 s GOP, no B-frames and **2 AAC streams**. It is **199 Mbps average** (9.2 GB for 6:08), 33× the other clips. OBS's quality-based rate control tracks scene complexity: **16 Mbps for 0–30 s, 40 Mbps for 30–60 s, then 135–342 Mbps**.
+
+**Symptom:** playback was smooth for about a minute, then laggy, with video drifting further behind audio (9.8 s by the end).
+
+**Root cause:** the hardware decoder's bitstream throughput. VAAPI H.264 on the RX 9070 XT caps at about **21–26 MB/s compressed (~170–210 Mbps)**: HW decode fps × average frame size lands there in every window. At 60 fps timeline speed the decoder must still decode all 120 source frames per second (P-frames are references), so above ~200 Mbps it falls behind. Ruled out:
+- Disk: 2.9 GB/s direct reads, file already in page cache.
+- The second audio stream: identical with `--max-audio-streams 1`, clock rate 1.0000.
+- Frame cache and memory: the cache is idle during playback.
+- UI work: ≤ 4 ms.
+
+Thumbnails (VAAPI at the time) added UI hitches but did not cause the slowdown.
+
+Full clip, 60 fps timeline (`--bench-play 368 --bench-start 0 --bench-log`):
+| Decoder | Late frames | Timeline fps decoded in heavy windows | A/V at end |
+|---|---|---|---|
+| VAAPI (before fix) | 13,426 | 45–67 (needs 60) | −9.8 s |
+| Software, 16 threads | 0 | 60, queue ~30 | −2 ms |
+| **Adaptive (fix)** | **0** | 60 | −6 ms |
+
+Decode throughput, heavy section 60–120 s (needs 120 fps):
+| Source | VAAPI | Software |
+|---|---|---|
+| H.264 original (~270 Mbps) | 92 fps | **351 fps** |
+| HEVC 168 Mbps (re-encode) | 128 fps | 145 fps |
+| HEVC 343 Mbps (re-encode) | 72 fps | 101 fps (neither keeps up) |
+
+**Fixes (pipeline bugs):**
+1. **Adaptive decoder per source** (`DecoderPolicy` in `engine/src/video_thread.rs`). After a 120-frame warm-up, playback measures decode cost over 120-frame windows. If hardware uses more than 80% of the frame budget *and* the queue drops below half, it tries software, measures again and keeps the faster one. The choice is remembered per source (`decoder switches` in the stats). `VOID_NO_ADAPT=1` pins the initial choice.
+2. **Drift catch-up.** The player publishes its clock. If production falls more than 3 frames behind, the worker skips to clock + 250 ms instead of showing every frame late, so A/V can't drift (−1.8 ms instead of −10.5 s with VAAPI pinned; `catch-ups` in the stats).
+3. **Thumbnails use software decode, capped at 2 threads.** Keyframes only, so they're cheap. This keeps the hardware decoder and the CPU free for playback.
+
+**Recording guidance (OBS):** use CBR or VBR with a cap rather than low-QP CQP, which spikes past 300 Mbps in busy scenes.
+- **H.264: 50–100 Mbps** recommended. Up to ~150 Mbps stays on hardware decode. Higher still plays via the software fallback (~350 fps at 270 Mbps), at a cost of several CPU cores.
+- **HEVC: 40–80 Mbps** recommended, **≤ ~120 Mbps** to play originals. Above ~150 Mbps neither decoder sustains 1080p120.
+- For YouTube, 1080p60/120 masters above ~100 Mbps add no visible quality after YouTube re-encodes.
+
+Proxies (Phase 4, 540p all-intra) remove the dependence on source bitrate for playback and scrubbing. Proxy generation should decode with the faster decoder: software for high-bitrate H.264.
+
+Diagnostics added: `--bench-start SECS`, `--bench-log` (per-second: position, shown/s, late, skipped, decode/s, decode max, queue min, UI work max), `--max-audio-streams N`, and a per-30 s window breakdown in `void-bench decode`.
 
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅

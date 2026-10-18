@@ -19,6 +19,27 @@ pub enum Kind {
     Scrub(f64),
 }
 
+/// Bench options from the command line.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Options {
+    /// Start position in seconds (default: 10% into the timeline).
+    pub start: Option<f64>,
+    /// Print one line of stats per second.
+    pub log: bool,
+}
+
+/// Previous per-second snapshot.
+#[derive(Default)]
+struct Window {
+    at: Option<Instant>,
+    presented: u64,
+    late: u64,
+    skipped: u64,
+    decoded: u64,
+    queue_min: usize,
+    work_max: Duration,
+}
+
 #[derive(Default)]
 struct Lag {
     /// Requested-minus-shown timeline time per UI frame, ms.
@@ -29,6 +50,8 @@ struct Lag {
 
 pub struct Bench {
     kind: Kind,
+    opts: Options,
+    window: Window,
     started: Option<Instant>,
     target: Option<(Time, Instant)>,
     forward: Lag,
@@ -44,9 +67,11 @@ pub struct Bench {
 }
 
 impl Bench {
-    pub fn new(kind: Kind) -> Self {
+    pub fn new(kind: Kind, opts: Options) -> Self {
         Self {
             kind,
+            opts,
+            window: Window::default(),
             started: None,
             target: None,
             forward: Lag::default(),
@@ -65,6 +90,7 @@ impl Bench {
     pub fn record_work(&mut self, d: Duration) {
         if self.started.is_some() && !self.done {
             self.work.push(d);
+            self.window.work_max = self.window.work_max.max(d);
         }
     }
 
@@ -82,7 +108,7 @@ impl Bench {
             // Wait for the first picture so import/open time isn't measured.
             if p.has_picture() && p.duration() > Time::ZERO {
                 self.started = Some(Instant::now());
-                self.scrub_pos = p.duration().as_seconds() / 10.0;
+                self.scrub_pos = self.opts.start.unwrap_or(p.duration().as_seconds() / 10.0);
                 p.seek(Time::from_seconds(self.scrub_pos));
                 if let Kind::Play(_) = self.kind {
                     p.play();
@@ -97,6 +123,9 @@ impl Bench {
             Kind::Play(secs) if elapsed >= secs => return self.finish(|b| b.report_play(p, elapsed)),
             Kind::Scrub(secs) if elapsed >= secs => return self.finish(|b| b.report_scrub(p)),
             Kind::Play(_) => {
+                if self.opts.log {
+                    self.log_window(p);
+                }
                 // Measure steady-state playback: drop the first second (start-up
                 // seek, queue filling).
                 if !self.settled && elapsed >= 1.0 {
@@ -127,6 +156,47 @@ impl Bench {
         false
     }
 
+    /// One line per second: what degrades first.
+    fn log_window(&mut self, p: &mut Player) {
+        let w = &mut self.window;
+        w.queue_min = w.queue_min.min(p.queue_depth());
+        let now = Instant::now();
+        let Some(at) = w.at else {
+            w.at = Some(now);
+            w.queue_min = usize::MAX;
+            return;
+        };
+        if now - at < Duration::from_secs(1) {
+            return;
+        }
+        let s = p.stats();
+        let (decoded, decode_max) = p.take_decode_window();
+        let secs = (now - at).as_secs_f64();
+        if w.presented == 0 && w.decoded == 0 {
+            println!("  pos(s) shown/s late skip decode/s dec_max_ms queue_min work_max_ms");
+        }
+        println!(
+            "  {:>6.1} {:>7.0} {:>4} {:>4} {:>8.0} {:>10.1} {:>9} {:>11.2}",
+            p.position().as_seconds(),
+            s.presented.saturating_sub(w.presented) as f64 / secs,
+            s.late.saturating_sub(w.late),
+            s.skipped.saturating_sub(w.skipped),
+            decoded.saturating_sub(w.decoded) as f64 / secs,
+            decode_max,
+            w.queue_min,
+            w.work_max.as_secs_f64() * 1000.0,
+        );
+        *w = Window {
+            at: Some(now),
+            presented: s.presented,
+            late: s.late,
+            skipped: s.skipped,
+            decoded,
+            queue_min: usize::MAX,
+            work_max: Duration::ZERO,
+        };
+    }
+
     fn finish(&mut self, report: impl FnOnce(&mut Self)) -> bool {
         report(self);
         self.report_ui();
@@ -155,8 +225,8 @@ impl Bench {
         println!("bench-play {:.1}s (stats over the last {:.1}s)  timeline {} fps", elapsed, elapsed - 1.0, p.frame_rate());
         println!("  frames due ~{expected:.0}, presented {}, skipped {}, LATE {}", s.presented, s.skipped, s.late);
         println!(
-            "  decode: slow {} (over one frame interval), max {:.1} ms, queue min {} frames",
-            s.decode_slow, s.decode_max_ms, s.queue_min
+            "  decode: slow {} (over one frame interval), max {:.1} ms, queue min {} frames, decoder switches {}, catch-ups {}",
+            s.decode_slow, s.decode_max_ms, s.queue_min, s.decoder_switches, s.catchups
         );
         println!(
             "  last A/V offset {:+.1} ms, audio latency {:.1} ms, underruns {}, clock rate ×{:.4}",

@@ -117,11 +117,20 @@ fn bench_decode(file: &Path, accel: HwAccel, download: bool, seconds: f64) -> Re
     let limit = Time::from_seconds(seconds);
     let start = Instant::now();
     let mut frames = 0u64;
+    // Per-window throughput, to spot degradation over the file.
+    let window = Time::from_seconds(30.0);
+    let (mut win_start, mut win_frames, mut win_media) = (Instant::now(), 0u64, Time::ZERO);
     while let Some(f) = dec.next_frame()? {
         if download {
             dec.download()?;
         }
         frames += 1;
+        win_frames += 1;
+        if f.time - win_media >= window {
+            let el = win_start.elapsed().as_secs_f64();
+            println!("    media {:>7} .. {:>7}: {:>6.0} fps", win_media.to_string(), f.time.to_string(), win_frames as f64 / el);
+            (win_start, win_frames, win_media) = (Instant::now(), 0, f.time);
+        }
         if f.time >= limit {
             break;
         }

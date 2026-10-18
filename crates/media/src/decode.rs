@@ -47,6 +47,13 @@ impl VideoDecoder {
     /// Open the best video stream of `path`. Falls back to software decoding if
     /// the requested hardware device can't be created.
     pub fn open(path: &Path, accel: HwAccel) -> Result<Self> {
+        Self::open_with_threads(path, accel, 0)
+    }
+
+    /// Like [`Self::open`], with a cap on software decode threads (0 = one per
+    /// core). Background work (thumbnails) uses a small cap so it never
+    /// competes with playback for CPU.
+    pub fn open_with_threads(path: &Path, accel: HwAccel, threads: i32) -> Result<Self> {
         crate::init();
         let input = format::input(path).with_context(|| format!("opening {}", path.display()))?;
         let stream = input.streams().best(media::Type::Video).context("no video stream")?;
@@ -84,7 +91,7 @@ impl VideoDecoder {
                 }
                 _ => {
                     // Frame + slice threading for CPU decode.
-                    (*raw).thread_count = 0;
+                    (*raw).thread_count = threads;
                     (*raw).thread_type = sys::FF_THREAD_FRAME | sys::FF_THREAD_SLICE;
                 }
             }

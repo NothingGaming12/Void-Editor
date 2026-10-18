@@ -44,6 +44,10 @@ pub struct PlayerStats {
     pub cache_mb: f64,
     /// Ratio of clock advance to wall time while playing (should be 1.000).
     pub clock_rate: f64,
+    /// Hardware ↔ software decoder decisions taken (see the video worker).
+    pub decoder_switches: u64,
+    /// Times playback fell behind and skipped ahead to stay in sync.
+    pub catchups: u64,
 }
 
 struct Audio {
@@ -171,12 +175,27 @@ impl Player {
         s.decode_slow = d.play_slow.load(Ordering::Relaxed);
         s.decode_max_ms = d.play_max_us.load(Ordering::Relaxed) as f64 / 1000.0;
         s.cache_hits = d.cache_hits.load(Ordering::Relaxed);
+        s.decoder_switches = d.decoder_switches.load(Ordering::Relaxed);
+        s.catchups = d.catchups.load(Ordering::Relaxed);
         s.cache_frames = d.cache_frames.load(Ordering::Relaxed);
         s.cache_mb = d.cache_bytes.load(Ordering::Relaxed) as f64 / (1 << 20) as f64;
         if s.queue_min == usize::MAX {
             s.queue_min = 0;
         }
         s
+    }
+
+    /// Frames queued ahead of the screen right now.
+    pub fn queue_depth(&self) -> usize {
+        self.frames.len() + self.upcoming.len()
+    }
+
+    /// Cumulative playback frames decoded, and the worst decode time (ms)
+    /// since the last call (which resets it). For per-second logging.
+    pub fn take_decode_window(&self) -> (u64, f64) {
+        let d = &self.decode_stats;
+        let max = d.play_max_us.swap(0, Ordering::Relaxed);
+        (d.play_frames.load(Ordering::Relaxed), max as f64 / 1000.0)
     }
 
     pub fn reset_stats(&mut self) {
@@ -209,6 +228,7 @@ impl Player {
         }
         self.playing = true;
         self.waiting_for_video = true;
+        self.decode_stats.clock.store(self.base.0, Ordering::Relaxed);
         self.generation += 1;
         self.upcoming.clear();
         let _ = self.video_cmds.send(VideoCmd::Play { time: self.base, generation: self.generation });
@@ -300,6 +320,7 @@ impl Player {
         }
 
         let now = self.position();
+        self.decode_stats.clock.store(now.0, Ordering::Relaxed);
         if let Some((b, at)) = self.base_for_rate {
             let wall = at.elapsed().as_secs_f64();
             if wall > 0.5 {

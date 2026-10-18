@@ -14,6 +14,13 @@ pub(crate) struct DecodeStats {
     pub cache_hits: AtomicU64,
     pub cache_frames: AtomicU64,
     pub cache_bytes: AtomicU64,
+    /// Hardware ↔ software decoder decisions taken.
+    pub decoder_switches: AtomicU64,
+    /// Times playback fell behind the clock and jumped ahead to resync.
+    pub catchups: AtomicU64,
+    /// Current playback clock (timeline ticks), published by the player so the
+    /// decoder can tell when it has fallen behind.
+    pub clock: std::sync::atomic::AtomicI64,
 }
 
 impl DecodeStats {
@@ -26,7 +33,7 @@ impl DecodeStats {
     }
 
     pub fn reset(&self) {
-        for c in [&self.play_frames, &self.play_slow, &self.play_max_us, &self.cache_hits] {
+        for c in [&self.play_frames, &self.play_slow, &self.play_max_us, &self.cache_hits, &self.catchups] {
             c.store(0, Ordering::Relaxed);
         }
     }

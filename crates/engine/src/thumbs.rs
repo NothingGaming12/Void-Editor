@@ -58,7 +58,10 @@ impl ThumbnailWorker {
 }
 
 fn generate(id: SourceId, path: &Path, duration: Time, tx: &Sender<Thumbnail>, notify: &dyn Fn()) -> anyhow::Result<()> {
-    let mut dec = VideoDecoder::open(path, HwAccel::platform_default())?;
+    // Software decode: thumbnails are keyframes only (cheap on the CPU), and the
+    // hardware decoder stays free for playback. With very high bitrate sources
+    // the two otherwise compete for the GPU's fixed decode throughput.
+    let mut dec = VideoDecoder::open_with_threads(path, HwAccel::Software, 2)?;
     let min_step = Time((duration.0 / MAX_PER_SOURCE).max(TICKS_PER_SECOND));
     let mut done: BTreeSet<i64> = BTreeSet::new();
     // Coarse to fine: 8, 32, 128, ... slots, down to `min_step`.

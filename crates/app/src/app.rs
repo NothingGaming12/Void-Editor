@@ -32,6 +32,8 @@ pub struct EditorApp {
     bench: Option<Bench>,
     /// Fit the timeline to the project on the next frame (after first import).
     fit_pending: bool,
+    /// Diagnostics: import at most this many audio streams per file.
+    max_audio_streams: Option<usize>,
 }
 
 impl EditorApp {
@@ -39,8 +41,9 @@ impl EditorApp {
         cc: &eframe::CreationContext,
         files: Vec<PathBuf>,
         accel: HwAccel,
-        bench: Option<crate::bench::Kind>,
+        bench: Option<(crate::bench::Kind, crate::bench::Options)>,
         fps: Option<i64>,
+        max_audio_streams: Option<usize>,
     ) -> Result<Self> {
         let rs = cc.wgpu_render_state.as_ref().context("wgpu renderer unavailable")?;
         let info = rs.adapter.get_info();
@@ -65,7 +68,8 @@ impl EditorApp {
             status: None,
             show_stats: false,
             ui_frames: FrameTimer::default(),
-            bench: bench.map(Bench::new),
+            bench: bench.map(|(k, o)| Bench::new(k, o)),
+            max_audio_streams,
             fit_pending: false,
         };
         if app.bench.is_some() {
@@ -82,7 +86,10 @@ impl EditorApp {
         let mut errors = vec![];
         for path in paths {
             match void_engine::probe_source(&path) {
-                Ok(src) => {
+                Ok(mut src) => {
+                    if let Some(n) = self.max_audio_streams {
+                        src.audio.truncate(n);
+                    }
                     let (p, dur) = (src.path.clone(), src.duration);
                     let id = self.project.add_source(src);
                     let no_thumbs = std::env::var_os("VOID_NO_THUMBS").is_some(); // diagnostics
@@ -274,10 +281,12 @@ impl EditorApp {
     fn stats_text(&self) -> String {
         let s = self.player.stats();
         format!(
-            "presented {}  skipped {}  LATE {}\nA/V offset {:+.1} ms  audio latency {:.1} ms  underruns {}  clock ×{:.3}\ndecode slow {}  max {:.1} ms  queue min {}\ncache {} frames / {:.0} MB  hits {}\n{}\nF3 stats · R reset · F5 reload theme",
+            "presented {}  skipped {}  LATE {}  decoder switches {}  catch-ups {}\nA/V offset {:+.1} ms  audio latency {:.1} ms  underruns {}  clock ×{:.3}\ndecode slow {}  max {:.1} ms  queue min {}\ncache {} frames / {:.0} MB  hits {}\n{}\nF3 stats · R reset · F5 reload theme",
             s.presented,
             s.skipped,
             s.late,
+            s.decoder_switches,
+            s.catchups,
             s.last_offset_ms,
             s.audio_latency_ms,
             s.audio_underruns,
