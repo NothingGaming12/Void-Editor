@@ -25,7 +25,9 @@ License: GPL-3.0-or-later.
 
 ## Git workflow (mandatory)
 - Repo: https://github.com/NothingGaming12/Void-Editor (`origin`). `main` received the initial history push. **Never push to `main` again**, and never merge PRs; the owner reviews and merges.
-- **Every phase or fix gets its own branch** off the latest `main`: `phase-4-proxies`, `fix-<short-description>`, `docs`, etc. Push it and open a PR against `main`.
+- **Always branch from the latest `main`** (`git fetch origin && git switch -c <branch> origin/main`). Every phase or fix gets its own branch: `phase-N-name`, `fix-<short-description>`, `docs-<topic>`. Push it and open a PR with **base `main`** (`gh pr create --base main`).
+- **Never stack PRs on another PR's branch.** Stacked PRs (base = another feature branch) get merged into that branch instead of `main`. This happened with #2 and #3, which landed in `docs` and needed a follow-up `docs → main` PR. If work truly depends on an unmerged PR, wait for it to merge, then rebase onto `main`.
+- **Before asking for a merge, check every open PR's base is `main`:** `gh pr list --json number,baseRefName,headRefName`. Fix a wrong base with `gh pr edit <n> --base main` and mention it in the PR.
 - PR description: what changed, how it was tested (commands and results), and benchmark numbers for anything touching decode/render/playback. End it with the attribution line.
 - CI (`.github/workflows/ci.yml`, Arch Linux container) runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`. Run the same three locally before pushing.
 - Formatting: `rustfmt.toml` (120 columns). Run `cargo fmt` before every commit.
