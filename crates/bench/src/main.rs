@@ -8,11 +8,14 @@
 //! void-bench proxy  <files...>   generate proxies (fresh), report speed and frame counts
 //! void-bench mix    <file> [--count N]   offline mix of N stacked copies (export path)
 //! void-bench export <clip> <clip> [...]   scripted edit → export → verify (see export.rs)
+//! void-bench project <clip> <clip> [--long]   save/load timing, round trip, export identity
+//! void-bench project-writeloop <file.void> / project-check <file.void>   (kill -9 tests)
 //! void-bench all    <files...>
 //! ```
 
 mod color;
 mod export;
+mod project;
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -70,6 +73,12 @@ fn main() -> Result<()> {
         bail!("usage: void-bench <probe|decode|seek|all> <files...> [--sw] [--download] [--seconds N] [--count N]");
     }
 
+    match cmd.as_str() {
+        "project" => return project::run(&opts.files, &opts.export),
+        "project-writeloop" => return project::write_loop(&opts.files[0]),
+        "project-check" => return project::check(&opts.files[0]),
+        _ => {}
+    }
     if cmd == "export" {
         return export::run(&opts.files, &opts.export, opts.count.min(12));
     }

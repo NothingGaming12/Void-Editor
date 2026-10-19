@@ -62,6 +62,7 @@ fn fixture(name: &str) -> Fixture {
             duration: Time::from_seconds(2.0),
             video: None,
             audio: vec![SourceAudio { stream: 0, channels: 2, sample_rate: RATE, title: None }],
+            fingerprint: None,
         });
         ids.extend(project.place_source(src, Time::ZERO));
     }

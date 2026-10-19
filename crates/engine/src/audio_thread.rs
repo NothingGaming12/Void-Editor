@@ -80,7 +80,7 @@ pub(crate) fn run(
                 let (mut seek, mut scrub) = (None, None);
                 for cmd in std::iter::once(cmd).chain(cmds.try_iter()) {
                     match cmd {
-                        AudioCmd::Project(p) => audio.set_project(p),
+                        AudioCmd::Project(p) => audio.set_project(crate::without_offline(p)),
                         AudioCmd::Seek { time, generation } => {
                             seek = Some((time, generation));
                             scrub = None;

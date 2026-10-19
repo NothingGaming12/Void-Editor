@@ -406,6 +406,7 @@ mod tests {
                 bit_rate: 0,
             }),
             audio: vec![SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None }],
+            fingerprint: None,
         });
         let mut videos = vec![];
         for i in 0..n {

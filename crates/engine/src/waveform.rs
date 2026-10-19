@@ -11,7 +11,7 @@
 //! For drawing, [`Peaks`] keeps mip levels (each 4× coarser), so a pixel
 //! column always reads a handful of values whatever the zoom.
 
-use crate::proxy::cache_key;
+use crate::proxy::{adopt_cached, cache_key, legacy_cache_key};
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
@@ -73,6 +73,14 @@ pub struct WaveformCache {
     peaks: Arc<Mutex<HashMap<Key, Arc<Peaks>>>>,
     requests: Sender<(Key, PathBuf)>,
     dir: PathBuf,
+    /// Set on drop: the worker abandons its queue (a new project replaced it).
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for WaveformCache {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl WaveformCache {
@@ -81,19 +89,24 @@ impl WaveformCache {
         let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("peaks");
         let peaks: Arc<Mutex<HashMap<Key, Arc<Peaks>>>> = Arc::default();
         let (requests, rx) = crossbeam_channel::unbounded::<(Key, PathBuf)>();
-        let (p, d) = (peaks.clone(), dir.clone());
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (p, d, st) = (peaks.clone(), dir.clone(), stop.clone());
         std::thread::Builder::new()
             .name("waveforms".into())
             .spawn(move || {
                 lower_thread_priority();
+                let stopped = || st.load(std::sync::atomic::Ordering::Relaxed);
                 for (key, path) in rx {
-                    if let Err(e) = generate(&p, &d, key, &path, &notify) {
+                    if stopped() {
+                        return;
+                    }
+                    if let Err(e) = generate(&p, &d, key, &path, &notify, &stopped) {
                         log::warn!("waveform for {} stream {}: {e:#}", path.display(), key.1);
                     }
                 }
             })
             .expect("spawn waveform thread");
-        Self { peaks, requests, dir }
+        Self { peaks, requests, dir, stop }
     }
 
     /// Load (or queue generation of) the peaks for audio stream `stream` of a source.
@@ -123,8 +136,11 @@ impl WaveformCache {
 }
 
 fn peak_path(dir: &Path, source: &Path, stream: usize) -> Result<PathBuf> {
-    let (stem, hash) = cache_key(source, &[&PEAKS_VERSION.to_le_bytes(), &(stream as u32).to_le_bytes()])?;
-    Ok(dir.join(format!("{stem}-s{stream}-{hash:016x}.peaks")))
+    let extra: [&[u8]; 2] = [&PEAKS_VERSION.to_le_bytes(), &(stream as u32).to_le_bytes()];
+    let (stem, hash) = cache_key(source, &extra)?;
+    let suffix = format!("-s{stream}-{hash:016x}.peaks");
+    let legacy = legacy_cache_key(source, &extra).map(|(s, h)| dir.join(format!("{s}-s{stream}-{h:016x}.peaks")));
+    Ok(adopt_cached(dir, &format!("{stem}{suffix}"), &suffix, legacy.ok()))
 }
 
 fn read_peak_file(path: &Path) -> Result<Vec<u8>> {
@@ -160,6 +176,7 @@ fn generate(
     key: Key,
     path: &Path,
     notify: &dyn Fn(),
+    stopped: &dyn Fn() -> bool,
 ) -> Result<()> {
     let started = Instant::now();
     let mut dec = AudioDecoder::open(path, Some(key.1), PEAK_RATE, 2)?;
@@ -167,6 +184,9 @@ fn generate(
     let (mut acc, mut n) = (0f32, 0u32);
     let mut last_publish = Instant::now();
     while let Some(chunk) = dec.next_chunk()? {
+        if stopped() {
+            return Ok(());
+        }
         for [l, r] in chunk.samples.as_chunks::<2>().0 {
             acc = acc.max(l.abs()).max(r.abs());
             n += 1;

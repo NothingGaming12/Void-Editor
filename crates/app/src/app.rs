@@ -23,11 +23,11 @@ pub struct EditorApp {
     pub player: Player,
     /// Working copy of the project; pushed to the engine with [`Self::commit`].
     pub project: Project,
-    thumb_worker: ThumbnailWorker,
+    pub(crate) thumb_worker: ThumbnailWorker,
     pub thumbs: ThumbCache,
     pub waveforms: WaveformCache,
     /// Project before the continuous edit in progress (volume drag, …).
-    live_before: Option<(String, Project)>,
+    pub(crate) live_before: Option<(String, Project)>,
     /// Meter display state: smoothed level and peak hold per channel, clip light.
     pub meter: crate::panels::MeterState,
     pub export: crate::export_ui::ExportDialog,
@@ -36,12 +36,12 @@ pub struct EditorApp {
     pub timeline: TimelineView,
     pub selection: BTreeSet<ClipId>,
     pub keymap: Keymap,
-    history: History,
+    pub(crate) history: History,
     pub snapping: bool,
     show_cheat_sheet: bool,
     pub proxies: ProxyManager,
     /// Last proxy change pushed to the player.
-    proxy_changes: Option<u64>,
+    pub(crate) proxy_changes: Option<u64>,
     pub use_proxies: bool,
     pub settings: crate::settings::Settings,
     pub status: Option<String>,
@@ -51,15 +51,27 @@ pub struct EditorApp {
     /// `--bench-export PATH`: export during the bench run.
     pub bench_export: Option<std::path::PathBuf>,
     /// Fit the timeline to the project on the next frame (after first import).
-    fit_pending: bool,
+    pub(crate) fit_pending: bool,
     /// Diagnostics: import at most this many audio streams per file.
     max_audio_streams: Option<usize>,
+    /// Project file, autosave, recovery and relink state.
+    pub session: crate::session::Session,
+    /// Sources whose file is missing (recomputed on every commit).
+    pub offline: Vec<SourceId>,
+    pub(crate) egui_ctx: egui::Context,
+    /// `--bench-autosave`: autosave every second during the bench.
+    pub bench_autosave: bool,
+    bench_last_autosave: Option<Instant>,
+    /// File dialogs (run off the UI thread).
+    pub dialogs: crate::file_dialog::Dialogs,
 }
 
 impl EditorApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext,
         files: Vec<PathBuf>,
+        project_path: Option<PathBuf>,
         accel: HwAccel,
         bench: Option<(crate::bench::Kind, crate::bench::Options)>,
         fps: Option<i64>,
@@ -115,11 +127,24 @@ impl EditorApp {
             bench_export: None,
             max_audio_streams,
             fit_pending: false,
+            session: crate::session::Session::new(),
+            offline: vec![],
+            egui_ctx: cc.egui_ctx.clone(),
+            bench_autosave: false,
+            bench_last_autosave: None,
+            dialogs: crate::file_dialog::Dialogs::new(cc.egui_ctx.clone()),
         };
         if app.bench.is_some() {
             app.show_stats = true;
+        } else {
+            app.session.recovery = crate::session::scan_recoverable();
         }
-        app.import(files, true);
+        if let Some(p) = project_path {
+            app.open_path(&p);
+        }
+        if !files.is_empty() {
+            app.import(files, true);
+        }
         Ok(app)
     }
 
@@ -134,18 +159,8 @@ impl EditorApp {
                     if let Some(n) = self.max_audio_streams {
                         src.audio.truncate(n);
                     }
-                    let (p, dur) = (src.path.clone(), src.duration);
                     let id = self.project.add_source(src);
-                    let no_thumbs = std::env::var_os("VOID_NO_THUMBS").is_some(); // diagnostics
-                    if !no_thumbs && self.project.source(id).is_some_and(|s| s.video.is_some()) {
-                        self.thumb_worker.request(id, p, dur);
-                    }
-                    if let Some(src) = self.project.source(id) {
-                        self.proxies.request(src);
-                        for a in &src.audio {
-                            self.waveforms.request(id, a.stream, &src.path);
-                        }
-                    }
+                    self.register_media(id);
                     if append {
                         self.project.append_source(id);
                         self.fit_pending = true;
@@ -156,6 +171,19 @@ impl EditorApp {
         }
         self.status = (!errors.is_empty()).then(|| errors.join("\n"));
         self.commit();
+    }
+
+    /// Start background work for a source: thumbnails, proxy, waveforms.
+    pub(crate) fn register_media(&mut self, id: SourceId) {
+        let Some(src) = self.project.source(id) else { return };
+        let no_thumbs = std::env::var_os("VOID_NO_THUMBS").is_some(); // diagnostics
+        if !no_thumbs && src.video.is_some() {
+            self.thumb_worker.request(id, src.path.clone(), src.duration);
+        }
+        self.proxies.request(src);
+        for a in &src.audio {
+            self.waveforms.request(id, a.stream, &src.path);
+        }
     }
 
     pub fn append(&mut self, source: SourceId) {
@@ -197,6 +225,9 @@ impl EditorApp {
         // Forget selected clips that no longer exist.
         let project = &self.project;
         self.selection.retain(|id| project.clip(*id).is_some());
+        self.offline = void_engine::offline_sources(&self.project);
+        self.timeline.offline = self.offline.clone();
+        self.session.touch();
         self.player.set_project(Arc::new(self.project.clone()));
     }
 
@@ -350,6 +381,14 @@ impl EditorApp {
                 self.status = Some("Reloaded theme and keymap".into());
             }
             Action::Import => self.open_import_dialog(),
+            Action::NewProject => self.request(crate::session::Pending::New, ctx),
+            Action::OpenProject => self.request(crate::session::Pending::Open(None), ctx),
+            Action::Save => {
+                self.save(None);
+            }
+            Action::SaveAs => {
+                self.save_as(None);
+            }
             Action::Export => self.export.open = true,
             Action::MarkIn => {
                 let at = self.player.position();
@@ -383,10 +422,7 @@ impl EditorApp {
     }
 
     pub fn open_import_dialog(&mut self) {
-        let files = crate::file_dialog::open_files("Import media");
-        if !files.is_empty() {
-            self.import(files, false);
-        }
+        self.dialogs.show(crate::file_dialog::Purpose::Import, || crate::file_dialog::open_files("Import media"));
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -402,6 +438,9 @@ impl EditorApp {
 
 impl eframe::App for EditorApp {
     fn on_exit(&mut self) {
+        // Closing was confirmed (saved, discarded, or nothing to save): the
+        // autosave isn't needed for recovery.
+        self.session.shutdown();
         // Never leave a partial export behind (cleanup_stale is the backstop).
         if let Some(job) = &self.export.job
             && !job.finished()
@@ -420,6 +459,9 @@ impl eframe::App for EditorApp {
             self.import(dropped, false);
         }
         self.handle_keys(&ctx);
+        if let Some((purpose, paths)) = self.dialogs.poll() {
+            self.on_dialog(purpose, paths, &ctx);
+        }
         self.thumbs.ingest(&ctx, &self.thumb_worker);
         // Hand newly ready proxies to the player.
         let changes = self.proxies.changes();
@@ -430,6 +472,18 @@ impl eframe::App for EditorApp {
 
         if let Some(b) = &mut self.bench {
             if b.before_update(&mut self.player) {
+                if self.bench_autosave {
+                    let s = self.session.autosave_stats();
+                    println!(
+                        "  autosaves during bench: {} writes, {:.0} KB each, write time last {:.1} ms / max {:.1} ms (background thread){}",
+                        s.writes,
+                        s.bytes as f64 / 1024.0,
+                        s.last_ms,
+                        s.max_ms,
+                        s.error.map(|e| format!(", ERROR {e}")).unwrap_or_default()
+                    );
+                    self.bench_autosave = false; // report once
+                }
                 if let Some(job) = self.export.job.as_ref().filter(|j| !j.finished()) {
                     let p = job.progress.lock();
                     println!(
@@ -499,8 +553,17 @@ impl eframe::App for EditorApp {
             None => {}
         }
         crate::export_ui::show(self, &ctx);
-        if self.bench.is_none() {
-            crate::export_ui::guard_close(self, &ctx);
+        let prompts = self.bench.is_none();
+        crate::session::show(self, &ctx, prompts);
+        if self.bench_autosave && self.bench.as_ref().is_some_and(|b| b.is_started()) {
+            // Bench: an edit-equivalent change and an autosave every second.
+            if self.bench_last_autosave.is_none_or(|t| t.elapsed().as_secs_f64() >= 1.0) {
+                self.bench_last_autosave = Some(Instant::now());
+                self.session.touch();
+                self.autosave_now();
+            }
+        } else {
+            self.autosave_tick(&ctx);
         }
         let mut open = self.show_cheat_sheet;
         self.keymap.cheat_sheet(&ctx, &mut open, &self.theme);
@@ -520,6 +583,10 @@ impl eframe::App for EditorApp {
 
 impl EditorApp {
     fn preview(&mut self, ui: &mut egui::Ui) {
+        if self.project.sources.is_empty() && self.session.path.is_none() && self.bench.is_none() {
+            crate::session::start_screen(self, ui);
+            return;
+        }
         let r = &self.theme.roles;
         let area = ui.max_rect().shrink(8.0);
         let painter = ui.painter_at(ui.max_rect());

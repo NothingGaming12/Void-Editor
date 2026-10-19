@@ -29,6 +29,7 @@ crossbeam-channel = "0.5"
 parking_lot = "0.12"
 pollster = "1"
 serde = { version = "1", features = ["derive"] }
+ron = "0.12"
 toml = "1"
 rfd = "0.17"
 dirs = "7"

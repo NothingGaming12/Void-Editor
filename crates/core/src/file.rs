@@ -1,0 +1,611 @@
+//! Project files (`.void`): human-readable RON with a schema version.
+//!
+//! - [`ProjectFile`] is the current schema ([`VERSION`]). Times are integer
+//!   flicks, like everywhere else in the model.
+//! - Older versions are kept as frozen structs (module `v1`, …) and migrated
+//!   forward on load, so a file saved by any earlier Void Editor still opens.
+//!   Files from a *newer* version are refused with a clear error rather than
+//!   half-read.
+//! - Media is referenced by absolute path (in [`Source::path`]) plus a path
+//!   relative to the project file ([`MediaRef::relative`]), and identified by a
+//!   content [`Fingerprint`] so moved or replaced files are detected.
+//! - [`write_atomic`] writes via a temp file + rename, so a crash mid-write
+//!   leaves either the old or the new file, never a torn one.
+//!
+//! Adding a version: copy the current structs into a frozen `vN` module, bump
+//! [`VERSION`], change the current structs, and add `vN → current` to
+//! [`from_str`]. Fields that only gain a default can use `#[serde(default)]`
+//! without a version bump.
+
+use crate::project::{Project, SourceId};
+use crate::time::Time;
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+
+/// Current schema version.
+pub const VERSION: u32 = 2;
+/// Project file extension.
+pub const EXTENSION: &str = "void";
+/// Bytes hashed at each end of a media file for its fingerprint.
+pub const FINGERPRINT_SPAN: u64 = 2 * 1024 * 1024;
+
+const HEADER: &str = "// Void Editor project (https://github.com/NothingGaming12/Void-Editor).\n\
+// Times are in flicks: 705600000 per second. Paths: `media` holds paths\n\
+// relative to this file; `sources[].path` is the absolute path when saved.\n";
+
+/// Identity of a media file's content: size, modification time, and a hash
+/// of its size plus the first and last [`FINGERPRINT_SPAN`] bytes.
+///
+/// Content matches on `size` + `hash`; `mtime` alone changing (a `touch`, a
+/// copy without `-p`) is not treated as a different file.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Fingerprint {
+    pub size: u64,
+    /// Seconds since the Unix epoch (0 if unknown).
+    pub mtime: u64,
+    pub hash: u64,
+}
+
+impl Fingerprint {
+    /// Read the head and tail of `path` (cheap: ≤ 4 MB, any file size).
+    pub fn of(path: &Path) -> std::io::Result<Self> {
+        let mut f = std::fs::File::open(path)?;
+        let meta = f.metadata()?;
+        let size = meta.len();
+        let mtime =
+            meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let mut h = Fnv64::new();
+        h.write(&size.to_le_bytes());
+        let mut buf = vec![0u8; FINGERPRINT_SPAN.min(size) as usize];
+        f.read_exact(&mut buf)?;
+        h.write(&buf);
+        if size > FINGERPRINT_SPAN {
+            let tail = FINGERPRINT_SPAN.min(size - FINGERPRINT_SPAN);
+            f.seek(SeekFrom::Start(size - tail))?;
+            buf.resize(tail as usize, 0);
+            f.read_exact(&mut buf)?;
+            h.write(&buf);
+        }
+        Ok(Self { size, mtime, hash: h.finish() })
+    }
+
+    /// Same content (ignores `mtime`).
+    pub fn same_content(&self, other: &Fingerprint) -> bool {
+        self.size == other.size && self.hash == other.hash
+    }
+}
+
+/// FNV-1a 64: tiny and stable across Rust versions (unlike `DefaultHasher`),
+/// so hashes can be stored in files and cache names.
+pub struct Fnv64(u64);
+
+impl Fnv64 {
+    pub fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= *b as u64;
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    pub fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for Fnv64 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Where a source's file was, relative to the project file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MediaRef {
+    pub source: SourceId,
+    /// Path relative to the project file's folder (`None` if not expressible,
+    /// e.g. another drive on Windows).
+    pub relative: Option<PathBuf>,
+}
+
+/// Timeline view and playhead, restored on load.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewState {
+    pub playhead: Time,
+    /// Horizontal zoom.
+    pub px_per_sec: f32,
+    /// Seconds at the left edge of the lanes.
+    pub scroll: f64,
+    /// Vertical track scroll, pixels.
+    pub scroll_y: f32,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self { playhead: Time::ZERO, px_per_sec: 20.0, scroll: 0.0, scroll_y: 0.0 }
+    }
+}
+
+/// Export dialog settings, kept per project. Strings rather than engine
+/// types so the format doesn't depend on the encoder crate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportPrefs {
+    pub path: String,
+    /// Preset name ("YouTube 1080p60", …).
+    pub preset: String,
+    /// "h264" | "hevc".
+    pub codec: String,
+    /// `None`: the preset's default for the codec.
+    pub bitrate_mbps: Option<f32>,
+    pub use_marks: bool,
+    pub separate_audio: bool,
+    /// Shorts framing: crop (with offset) or fit.
+    pub crop: bool,
+    pub crop_offset: f32,
+    pub software_fallback: bool,
+}
+
+impl Default for ExportPrefs {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            preset: String::new(),
+            codec: "h264".into(),
+            bitrate_mbps: None,
+            use_marks: true,
+            separate_audio: false,
+            crop: true,
+            crop_offset: 0.0,
+            software_fallback: true,
+        }
+    }
+}
+
+/// Present only in autosave files.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutosaveInfo {
+    /// The project file this is an autosave of (`None`: untitled).
+    pub project_path: Option<PathBuf>,
+    /// Process that wrote it (a live pid means another window owns it).
+    pub pid: u32,
+    /// Seconds since the Unix epoch.
+    pub written: u64,
+}
+
+/// A `.void` file, current schema.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectFile {
+    pub version: u32,
+    pub project: Project,
+    #[serde(default)]
+    pub media: Vec<MediaRef>,
+    #[serde(default)]
+    pub view: ViewState,
+    #[serde(default)]
+    pub export: Option<ExportPrefs>,
+    /// Proxy resolution label ("720p", …).
+    #[serde(default)]
+    pub proxy_resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autosave: Option<AutosaveInfo>,
+}
+
+impl ProjectFile {
+    pub fn new(project: Project) -> Self {
+        Self {
+            version: VERSION,
+            project,
+            media: vec![],
+            view: ViewState::default(),
+            export: None,
+            proxy_resolution: None,
+            autosave: None,
+        }
+    }
+
+    /// Fill `media` with paths relative to `project_path`'s folder.
+    pub fn set_relative_paths(&mut self, project_path: &Path) {
+        let dir = project_path.parent().unwrap_or(Path::new(""));
+        self.media = self
+            .project
+            .sources
+            .iter()
+            .map(|s| MediaRef { source: s.id, relative: relative_path(dir, &s.path) })
+            .collect();
+    }
+
+    /// Candidate locations for a source's file, in order of preference: next
+    /// to the project (relative path), then the absolute path.
+    pub fn candidates(&self, source: SourceId, project_path: &Path) -> Vec<PathBuf> {
+        let dir = project_path.parent().unwrap_or(Path::new(""));
+        let mut out = vec![];
+        if let Some(rel) = self.media.iter().find(|m| m.source == source).and_then(|m| m.relative.as_ref()) {
+            out.push(normalize(&dir.join(rel)));
+        }
+        if let Some(s) = self.project.source(source)
+            && !out.contains(&s.path)
+        {
+            out.push(s.path.clone());
+        }
+        out
+    }
+}
+
+/// Load errors.
+#[derive(Debug)]
+pub enum FileError {
+    Io(std::io::Error),
+    /// Not valid RON or doesn't match the schema of its version.
+    Parse(String),
+    /// Written by a newer Void Editor.
+    Newer(u32),
+    Unknown(u32),
+}
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Parse(e) => write!(f, "not a valid Void Editor project: {e}"),
+            Self::Newer(v) => write!(
+                f,
+                "this project was saved by a newer Void Editor (format version {v}; this build reads up to {VERSION}). \
+                 Update Void Editor to open it"
+            ),
+            Self::Unknown(v) => write!(f, "unknown project format version {v}"),
+        }
+    }
+}
+
+impl std::error::Error for FileError {}
+
+impl From<std::io::Error> for FileError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Serialize to RON (with a short explanatory header).
+pub fn to_string(file: &ProjectFile) -> String {
+    let config = ron::ser::PrettyConfig::new().struct_names(false).indentor("  ".to_string());
+    let body = ron::ser::to_string_pretty(file, config).expect("project serializes");
+    format!("{HEADER}{body}\n")
+}
+
+/// Parse any supported version, migrating to the current schema.
+pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+    }
+    let parse = |e: ron::error::SpannedError| FileError::Parse(e.to_string());
+    // Skipping every other field with serde is slow in ron (~80 ms for a
+    // 450-clip project vs ~1 ms for the typed parse), so read the leading
+    // `version:` directly and fall back to that only for reordered files.
+    let version = match peek_version(s) {
+        Some(v) => v,
+        None => ron::from_str::<Header>(s).map_err(parse)?.version,
+    };
+    match version {
+        1 => Ok(ron::from_str::<v1::File>(s).map_err(parse)?.migrate()),
+        VERSION => {
+            let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
+            file.project.repair();
+            Ok(file)
+        }
+        v if v > VERSION => Err(FileError::Newer(v)),
+        v => Err(FileError::Unknown(v)),
+    }
+}
+
+/// `version` when it's the first field (as written by [`to_string`]).
+fn peek_version(s: &str) -> Option<u32> {
+    let mut rest = s.trim_start();
+    while let Some(r) = rest.strip_prefix("//") {
+        rest = r.split_once('\n').map_or("", |x| x.1).trim_start();
+    }
+    let rest =
+        rest.strip_prefix('(')?.trim_start().strip_prefix("version")?.trim_start().strip_prefix(':')?.trim_start();
+    let digits: &str = &rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())];
+    digits.parse().ok()
+}
+
+/// Read and parse a project file.
+pub fn load(path: &Path) -> Result<ProjectFile, FileError> {
+    from_str(&std::fs::read_to_string(path)?)
+}
+
+/// Write `bytes` to `path` atomically: a temp file in the same folder is
+/// written and fsynced, then renamed over `path` (and the folder fsynced).
+/// A crash at any point leaves the old file or the new one intact.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let prefix = format!(".{name}.tmp-");
+    // Temp files left by a crash mid-write of this same file.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let tmp = dir.join(format!("{prefix}{}", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)?;
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// `target` relative to `base_dir` (both made absolute lexically).
+pub fn relative_path(base_dir: &Path, target: &Path) -> Option<PathBuf> {
+    let abs = |p: &Path| {
+        if p.is_absolute() { normalize(p) } else { normalize(&std::env::current_dir().unwrap_or_default().join(p)) }
+    };
+    let (base, target) = (abs(base_dir), abs(target));
+    let (b, t): (Vec<_>, Vec<_>) = (base.components().collect(), target.components().collect());
+    // Different roots (Windows drives) can't be expressed relatively.
+    if b.first() != t.first() {
+        return None;
+    }
+    let common = b.iter().zip(&t).take_while(|(x, y)| x == y).count();
+    let mut out = PathBuf::new();
+    for _ in common..b.len() {
+        out.push("..");
+    }
+    for c in &t[common..] {
+        out.push(c.as_os_str());
+    }
+    Some(out)
+}
+
+/// Resolve `.` and `..` lexically (no filesystem access).
+pub fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Version 1: the model as of Phase 4 (before the mixer): absolute media
+/// paths only, no fingerprints, no track volume/mute/solo, no clip
+/// gain/fades, no in/out marks, no view or export state. Frozen: never edit.
+mod v1 {
+    use crate::project::{self as cur, LinkId};
+    use crate::time::{Rational, Time};
+    use serde::Deserialize;
+    use std::path::PathBuf;
+
+    #[derive(Deserialize)]
+    pub struct File {
+        #[allow(dead_code)]
+        pub version: u32,
+        pub project: Project,
+    }
+
+    #[derive(Deserialize)]
+    pub struct Project {
+        frame_rate: Rational,
+        width: u32,
+        height: u32,
+        sources: Vec<Source>,
+        tracks: Vec<Track>,
+        next_id: u64,
+    }
+
+    #[derive(Deserialize)]
+    struct Source {
+        id: u32,
+        path: PathBuf,
+        name: String,
+        duration: Time,
+        video: Option<SourceVideo>,
+        audio: Vec<SourceAudio>,
+    }
+
+    #[derive(Deserialize)]
+    struct SourceVideo {
+        width: u32,
+        height: u32,
+        frame_rate: Rational,
+        codec: String,
+        bit_rate: u64,
+    }
+
+    #[derive(Deserialize)]
+    struct SourceAudio {
+        stream: usize,
+        channels: u32,
+        sample_rate: u32,
+        title: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    enum TrackKind {
+        Video,
+        Audio,
+    }
+
+    #[derive(Deserialize)]
+    enum StreamRef {
+        Video,
+        Audio(usize),
+    }
+
+    #[derive(Deserialize)]
+    struct Track {
+        id: u32,
+        kind: TrackKind,
+        name: String,
+        clips: Vec<Clip>,
+    }
+
+    #[derive(Deserialize)]
+    struct Clip {
+        id: u64,
+        source: u32,
+        stream: StreamRef,
+        start: Time,
+        source_in: Time,
+        duration: Time,
+        link: Option<LinkId>,
+    }
+
+    impl File {
+        pub fn migrate(self) -> super::ProjectFile {
+            let p = self.project;
+            let mut project = cur::Project::new(p.frame_rate, p.width, p.height);
+            project.tracks.clear();
+            project.sources = p
+                .sources
+                .into_iter()
+                .map(|s| cur::Source {
+                    id: s.id,
+                    path: s.path,
+                    name: s.name,
+                    duration: s.duration,
+                    video: s.video.map(|v| cur::SourceVideo {
+                        width: v.width,
+                        height: v.height,
+                        frame_rate: v.frame_rate,
+                        codec: v.codec,
+                        bit_rate: v.bit_rate,
+                    }),
+                    audio: s
+                        .audio
+                        .into_iter()
+                        .map(|a| cur::SourceAudio {
+                            stream: a.stream,
+                            channels: a.channels,
+                            sample_rate: a.sample_rate,
+                            title: a.title,
+                        })
+                        .collect(),
+                    fingerprint: None,
+                })
+                .collect();
+            project.tracks = p
+                .tracks
+                .into_iter()
+                .map(|t| cur::Track {
+                    id: t.id,
+                    kind: match t.kind {
+                        TrackKind::Video => cur::TrackKind::Video,
+                        TrackKind::Audio => cur::TrackKind::Audio,
+                    },
+                    name: t.name,
+                    clips: t
+                        .clips
+                        .into_iter()
+                        .map(|c| cur::Clip {
+                            id: c.id,
+                            source: c.source,
+                            stream: match c.stream {
+                                StreamRef::Video => cur::StreamRef::Video,
+                                StreamRef::Audio(i) => cur::StreamRef::Audio(i),
+                            },
+                            start: c.start,
+                            source_in: c.source_in,
+                            duration: c.duration,
+                            link: c.link,
+                            gain_db: 0.0,
+                            fade_in: Time::ZERO,
+                            fade_out: Time::ZERO,
+                        })
+                        .collect(),
+                    volume_db: 0.0,
+                    mute: false,
+                    solo: false,
+                })
+                .collect();
+            project.set_next_id(p.next_id);
+            project.repair();
+            super::ProjectFile::new(project)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths() {
+        let r = |b: &str, t: &str| relative_path(Path::new(b), Path::new(t)).map(|p| p.display().to_string());
+        assert_eq!(r("/home/u/proj", "/home/u/proj/clips/a.mp4").as_deref(), Some("clips/a.mp4"));
+        assert_eq!(r("/home/u/proj", "/home/u/videos/a.mp4").as_deref(), Some("../videos/a.mp4"));
+        assert_eq!(r("/home/u/proj", "/home/u/proj/a.mp4").as_deref(), Some("a.mp4"));
+        assert_eq!(normalize(Path::new("/a/b/../c/./d")), PathBuf::from("/a/c/d"));
+    }
+
+    #[test]
+    fn version_peek() {
+        assert_eq!(peek_version("// c\n// d\n(\n  version: 2,\n  project: ()"), Some(2));
+        assert_eq!(peek_version("(project: (), version: 2)"), None);
+        assert!(matches!(from_str("(project: (), version: 77)"), Err(FileError::Newer(77))));
+    }
+
+    #[test]
+    fn newer_version_is_refused() {
+        let err = from_str("(version: 99, project: ())").unwrap_err();
+        assert!(matches!(err, FileError::Newer(99)), "{err}");
+        assert!(matches!(from_str("not ron at all"), Err(FileError::Parse(_))));
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!("void-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.void");
+        // A temp file left by a crash mid-write.
+        std::fs::write(dir.join(".p.void.tmp-1"), b"torn").unwrap();
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("p.void")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fingerprint_detects_changed_content() {
+        let dir = std::env::temp_dir().join(format!("void-fp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.bin");
+        let mut data = vec![7u8; (FINGERPRINT_SPAN * 3) as usize];
+        std::fs::write(&path, &data).unwrap();
+        let a = Fingerprint::of(&path).unwrap();
+        assert!(a.same_content(&Fingerprint::of(&path).unwrap()));
+        // A change in the last bytes (e.g. a re-encode with the same size).
+        *data.last_mut().unwrap() = 8;
+        std::fs::write(&path, &data).unwrap();
+        assert!(!a.same_content(&Fingerprint::of(&path).unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

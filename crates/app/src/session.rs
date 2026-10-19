@@ -1,0 +1,923 @@
+//! Projects: save / open (`.void`), autosave, crash recovery, missing-media
+//! relink, recent projects, the window title and the unsaved-changes prompt.
+//!
+//! - **Dirty tracking:** every [`EditorApp::commit`] bumps a revision; the
+//!   project is unsaved while it differs from the revision last saved.
+//! - **Autosave:** while unsaved, a background thread writes the project to
+//!   `~/.local/share/void-editor/autosave/session-<time>-<pid>.void` 2 s after
+//!   the last edit, and at least every 30 s during continuous editing. Writes
+//!   are atomic. The user's project file is never touched by autosave.
+//! - **Recovery:** the autosave is deleted after a save and on a clean exit,
+//!   so one that's left at startup (and whose process is gone) comes from a
+//!   crash or kill. It's offered for restore if it's newer than its project
+//!   file (or the session was untitled).
+
+use crate::app::EditorApp;
+use crossbeam_channel::{Receiver, Sender};
+use egui::RichText;
+use parking_lot::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use void_core::file::{self, AutosaveInfo, ProjectFile};
+use void_core::{Fingerprint, Project, SourceId};
+use void_engine::media_link::{MediaIssue, find_siblings, resolve_media};
+
+/// Autosave this long after the last edit…
+pub const AUTOSAVE_IDLE: Duration = Duration::from_secs(2);
+/// …and at least this often while edits keep coming.
+pub const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+const RECENT_MAX: usize = 10;
+
+fn data_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("void-editor")
+}
+
+pub fn autosave_dir() -> PathBuf {
+    data_dir().join("autosave")
+}
+
+fn recent_file() -> PathBuf {
+    data_dir().join("recent.txt")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Something waiting for the unsaved-changes prompt.
+#[derive(Clone, Debug)]
+pub enum Pending {
+    Quit,
+    New,
+    /// `None`: ask for the file.
+    Open(Option<PathBuf>),
+}
+
+/// State of the relink window.
+#[derive(Default)]
+pub struct Relink {
+    pub issues: Vec<MediaIssue>,
+    /// Other missing files found next to the one just located: (source, path).
+    pub suggestions: Vec<(SourceId, PathBuf)>,
+    pub note: Option<String>,
+    /// The first Locate button got keyboard focus once (not modal: never again).
+    pub focused: bool,
+}
+
+/// An autosave left by a crashed or killed session.
+#[derive(Clone, Debug)]
+pub struct Recoverable {
+    pub autosave: PathBuf,
+    pub project_path: Option<PathBuf>,
+    pub written: u64,
+    pub clips: usize,
+}
+
+/// Autosave writer statistics (F3 overlay, benches).
+#[derive(Clone, Debug, Default)]
+pub struct AutosaveStats {
+    pub writes: u64,
+    pub last_ms: f64,
+    pub max_ms: f64,
+    pub bytes: usize,
+    pub error: Option<String>,
+}
+
+enum Msg {
+    Write(PathBuf, Box<ProjectFile>),
+    Delete(PathBuf),
+    Flush(Sender<()>),
+}
+
+/// Background thread that serializes and writes autosaves, in order (so a
+/// delete after a save can't be overtaken by an older pending write).
+struct Writer {
+    tx: Sender<Msg>,
+    stats: Arc<Mutex<AutosaveStats>>,
+}
+
+impl Writer {
+    fn new() -> Self {
+        let (tx, rx) = crossbeam_channel::unbounded::<Msg>();
+        let stats = Arc::new(Mutex::new(AutosaveStats::default()));
+        let st = stats.clone();
+        std::thread::Builder::new()
+            .name("autosave".into())
+            .spawn(move || writer(rx, st))
+            .expect("spawn autosave thread");
+        Self { tx, stats }
+    }
+
+    /// Wait (bounded) until everything queued is written or deleted.
+    fn flush(&self, timeout: Duration) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        if self.tx.send(Msg::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(timeout);
+        }
+    }
+}
+
+fn writer(rx: Receiver<Msg>, stats: Arc<Mutex<AutosaveStats>>) {
+    for msg in rx {
+        match msg {
+            Msg::Write(path, file) => {
+                let started = Instant::now();
+                let text = file::to_string(&file);
+                let result = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|_| file::write_atomic(&path, text.as_bytes()));
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                let mut s = stats.lock();
+                s.writes += 1;
+                s.last_ms = ms;
+                s.max_ms = s.max_ms.max(ms);
+                s.bytes = text.len();
+                s.error = result.err().map(|e| format!("autosave {}: {e}", path.display()));
+                if let Some(e) = &s.error {
+                    log::error!("{e}");
+                }
+            }
+            Msg::Delete(path) => {
+                let _ = std::fs::remove_file(path);
+            }
+            Msg::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+pub struct Session {
+    /// The project file (`None`: untitled).
+    pub path: Option<PathBuf>,
+    revision: u64,
+    saved: u64,
+    autosaved: u64,
+    last_change: Instant,
+    last_autosave: Instant,
+    pub autosave_path: PathBuf,
+    writer: Writer,
+    pub recent: Vec<PathBuf>,
+    pub relink: Option<Relink>,
+    pub pending: Option<Pending>,
+    /// The user confirmed quitting (saved, discarded, or nothing to save).
+    pub quit_confirmed: bool,
+    pub recovery: Vec<Recoverable>,
+    title: String,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Session {
+    pub fn new() -> Self {
+        let name = format!("session-{}-{}.{}", unix_now(), std::process::id(), file::EXTENSION);
+        Self {
+            path: None,
+            revision: 0,
+            saved: 0,
+            autosaved: 0,
+            last_change: Instant::now(),
+            last_autosave: Instant::now(),
+            autosave_path: autosave_dir().join(name),
+            writer: Writer::new(),
+            recent: load_recent(),
+            relink: None,
+            pending: None,
+            quit_confirmed: false,
+            recovery: vec![],
+            title: String::new(),
+        }
+    }
+
+    /// The project changed (called from `commit`).
+    pub fn touch(&mut self) {
+        self.revision += 1;
+        self.last_change = Instant::now();
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.revision != self.saved
+    }
+
+    fn mark_saved(&mut self) {
+        self.saved = self.revision;
+        self.autosaved = self.revision;
+    }
+
+    pub fn name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map_or_else(|| "Untitled".to_string(), |s| s.to_string_lossy().into_owned())
+    }
+
+    pub fn autosave_stats(&self) -> AutosaveStats {
+        self.writer.stats.lock().clone()
+    }
+
+    /// Remove this session's autosave (after a save, or a deliberate discard).
+    fn discard_autosave(&mut self) {
+        let _ = self.writer.tx.send(Msg::Delete(self.autosave_path.clone()));
+        self.autosaved = self.revision;
+    }
+
+    /// On exit: delete the autosave and wait for the writer.
+    pub fn shutdown(&mut self) {
+        self.discard_autosave();
+        self.writer.flush(Duration::from_secs(3));
+    }
+
+    fn add_recent(&mut self, path: &Path) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.recent.retain(|p| *p != path);
+        self.recent.insert(0, path);
+        self.recent.truncate(RECENT_MAX);
+        save_recent(&self.recent);
+    }
+
+    pub fn forget_recent(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        save_recent(&self.recent);
+    }
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    std::fs::read_to_string(recent_file())
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .take(RECENT_MAX)
+        .collect()
+}
+
+fn save_recent(list: &[PathBuf]) {
+    let text: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
+    let path = recent_file();
+    let result =
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| file::write_atomic(&path, text.as_bytes()));
+    if let Err(e) = result {
+        log::warn!("recent projects: {e}");
+    }
+}
+
+/// Autosaves left by sessions that didn't exit cleanly. Stale ones (older
+/// than their saved project) are deleted; temp files of interrupted writes too.
+pub fn scan_recoverable() -> Vec<Recoverable> {
+    let dir = autosave_dir();
+    let mut out = vec![];
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name.contains(".tmp-") {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != file::EXTENSION) {
+            continue;
+        }
+        let f = match file::load(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                log::warn!("autosave {}: {e}", path.display());
+                continue;
+            }
+        };
+        let Some(info) = f.autosave.clone() else { continue };
+        if info.pid != std::process::id() && pid_alive(info.pid) {
+            continue; // another running window's autosave
+        }
+        let newer = match &info.project_path {
+            None => true,
+            Some(p) => std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_none_or(|t| info.written >= t.as_secs()),
+        };
+        if newer {
+            let clips = f.project.tracks.iter().map(|t| t.clips.len()).sum();
+            out.push(Recoverable { autosave: path, project_path: info.project_path, written: info.written, clips });
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(r.written));
+    out
+}
+
+impl EditorApp {
+    /// Everything that goes into the project file.
+    pub fn project_file(&self) -> ProjectFile {
+        let mut f = ProjectFile::new(self.project.clone());
+        f.view = file::ViewState {
+            playhead: self.player.position(),
+            px_per_sec: self.timeline.px_per_sec,
+            scroll: self.timeline.scroll,
+            scroll_y: self.timeline.scroll_y,
+        };
+        f.export = Some(self.export.prefs());
+        f.proxy_resolution = Some(self.proxies.resolution().label().to_string());
+        f
+    }
+
+    /// Ctrl+S: save, or ask where (then `then` runs after saving). Returns
+    /// whether it saved right away.
+    pub fn save(&mut self, then: Option<Pending>) -> bool {
+        match self.session.path.clone() {
+            Some(p) => self.save_to(&p),
+            None => {
+                self.save_as(then);
+                false
+            }
+        }
+    }
+
+    /// Ctrl+Shift+S: ask for a file (answered in [`Self::on_dialog`]).
+    pub fn save_as(&mut self, then: Option<Pending>) {
+        let default = self.session.path.clone().unwrap_or_else(|| {
+            dirs::video_dir().or_else(dirs::home_dir).unwrap_or_default().join(format!("Untitled.{}", file::EXTENSION))
+        });
+        self.dialogs.show(crate::file_dialog::Purpose::SaveProject(then), move || {
+            crate::file_dialog::save_file("Save project", &default).into_iter().collect()
+        });
+    }
+
+    /// A file dialog was answered (empty `paths`: cancelled).
+    pub fn on_dialog(&mut self, purpose: crate::file_dialog::Purpose, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        use crate::file_dialog::Purpose;
+        let Some(first) = paths.first().cloned() else { return };
+        match purpose {
+            Purpose::Import => self.import(paths, false),
+            Purpose::OpenProject => self.open_path(&first),
+            Purpose::SaveProject(then) => {
+                let mut path = first;
+                if path.extension().is_none_or(|e| e != file::EXTENSION) {
+                    path.as_mut_os_string().push(format!(".{}", file::EXTENSION));
+                }
+                if self.save_to(&path)
+                    && let Some(p) = then
+                {
+                    self.perform(p, ctx);
+                }
+            }
+            Purpose::ExportPath => self.export.set_path(&first),
+            Purpose::Locate(source) => self.located(source, &first),
+        }
+    }
+
+    /// The user picked a new file for an offline source.
+    fn located(&mut self, source: SourceId, path: &Path) {
+        let issue = self.session.relink.as_ref().and_then(|r| r.issues.iter().find(|i| i.source == source).cloned());
+        let Some(issue) = issue else { return };
+        match self.relink_source(source, path) {
+            Ok(same) => {
+                let project = self.project.clone();
+                if let Some(rl) = &mut self.session.relink {
+                    rl.issues.retain(|i| i.source != source);
+                    rl.suggestions = find_siblings(&project, &rl.issues, &issue, path);
+                    rl.note = (!same).then(|| {
+                        format!(
+                            "{} has different content than the original (size or data differ). Relinked anyway.",
+                            issue.name
+                        )
+                    });
+                }
+            }
+            Err(e) => {
+                if let Some(rl) = &mut self.session.relink {
+                    rl.note = Some(e);
+                }
+            }
+        }
+        self.finish_relink_if_done();
+    }
+
+    fn finish_relink_if_done(&mut self) {
+        if self.session.relink.as_ref().is_some_and(|r| r.issues.is_empty()) {
+            self.session.relink = None;
+            self.status = Some("All media relinked".into());
+        }
+    }
+
+    pub fn save_to(&mut self, path: &Path) -> bool {
+        let started = Instant::now();
+        let mut f = self.project_file();
+        f.set_relative_paths(path);
+        match file::write_atomic(path, file::to_string(&f).as_bytes()) {
+            Ok(()) => {
+                self.session.path = Some(path.to_path_buf());
+                self.session.mark_saved();
+                self.session.discard_autosave();
+                self.session.add_recent(path);
+                self.status =
+                    Some(format!("Saved {} ({:.0} ms)", file_name(path), started.elapsed().as_secs_f64() * 1000.0));
+                true
+            }
+            Err(e) => {
+                self.status = Some(format!("Couldn't save {}: {e}", file_name(path)));
+                false
+            }
+        }
+    }
+
+    /// New / Open / Quit: ask about unsaved changes first.
+    pub fn request(&mut self, p: Pending, ctx: &egui::Context) {
+        let export_running = matches!(p, Pending::Quit) && self.export.busy();
+        if self.session.dirty() || export_running {
+            self.session.pending = Some(p);
+        } else {
+            self.perform(p, ctx);
+        }
+    }
+
+    fn perform(&mut self, p: Pending, ctx: &egui::Context) {
+        self.session.pending = None;
+        match p {
+            Pending::Quit => {
+                self.session.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Pending::New => self.new_project(),
+            Pending::Open(Some(path)) => self.open_path(&path),
+            Pending::Open(None) => {
+                let start = self.session.path.clone().or_else(|| self.session.recent.first().cloned());
+                self.dialogs.show(crate::file_dialog::Purpose::OpenProject, move || {
+                    crate::file_dialog::open_file(
+                        "Open project",
+                        Some(("Void project", &[file::EXTENSION])),
+                        start.as_deref(),
+                    )
+                    .into_iter()
+                    .collect()
+                });
+            }
+        }
+    }
+
+    pub fn new_project(&mut self) {
+        self.session.discard_autosave();
+        let fps = self.project.frame_rate;
+        let f = ProjectFile::new(Project::new(fps, self.project.width, self.project.height));
+        self.load_file(f, None, false);
+        self.status = Some("New project".into());
+    }
+
+    pub fn open_path(&mut self, path: &Path) {
+        let started = Instant::now();
+        match file::load(path) {
+            Ok(f) => {
+                self.session.discard_autosave();
+                self.load_file(f, Some(path.to_path_buf()), false);
+                let missing = self.session.relink.as_ref().map_or(0, |r| r.issues.len());
+                self.status = Some(format!(
+                    "Opened {} ({:.0} ms){}",
+                    file_name(path),
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    if missing > 0 { format!(", {missing} media file(s) missing") } else { String::new() }
+                ));
+            }
+            Err(e) => self.status = Some(format!("Couldn't open {}: {e}", file_name(path))),
+        }
+    }
+
+    /// Replace the current project with `f` (opened, restored or new). Starts
+    /// a clean undo history.
+    pub fn load_file(&mut self, mut f: ProjectFile, path: Option<PathBuf>, restored: bool) {
+        let (issues, paths_changed) = resolve_media(&mut f, path.as_deref());
+        self.reset_media();
+        self.project = f.project;
+        self.history = Default::default();
+        self.live_before = None;
+        self.selection.clear();
+        self.fit_pending = false;
+        self.timeline.px_per_sec = f.view.px_per_sec;
+        self.timeline.scroll = f.view.scroll;
+        self.timeline.scroll_y = f.view.scroll_y;
+        if let Some(e) = &f.export {
+            self.export.apply_prefs(e);
+        }
+        if let Some(res) = f.proxy_resolution.as_deref().and_then(void_engine::ProxyResolution::parse) {
+            self.set_proxy_resolution(res);
+        }
+        self.session.path = path.clone();
+        self.commit();
+        let online: Vec<SourceId> =
+            self.project.sources.iter().map(|s| s.id).filter(|id| !self.offline.contains(id)).collect();
+        for id in online {
+            self.register_media(id);
+        }
+        self.player.pause();
+        self.player.seek(f.view.playhead);
+        if !restored && !paths_changed {
+            self.session.mark_saved();
+        }
+        if let Some(p) = path.as_deref().filter(|_| !restored) {
+            self.session.add_recent(p);
+        }
+        self.session.relink = (!issues.is_empty()).then(|| Relink { issues, ..Default::default() });
+    }
+
+    /// Forget all per-source background state (ids are per project).
+    fn reset_media(&mut self) {
+        self.proxies.reset();
+        self.proxy_changes = None;
+        let ctx = self.egui_ctx.clone();
+        self.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
+        self.thumbs = Default::default();
+        let ctx = self.egui_ctx.clone();
+        self.waveforms = void_engine::WaveformCache::new(move || ctx.request_repaint());
+    }
+
+    /// Point a source at a new file (relink). An undoable edit.
+    pub fn relink_source(&mut self, source: SourceId, path: &Path) -> Result<bool, String> {
+        let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        let fp = void_engine::fingerprint(&path).map_err(|e| format!("{e:#}"))?;
+        let expected: Option<Fingerprint> = self.project.source(source).and_then(|s| s.fingerprint);
+        let same = expected.is_none_or(|e| e.same_content(&fp));
+        self.edit("Relink media", |p| {
+            let Some(s) = p.sources.iter_mut().find(|s| s.id == source) else { return false };
+            s.path = path.clone();
+            s.fingerprint = Some(fp);
+            true
+        });
+        self.register_media(source);
+        Ok(same)
+    }
+
+    /// Show the relink window for these (offline) sources.
+    pub fn open_relink(&mut self, sources: &[SourceId]) {
+        let issues = sources
+            .iter()
+            .filter_map(|id| self.project.source(*id))
+            .map(|s| MediaIssue { source: s.id, name: s.name.clone(), expected: s.path.clone(), replaced: false })
+            .collect();
+        self.session.relink = Some(Relink { issues, ..Default::default() });
+    }
+
+    /// Autosave when due (call every frame).
+    pub fn autosave_tick(&mut self, ctx: &egui::Context) {
+        let s = &self.session;
+        if !s.dirty() || s.autosaved == s.revision {
+            return;
+        }
+        let idle = s.last_change.elapsed();
+        let since = s.last_autosave.elapsed();
+        if idle >= AUTOSAVE_IDLE || since >= AUTOSAVE_INTERVAL {
+            self.autosave_now();
+        } else {
+            ctx.request_repaint_after((AUTOSAVE_IDLE - idle).min(AUTOSAVE_INTERVAL.saturating_sub(since)));
+        }
+    }
+
+    /// Queue an autosave of the current state (written in the background).
+    pub fn autosave_now(&mut self) {
+        let mut f = self.project_file();
+        if let Some(p) = &self.session.path {
+            f.set_relative_paths(p);
+        }
+        f.autosave = Some(AutosaveInfo {
+            project_path: self.session.path.clone(),
+            pid: std::process::id(),
+            written: unix_now(),
+        });
+        let _ = self.session.writer.tx.send(Msg::Write(self.session.autosave_path.clone(), Box::new(f)));
+        self.session.autosaved = self.session.revision;
+        self.session.last_autosave = Instant::now();
+    }
+
+    fn restore(&mut self, r: &Recoverable) {
+        match file::load(&r.autosave) {
+            Ok(f) => {
+                self.load_file(f, r.project_path.clone(), true);
+                let _ = std::fs::remove_file(&r.autosave);
+                self.session.touch(); // unsaved until the user saves
+                self.status = Some("Restored the autosaved project: save it to keep it".into());
+            }
+            Err(e) => self.status = Some(format!("Couldn't restore {}: {e}", r.autosave.display())),
+        }
+    }
+}
+
+/// Keyboard default for a dialog: focus `button` when nothing has focus, so
+/// Space / Enter answers the dialog without the mouse.
+fn focus_default(ui: &egui::Ui, button: &egui::Response) {
+    if ui.memory(|m| m.focused().is_none()) {
+        button.request_focus();
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+fn fmt_time(unix: u64) -> String {
+    let ago = unix_now().saturating_sub(unix);
+    match ago {
+        0..60 => format!("{ago} s ago"),
+        60..3600 => format!("{} min ago", ago / 60),
+        3600..86400 => format!("{} h ago", ago / 3600),
+        _ => format!("{} days ago", ago / 86400),
+    }
+}
+
+/// Window title, close handling and all project dialogs. Call once per frame.
+pub fn show(app: &mut EditorApp, ctx: &egui::Context, allow_prompts: bool) {
+    let title = format!("{}{} — Void Editor", app.session.name(), if app.session.dirty() { " •" } else { "" });
+    if title != app.session.title {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+        app.session.title = title;
+    }
+    if !allow_prompts {
+        return; // bench mode
+    }
+    if ctx.input(|i| i.viewport().close_requested()) && !app.session.quit_confirmed {
+        if app.session.dirty() || app.export.busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            app.session.pending = Some(Pending::Quit);
+        } else {
+            app.session.quit_confirmed = true;
+        }
+    }
+    recovery_dialog(app, ctx);
+    relink_dialog(app, ctx);
+    prompt(app, ctx);
+}
+
+fn prompt(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(p) = app.session.pending.clone() else { return };
+    let dirty = app.session.dirty();
+    let export = matches!(p, Pending::Quit) && app.export.busy();
+    if !dirty && !export {
+        app.perform(p, ctx);
+        return;
+    }
+    let r = app.theme.roles.clone();
+    let mut choice = None;
+    egui::Modal::new(egui::Id::unique("unsaved-prompt")).show(ctx, |ui| {
+        ui.set_max_width(380.0);
+        if dirty {
+            ui.label(RichText::new(format!("Save changes to “{}”?", app.session.name())).strong());
+            ui.label(RichText::new("Your changes are lost if you don't save them.").color(r.text_hint));
+        }
+        if export {
+            if dirty {
+                ui.add_space(4.0);
+            } else {
+                ui.label(RichText::new("An export is still running.").strong());
+            }
+            ui.label(RichText::new("Quitting cancels the export and deletes the unfinished file.").color(r.text_hint));
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if dirty {
+                let save = ui.button(RichText::new("Save").strong());
+                focus_default(ui, &save);
+                if save.clicked() {
+                    choice = Some(1);
+                }
+                if ui.button(RichText::new("Don't save").color(r.danger)).clicked() {
+                    choice = Some(2);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(0);
+                }
+            } else {
+                if ui.button(RichText::new("Cancel export and quit").color(r.danger)).clicked() {
+                    choice = Some(2);
+                }
+                let keep = ui.button("Keep exporting");
+                focus_default(ui, &keep);
+                if keep.clicked() {
+                    choice = Some(0);
+                }
+            }
+        });
+    });
+    match choice {
+        Some(0) => app.session.pending = None,
+        Some(1) => {
+            app.session.pending = None;
+            // Untitled: the save dialog's answer carries on with `p`.
+            if app.save(Some(p.clone())) {
+                app.perform(p, ctx);
+            }
+        }
+        Some(2) => {
+            app.session.discard_autosave();
+            app.perform(p, ctx);
+        }
+        _ => {}
+    }
+}
+
+fn recovery_dialog(app: &mut EditorApp, ctx: &egui::Context) {
+    if app.session.recovery.is_empty() {
+        return;
+    }
+    let r = app.theme.roles.clone();
+    let mut action = None;
+    egui::Modal::new(egui::Id::unique("recovery")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label(RichText::new("Restore unsaved work?").strong());
+        ui.label(
+            RichText::new("Void Editor didn't close normally. These autosaves have changes that weren't saved.")
+                .color(r.text_hint),
+        );
+        ui.add_space(6.0);
+        for (i, rec) in app.session.recovery.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let name = rec.project_path.as_ref().map_or_else(
+                    || "Untitled project".to_string(),
+                    |p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()),
+                );
+                ui.label(RichText::new(name).color(r.text));
+                ui.label(
+                    RichText::new(format!("{} clips · autosaved {}", rec.clips, fmt_time(rec.written)))
+                        .color(r.text_hint),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Discard").clicked() {
+                        action = Some((i, false));
+                    }
+                    let restore = ui.button(RichText::new("Restore").strong());
+                    if i == 0 {
+                        focus_default(ui, &restore);
+                    }
+                    if restore.clicked() {
+                        action = Some((i, true));
+                    }
+                });
+            });
+        }
+    });
+    if let Some((i, restore)) = action {
+        let rec = app.session.recovery.remove(i);
+        if restore {
+            app.restore(&rec);
+        } else {
+            let _ = std::fs::remove_file(&rec.autosave);
+        }
+    }
+}
+
+fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(relink) = &app.session.relink else { return };
+    let r = app.theme.roles.clone();
+    let issues = relink.issues.clone();
+    let suggestions = relink.suggestions.clone();
+    let note = relink.note.clone();
+    let focus_first = !relink.focused;
+    let mut locate: Option<MediaIssue> = None;
+    let (mut apply_suggestions, mut close) = (false, false);
+    let mut open = true;
+    egui::Window::new("Missing media").open(&mut open).collapsible(false).resizable(false).min_width(520.0).max_width(520.0).show(
+        ctx,
+        |ui| {
+            ui.label(
+                RichText::new("These files weren't found where the project expects them. Their clips stay on the timeline (shown as offline) until you relink them.")
+                    .color(r.text_hint),
+            );
+            ui.add_space(6.0);
+            for (n, issue) in issues.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let text_w = (ui.available_width() - 90.0).max(200.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(text_w);
+                        ui.add(egui::Label::new(RichText::new(&issue.name).color(r.text)).truncate());
+                        let why = if issue.replaced { "replaced by a different file at" } else { "was at" };
+                        let path = issue.expected.display().to_string();
+                        ui.add(egui::Label::new(RichText::new(format!("{why} {path}")).size(11.0).color(r.text_hint)).truncate())
+                            .on_hover_text(path);
+                    });
+                    let button = ui.button("Locate…");
+                    if n == 0 && focus_first {
+                        button.request_focus();
+                    }
+                    if button.clicked() {
+                        locate = Some(issue.clone());
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(n) = &note {
+                ui.add_space(4.0);
+                ui.label(RichText::new(n).color(r.warning));
+            }
+            if !suggestions.is_empty() {
+                ui.add_space(6.0);
+                let dir = suggestions[0].1.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                ui.label(format!("Found {} more of the missing files in {dir}.", suggestions.len()));
+                if ui.button(RichText::new(format!("Relink {} more", suggestions.len())).strong()).clicked() {
+                    apply_suggestions = true;
+                }
+            }
+            ui.add_space(6.0);
+            if ui.button("Close (keep clips offline)").clicked() {
+                close = true;
+            }
+        },
+    );
+    if let Some(rl) = &mut app.session.relink {
+        rl.focused = true;
+    }
+    if !open || close {
+        app.session.relink = None;
+        return;
+    }
+    if let Some(issue) = locate {
+        let start = issue.expected.parent().filter(|d| d.is_dir()).map(Path::to_path_buf);
+        let ext = issue.expected.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
+        let title = format!("Locate {}", issue.name);
+        app.dialogs.show(crate::file_dialog::Purpose::Locate(issue.source), move || {
+            crate::file_dialog::open_file(&title, Some(("Media", &[ext.as_str()])), start.as_deref())
+                .into_iter()
+                .collect()
+        });
+    }
+    if apply_suggestions {
+        for (source, path) in suggestions {
+            if app.relink_source(source, &path).is_ok()
+                && let Some(rl) = &mut app.session.relink
+            {
+                rl.issues.retain(|i| i.source != source);
+            }
+        }
+        if let Some(rl) = &mut app.session.relink {
+            rl.suggestions.clear();
+        }
+    }
+    app.finish_relink_if_done();
+}
+
+/// Start screen (empty untitled project): new / open / import and recent projects.
+pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
+    let r = app.theme.roles.clone();
+    let mut action: Option<Pending> = None;
+    let mut import = false;
+    let mut forget = None;
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.18).max(16.0));
+        ui.label(RichText::new("Void Editor").size(26.0).color(r.text));
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let w = 3.0 * 130.0 + 2.0 * ui.spacing().item_spacing.x;
+            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+            if ui.add_sized([130.0, 30.0], egui::Button::new("New project")).clicked() {
+                action = Some(Pending::New);
+            }
+            if ui.add_sized([130.0, 30.0], egui::Button::new("Open project…")).clicked() {
+                action = Some(Pending::Open(None));
+            }
+            if ui.add_sized([130.0, 30.0], egui::Button::new("Import media…")).clicked() {
+                import = true;
+            }
+        });
+        if !app.session.recent.is_empty() {
+            ui.add_space(22.0);
+            ui.label(RichText::new("Recent projects").color(r.text_hint));
+            ui.add_space(4.0);
+            for p in app.session.recent.clone() {
+                let exists = p.exists();
+                let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - 440.0) / 2.0).max(0.0));
+                    let text = RichText::new(&name).color(if exists { r.text } else { r.text_disabled });
+                    let resp = ui.add_enabled(exists, egui::Button::new(text).frame(false));
+                    if resp.clicked() {
+                        action = Some(Pending::Open(Some(p.clone())));
+                    }
+                    let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                    ui.label(
+                        RichText::new(if exists { dir } else { format!("{dir} (missing)") })
+                            .size(11.0)
+                            .color(r.text_hint),
+                    );
+                    if ui.small_button("×").on_hover_text("Remove from list").clicked() {
+                        forget = Some(p.clone());
+                    }
+                });
+            }
+        }
+    });
+    if let Some(p) = forget {
+        app.session.forget_recent(&p);
+    }
+    if import {
+        app.open_import_dialog();
+    }
+    if let Some(a) = action {
+        let ctx = ui.ctx().clone();
+        app.request(a, &ctx);
+    }
+}

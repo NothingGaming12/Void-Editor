@@ -46,7 +46,7 @@ License: GPL-3.0-or-later.
 | Text | `glyphon`. File dialogs: `rfd`. |
 
 ### Crates (`crates/`)
-- `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), **edit ops** (`edit.rs`), time, and color descriptors. RON I/O comes later. **No media/GPU/GUI deps.**
+- `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), **edit ops** (`edit.rs`), time, color descriptors, and the `.void` file format (`file.rs`: versioned RON, migrations, fingerprints, atomic writes). **No media/GPU/GUI deps** (serde + ron only).
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
 - `audio` (`void-audio`): cpal output, sample queue, the master clock (`heard_seconds`, interpolated between device callbacks), the scrub-snippet path, and `mix`: pure mixing math (dB↔gain, equal-power fades, mute/solo rules, peaks, clipping).
@@ -67,6 +67,8 @@ cargo run --release -- "testclips/testclip 60fps hevc.mp4"            # player (
 cargo run --release -- <file> --bench-play 15                         # real-window playback bench
 cargo run --release -- <file> --bench-scrub 8                         # real-window scrub bench
 cargo run --release -p void-bench -- export <files> [--codec hevc] [--preset shorts]   # export + verify
+cargo run --release -p void-bench -- project <files> [--long]         # save/load timing, round trip, export identity
+cargo run --release -- project.void [--bench-play 20 --bench-autosave] # open a project (autosave hitch bench)
 ```
 App: `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]`. Files on the command line are imported and appended to the timeline. The project defaults to 1920×1080 @ 60 fps; `--fps` overrides the rate until project settings exist.
 
@@ -74,6 +76,7 @@ Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 o
 - Playback: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · ↑/↓ previous/next edit point · Home/End.
 - Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping.
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
+- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new · Ctrl+M export.
 
 Timeline mouse:
 - Drag on the ruler or empty lane space to scrub.
@@ -401,6 +404,31 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - UI during export (`--bench-play 25 --bench-export`, CBR clip playing from the original while it exports): LATE 0, 0 UI frames over 20 ms (max 15 ms, p95 8 ms), underruns 0; the export ran at 124 fps (2.1× realtime) at the same time.
 - Cancel: stopped in 0.2 s, no output, no partial, 0 ffmpeg children. `kill -9` mid-export: ffmpeg dies with it (0 orphans), the partial is removed at the next start. Killing the encoder mid-export: "the encoder stopped accepting frames … The VAAPI H.264 encoder quit (signal 9); nothing was written", no files left.
 
+## Projects (Phase 8)
+- **File format** (`void_core::file`): `ProjectFile { version, project, media, view, export, proxy_resolution, autosave }` serialized with ron 0.12 (pretty, two-space indent, a comment header). Model types derive serde directly; `Time` is `#[serde(transparent)]` (integer flicks). `Project::next_id` is saved, so ids continue exactly; `Project::repair()` re-sorts clips and bumps `next_id` past every id in use (hand-edited files can't cause id reuse).
+- **Versions and migrations:** `VERSION = 2`. Each old version is a frozen struct module (`v1`) with `migrate() -> ProjectFile`; `from_str` dispatches on the version. Files from a newer version are refused ("saved by a newer Void Editor"). v1 = the model as of Phase 4 (no mixer fields, no marks, absolute paths only, no view/export state); `crates/core/tests/fixtures/v1.void` proves the path. No v1 file was ever released: the fixture exists so the migration machinery is exercised from day one. Adding a field with a neutral default needs only `#[serde(default)]`; renames or meaning changes need a new version.
+- **Version peek:** `peek_version` reads the leading `version:` by hand. Deserializing a version-only header struct makes ron skip every other field through its slow `ignored_any` path (79 ms for a 450-clip file vs 1.2 ms for the typed parse).
+- **Media identity:** `Source::path` is absolute (canonicalized on import); `media[].relative` is relative to the project file. Load tries relative first (project moved with its footage), then absolute, accepting a file only if its `Fingerprint` (size + FNV-1a of size and the first/last 2 MB; `mtime` stored but ignored for matching) matches. A file at the old path with different content is reported as *replaced*, never used silently. `engine::media_link::{resolve_media, find_siblings}`.
+- **Relink:** missing sources stay in the project; the playback workers see a copy without their clips (`engine::without_offline`), so they play as gaps instead of stopping playback, while the timeline (which edits the real project) keeps them and draws them "offline". The relink window locates one file; `find_siblings` then offers the other missing files at the same relative layout or with the same name in the new folder (content-checked). Relinking is an undoable edit. Export refuses while anything is offline.
+- **Caches survive moves:** proxy and peak cache keys are now content-based (fingerprint + parameters, `proxy::cache_key`), not path-based. `adopt_cached` renames a cached file found under another stem with the same hash (renamed source) or under the pre-Phase-8 path key (`legacy_cache_key`), so existing caches were adopted, not rebuilt. Fingerprints are memoized per (path, size, mtime).
+- **Saving:** `write_atomic`: temp file `.<name>.tmp-<pid>` in the same folder, `fsync`, rename, `fsync` the folder; stale temp files of that name are removed first. Explicit saves are synchronous on the UI thread (12 ms for the 450-clip project, mostly the fsyncs).
+- **Autosave** (`app::session`): revision counter bumped by every `commit()`; dirty = revision ≠ saved. Due 2 s after the last change (`AUTOSAVE_IDLE`) or 30 s since the last autosave (`AUTOSAVE_INTERVAL`); `request_repaint_after` wakes the idle UI for it. A writer thread serializes and writes `~/.local/share/void-editor/autosave/session-<unix>-<pid>.void` (with `autosave: { project_path, pid, written }`). Deletes go through the same queue, so a delete after a save can't be overtaken by an older pending write. The autosave is deleted after a save, on New/Open (after the prompt), and on exit (`on_exit` → `Session::shutdown`, which flushes the writer).
+- **Recovery:** at startup (not in bench mode) `scan_recoverable` deletes stale temp files, skips autosaves whose pid is alive (another window), deletes ones older than their project file, and offers the rest (newest first). Restore loads it with the original project path, marks it unsaved, and deletes the autosave.
+- **Prompts:** one modal for unsaved changes (Save / Don't save / Cancel) covering Quit, New and Open, and the export-in-progress warning on Quit (replaces Phase 6's export-only prompt). Untitled + Save opens the save dialog and carries the pending action through its answer. Modals focus their default button so Space/Enter answers them; the (non-modal) relink window focuses Locate once.
+- **File dialogs run off the UI thread** (`file_dialog::Dialogs`): a worker thread runs rfd/zenity and the answer comes back through a channel (`EditorApp::on_dialog`). Before, the blocking dialog froze repaint and Hyprland showed "Void Editor is not responding" after a few seconds (also for Import and export Browse).
+- **Window title** `name • — Void Editor` via `ViewportCommand::Title` when it changes. **Start screen** (empty untitled project): New / Open / Import and the last 10 projects (`recent.txt`).
+- **Loading resets per-project state:** undo history, selection, the proxy manager (`ProxyManager::reset`, keeps cached files), and new thumbnail/waveform workers (ids are per project, so stale results must not land on a reused id). A dropped `WaveformCache` stops its worker instead of draining the old queue.
+- **Not stored:** undo history (by design), per-clip speed (arrives with Phase 7; give it a serde default of 1.0 so v2 files keep loading without a version bump).
+
+**Results** (`void-bench project`, dual-audio + CBR clips; `cargo test`):
+- 450-clip, 22.5-minute project (the long export timeline): file 142 KB. Save: serialize 0.5 ms + atomic write 12 ms. Load: read + parse 1.2 ms (79 ms before the version peek), fingerprinting both sources from disk 8 ms, media check memoized 0.01 ms. Opening in the app: 21 ms including resolve.
+- Round trip: loaded `ProjectFile` == saved (project with 450 clips, view, export settings, proxy resolution); also `complex_project_round_trips_exactly` (cuts, ripple delete, trims, gains, fades, mute/solo, marks, three sources incl. unicode titles) and ids continue identically after load.
+- Export identity: the in/out range 10–14 s (crosses a cut) exported from the original and from the loaded project with VAAPI H.264: 240/240 video frames, 0 of 428 frame/packet hashes differ, files byte-identical. libx264 isn't deterministic here (the same raw input encoded twice differs in 477/480 frames: VBV + frame threads), so it can't show identity.
+- Migration: `version_1_file_migrates`. Relink: `crates/engine/tests/relink.rs` (one file moved, whole folder moved incl. a subfolder, file replaced with same name/size, project moved together with media).
+- Crash safety: `kill -9` of a loop rewriting the 450-clip file, 30 times at random moments (14 landed mid-write): the file parsed every time. `kill -9` of the app 6 times while autosaving every second: all 6 autosaves parsed, no temp files left, 0 orphan ffmpeg. Real flow: edit → `kill -9` → restart offers "edit.void · 18 clips · autosaved 22 s ago" → Restore → title `edit •` → Ctrl+S → file has the edit, autosave gone.
+- Autosave never hitches the UI: `--bench-play 20 --bench-autosave` on the 450-clip project (an autosave every second, 13–21 ms each on the writer thread): UI max 7.5–10 ms, 0 frames over 20 ms, same as without autosave (UI max 7.7–11 ms).
+- **Found, not fixed (pre-existing):** cut-heavy timelines between the two high-bitrate sources (a cut every 6–12 s) show 26–28 late frames and up to 10 audio underruns per 20–30 s of playback, with or without autosave and with all media online. Separate follow-up.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
@@ -410,7 +438,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
 6. Export (VAAPI H.264/HEVC, presets, background job) ✅
 7. Overlays, text, zoom lane, transitions, blur, chroma key, crop, speed
-8. Project save/load, autosave, undo/redo UX
+8. Project save/load, autosave, crash recovery, relink ✅
 9. Polish, theme, Windows port (D3D11VA, AMF)
 
 ## Open items
