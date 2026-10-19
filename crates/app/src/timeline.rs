@@ -443,6 +443,35 @@ impl TimelineView {
             Stroke::new(1.0, r.border),
         );
 
+        // In/out marks: shaded range over ruler and lanes, with edge lines.
+        if base.in_point.is_some() || base.out_point.is_some() {
+            let a = base.in_point.unwrap_or(Time::ZERO);
+            let b = base.out_point.unwrap_or(base.duration());
+            let (xa, xb) = (self.x(lanes, a).max(lanes.left()), self.x(lanes, b).min(lanes.right()));
+            if xb > xa {
+                let fill = theme.selection_fill();
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(xa, ruler.top()), Pos2::new(xb, ruler.bottom())),
+                    0.0,
+                    fill,
+                );
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(xa, body.top()), Pos2::new(xb, body.bottom())),
+                    0.0,
+                    crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.35),
+                );
+            }
+            for (t, set) in [(a, base.in_point.is_some()), (b, base.out_point.is_some())] {
+                let x = self.x(lanes, t);
+                if set && x >= lanes.left() && x <= lanes.right() {
+                    painter.line_segment(
+                        [Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())],
+                        Stroke::new(1.0, r.accent_hover),
+                    );
+                }
+            }
+        }
+
         // Drop target for media-list items.
         if let Some(src) = resp.dnd_hover_payload::<SourceId>()
             && let Some(p) = hover.filter(|p| lanes.contains(*p))

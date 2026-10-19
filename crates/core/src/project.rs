@@ -143,6 +143,9 @@ pub struct Project {
     pub sources: Vec<Source>,
     /// Video tracks (bottom → top) and audio tracks, in creation order per kind.
     pub tracks: Vec<Track>,
+    /// In / out marks (I / O), used for range export.
+    pub in_point: Option<Time>,
+    pub out_point: Option<Time>,
     next_id: u64,
 }
 
@@ -154,7 +157,16 @@ impl Default for Project {
 
 impl Project {
     pub fn new(frame_rate: Rational, width: u32, height: u32) -> Self {
-        let mut p = Self { frame_rate, width, height, sources: vec![], tracks: vec![], next_id: 1 };
+        let mut p = Self {
+            frame_rate,
+            width,
+            height,
+            sources: vec![],
+            tracks: vec![],
+            in_point: None,
+            out_point: None,
+            next_id: 1,
+        };
         p.add_track(TrackKind::Video);
         p.add_track(TrackKind::Audio);
         p
@@ -198,6 +210,16 @@ impl Project {
     /// Tracks of one kind in stacking order (V1 first / A1 first).
     pub fn tracks_of(&self, kind: TrackKind) -> impl DoubleEndedIterator<Item = &Track> {
         self.tracks.iter().filter(move |t| t.kind == kind)
+    }
+
+    /// The marked in→out range, if both are set and ordered.
+    pub fn marked_range(&self) -> Option<(Time, Time)> {
+        match (self.in_point, self.out_point) {
+            (Some(a), Some(b)) if b > a => Some((a, b)),
+            (Some(a), None) if self.duration() > a => Some((a, self.duration())),
+            (None, Some(b)) if b > Time::ZERO => Some((Time::ZERO, b)),
+            _ => None,
+        }
     }
 
     /// End of the last clip.
@@ -320,6 +342,23 @@ mod tests {
         assert!(links[0].is_some() && links.iter().all(|l| *l == links[0]));
         let a: Vec<_> = p.tracks_of(TrackKind::Audio).map(|t| t.clips[0].stream).collect();
         assert_eq!(a, vec![StreamRef::Audio(1), StreamRef::Audio(2)]);
+    }
+
+    #[test]
+    fn marked_range_rules() {
+        let mut p = Project::default();
+        let s = p.add_source(src(1, 10.0));
+        p.append_source(s);
+        let t = Time::from_seconds;
+        assert_eq!(p.marked_range(), None);
+        p.in_point = Some(t(2.0));
+        assert_eq!(p.marked_range(), Some((t(2.0), t(10.0))), "in only: to the end");
+        p.out_point = Some(t(4.0));
+        assert_eq!(p.marked_range(), Some((t(2.0), t(4.0))));
+        p.in_point = None;
+        assert_eq!(p.marked_range(), Some((Time::ZERO, t(4.0))), "out only: from the start");
+        p.in_point = Some(t(5.0));
+        assert_eq!(p.marked_range(), None, "out before in");
     }
 
     #[test]

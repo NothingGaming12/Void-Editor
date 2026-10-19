@@ -543,7 +543,7 @@ fn remove_partials(dir: &Path) {
 /// when the thread that spawned it exits, even if we're killed outright. The
 /// flag survives the `nice` → `ionice` → `ffmpeg` exec chain.
 #[cfg(target_os = "linux")]
-fn die_with_parent(cmd: &mut Command) {
+pub(crate) fn die_with_parent(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: prctl is async-signal-safe and only affects the child.
     unsafe {
@@ -557,7 +557,7 @@ fn die_with_parent(cmd: &mut Command) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn die_with_parent(_cmd: &mut Command) {
+pub(crate) fn die_with_parent(_cmd: &mut Command) {
     // Windows: use a job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (Phase 9).
 }
 
@@ -576,7 +576,7 @@ fn proxy_size(w: u32, h: u32, res: ProxyResolution) -> (u32, u32) {
 }
 
 /// First VAAPI render node.
-fn render_node() -> String {
+pub(crate) fn render_node() -> String {
     (128..136)
         .map(|n| format!("/dev/dri/renderD{n}"))
         .find(|p| Path::new(p).exists())

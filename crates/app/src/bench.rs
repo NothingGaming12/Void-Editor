@@ -99,6 +99,11 @@ impl Bench {
         }
     }
 
+    /// Measurement has begun (the first picture is up).
+    pub fn is_started(&self) -> bool {
+        self.started.is_some()
+    }
+
     /// Time spent inside one `ui()` call.
     pub fn record_work(&mut self, d: Duration) {
         if self.started.is_some() && !self.done {

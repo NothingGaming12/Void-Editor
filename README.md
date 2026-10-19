@@ -10,7 +10,7 @@ Void Editor is a personal tool for editing YouTube videos: long OBS recordings (
 
 ## Status
 
-Early development. It already plays, scrubs and cuts footage, but can't export yet.
+Early development. It plays, scrubs, cuts and exports footage. Projects can't be saved yet (Phase 8).
 
 | Phase | | |
 |---|---|---|
@@ -20,7 +20,7 @@ Early development. It already plays, scrubs and cuts footage, but can't export y
 | 3 | Split, trim, ripple, move, undo/redo, remappable keymap | done |
 | 4 | Background proxies with transparent switching | done (in review) |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done (in review) |
-| 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | planned |
+| 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | done (in review) |
 | 7 | Overlays, text, zooms, transitions, blur, chroma key, crop, speed | planned |
 | 8 | Project save/load, autosave | planned |
 | 9 | Polish, Windows port | planned |
@@ -46,6 +46,13 @@ Early development. It already plays, scrubs and cuts footage, but can't export y
   - A master peak meter with clip light, and waveforms on audio clips (dB-scaled; cached, so they load instantly the second time).
   - Audio scrubbing: short snippets while dragging the playhead or stepping frames. Toggle it with **Shift+S** or the transport chip.
   - The same mixer code renders offline for export.
+- **Export** (Ctrl+M, or **Export…** in the transport bar).
+  - Presets: YouTube 1080p60, Shorts 1080×1920 @ 60, and 1080p120. H.264 or HEVC, encoded on the GPU (VAAPI), with x264/x265 as a fallback.
+  - Exports the whole timeline or the range between the in/out marks (**I** / **O**, **Alt+X** clears).
+  - Audio is mixed down to stereo AAC, or kept as one AAC track per timeline audio track.
+  - Shorts are centre-cropped by default, with an offset slider to move the crop; or "fit" shows the whole frame with black bars.
+  - Runs in the background with progress, ETA and Cancel. It always renders from the originals, never proxies, through the same compositor as the preview.
+  - Nothing is overwritten without asking. Cancelled or failed exports leave no partial file, and the output is decode-checked before it's accepted.
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -63,7 +70,7 @@ sudo pacman -S --needed rust clang pkgconf ffmpeg libva mesa vulkan-radeon alsa-
 - `vulkan-radeon` is the Vulkan driver for AMD. Use `vulkan-intel` or the NVIDIA driver on other GPUs.
 - `alsa-lib` is for audio output. PipeWire users should also have `pipewire-alsa`.
 
-Proxy generation also uses the `ffmpeg` command-line tool, from the same `ffmpeg` package.
+Proxy generation and export also use the `ffmpeg` command-line tool, from the same `ffmpeg` package. The file dialogs use the XDG desktop portal when it's running; otherwise they fall back to `zenity` or `kdialog` if installed, or you can type the path.
 
 Build and run:
 
@@ -99,6 +106,8 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |
 | Ctrl+I | Import |
+| I / O / Alt+X | Mark in / mark out / clear marks |
+| Ctrl+M | Export |
 | F3 | Performance overlay |
 
 ## Configuration
@@ -120,6 +129,8 @@ Developed and benchmarked on an AMD Ryzen 7 5800X with a Radeon RX 9070 XT (Mesa
 - **Decoding.** Hardware decoders have a fixed bitstream throughput, about 170–210 Mbit/s for H.264 on this GPU. Above that, Void Editor falls back to software decoding.
 - **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Such sources are flagged "heavy" in the media list, get their proxy first, and play from it (720p by default) with 0 late frames.
 - **OBS CBR 80 Mbit/s** (H.264, 1080p120, 1 s keyframes, no B-frames) plays from the original on the hardware decoder with about 2× headroom (232 fps decode against 120 needed).
+- **Export speed.** 2.2–2.6× realtime at 1080p60 with VAAPI (H.264 or HEVC), 1.5–1.9× at 1080p120; decoding high-bitrate originals is the limit.
+- **Default export bitrates.** 24 Mbit/s H.264 / 16 Mbit/s HEVC at 1080p60 and Shorts, 40 / 28 Mbit/s at 1080p120. That's about 2× YouTube's upload recommendation, because YouTube re-encodes everything and fast game footage needs the headroom.
 - **Recording settings.** For editing originals directly, record at 50–100 Mbit/s (H.264) or 40–80 Mbit/s (HEVC).
 
 Other GPUs should work through wgpu (Vulkan) and VAAPI, but haven't been tested. Windows support is planned.

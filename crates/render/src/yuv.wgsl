@@ -9,6 +9,8 @@ struct Params {
     b: vec4<f32>,
     // xy: chroma texture coordinate offset (normalised), for chroma siting.
     chroma_offset: vec4<f32>,
+    // Source rectangle to show (normalised x, y, w, h): crop for exports.
+    crop: vec4<f32>,
 };
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>;
@@ -38,17 +40,30 @@ fn to_rgb(y: f32, u: f32, v: f32) -> vec4<f32> {
     return vec4<f32>(rgb, 1.0);
 }
 
+// Outside the source (letterboxed "fit" exports): black.
+fn outside(suv: vec2<f32>) -> bool {
+    return any(suv < vec2<f32>(0.0)) || any(suv > vec2<f32>(1.0));
+}
+
 @fragment
 fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
-    let y = textureSample(y_tex, samp, in.uv).r;
-    let uv = textureSample(u_tex, samp, in.uv + params.chroma_offset.xy).rg;
+    let suv = params.crop.xy + in.uv * params.crop.zw;
+    if outside(suv) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let y = textureSample(y_tex, samp, suv).r;
+    let uv = textureSample(u_tex, samp, suv + params.chroma_offset.xy).rg;
     return to_rgb(y, uv.x, uv.y);
 }
 
 @fragment
 fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
-    let y = textureSample(y_tex, samp, in.uv).r;
-    let c = in.uv + params.chroma_offset.xy;
+    let suv = params.crop.xy + in.uv * params.crop.zw;
+    if outside(suv) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let y = textureSample(y_tex, samp, suv).r;
+    let c = suv + params.chroma_offset.xy;
     let u = textureSample(u_tex, samp, c).r;
     let v = textureSample(v_tex, samp, c).r;
     return to_rgb(y, u, v);

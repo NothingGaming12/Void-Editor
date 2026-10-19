@@ -4,6 +4,7 @@
 mod audio_render;
 mod audio_thread;
 mod cache;
+pub mod export;
 mod player;
 mod proxy;
 mod stats;

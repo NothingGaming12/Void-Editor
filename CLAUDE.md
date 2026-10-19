@@ -66,6 +66,7 @@ cargo run --release -p void-bench -- color testclips/* --frame 300        # colo
 cargo run --release -- "testclips/testclip 60fps hevc.mp4"            # player (or drag a file in)
 cargo run --release -- <file> --bench-play 15                         # real-window playback bench
 cargo run --release -- <file> --bench-scrub 8                         # real-window scrub bench
+cargo run --release -p void-bench -- export <files> [--codec hevc] [--preset shorts]   # export + verify
 ```
 App: `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]`. Files on the command line are imported and appended to the timeline. The project defaults to 1920×1080 @ 60 fps; `--fps` overrides the rate until project settings exist.
 
@@ -340,7 +341,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - **Renderer** (`engine::TimelineAudio`, public):
   - Renders any range of the timeline to stereo f32, per chunk: audible tracks → clips → reader → `mix_clip` → meter peaks → clamp.
   - Clip readers stay open across seeks and re-seek only on a position mismatch. Before, every seek reopened all decoders.
-  - **Export (Phase 6) must use this same type.** It's already exercised offline by `void-bench mix` and `crates/engine/tests/mixer.rs`.
+  - **Export (Phase 6) uses this same type.** It's already exercised offline by `void-bench mix` and `crates/engine/tests/mixer.rs`.
 - **Realtime worker** (`audio_thread.rs`):
   - Keeps 0.15 s queued (was 0.25), so mixer changes are heard within 0.15 s.
   - `MeterHistory` stores chunk levels by timeline time, so the meter shows what's being *heard*, not what's queued.
@@ -367,6 +368,39 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - **A/V sync unchanged:** LATE 0, A/V offset −0.2…−5.4 ms, 0 underruns, clock ×1.0000, 0 UI frames over 20 ms, on both clips at 60 and 120 fps.
 - **Note:** the CBR test clip's first audio track is digital silence (−91 dB peak). That's in the recording (OBS track routing), not a decode problem.
 
+## Export (Phase 6)
+- **Pipeline** (`engine::export`, worker thread per job):
+  1. Range = whole timeline or in/out marks (I / O, Alt+X clears), snapped to output frames.
+  2. Audio: `TimelineAudio` renders the range offline to raw f32 files in `~/.cache/void-editor/export/<pid>-<n>/`. Mixdown = one stereo file. Separate = one file per audible track, rendered with that track soloed (its volume, mute rules and fades apply).
+  3. Video: own headless wgpu device, own decoders on the **originals** (never proxies). `VideoRenderer::draw_cropped` (same shader as preview) → `Nv12Converter` (`rgb2nv12.wgsl`: BT.709 limited, left-sited 4:2:0) → readback → `ffmpeg` stdin as rawvideo NV12.
+  4. `ffmpeg` child (`PR_SET_PDEATHSIG`) encodes `h264_vaapi`/`hevc_vaapi` (VBR) or libx264/libx265 (`-preset medium`), AAC 48 kHz (320k stereo, 256k per track when separate), MP4 `+faststart`, tagged bt709/tv/left.
+  5. Accept only if: ffmpeg exits 0, the frame count equals the expected total, and `decode_check` (decode 2 s at start/middle/end, any decoder error fails) passes. Then `x.partial.mp4` → `x.mp4`.
+- **Quit during export:** the window asks first (`export_ui::guard_close`, skipped in bench mode); `on_exit` calls `ExportJob::cancel_and_wait(5 s)` so the partial is gone before the process exits.
+- **Safety:** output goes to `<name>.partial.<ext>`, registered as `<pid>\t<path>` in `~/.cache/void-editor/export/in-progress.txt`. Cancel/failure deletes it; a killed process leaves it, and `cleanup_stale()` at the next start removes entries whose pid is dead (other running instances are left alone). The dialog asks before replacing an existing file.
+- **Encoder choice:** `vaapi_works` probes a 1-frame encode **at the export size** (hevc_vaapi needs width ≥ 384, so a small probe gave false negatives). If VAAPI is unavailable, software is used when "software fallback" is on; otherwise the export fails with a clear message.
+- **hevc_vaapi + `hvc1` = corrupt file.** hevc_vaapi changes its PPS between GOPs. Under the `hvc1` tag the MP4 muxer keeps parameter sets only in `hvcC` and drops the in-band ones, so decoders use a wrong init QP ("cu_qp_delta outside [-26, 25]", picture garbage, right frame count). VAAPI HEVC uses the default `hev1` tag; libx265 (constant parameter sets) keeps `hvc1`. Guarded by the `encoder_arguments` test and by `decode_check`.
+- **Presets and default bitrates** (VBR, maxrate 1.25×, bufsize 2.5×, GOP 2 s):
+
+  | Preset | Size | H.264 | HEVC |
+  |---|---|---|---|
+  | YouTube 1080p60 | 1920×1080 @ 60 | 24 Mbit/s | 16 Mbit/s |
+  | Shorts | 1080×1920 @ 60 | 24 Mbit/s | 16 Mbit/s |
+  | 1080p120 | 1920×1080 @ 120 | 40 Mbit/s | 28 Mbit/s |
+
+  Why: YouTube re-encodes everything, so the upload should be high enough that its encoder works from a clean source. Its recommended 1080p60 SDR upload is 12 Mbit/s; 2× that leaves headroom for fast game motion, where hardware encoders need more bits than x264 for the same quality. HEVC is ~⅔ of H.264 for similar quality. 120 fps gets ~1.7× (not 2×: frames are closer together and predict better). All are editable in the dialog.
+- **Shorts framing:** default **centre crop** (fills the 9:16 frame; offset slider −1…+1 moves the window left/right). Alternative **fit** (whole 16:9 frame, black bars). Implemented as a source-UV window (`crop` in the YUV shader params; outside [0,1] is black), so it's exact and free.
+- **App:** Ctrl+M or "Export…" in the transport bar. Progress bar with fps/ETA, Cancel, and a status link in the transport bar while the dialog is closed. File dialogs: `file_dialog.rs` uses rfd when `org.freedesktop.portal.Desktop` is on the session bus, else zenity, else kdialog, else typing the path.
+- **Bench:** `void-bench export <files> [--preset 1080p60|shorts|1080p120] [--codec hevc] [--software] [--separate] [--fit|--offset X] [--mute-a1] [--long] [--cancel-after S] [--out PATH]` builds a cut-up edit (15 clips from 2 sources, fades, +3 dB clip, −6 dB track), exports, then verifies: ffprobe tags, frame count and timestamps, frames vs ffmpeg's decode of the source and vs the preview renderer, audio vs a `TimelineAudio` render (lag + error). In-app: `void-editor <files> --bench-play 30 --bench-export PATH` exports while measuring playback.
+
+**Results** (dual-audio 199 Mbit/s + CBR 80 clips, 45 s cut-up timeline):
+- Frames: exact count (2700 at 60 fps, 5400 at 120 fps), 0 timestamp mismatches, A/V offset 0.00 ms. Tags bt709 / tv / left on every output.
+- Picture: export vs ffmpeg decode of the source, mean abs error 0.4–1.5 levels (H.264 up to ~6 on 270 Mbit/s source sections at 24 Mbit/s output); export vs preview 0.2–1.5; brightness shift ≤ 0.25 levels (not darker, not washed out). Crop with offset 0.3: preview vs the ffmpeg reference 1.4, because ffmpeg crops at whole pixels and the shader samples sub-pixel; export vs preview 0.6–1.0.
+- Audio: exact sample count, lag 0, AAC error 40.5 dB below the signal (35 dB with A1 muted). The native AAC encoder uses ~137 kbit/s on this quiet game audio (−41 dBFS RMS) despite 320k; it spends bits on demand.
+- Speed (× realtime, VAAPI): H.264 1080p60 2.4–2.6×, H.264 1080p120 1.9×, Shorts 2.3–2.55×, HEVC 1080p60 2.2×, HEVC 1080p120 1.5×, HEVC Shorts 2.2×. x264 1.13×. The limit is decoding the 199 Mbit/s original, not encoding.
+- Memory: peak RSS ~520 MB, VRAM +230–290 MB. **22.5 min timeline** (450 clips, `--long`): 81000 frames exact, audio exact with lag 0, 2.4× realtime, 4.1 GB file, peak RSS 546 MB, flat through the video phase (540 / 546 / 547 MB at 10 / 50 / 90%), VRAM +312 MB. Before `render_audio` called `TimelineAudio::prune` it kept one decoder per clip open, and peaked at 1.6 GB.
+- UI during export (`--bench-play 25 --bench-export`, CBR clip playing from the original while it exports): LATE 0, 0 UI frames over 20 ms (max 15 ms, p95 8 ms), underruns 0; the export ran at 124 fps (2.1× realtime) at the same time.
+- Cancel: stopped in 0.2 s, no output, no partial, 0 ffmpeg children. `kill -9` mid-export: ffmpeg dies with it (0 orphans), the partial is removed at the next start. Killing the encoder mid-export: "the encoder stopped accepting frames … The VAAPI H.264 encoder quit (signal 9); nothing was written", no files left.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
@@ -374,7 +408,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 3. Split/trim/ripple, move, snapping, undo/redo, keymap + cheat sheet ✅
 4. Background proxies, transparent switching ✅
 5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
-6. Export (VAAPI H.264/HEVC, presets, background job)
+6. Export (VAAPI H.264/HEVC, presets, background job) ✅
 7. Overlays, text, zoom lane, transitions, blur, chroma key, crop, speed
 8. Project save/load, autosave, undo/redo UX
 9. Polish, theme, Windows port (D3D11VA, AMF)

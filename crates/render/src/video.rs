@@ -31,7 +31,7 @@ pub struct VideoRenderer {
     planar: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
-    params_key: Option<(ColorSpace, u32, u32)>,
+    params_key: Option<(ColorSpace, u32, u32, [u32; 4])>,
     /// Plane textures for recently seen frame sizes (proxy + original), newest first.
     planes: Vec<Planes>,
     output: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -110,7 +110,7 @@ impl VideoRenderer {
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("yuv params"),
-            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1)),
+            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1, FULL_FRAME)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Self {
@@ -123,6 +123,11 @@ impl VideoRenderer {
             planes: Vec::new(),
             output: None,
         }
+    }
+
+    /// The RGB output texture, once a frame has been rendered.
+    pub fn output_texture(&self) -> Option<&wgpu::Texture> {
+        self.output.as_ref().map(|(t, _)| t)
     }
 
     /// The RGB output texture view, once a frame has been rendered.
@@ -153,9 +158,27 @@ impl VideoRenderer {
         out_w: u32,
         out_h: u32,
     ) -> bool {
-        let key = (img.color, img.width, img.height);
+        self.draw_cropped(device, queue, img, out_w, out_h, FULL_FRAME)
+    }
+
+    /// Like [`Self::draw_into`], showing only the `crop` rectangle of the
+    /// source (normalised x, y, w, h), scaled to fill the output.
+    pub fn draw_cropped(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        img: &YuvImage,
+        out_w: u32,
+        out_h: u32,
+        crop: [f32; 4],
+    ) -> bool {
+        let key = (img.color, img.width, img.height, crop.map(f32::to_bits));
         if self.params_key != Some(key) {
-            queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params_for(img.color, img.width, img.height)));
+            queue.write_buffer(
+                &self.params,
+                0,
+                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop)),
+            );
             self.params_key = Some(key);
         }
         match self.planes.iter().position(|p| p.width == img.width && p.height == img.height && p.layout == img.layout)
@@ -300,10 +323,15 @@ impl VideoRenderer {
 }
 
 /// Shader uniform: 3 matrix rows + chroma offset (normalised to texture coords).
-fn params_for(color: ColorSpace, width: u32, height: u32) -> [[f32; 4]; 4] {
+/// The full source frame (no crop).
+pub const FULL_FRAME: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// Shader uniform: 3 matrix rows, chroma offset (normalised to texture
+/// coords) and the source crop rectangle.
+fn params_for(color: ColorSpace, width: u32, height: u32, crop: [f32; 4]) -> [[f32; 4]; 5] {
     let [r, g, b] = color.yuv_to_rgb_rows();
     let [ox, oy] = color.chroma_offset_px();
-    [r, g, b, [ox / width as f32, oy / height as f32, 0.0, 0.0]]
+    [r, g, b, [ox / width as f32, oy / height as f32, 0.0, 0.0], crop]
 }
 
 fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, (data, stride): (&[u8], usize), w: u32, h: u32, bpp: u32) {

@@ -9,6 +9,7 @@ license.workspace = true
 void-core.workspace = true
 void-media.workspace = true
 void-audio.workspace = true
+void-render.workspace = true
 anyhow.workspace = true
 log.workspace = true
 crossbeam-channel.workspace = true

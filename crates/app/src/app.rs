@@ -30,6 +30,7 @@ pub struct EditorApp {
     live_before: Option<(String, Project)>,
     /// Meter display state: smoothed level and peak hold per channel, clip light.
     pub meter: crate::panels::MeterState,
+    pub export: crate::export_ui::ExportDialog,
     renderer: VideoRenderer,
     texture: Option<egui::TextureId>,
     pub timeline: TimelineView,
@@ -47,6 +48,8 @@ pub struct EditorApp {
     pub show_stats: bool,
     ui_frames: FrameTimer,
     bench: Option<Bench>,
+    /// `--bench-export PATH`: export during the bench run.
+    pub bench_export: Option<std::path::PathBuf>,
     /// Fit the timeline to the project on the next frame (after first import).
     fit_pending: bool,
     /// Diagnostics: import at most this many audio streams per file.
@@ -68,6 +71,8 @@ impl EditorApp {
         let rs = cc.wgpu_render_state.as_ref().context("wgpu renderer unavailable")?;
         let info = rs.adapter.get_info();
         log::info!("GPU: {} ({:?})", info.name, info.backend);
+        // Remove partial files and temp audio from exports killed last time.
+        void_engine::export::cleanup_stale();
         let theme = Theme::load();
         cc.egui_ctx.set_visuals(theme.visuals());
 
@@ -87,6 +92,7 @@ impl EditorApp {
             },
             live_before: None,
             meter: Default::default(),
+            export: Default::default(),
             renderer: VideoRenderer::new(&rs.device),
             texture: None,
             timeline: TimelineView::default(),
@@ -106,6 +112,7 @@ impl EditorApp {
             show_stats: false,
             ui_frames: FrameTimer::default(),
             bench: bench.map(|(k, o)| Bench::new(k, o)),
+            bench_export: None,
             max_audio_streams,
             fit_pending: false,
         };
@@ -343,16 +350,41 @@ impl EditorApp {
                 self.status = Some("Reloaded theme and keymap".into());
             }
             Action::Import => self.open_import_dialog(),
+            Action::Export => self.export.open = true,
+            Action::MarkIn => {
+                let at = self.player.position();
+                self.edit("Mark in", |p| {
+                    let changed = p.in_point != Some(at);
+                    p.in_point = Some(at);
+                    if p.out_point.is_some_and(|o| o <= at) {
+                        p.out_point = None;
+                    }
+                    changed
+                });
+            }
+            Action::MarkOut => {
+                let at = self.player.position();
+                self.edit("Mark out", |p| {
+                    let changed = p.out_point != Some(at);
+                    p.out_point = Some(at);
+                    if p.in_point.is_some_and(|i| i >= at) {
+                        p.in_point = None;
+                    }
+                    changed
+                });
+            }
+            Action::ClearMarks => self.edit("Clear in/out", |p| {
+                let changed = p.in_point.is_some() || p.out_point.is_some();
+                p.in_point = None;
+                p.out_point = None;
+                changed
+            }),
         }
     }
 
     pub fn open_import_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
-            .set_title("Import media")
-            .add_filter("Video", &["mp4", "mkv", "mov", "webm", "avi", "m4v"])
-            .add_filter("All files", &["*"])
-            .pick_files();
-        if let Some(files) = picked {
+        let files = crate::file_dialog::open_files("Import media");
+        if !files.is_empty() {
             self.import(files, false);
         }
     }
@@ -369,6 +401,16 @@ impl EditorApp {
 }
 
 impl eframe::App for EditorApp {
+    fn on_exit(&mut self) {
+        // Never leave a partial export behind (cleanup_stale is the backstop).
+        if let Some(job) = &self.export.job
+            && !job.finished()
+            && !job.cancel_and_wait(std::time::Duration::from_secs(5))
+        {
+            log::warn!("export did not stop in time; its partial file is removed at the next start");
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
@@ -388,7 +430,25 @@ impl eframe::App for EditorApp {
 
         if let Some(b) = &mut self.bench {
             if b.before_update(&mut self.player) {
+                if let Some(job) = self.export.job.as_ref().filter(|j| !j.finished()) {
+                    let p = job.progress.lock();
+                    println!(
+                        "  export during bench: {:?}, {}/{} frames, {:.0} frames/s, encoder {}",
+                        p.phase,
+                        p.frames_done,
+                        p.frames_total,
+                        p.fps(),
+                        p.encoder
+                    );
+                    drop(p);
+                    job.cancel_and_wait(std::time::Duration::from_secs(5));
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if b.is_started()
+                && let Some(path) = self.bench_export.take()
+            {
+                let project = self.player.project().clone();
+                crate::export_ui::start_bench(&mut self.export, project, path, &ctx);
             }
             ctx.request_repaint();
         }
@@ -437,6 +497,10 @@ impl eframe::App for EditorApp {
             Some(TimelineAction::Edit(label, edited)) => self.apply_edited(label, edited),
             Some(TimelineAction::Live { label, project, done }) => self.apply_live(label, project, done),
             None => {}
+        }
+        crate::export_ui::show(self, &ctx);
+        if self.bench.is_none() {
+            crate::export_ui::guard_close(self, &ctx);
         }
         let mut open = self.show_cheat_sheet;
         self.keymap.cheat_sheet(&ctx, &mut open, &self.theme);

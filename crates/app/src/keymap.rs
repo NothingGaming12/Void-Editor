@@ -63,6 +63,9 @@ actions! {
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
     ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
+    MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
+    MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
+    ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];
     ToggleAudioScrub, "toggle_audio_scrub", "Playback", "Audio while scrubbing",         ["Shift+S"];
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
@@ -73,6 +76,7 @@ actions! {
     ResetStats,      "reset_stats",       "View",     "Reset performance counters",       ["Shift+F3"];
     ReloadTheme,     "reload_theme",      "View",     "Reload theme and keymap",          ["F5"];
     Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];
+    Export,          "export",            "File",     "Export…",                          ["Ctrl+M"];
 }
 
 /// Mouse gestures (listed in the cheat sheet; not remappable).

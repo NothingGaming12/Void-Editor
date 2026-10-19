@@ -7,10 +7,12 @@
 //! void-bench color  <file> [--sw] [--frame N] [--ref ORIGINAL]   (--ref: check a proxy)
 //! void-bench proxy  <files...>   generate proxies (fresh), report speed and frame counts
 //! void-bench mix    <file> [--count N]   offline mix of N stacked copies (export path)
+//! void-bench export <clip> <clip> [...]   scripted edit → export → verify (see export.rs)
 //! void-bench all    <files...>
 //! ```
 
 mod color;
+mod export;
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ struct Opts {
     frame: i64,
     reference: Option<PathBuf>,
     files: Vec<PathBuf>,
+    export: export::ExportOpts,
 }
 
 fn main() -> Result<()> {
@@ -40,6 +43,7 @@ fn main() -> Result<()> {
         frame: 300,
         reference: None,
         files: vec![],
+        export: Default::default(),
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -48,6 +52,16 @@ fn main() -> Result<()> {
             "--seconds" => opts.seconds = args.next().context("--seconds N")?.parse()?,
             "--count" => opts.count = args.next().context("--count N")?.parse()?,
             "--ref" => opts.reference = Some(args.next().context("--ref FILE")?.into()),
+            "--preset" => opts.export.preset = args.next(),
+            "--codec" => opts.export.codec = args.next(),
+            "--software" => opts.export.software = true,
+            "--separate" => opts.export.separate = true,
+            "--fit" => opts.export.fit = true,
+            "--offset" => opts.export.offset = args.next().context("--offset X")?.parse()?,
+            "--mute-a1" => opts.export.mute_a1 = true,
+            "--long" => opts.export.long = true,
+            "--cancel-after" => opts.export.cancel_after = Some(args.next().context("--cancel-after S")?.parse()?),
+            "--out" => opts.export.out = Some(args.next().context("--out PATH")?.into()),
             "--frame" => opts.frame = args.next().context("--frame N")?.parse()?,
             _ => opts.files.push(a.into()),
         }
@@ -56,6 +70,9 @@ fn main() -> Result<()> {
         bail!("usage: void-bench <probe|decode|seek|all> <files...> [--sw] [--download] [--seconds N] [--count N]");
     }
 
+    if cmd == "export" {
+        return export::run(&opts.files, &opts.export, opts.count.min(12));
+    }
     for file in &opts.files {
         println!("== {}", file.display());
         match cmd.as_str() {
