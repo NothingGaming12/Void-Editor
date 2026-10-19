@@ -23,6 +23,14 @@
 //!
 //! Decoders and cached frames are keyed by (source, proxy?), so the two never
 //! mix, and every frame carries a `proxy` flag for the UI indicator.
+//!
+//! Cuts: entering a clip means a keyframe seek plus decoding up to a GOP (119
+//! frames for 1 s at 120 fps: 0.3–0.5 s on heavy footage), which nearly
+//! drains the frame queue. So whenever the queue is full, playback *pre-rolls*
+//! the next clip ([`Preroll`]): its decoder is opened, seeked and decoded up
+//! to the entry frame a frame at a time, so the cut itself costs nothing. A
+//! next clip from the same media gets its own decoder instance, swapped in at
+//! the cut.
 
 use crate::cache::FrameCache;
 use crate::stats::DecodeStats;
@@ -51,6 +59,18 @@ const CATCHUP_FRAMES: i64 = 3;
 /// …to this far past the clock, so the decoder can build a lead again.
 const CATCHUP_LEAD: Time = Time(void_core::time::TICKS_PER_SECOND / 4);
 const CACHE_BUDGET: usize = 1536 << 20;
+/// Compressed bitrate above which a hardware decoder is predicted to fall
+/// behind real time. Hardware decoders have a fixed bitstream throughput
+/// (RX 9070 XT VAAPI: ~170–210 Mbit/s for H.264 and HEVC), and playback must
+/// decode every source frame, so this is per second of source. Conservative:
+/// the measured [`DecoderPolicy`] still catches slower hardware.
+const HW_BITSTREAM_LIMIT: f64 = 150e6;
+/// How far ahead of a clip entry its bitrate is checked against [`HW_BITSTREAM_LIMIT`].
+const BITRATE_LOOKAHEAD: Time = Time(2 * void_core::time::TICKS_PER_SECOND);
+/// Playback frames ignored after a clip entry before measuring.
+const SEEK_WARMUP: u32 = 10;
+/// Pre-roll the next clip when its cut is at most this far ahead.
+const PREROLL_AHEAD: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
 
 pub(crate) enum VideoCmd {
     Project(Arc<Project>),
@@ -99,6 +119,23 @@ pub(crate) struct TaggedFrame {
     pub frame: Option<Arc<VideoFrame>>,
 }
 
+/// The next clip's decoder, being positioned on its entry frame ahead of the
+/// cut (see the module docs).
+struct Preroll {
+    clip: void_core::ClipId,
+    key: DecKey,
+    /// Source time of the entry frame.
+    st: Time,
+    /// Own decoder instance when the next clip uses the same media as the
+    /// current one (whose decoder is busy); otherwise the shared one in
+    /// `Worker::decoders` is positioned.
+    own: Option<OpenDecoder>,
+    /// Seeked to the entry frame's keyframe (or found decoding forward reaches it).
+    positioned: bool,
+    /// The entry frame is decoded.
+    done: bool,
+}
+
 struct OpenDecoder {
     dec: VideoDecoder,
     last_used: Instant,
@@ -117,6 +154,13 @@ struct OpenDecoder {
 /// while a 16-thread software decoder can. Playback measures the real cost:
 /// if hardware exceeds [`PERF_THRESHOLD`] of the frame budget we try software,
 /// measure again, and keep whichever is faster.
+///
+/// Cuts can land straight in a section hardware can't sustain (OBS quality
+/// based rate control spikes past 300 Mbit/s), where measuring first would
+/// show late frames for seconds. So on clip entry, and once per second while
+/// playing, the next [`BITRATE_LOOKAHEAD`] is checked against
+/// [`HW_BITSTREAM_LIMIT`] from the container index, and the source moves to
+/// software before the heavy stretch is decoded.
 #[derive(Copy, Clone, Debug)]
 struct DecoderPolicy {
     accel: HwAccel,
@@ -145,6 +189,9 @@ struct Worker {
     playing: bool,
     /// Next timeline frame index to produce while playing.
     play_frame: i64,
+    /// Clip of the last playback frame (to spot clip entries).
+    play_clip: Option<void_core::ClipId>,
+    preroll: Option<Preroll>,
     pending_seek: Option<Time>,
 }
 
@@ -170,6 +217,8 @@ pub(crate) fn run(
         generation: 0,
         playing: false,
         play_frame: 0,
+        play_clip: None,
+        preroll: None,
         pending_seek: None,
     };
     w.run();
@@ -216,6 +265,8 @@ impl Worker {
             VideoCmd::Project(p) => {
                 // Drop decoders for sources that no longer exist.
                 self.decoders.retain(|k, _| p.source(k.0).is_some());
+                // Clips may have moved; plan the next cut again.
+                self.preroll = None;
                 self.project = crate::without_offline(p);
             }
             VideoCmd::Seek { time, generation } => {
@@ -231,6 +282,8 @@ impl Worker {
                 self.generation = generation;
                 self.pending_seek = None;
                 self.playing = true;
+                self.play_clip = None;
+                self.preroll = None;
                 self.play_frame = time.to_frame(self.project.frame_rate);
             }
             VideoCmd::Pause => self.playing = false,
@@ -245,6 +298,7 @@ impl Worker {
                     })
                     .collect();
                 self.decoders.retain(|k, _| !(k.1 && changed.contains(&k.0)));
+                self.preroll = None;
                 self.proxies = ready;
                 self.use_proxies = enabled;
             }
@@ -365,6 +419,52 @@ impl Worker {
             log::warn!("playback {:.0} ms behind the clock; skipping ahead", (clock - t).as_seconds() * 1000.0);
             return Ok(());
         }
+        let project = self.project.clone();
+        let hit = project.top_video_at(t);
+        let clip = hit.as_ref().map(|h| h.clip.id);
+        let entering = clip != self.play_clip;
+        // Check the bitrate ahead on clip entry, and once per second while
+        // playing (a long clip can run into a heavy stretch).
+        let per_second = (fps.as_f64().round() as i64).max(1);
+        if entering {
+            self.play_clip = clip;
+            // Take over the pre-rolled decoder, if it was for this clip.
+            if let Some(p) = self.preroll.take().filter(|p| Some(p.clip) == clip)
+                && let Some(own) = p.own
+            {
+                self.decoders.insert(p.key, own);
+            }
+        }
+        if let Some(hit) = &hit
+            && (entering || self.play_frame % per_second == 0)
+        {
+            self.check_bitrate(hit.source, hit.source_time, hit.clip.end() - t, true)?;
+        }
+        if entering {
+            if let Some(hit) = &hit {
+                // Measure the new clip on its own (cuts can move between very
+                // different bitrates), minus its entry seek. Not on catch-up
+                // seeks: those must not keep restarting the measurement.
+                let key = self.playback_media(hit.source).key;
+                if let Some(d) = self.decoders.get_mut(&key) {
+                    d.perf = (0, 0, usize::MAX);
+                    d.warmup = d.warmup.max(SEEK_WARMUP);
+                }
+            }
+        } else if self.out.len() + 1 >= self.out.capacity().unwrap_or(32) {
+            // The queue is full: spend the time preparing the next cut.
+            match self.preroll_step(t) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(e) => {
+                    // Not fatal: the cut just costs its usual seek.
+                    log::warn!("pre-roll: {e:#}");
+                    if let Some(p) = &mut self.preroll {
+                        p.done = true;
+                    }
+                }
+            }
+        }
         let start = Instant::now();
         let frame = self.frame_at(t)?;
         let budget = Time::from_frame(1, fps).as_seconds() * 1e6;
@@ -383,6 +483,153 @@ impl Worker {
             self.play_frame += 1;
         }
         Ok(())
+    }
+
+    /// On clip entry (or its pre-roll), and once per second of playback: if hardware is predicted to fall
+    /// behind on the next stretch of `source` (see [`HW_BITSTREAM_LIMIT`]),
+    /// switch the source to software before decoding it, instead of measuring
+    /// late frames first. `reopen` replaces the shared decoder now; the
+    /// pre-roll of a cut within the same media passes `false`, because the
+    /// current clip is still playing from it.
+    fn check_bitrate(&mut self, source: &Source, source_time: Time, remaining: Time, reopen: bool) -> Result<()> {
+        let media = self.playback_media(source);
+        if media.key.1 || std::env::var_os("VOID_NO_ADAPT").is_some() {
+            return Ok(());
+        }
+        let policy = self.policy.get(&media.key).copied();
+        if policy.is_some_and(|p| p.accel == HwAccel::Software) {
+            // Decided earlier (e.g. by a pre-roll that couldn't reopen the
+            // shared decoder): make sure the decoder follows.
+            if reopen && self.decoders.get(&media.key).is_some_and(|d| d.dec.accel() != HwAccel::Software) {
+                let last_frame = self.decoders.remove(&media.key).and_then(|d| d.last_frame);
+                self.decoder(&media)?.last_frame = last_frame;
+            }
+            return Ok(());
+        }
+        // Only an undecided hardware choice; a measured decision stands.
+        if self.accel == HwAccel::Software || policy.is_some_and(|p| p.settled) {
+            return Ok(());
+        }
+        let span = remaining.min(BITRATE_LOOKAHEAD);
+        let Some(bitrate) = self.decoder(&media)?.dec.bitrate_between(source_time, span) else { return Ok(()) };
+        if bitrate <= HW_BITSTREAM_LIMIT {
+            return Ok(());
+        }
+        log::warn!(
+            "{}: next {:.1} s is {:.0} Mbit/s, over the ~{:.0} Mbit/s hardware decoders sustain; using software",
+            media.name,
+            span.as_seconds(),
+            bitrate / 1e6,
+            HW_BITSTREAM_LIMIT / 1e6
+        );
+        self.stats.decoder_switches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.policy.insert(
+            media.key,
+            DecoderPolicy { accel: HwAccel::Software, hw_cost: None, settled: true, too_slow: false },
+        );
+        // A pre-roll on its own hardware instance of this media starts over.
+        if self.preroll.as_ref().is_some_and(|p| p.key == media.key && p.own.is_some()) {
+            self.preroll = None;
+        }
+        if reopen {
+            let last_frame = self.decoders.remove(&media.key).and_then(|d| d.last_frame);
+            self.decoder(&media)?.last_frame = last_frame;
+        }
+        Ok(())
+    }
+
+    /// The next cut within [`PREROLL_AHEAD`] of `t`: the first frame time
+    /// where a different clip is on top, with that clip.
+    fn next_cut(&self, t: Time) -> Option<(Time, void_core::ClipId)> {
+        let fps = self.project.frame_rate;
+        let current = self.project.top_video_at(t).map(|h| h.clip.id);
+        let mut edges: Vec<Time> = self
+            .project
+            .tracks_of(void_core::TrackKind::Video)
+            .flat_map(|tr| tr.clips.iter())
+            .flat_map(|c| [c.start, c.end()])
+            .filter(|&e| e > t && e <= t + PREROLL_AHEAD)
+            .collect();
+        edges.sort();
+        edges.into_iter().find_map(|e| {
+            // First timeline frame at or after the edge.
+            let mut frame = e.to_frame(fps);
+            if Time::from_frame(frame, fps) < e {
+                frame += 1;
+            }
+            let at = Time::from_frame(frame, fps);
+            let hit = self.project.top_video_at(at)?;
+            (Some(hit.clip.id) != current).then_some((at, hit.clip.id))
+        })
+    }
+
+    /// One step of pre-rolling the next clip (open, seek, or decode one
+    /// frame). Returns false when there is nothing to do.
+    fn preroll_step(&mut self, t: Time) -> Result<bool> {
+        let Some((at, clip_id)) = self.next_cut(t) else { return Ok(false) };
+        let project = self.project.clone();
+        let Some(next) = project.top_video_at(at) else { return Ok(false) };
+        let current_key = project.top_video_at(t).map(|h| self.playback_media(h.source).key);
+        if self.preroll.as_ref().is_none_or(|p| p.clip != clip_id) {
+            let media = self.playback_media(next.source);
+            // Recorded first, so a failure below marks it done instead of
+            // being retried every step.
+            self.preroll = Some(Preroll {
+                clip: clip_id,
+                key: media.key,
+                st: next.source_time,
+                own: None,
+                positioned: false,
+                done: false,
+            });
+            // A different media's shared decoder is idle and may be reopened.
+            let same_media = Some(media.key) == current_key;
+            self.check_bitrate(next.source, next.source_time, next.clip.end() - at, !same_media)?;
+            if same_media {
+                let accel = self.policy.get(&media.key).map_or(self.accel, |p| p.accel);
+                let dec = VideoDecoder::open(&media.path, accel)?;
+                log::info!("opened {} ({:?}) to pre-roll a cut", media.name, dec.accel());
+                self.preroll.as_mut().unwrap().own = Some(OpenDecoder {
+                    dec,
+                    last_used: Instant::now(),
+                    last_frame: None,
+                    perf: (0, 0, usize::MAX),
+                    warmup: PERF_WINDOW,
+                });
+            }
+            return Ok(true);
+        }
+        let p = self.preroll.as_mut().unwrap();
+        if p.done {
+            return Ok(false);
+        }
+        let (st, is_proxy, positioned) = (p.st, p.key.1, p.positioned);
+        p.positioned = true;
+        let d = match &mut p.own {
+            Some(d) => d,
+            None => {
+                let media = self.playback_media(next.source);
+                self.decoder(&media)?
+            }
+        };
+        if d.dec.current_covers(st) && d.last_frame.is_some() {
+            self.preroll.as_mut().unwrap().done = true;
+            return Ok(true);
+        }
+        if !positioned && !d.dec.can_decode_forward_to(st, FORWARD_WINDOW) {
+            d.dec.seek_keyframe(st)?;
+            return Ok(true);
+        }
+        let done = match d.dec.next_frame()? {
+            Some(f) if d.dec.current_covers(st) || f.time > st => {
+                d.last_frame = Some(tagged(d.dec.take_frame(f)?, is_proxy));
+                true
+            }
+            Some(_) => false,
+            None => true,
+        };
+        self.preroll.as_mut().unwrap().done = done;
+        Ok(true)
     }
 
     /// Re-evaluate the decoder choice for `source` from playback cost.

@@ -209,6 +209,42 @@ impl VideoDecoder {
         Some(Time::from_pts(unsafe { (*entry).timestamp } - self.start_pts, self.time_base))
     }
 
+    /// Mean compressed bitrate (bit/s) of the video in `[from, from + span)`,
+    /// summed from the container index (no file reads). `None` if the format
+    /// has no per-packet index. Hardware decoders have a fixed bitstream
+    /// throughput, so this predicts whether they can keep up there.
+    pub fn bitrate_between(&self, from: Time, span: Time) -> Option<f64> {
+        if span <= Time::ZERO {
+            return None;
+        }
+        let stream = self.input.stream(self.stream_index)?;
+        // SAFETY: the stream pointer is valid while `self.input` is.
+        let st = unsafe { stream.as_ptr() } as *mut sys::AVStream;
+        let ts0 = from.to_pts(self.time_base) + self.start_pts;
+        let ts1 = (from + span).to_pts(self.time_base) + self.start_pts;
+        // SAFETY: `st` belongs to `self.input`, which outlives this call; the
+        // index is not modified while we read it.
+        unsafe {
+            let count = sys::avformat_index_get_entries_count(st);
+            let mut idx = sys::av_index_search_timestamp(st, ts0, sys::AVSEEK_FLAG_ANY);
+            if idx < 0 {
+                return None;
+            }
+            let (mut bytes, mut packets) = (0u64, 0u32);
+            while idx < count {
+                let e = sys::avformat_index_get_entry(st, idx);
+                if e.is_null() || (*e).timestamp >= ts1 {
+                    break;
+                }
+                bytes += (*e).size().max(0) as u64;
+                packets += 1;
+                idx += 1;
+            }
+            // A keyframe-only index would underestimate badly; need real coverage.
+            (packets >= 2).then(|| bytes as f64 * 8.0 / span.as_seconds())
+        }
+    }
+
     /// True if reaching `target` from the current position means decoding
     /// forward through no keyframe (so seeking wouldn't skip any work).
     pub fn can_decode_forward_to(&self, target: Time, window: Time) -> bool {

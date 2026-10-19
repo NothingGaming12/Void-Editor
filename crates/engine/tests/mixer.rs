@@ -11,26 +11,7 @@ const RATE: u32 = 48_000;
 
 /// Write a 2-second stereo 16-bit WAV with a constant value `amp` (0..1).
 fn write_wav(path: &Path, amp: f32) {
-    let frames = RATE as usize * 2;
-    let v = (amp * i16::MAX as f32) as i16;
-    let data_len = frames * 4;
-    let mut b = Vec::with_capacity(44 + data_len);
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
-    b.extend_from_slice(b"WAVEfmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    b.extend_from_slice(&2u16.to_le_bytes()); // stereo
-    b.extend_from_slice(&RATE.to_le_bytes());
-    b.extend_from_slice(&(RATE * 4).to_le_bytes());
-    b.extend_from_slice(&4u16.to_le_bytes());
-    b.extend_from_slice(&16u16.to_le_bytes());
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&(data_len as u32).to_le_bytes());
-    for _ in 0..frames * 2 {
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    std::fs::write(path, b).unwrap();
+    write_wav_with(path, |_| amp);
 }
 
 struct Fixture {
@@ -135,4 +116,83 @@ fn pcm_wav_decodes_and_seeks() {
     d.seek(Time::from_seconds(0.5)).unwrap();
     let c = d.next_chunk().expect("decode after seek").expect("samples");
     assert_eq!(c.time, Time::from_seconds(0.5));
+}
+
+/// Prefetched readers (opened on the helper thread ahead of a cut) must give
+/// exactly the samples the realtime path's own open + seek would.
+#[test]
+fn prefetched_cut_matches_direct_render() {
+    let f = fixture("prefetch");
+    // A ramp, so a misplaced seek would change the samples.
+    let ramp = f.dir.join("ramp.wav");
+    write_wav_with(&ramp, |i| (i % 4800) as f32 / 4800.0 * 0.5);
+    let mut project = Project::new(Rational::new(60, 1), 1920, 1080);
+    let src = project.add_source(Source {
+        id: 0,
+        path: ramp,
+        name: "ramp".into(),
+        duration: Time::from_seconds(2.0),
+        video: None,
+        audio: vec![SourceAudio { stream: 0, channels: 2, sample_rate: RATE, title: None }],
+        fingerprint: None,
+    });
+    let ids = project.place_source(src, Time::ZERO);
+    let second = project.split(&ids, Time::from_seconds(1.0));
+    // Cut: the second half jumps back to 0.5 s of the source.
+    for t in &mut project.tracks {
+        for c in t.clips.iter_mut().filter(|c| second.contains(&c.id)) {
+            c.source_in = Time::from_seconds(0.5);
+        }
+    }
+    let project = Arc::new(project);
+    let render_all = |audio: &mut TimelineAudio, prefetch: bool| {
+        let mut out = vec![];
+        let mut buf = vec![0f32; 1024 * 2];
+        let mut pos = Time::ZERO;
+        while pos < Time::from_seconds(2.0) {
+            audio.render(pos, &mut buf);
+            out.extend_from_slice(&buf);
+            pos += audio.frames_to_time(1024);
+            if prefetch {
+                audio.prefetch(pos);
+            }
+        }
+        out
+    };
+    let direct = render_all(&mut TimelineAudio::new(project.clone(), RATE), false);
+    let mut audio = TimelineAudio::new(project, RATE);
+    audio.enable_prefetch();
+    audio.prefetch(Time::ZERO); // both clips start within the look-ahead
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let prefetched = render_all(&mut audio, true);
+    assert_eq!(direct.len(), prefetched.len());
+    let cut = RATE as usize * 2; // first sample after the cut (interleaved)
+    assert!(close(direct[cut], 0.0), "cut lands on source 0.5 s (ramp at 0): {}", direct[cut]);
+    let diff = direct.iter().zip(&prefetched).position(|(a, b)| a != b);
+    assert_eq!(diff, None, "first differing sample");
+}
+
+/// Write a 2-second stereo 16-bit WAV whose frame `i` has value `f(i)` (0..1).
+fn write_wav_with(path: &Path, f: impl Fn(usize) -> f32) {
+    let frames = RATE as usize * 2;
+    let data_len = frames * 4;
+    let mut b = Vec::with_capacity(44 + data_len);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    b.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    b.extend_from_slice(&RATE.to_le_bytes());
+    b.extend_from_slice(&(RATE * 4).to_le_bytes());
+    b.extend_from_slice(&4u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for i in 0..frames {
+        let v = (f(i) * i16::MAX as f32) as i16;
+        b.extend_from_slice(&v.to_le_bytes());
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(path, b).unwrap();
 }

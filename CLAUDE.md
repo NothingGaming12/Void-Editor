@@ -50,7 +50,7 @@ License: GPL-3.0-or-later.
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
 - `audio` (`void-audio`): cpal output, sample queue, the master clock (`heard_seconds`, interpolated between device callbacks), the scrub-snippet path, and `mix`: pure mixing math (dB↔gain, equal-power fades, mute/solo rules, peaks, clipping).
-- `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
+- `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice (measured, plus a bitrate look-ahead), next-cut pre-roll and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
 - `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, action dispatch, edits), `timeline` (widget and gestures, with headless gesture tests), `keymap` (action registry, `keymap.toml`, cheat sheet), `history` (undo/redo), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
 - Planned: proxy manager (engine), mixer and waveforms (audio), compositor layers (render). The preview currently shows the **topmost** video clip only; compositing arrives in Phase 7.
@@ -427,7 +427,37 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - Migration: `version_1_file_migrates`. Relink: `crates/engine/tests/relink.rs` (one file moved, whole folder moved incl. a subfolder, file replaced with same name/size, project moved together with media).
 - Crash safety: `kill -9` of a loop rewriting the 450-clip file, 30 times at random moments (14 landed mid-write): the file parsed every time. `kill -9` of the app 6 times while autosaving every second: all 6 autosaves parsed, no temp files left, 0 orphan ffmpeg. Real flow: edit → `kill -9` → restart offers "edit.void · 18 clips · autosaved 22 s ago" → Restore → title `edit •` → Ctrl+S → file has the edit, autosave gone.
 - Autosave never hitches the UI: `--bench-play 20 --bench-autosave` on the 450-clip project (an autosave every second, 13–21 ms each on the writer thread): UI max 7.5–10 ms, 0 frames over 20 ms, same as without autosave (UI max 7.7–11 ms).
-- **Found, not fixed (pre-existing):** cut-heavy timelines between the two high-bitrate sources (a cut every 6–12 s) show 26–28 late frames and up to 10 audio underruns per 20–30 s of playback, with or without autosave and with all media online. Separate follow-up.
+- **Found here, fixed separately:** cut-heavy timelines between the two high-bitrate sources stuttered (late frames, audio underruns). See "Cut-heavy playback" below.
+
+## Cut-heavy playback (fix-cut-playback-stutter)
+**Symptom:** `short.void` / `long.void` from `void-bench project` (the dual-audio 199 Mbit/s clip and the CBR 80 clip alternating, a cut every 6–12 s) played with late frames, catch-ups (video skipping ahead, 115–200 frames never shown per 30 s), the frame queue running empty and audio underruns. Single clips played clean from 0 s. Three causes, all measured:
+1. **Video, main cause: cuts land in sections hardware can't decode in real time.** The dual-audio clip's 120 s section is ~430 KB/frame, ~440 Mbit/s, against a VAAPI bitstream ceiling of ~170–210 Mbit/s. A single clip ramps into heavy sections gradually, and the measured `DecoderPolicy` switched to software in time. A cut jumps straight in, and the policy needs 120 warm-up + 120 measured frames: 4–5 s of catch-ups first. The perf window also still held cheap frames from the clip's earlier stretch.
+2. **Video: clip entry costs a keyframe seek plus up to a GOP of decoding** (119 frames at 120 fps with a 1 s GOP): measured 400–520 ms entering the heavy section mid-GOP on software, against a 533 ms frame queue.
+3. **Audio: every cut opened two `AudioDecoder`s on the realtime audio thread**, 15–45 ms each on the 9 GB file (92 ms worst chunk), with only 150 ms queued. Separately, the first callback after Play found an empty queue: the device started on the first video frame, before the audio thread had rendered (it acknowledged the seek before rendering).
+
+**Fixes:**
+- **Bitrate look-ahead** (`check_bitrate`, `video_thread.rs`): on clip entry, on the next clip's pre-roll, and once per second while playing on an undecided hardware choice, `VideoDecoder::bitrate_between` sums packet sizes for the next 2 s from the container index (no I/O). Above `HW_BITSTREAM_LIMIT` (150 Mbit/s, under the measured ceiling) the source moves to software *before* the heavy stretch. A measured `DecoderPolicy` decision is never overridden, and the measured policy still catches slower hardware. The perf window restarts on clip entry, but not on catch-up seeks: resetting there kept the measurement from ever completing (single clip from 100 s: LATE 52 during development).
+- **Pre-roll** (`Preroll`, `preroll_step`): whenever the frame queue is full, the worker spends the spare time positioning the next cut's decoder (`next_cut`, within 3 s): open, keyframe seek, then one frame per step up to the entry frame. A different media's decoder is positioned in place. The same media (a cut within one recording) gets its own second decoder instance, swapped in at the cut. Errors are logged and fall back to the normal seek.
+- **Audio prefetch** (`TimelineAudio::enable_prefetch`/`prefetch`, realtime worker only): a helper thread opens readers for audio clips starting within 2 s, seeks them to the clip start and pre-decodes 0.25 s. The test `prefetched_cut_matches_direct_render` checks they produce bit-identical samples (a 10 ms mis-seek fails it). Export renders offline and doesn't use it.
+- **Play start waits for audio:** the audio thread acknowledges a seek only once its queue is primed, and the player starts the device once the first frame is decoded *and* the ack is in.
+- New stat: `worst chunk` (worst audio chunk render time) next to mixer CPU in the bench report.
+
+**Results** (60 fps timeline, `--bench-play`, before → after; "mid-GOP" variants move every in-point +0.9 s so each entry decodes ~108 frames; "same-media" is short-midgop with all clips from the dual-audio clip):
+| Timeline | Late | Frames shown / due | Catch-ups | Queue min | Decode max | Underruns |
+|---|---|---|---|---|---|---|
+| short.void, 30 s (×2) | 7–9 → **0** | 1572–1625 → **1740** / 1740 | 4–5 → **0** | 0 → **29** | 616–849 → **64–70 ms** | 2 → **0** |
+| short mid-GOP, 40 s | 2 → **0** | 2215 → **2340** / 2340 | 2 → **0** | 0 → **30** | 1284 → **71 ms** | 0 → 0 |
+| short same-media mid-GOP, 40 s | 4 → **0** | 2142 → **2340** / 2340 | 4 → **0** | 0 → **23** | 1219 → **123 ms** | 0 → 0 |
+| long.void 0–180 s | 9 → **0** | 10590 → **10740** / 10740 | 5 → **0** | 0 → **29** | 792 → **70 ms** | 0 → 0 |
+| long.void 600–720 s | 9 → **0** | 6952 → **7140** / 7140 | 6 → **0** | 0 → **30** | 837 → **74 ms** | 1 → **0** |
+| long mid-GOP 0–180 s | 4 → **0** | 10540 → **10739** / 10740 | 4 → **0** | 0 → **29** | 1192 → **74 ms** | 0 → 0 |
+| dual-audio clip alone from 100 s, 20 s | 0 → 0 | 1140 / 1140 | 0 | 3 → **29** | 65 → 67 ms | 4 → **0** |
+| dual-audio clip alone 0–120 s (ramp) | 0 → 0 | 7140 / 7140 | 0 | 0 → **24** | 61 → 58 ms | 1 → **0** |
+
+- Worst audio chunk: 92 ms → **12–24 ms** (the queue holds 150 ms). Mixer CPU 1.2–1.6% → 0.6–0.8% of a core (decoder opens moved to the helper thread). A/V offset within ±7 ms throughout.
+- Remaining decode max (~60–70 ms) is single heavy software frames on the 440 Mbit/s section. The queue absorbs them.
+- Every test clip alone (`--bench-play 15`): LATE 0, queue min 32–33, 0 underruns, decode max 8–29 ms, 0 decoder switches (they stay on hardware).
+- The bench's `decode max` in `--bench-log` runs covers only the last second (the per-second log resets it). Read the per-second column there.
 
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
