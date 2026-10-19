@@ -18,6 +18,7 @@
 
 # Projects and autosaves
 *.void
+!crates/*/tests/fixtures/*.void
 *.void.autosave
 
 # Local configuration and tooling

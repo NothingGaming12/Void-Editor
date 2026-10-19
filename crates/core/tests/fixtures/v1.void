@@ -1,0 +1,36 @@
+// Version 1 project: the model before the mixer (Phase 4). Kept as a fixture
+// to prove old files migrate. Never edit.
+(
+  version: 1,
+  project: (
+    frame_rate: (num: 60, den: 1),
+    width: 1920,
+    height: 1080,
+    sources: [
+      (
+        id: 3,
+        path: "/media/obs/game.mp4",
+        name: "game.mp4",
+        duration: 21168000000,
+        video: Some((width: 1920, height: 1080, frame_rate: (num: 120, den: 1), codec: "h264", bit_rate: 80000000)),
+        audio: [
+          (stream: 1, channels: 2, sample_rate: 48000, title: Some("Game")),
+          (stream: 2, channels: 2, sample_rate: 48000, title: None),
+        ],
+      ),
+    ],
+    tracks: [
+      (id: 1, kind: Video, name: "V1", clips: [
+        (id: 4, source: 3, stream: Video, start: 0, source_in: 705600000, duration: 3528000000, link: Some(7)),
+        (id: 8, source: 3, stream: Video, start: 3528000000, source_in: 7056000000, duration: 1411200000, link: Some(9)),
+      ]),
+      (id: 2, kind: Audio, name: "A1", clips: [
+        (id: 5, source: 3, stream: Audio(1), start: 0, source_in: 705600000, duration: 3528000000, link: Some(7)),
+      ]),
+      (id: 6, kind: Audio, name: "A2", clips: [
+        (id: 10, source: 3, stream: Audio(2), start: 0, source_in: 705600000, duration: 3528000000, link: Some(7)),
+      ]),
+    ],
+    next_id: 11,
+  ),
+)
