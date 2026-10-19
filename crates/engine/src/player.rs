@@ -55,6 +55,9 @@ pub struct PlayerStats {
     pub playback_source: String,
     /// Mixer CPU use: share of one core spent rendering audio (%).
     pub mixer_cpu_pct: f64,
+    /// Worst time to mix one ~21 ms audio chunk (ms). The output queue holds
+    /// ~150 ms, so spikes near that cause underruns.
+    pub mixer_max_ms: f64,
 }
 
 struct Audio {
@@ -79,7 +82,8 @@ pub struct Player {
     generation: u64,
     playing: bool,
     /// Playing, but holding the clock until the first frame of the current
-    /// generation is decoded (so playback never starts with late frames).
+    /// generation is decoded and its audio is queued (so playback never starts
+    /// with late frames or an audio underrun).
     waiting_for_video: bool,
     /// Timeline position at the last play/seek.
     base: Time,
@@ -231,6 +235,7 @@ impl Player {
             let audio_secs = frames as f64 / a.output.sample_rate() as f64;
             s.mixer_cpu_pct = ns as f64 / 1e9 / audio_secs * 100.0;
         }
+        s.mixer_max_ms = d.audio_render_max_us.load(Ordering::Relaxed) as f64 / 1000.0;
         s.cache_frames = d.cache_frames.load(Ordering::Relaxed);
         s.cache_mb = d.cache_bytes.load(Ordering::Relaxed) as f64 / (1 << 20) as f64;
         if s.queue_min == usize::MAX {
@@ -382,7 +387,11 @@ impl Player {
                     Err(_) => break,
                 }
             }
-            if self.upcoming.is_empty() {
+            // Start once the first frame is decoded and the audio for this
+            // position is queued, so neither starts behind the other.
+            let audio_ready =
+                self.audio.as_ref().is_none_or(|a| a.acked_gen.load(Ordering::Acquire) == self.generation);
+            if self.upcoming.is_empty() || !audio_ready {
                 return std::mem::take(&mut self.fresh);
             }
             self.waiting_for_video = false;

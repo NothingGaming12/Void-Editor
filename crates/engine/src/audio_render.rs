@@ -8,8 +8,17 @@
 //! Per chunk: each audible track (mute/solo rules) mixes its clips with clip
 //! gain, fade-in/out (equal-power) and track volume; the sum is metered, then
 //! clamped to [-1, 1].
+//!
+//! Opening a decoder and seeking costs 15–45 ms per audio stream on large
+//! files, which is too long for the realtime worker: it keeps only ~150 ms
+//! queued, and a cut can start two streams at once. With
+//! [`TimelineAudio::enable_prefetch`], [`TimelineAudio::prefetch`] opens the
+//! readers of upcoming clips on a helper thread, seeked to the clip start
+//! with the first samples decoded, so a cut costs the realtime path nothing.
 
-use std::collections::{HashMap, VecDeque};
+use crossbeam_channel::{Receiver, Sender};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use void_audio::mix::{self, ClipEnvelope};
 use void_core::time::TICKS_PER_SECOND;
@@ -35,6 +44,31 @@ struct ClipReader {
     eof: bool,
 }
 
+/// Open readers for clips starting this far ahead of the playhead.
+const PREFETCH_AHEAD: Time = Time(2 * TICKS_PER_SECOND);
+/// Audio a prefetched reader decodes ahead (s), so its first chunks need no I/O.
+const PREROLL_SECONDS: f64 = 0.25;
+
+/// A reader to open on the helper thread.
+struct PrepareRequest {
+    clip: ClipId,
+    path: PathBuf,
+    name: String,
+    stream: usize,
+    /// Source time to seek to (the clip's first sample).
+    at: Time,
+}
+
+/// Helper thread that opens clip readers ahead of the playhead.
+struct Prefetcher {
+    requests: Sender<PrepareRequest>,
+    ready: Receiver<(ClipId, Option<ClipReader>)>,
+    /// Requested and not yet returned.
+    pending: HashSet<ClipId>,
+    /// Failed to open; not requested again (the realtime path logs the error).
+    failed: HashSet<ClipId>,
+}
+
 pub struct TimelineAudio {
     project: Arc<Project>,
     rate: u32,
@@ -42,11 +76,84 @@ pub struct TimelineAudio {
     /// asked for a position it isn't at.
     readers: HashMap<ClipId, ClipReader>,
     scratch: Vec<f32>,
+    prefetcher: Option<Prefetcher>,
 }
 
 impl TimelineAudio {
     pub fn new(project: Arc<Project>, rate: u32) -> Self {
-        Self { project, rate, readers: HashMap::new(), scratch: Vec::new() }
+        Self { project, rate, readers: HashMap::new(), scratch: Vec::new(), prefetcher: None }
+    }
+
+    /// Start the helper thread used by [`prefetch`](Self::prefetch) (realtime
+    /// playback). It exits when this renderer is dropped.
+    pub fn enable_prefetch(&mut self) {
+        if self.prefetcher.is_some() {
+            return;
+        }
+        let (requests, rx) = crossbeam_channel::unbounded::<PrepareRequest>();
+        let (tx, ready) = crossbeam_channel::unbounded();
+        let rate = self.rate;
+        let spawned = std::thread::Builder::new().name("audio-prefetch".into()).spawn(move || {
+            for req in rx {
+                let reader = ClipReader::prepared(&req, rate);
+                if tx.send((req.clip, reader)).is_err() {
+                    return;
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => {
+                self.prefetcher = Some(Prefetcher { requests, ready, pending: HashSet::new(), failed: HashSet::new() })
+            }
+            Err(e) => log::warn!("audio prefetch thread: {e}"),
+        }
+    }
+
+    /// Open readers (on the helper thread) for audio clips that start within
+    /// [`PREFETCH_AHEAD`] of `from`, and adopt the ones that are ready. No-op
+    /// unless [`enable_prefetch`](Self::enable_prefetch) was called.
+    pub fn prefetch(&mut self, from: Time) {
+        self.adopt_prefetched();
+        let Some(pf) = &mut self.prefetcher else { return };
+        let project = self.project.clone();
+        for clip in project
+            .tracks_of(TrackKind::Audio)
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.start >= from && c.start < from + PREFETCH_AHEAD)
+        {
+            let StreamRef::Audio(stream) = clip.stream else { continue };
+            if self.readers.contains_key(&clip.id) || pf.pending.contains(&clip.id) || pf.failed.contains(&clip.id) {
+                continue;
+            }
+            let Some(source) = project.source(clip.source) else { continue };
+            let req = PrepareRequest {
+                clip: clip.id,
+                path: source.path.clone(),
+                name: source.name.clone(),
+                stream,
+                at: clip.source_in,
+            };
+            if pf.requests.send(req).is_ok() {
+                pf.pending.insert(clip.id);
+            }
+        }
+    }
+
+    /// Move readers the helper thread finished into `readers` (unless the
+    /// clip was opened synchronously meanwhile).
+    fn adopt_prefetched(&mut self) {
+        let Some(pf) = &mut self.prefetcher else { return };
+        for (clip, reader) in pf.ready.try_iter() {
+            pf.pending.remove(&clip);
+            match reader {
+                Some(reader) => {
+                    self.readers.entry(clip).or_insert(reader);
+                }
+                None => {
+                    pf.failed.insert(clip);
+                }
+            }
+        }
     }
 
     pub fn set_project(&mut self, project: Arc<Project>) {
@@ -70,6 +177,7 @@ impl TimelineAudio {
 
     /// Render `out.len() / 2` stereo frames starting at timeline time `start`.
     pub fn render(&mut self, start: Time, out: &mut [f32]) -> MixLevels {
+        self.adopt_prefetched();
         out.fill(0.0);
         let frames = out.len() / CHANNELS;
         let end = start + self.frames_to_time(frames);
@@ -153,6 +261,35 @@ impl TimelineAudio {
 }
 
 impl ClipReader {
+    /// Open, seek to `req.at` and decode [`PREROLL_SECONDS`] ahead (helper thread).
+    fn prepared(req: &PrepareRequest, rate: u32) -> Option<Self> {
+        let mut dec = match AudioDecoder::open(&req.path, Some(req.stream), rate, CHANNELS as u16) {
+            Ok(dec) => dec,
+            Err(err) => {
+                log::warn!("audio {}: {err:#}", req.name);
+                return None;
+            }
+        };
+        if let Err(e) = dec.seek(req.at) {
+            log::warn!("{e:#}");
+            return None;
+        }
+        let mut reader = ClipReader { dec, next: Some(req.at), buf: VecDeque::new(), eof: false };
+        let preroll = (PREROLL_SECONDS * rate as f64) as usize * CHANNELS;
+        reader.fill(preroll);
+        Some(reader)
+    }
+
+    /// Decode until `buf` holds at least `samples` samples (or the stream ends).
+    fn fill(&mut self, samples: usize) {
+        while self.buf.len() < samples && !self.eof {
+            match self.dec.next_chunk() {
+                Ok(Some(c)) => self.buf.extend(c.samples),
+                Ok(None) | Err(_) => self.eof = true,
+            }
+        }
+    }
+
     /// Write `frames` frames starting at source time `at` into `out` (zero-filled past the end).
     fn read(&mut self, at: Time, frames: usize, rate: u32, out: &mut [f32]) {
         let tolerance = Time(2 * TICKS_PER_SECOND / 1000);
@@ -163,12 +300,7 @@ impl ClipReader {
             self.buf.clear();
             self.eof = false;
         }
-        while self.buf.len() < frames * CHANNELS && !self.eof {
-            match self.dec.next_chunk() {
-                Ok(Some(c)) => self.buf.extend(c.samples),
-                Ok(None) | Err(_) => self.eof = true,
-            }
-        }
+        self.fill(frames * CHANNELS);
         let n = (frames * CHANNELS).min(self.buf.len());
         for (o, s) in out.iter_mut().zip(self.buf.drain(..n)) {
             *o = s;

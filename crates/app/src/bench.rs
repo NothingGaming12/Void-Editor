@@ -325,7 +325,7 @@ impl Bench {
             s.decode_slow, s.decode_max_ms, s.queue_min, s.decoder_switches, s.catchups
         );
         println!("  playback source: {}", if s.playback_source.is_empty() { "-" } else { &s.playback_source });
-        println!("  mixer CPU: {:.2}% of one core", s.mixer_cpu_pct);
+        println!("  mixer CPU: {:.2}% of one core, worst chunk {:.1} ms", s.mixer_cpu_pct, s.mixer_max_ms);
         if let Some(d) = self.start_latency {
             println!(
                 "  play pressed → first frame: {:.0} ms (clock held meanwhile, so no A/V drift)",

@@ -24,6 +24,8 @@ pub(crate) struct DecodeStats {
     /// Time spent mixing, and frames mixed (for the mixer CPU figure).
     pub audio_render_ns: AtomicU64,
     pub audio_render_frames: AtomicU64,
+    /// Worst time to render one audio chunk, microseconds.
+    pub audio_render_max_us: AtomicU64,
     /// What playback is decoding for the current clip, and why.
     pub source: parking_lot::Mutex<String>,
 }
@@ -46,6 +48,7 @@ impl DecodeStats {
             &self.catchups,
             &self.audio_render_ns,
             &self.audio_render_frames,
+            &self.audio_render_max_us,
         ] {
             c.store(0, Ordering::Relaxed);
         }

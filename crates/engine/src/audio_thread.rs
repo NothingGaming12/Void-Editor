@@ -69,8 +69,11 @@ pub(crate) fn run(
 ) {
     let rate = output.sample_rate();
     let mut audio = TimelineAudio::new(Arc::new(Project::default()), rate);
+    audio.enable_prefetch();
     let mut pos = Time::ZERO;
     let mut buf = vec![0f32; CHUNK * CHANNELS];
+    // Generation of the latest seek, acknowledged once its audio is queued.
+    let mut pending_ack = None;
     loop {
         let wait =
             if output.queued_seconds() < TARGET_QUEUE_SECONDS { Duration::ZERO } else { Duration::from_millis(4) };
@@ -92,7 +95,7 @@ pub(crate) fn run(
                     output.clear();
                     meter.lock().clear();
                     pos = time;
-                    acked_gen.store(generation, Ordering::Release);
+                    pending_ack = Some(generation);
                 }
                 if let Some(time) = scrub {
                     play_snippet(&mut audio, &output, time);
@@ -105,13 +108,23 @@ pub(crate) fn run(
             let started = Instant::now();
             let levels = audio.render(pos, &mut buf);
             let end = pos + audio.frames_to_time(CHUNK);
-            stats.audio_render_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let took = started.elapsed();
+            stats.audio_render_ns.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+            stats.audio_render_max_us.fetch_max(took.as_micros() as u64, Ordering::Relaxed);
             stats.audio_render_frames.fetch_add(CHUNK as u64, Ordering::Relaxed);
             output.push(&buf);
             meter.lock().push(pos, end, levels);
             pos = end;
             audio.prune(pos);
         }
+        // Acknowledge only once the queue is primed (or a newer command
+        // supersedes the seek): the player starts the device on the ack, and
+        // starting it on an empty queue would be an underrun.
+        if let Some(generation) = pending_ack.take() {
+            acked_gen.store(generation, Ordering::Release);
+        }
+        // Open upcoming clips' decoders off this thread before the playhead reaches them.
+        audio.prefetch(pos);
     }
 }
 
