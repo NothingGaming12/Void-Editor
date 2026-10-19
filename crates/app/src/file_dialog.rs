@@ -83,8 +83,102 @@ pub fn open_files(title: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Ask for one file to open. `filter` is (name, extensions); `start` is the
+/// folder (or a file in it) to start in.
+pub fn open_file(title: &str, filter: Option<(&str, &[&str])>, start: Option<&std::path::Path>) -> Option<PathBuf> {
+    let start_dir = start.map(|p| if p.is_dir() { p.to_path_buf() } else { p.parent().unwrap_or(p).to_path_buf() });
+    if portal_available() {
+        let mut d = rfd::FileDialog::new().set_title(title);
+        if let Some((name, exts)) = filter {
+            d = d.add_filter(name, exts);
+        }
+        d = d.add_filter("All files", &["*"]);
+        if let Some(dir) = start_dir.filter(|d| d.is_dir()) {
+            d = d.set_directory(dir);
+        }
+        return d.pick_file();
+    }
+    let start = start_dir.filter(|d| d.is_dir()).map(|d| format!("{}/", d.display())).unwrap_or_default();
+    if has("zenity") {
+        let mut cmd = Command::new("zenity");
+        cmd.args(["--file-selection", "--title", title]);
+        if !start.is_empty() {
+            cmd.args(["--filename", &start]);
+        }
+        if let Some((name, exts)) = filter {
+            let globs: Vec<String> = exts.iter().map(|e| format!("*.{e}")).collect();
+            cmd.arg(format!("--file-filter={name} | {}", globs.join(" ")));
+            cmd.arg("--file-filter=All files | *");
+        }
+        return run(&mut cmd);
+    }
+    if has("kdialog") {
+        let filter = filter
+            .map(|(name, exts)| {
+                format!("{name} ({})", exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(" "))
+            })
+            .unwrap_or_default();
+        let start = if start.is_empty() { ".".to_string() } else { start };
+        return run(Command::new("kdialog").args(["--title", title, "--getopenfilename", &start, &filter]));
+    }
+    None
+}
+
 fn run(cmd: &mut Command) -> Option<PathBuf> {
     let o = cmd.output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
     (o.status.success() && !s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// What a dialog's answer is for.
+#[derive(Clone, Debug)]
+pub enum Purpose {
+    Import,
+    OpenProject,
+    /// Save the project there, then carry on with the pending action (if any).
+    SaveProject(Option<crate::session::Pending>),
+    ExportPath,
+    /// Relink this source to the chosen file.
+    Locate(void_core::SourceId),
+}
+
+/// Runs file dialogs on a worker thread so the window keeps repainting (and
+/// the compositor never sees it as "not responding"). One dialog at a time;
+/// answers are picked up with [`Dialogs::poll`] on a later frame.
+pub struct Dialogs {
+    tx: crossbeam_channel::Sender<(Purpose, Vec<PathBuf>)>,
+    rx: crossbeam_channel::Receiver<(Purpose, Vec<PathBuf>)>,
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ctx: egui::Context,
+}
+
+impl Dialogs {
+    pub fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        Self { tx, rx, open: Default::default(), ctx }
+    }
+
+    /// Show a dialog: `f` runs on a worker thread and returns the chosen paths
+    /// (empty: cancelled).
+    pub fn show(&self, purpose: Purpose, f: impl FnOnce() -> Vec<PathBuf> + Send + 'static) {
+        use std::sync::atomic::Ordering;
+        if self.open.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (tx, open, ctx) = (self.tx.clone(), self.open.clone(), self.ctx.clone());
+        std::thread::Builder::new()
+            .name("file-dialog".into())
+            .spawn(move || {
+                let paths = f();
+                open.store(false, Ordering::Relaxed);
+                let _ = tx.send((purpose, paths));
+                ctx.request_repaint();
+            })
+            .expect("spawn dialog thread");
+    }
+
+    /// An answer, if a dialog closed since the last call.
+    pub fn poll(&self) -> Option<(Purpose, Vec<PathBuf>)> {
+        self.rx.try_recv().ok()
+    }
 }

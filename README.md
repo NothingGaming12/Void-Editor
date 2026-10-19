@@ -10,7 +10,7 @@ Void Editor is a personal tool for editing YouTube videos: long OBS recordings (
 
 ## Status
 
-Early development. It plays, scrubs, cuts and exports footage. Projects can't be saved yet (Phase 8).
+Early development. It plays, scrubs, cuts and exports footage, and saves projects with autosave and crash recovery.
 
 | Phase | | |
 |---|---|---|
@@ -18,11 +18,11 @@ Early development. It plays, scrubs, cuts and exports footage. Projects can't be
 | 1 | GPU playback window, audio-clocked A/V sync, correct colour | done |
 | 2 | Timeline, scrubbing with frame cache, theme, thumbnails | done |
 | 3 | Split, trim, ripple, move, undo/redo, remappable keymap | done |
-| 4 | Background proxies with transparent switching | done (in review) |
-| 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done (in review) |
-| 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | done (in review) |
+| 4 | Background proxies with transparent switching | done |
+| 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
+| 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | done |
 | 7 | Overlays, text, zooms, transitions, blur, chroma key, crop, speed | planned |
-| 8 | Project save/load, autosave | planned |
+| 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
 ## Features (today)
@@ -53,6 +53,12 @@ Early development. It plays, scrubs, cuts and exports footage. Projects can't be
   - Shorts are centre-cropped by default, with an offset slider to move the crop; or "fit" shows the whole frame with black bars.
   - Runs in the background with progress, ETA and Cancel. It always renders from the originals, never proxies, through the same compositor as the preview.
   - Nothing is overwritten without asking. Cancelled or failed exports leave no partial file, and the output is decode-checked before it's accepted.
+- **Projects.**
+  - Saved as human-readable `.void` files (RON) with Ctrl+S / Ctrl+Shift+S; Ctrl+O opens, Ctrl+N starts a new one, and `void-editor project.void` opens one from the command line.
+  - Everything is restored: tracks, clips and links, in/out marks, track volume/mute/solo, clip volume and fades, export settings, playhead, timeline zoom and scroll, and the proxy resolution.
+  - Media is stored relative to the project file (and absolute as a fallback) and checked by a content fingerprint, so a project folder can be moved together with its footage. Missing or replaced files open a relink window: locate one file and the others from the same folder are offered too. Clips are never dropped; offline clips show on the timeline until relinked. Proxies and waveforms are found again without being rebuilt, even after media moves.
+  - **Autosave** writes in the background 2 s after an edit (and at least every 30 s while editing) to `~/.local/share/void-editor/autosave/`, never over your project file. After a crash, the next start offers to restore it.
+  - The window title shows the project name with `•` when there are unsaved changes; closing, New and Open ask to save first. The start screen lists the last 10 projects.
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -105,6 +111,8 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | N | Toggle snapping |
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |
+| Ctrl+S / Ctrl+Shift+S | Save / save as |
+| Ctrl+O / Ctrl+N | Open project / new project |
 | Ctrl+I | Import |
 | I / O / Alt+X | Mark in / mark out / clear marks |
 | Ctrl+M | Export |
@@ -116,6 +124,8 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
 | `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
+| `~/.local/share/void-editor/autosave/` | Autosaves of open projects (one per window). Deleted after a save or a clean exit; whatever is left after a crash is offered for restore at the next start. |
+| `~/.local/share/void-editor/recent.txt` | The recent projects list. |
 | `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |
 | `~/.cache/void-editor/proxies/` | Proxy cache. Per hour of 1080p120 footage it takes about 8–13 GB at 540p, **11–17 GB at 720p** and 19–37 GB at 1080p, depending on content. Safe to delete. Right-click a media item to rebuild or delete its proxy. |
 | `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]`. Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |

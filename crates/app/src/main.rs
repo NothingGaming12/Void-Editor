@@ -3,6 +3,8 @@
 //! `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]
 //!   [--bench-start SECS] [--bench-log] [--max-audio-streams N] [--no-proxies]
 //!   [--bench-export PATH]  (export the timeline while the bench runs)
+//!   [--bench-autosave]     (autosave every second while the bench runs)
+//! `void-editor project.void` opens a project.
 //!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
 //! Files given on the command line are imported and appended to the timeline.
 
@@ -13,6 +15,7 @@ mod file_dialog;
 mod history;
 mod keymap;
 mod panels;
+mod session;
 mod settings;
 mod theme;
 mod thumbs;
@@ -33,6 +36,8 @@ fn main() -> Result<()> {
     let mut max_audio_streams = None;
     let mut no_proxies = false;
     let mut bench_export = None;
+    let mut bench_autosave = false;
+    let mut project = None;
     let mut proxy_res = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -48,6 +53,10 @@ fn main() -> Result<()> {
             "--bench-play" => bench = Some(bench::Kind::Play(secs(args.next()))),
             "--bench-scrub" => bench = Some(bench::Kind::Scrub(secs(args.next()))),
             "--bench-export" => bench_export = args.next().map(PathBuf::from),
+            "--bench-autosave" => bench_autosave = true,
+            _ if arg.ends_with(&format!(".{}", void_core::file::EXTENSION)) && project.is_none() => {
+                project = Some(PathBuf::from(arg))
+            }
             _ => files.push(PathBuf::from(arg)),
         }
     }
@@ -69,6 +78,7 @@ fn main() -> Result<()> {
                 let mut app = app::EditorApp::new(
                     cc,
                     files,
+                    project,
                     accel,
                     bench.map(|k| (k, bench_opts)),
                     fps,
@@ -77,6 +87,7 @@ fn main() -> Result<()> {
                 )?;
                 app.use_proxies = !no_proxies;
                 app.bench_export = bench_export;
+                app.bench_autosave = bench_autosave;
                 app
             }))
         }),

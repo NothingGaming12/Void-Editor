@@ -5,7 +5,9 @@
 //! placed as one video clip plus one *linked* audio clip per stream, each on
 //! its own audio track.
 
+use crate::file::Fingerprint;
 use crate::{Rational, Time};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub type SourceId = u32;
@@ -13,7 +15,7 @@ pub type TrackId = u32;
 pub type ClipId = u64;
 pub type LinkId = u64;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SourceVideo {
     pub width: u32,
     pub height: u32,
@@ -24,7 +26,7 @@ pub struct SourceVideo {
     pub bit_rate: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SourceAudio {
     /// Stream index inside the file.
     pub stream: usize,
@@ -34,7 +36,7 @@ pub struct SourceAudio {
 }
 
 /// An imported media file.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub id: SourceId,
     pub path: PathBuf,
@@ -42,23 +44,27 @@ pub struct Source {
     pub duration: Time,
     pub video: Option<SourceVideo>,
     pub audio: Vec<SourceAudio>,
+    /// Identity of the file's content when it was imported or relinked, used
+    /// to detect moved or replaced media on load (`None`: not computed).
+    #[serde(default)]
+    pub fingerprint: Option<Fingerprint>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackKind {
     Video,
     Audio,
 }
 
 /// Which stream of the source a clip plays.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StreamRef {
     Video,
     /// Audio stream index inside the file.
     Audio(usize),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: ClipId,
     pub source: SourceId,
@@ -92,7 +98,7 @@ impl Clip {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: TrackId,
     pub kind: TrackKind,
@@ -135,7 +141,7 @@ pub struct VideoHit<'a> {
     pub source_time: Time,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub frame_rate: Rational,
     pub width: u32,
@@ -175,6 +181,28 @@ impl Project {
     pub(crate) fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id - 1
+    }
+
+    pub(crate) fn set_next_id(&mut self, next: u64) {
+        self.next_id = next;
+    }
+
+    /// Make a loaded project consistent: clips sorted per track, and the id
+    /// counter past every id in use (a hand-edited file can't cause id reuse).
+    /// Never drops anything.
+    pub fn repair(&mut self) {
+        let mut max = 0u64;
+        for s in &self.sources {
+            max = max.max(s.id as u64);
+        }
+        for t in &mut self.tracks {
+            max = max.max(t.id as u64);
+            t.clips.sort_by_key(|c| c.start);
+            for c in &t.clips {
+                max = max.max(c.id).max(c.link.unwrap_or(0));
+            }
+        }
+        self.next_id = self.next_id.max(max + 1);
     }
 
     pub fn add_source(&mut self, mut source: Source) -> SourceId {
@@ -328,6 +356,7 @@ mod tests {
             audio: (0..audio_streams)
                 .map(|i| SourceAudio { stream: i + 1, channels: 2, sample_rate: 48000, title: None })
                 .collect(),
+            fingerprint: None,
         }
     }
 

@@ -11,7 +11,7 @@ use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 pub const TICKS_PER_SECOND: i64 = 705_600_000;
 
 /// A rational number, used for frame rates (e.g. 60/1) and stream time bases (e.g. 1/90000).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Rational {
     pub num: i64,
     pub den: i64,
@@ -38,7 +38,8 @@ impl fmt::Display for Rational {
 }
 
 /// A point or duration on the timeline, in flicks.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Time(pub i64);
 
 impl Time {

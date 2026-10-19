@@ -216,7 +216,7 @@ impl Worker {
             VideoCmd::Project(p) => {
                 // Drop decoders for sources that no longer exist.
                 self.decoders.retain(|k, _| p.source(k.0).is_some());
-                self.project = p;
+                self.project = crate::without_offline(p);
             }
             VideoCmd::Seek { time, generation } => {
                 self.generation = generation;

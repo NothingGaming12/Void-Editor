@@ -78,11 +78,21 @@ pub struct TimelineView {
     lanes_width: f32,
     /// Fit this duration into view once the lane width is known.
     fit_request: Option<Time>,
+    /// Sources whose media is missing: their clips are drawn as offline.
+    pub offline: Vec<void_core::SourceId>,
 }
 
 impl Default for TimelineView {
     fn default() -> Self {
-        Self { px_per_sec: 20.0, scroll: 0.0, scroll_y: 0.0, drag: Drag::None, lanes_width: 800.0, fit_request: None }
+        Self {
+            px_per_sec: 20.0,
+            scroll: 0.0,
+            scroll_y: 0.0,
+            drag: Drag::None,
+            lanes_width: 800.0,
+            fit_request: None,
+            offline: vec![],
+        }
     }
 }
 
@@ -843,7 +853,27 @@ impl TimelineView {
         if !audible {
             painter.rect_filled(rect, radius, crate::theme::with_alpha(r.lanes, 0.55));
         }
-        let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
+        // Media missing: the clip stays, marked offline until relinked.
+        let offline = self.offline.contains(&clip.source);
+        if offline {
+            painter.rect_filled(rect, radius, crate::theme::with_alpha(r.danger, 0.25));
+            if rect.width() > 50.0 {
+                painter.text(
+                    rect.left_bottom() + Vec2::new(5.0, -3.0),
+                    Align2::LEFT_BOTTOM,
+                    "offline",
+                    FontId::proportional(11.0),
+                    r.danger,
+                );
+            }
+        }
+        let (width, color) = if selected {
+            (2.0, r.accent)
+        } else if offline {
+            (1.0, r.danger)
+        } else {
+            (1.0, r.clip_border)
+        };
         painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
     }
 
@@ -968,6 +998,7 @@ mod gesture_tests {
                     bit_rate: 0,
                 }),
                 audio: vec![void_core::SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None }],
+                fingerprint: None,
             });
             for _ in 0..2 {
                 let ids = project.append_source(src);

@@ -31,7 +31,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
-use void_core::{Source, SourceId, Time};
+use void_core::file::Fnv64;
+use void_core::{Fingerprint, Source, SourceId, Time};
 use void_media::HwAccel;
 
 /// Bump when the proxy format changes, so old proxies are regenerated.
@@ -204,6 +205,18 @@ impl ProxyManager {
         let _ = self.wake.send(());
     }
 
+    /// Forget every source (a different project was opened). The running build
+    /// is aborted; cached proxies stay on disk for reuse.
+    pub fn reset(&self) {
+        let mut sh = self.shared.lock();
+        sh.queue.clear();
+        sh.status.clear();
+        sh.sources.clear();
+        drop(sh);
+        self.abort_current.store(true, Ordering::Relaxed);
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Delete the cached proxy (if any) and generate it again.
     pub fn rebuild(&self, source: &Source) {
         self.delete(source);
@@ -278,17 +291,60 @@ pub fn playback_risk(codec: &str, bit_rate: u64, fps: f64) -> f64 {
 }
 
 /// Cache path for a source at a resolution: `<stem>-<res>-<hash>.mp4`, where
-/// the hash covers canonical path, size, mtime, resolution and format version.
+/// the hash covers the file's content fingerprint, resolution and format
+/// version. A moved or renamed source keeps its proxy (see [`adopt_cached`]).
 pub fn proxy_path(cache_dir: &Path, source: &Path, res: ProxyResolution) -> Result<PathBuf> {
-    let (stem, hash) = cache_key(source, &[&PROXY_VERSION.to_le_bytes(), &res.short_side().to_le_bytes()])?;
-    Ok(cache_dir.join(format!("{stem}-{}-{hash:016x}.mp4", res.label())))
+    let extra: [&[u8]; 2] = [&PROXY_VERSION.to_le_bytes(), &res.short_side().to_le_bytes()];
+    let (stem, hash) = cache_key(source, &extra)?;
+    let suffix = format!("-{}-{hash:016x}.mp4", res.label());
+    let legacy =
+        legacy_cache_key(source, &extra).map(|(s, h)| cache_dir.join(format!("{s}-{}-{h:016x}.mp4", res.label())));
+    Ok(adopt_cached(cache_dir, &format!("{stem}{suffix}"), &suffix, legacy.ok()))
 }
 
-/// File-name-safe stem and a hash identifying this exact source file (canonical
-/// path, size, mtime) plus `extra` (format versions, parameters). Shared by
-/// every derived-media cache (proxies, waveform peaks).
+/// The cache file `name` in `dir`. If it doesn't exist but a file for the same
+/// content does (same `suffix`, i.e. same hash, under an old file name after a
+/// source was renamed; or `legacy`, named by the pre-fingerprint key), that
+/// file is renamed to `name` so it's reused instead of rebuilt.
+pub(crate) fn adopt_cached(dir: &Path, name: &str, suffix: &str, legacy: Option<PathBuf>) -> PathBuf {
+    let path = dir.join(name);
+    if path.exists() {
+        return path;
+    }
+    let same_content = std::fs::read_dir(dir).ok().and_then(|entries| {
+        entries
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(suffix)))
+    });
+    if let Some(old) = same_content.or(legacy.filter(|l| l.exists()))
+        && std::fs::rename(&old, &path).is_ok()
+    {
+        log::info!("cache: reusing {} as {}", old.display(), path.display());
+    }
+    path
+}
+
+/// File-name-safe stem and a hash identifying this file's *content* (size and
+/// head/tail hash, see [`Fingerprint`]) plus `extra` (format versions,
+/// parameters). Shared by every derived-media cache (proxies, waveform
+/// peaks). Content-based, so moving or renaming a source keeps its caches.
 pub(crate) fn cache_key(source: &Path, extra: &[&[u8]]) -> Result<(String, u64)> {
     let canonical = source.canonicalize().with_context(|| format!("{}", source.display()))?;
+    let fp = fingerprint(&canonical)?;
+    let mut h = Fnv64::new();
+    h.write(b"content");
+    h.write(&fp.size.to_le_bytes());
+    h.write(&fp.hash.to_le_bytes());
+    for e in extra {
+        h.write(e);
+    }
+    Ok((file_stem(&canonical), h.finish()))
+}
+
+/// The pre-Phase-8 key (canonical path, size, mtime), to adopt old caches.
+pub(crate) fn legacy_cache_key(source: &Path, extra: &[&[u8]]) -> Result<(String, u64)> {
+    let canonical = source.canonicalize()?;
     let meta = std::fs::metadata(&canonical)?;
     let mtime =
         meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
@@ -299,30 +355,30 @@ pub(crate) fn cache_key(source: &Path, extra: &[&[u8]]) -> Result<(String, u64)>
     for e in extra {
         h.write(e);
     }
-    let stem = canonical.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let stem: String =
-        stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect();
-    Ok((stem, h.finish()))
+    Ok((file_stem(&canonical), h.finish()))
 }
 
-/// FNV-1a: tiny, stable across Rust versions (unlike `DefaultHasher`).
-struct Fnv64(u64);
+fn file_stem(canonical: &Path) -> String {
+    let stem = canonical.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect()
+}
 
-impl Fnv64 {
-    fn new() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
+/// [`Fingerprint::of`], memoized per (path, size, mtime) so repeated cache
+/// lookups don't re-read the file.
+pub fn fingerprint(path: &Path) -> Result<Fingerprint> {
+    type Memo = Mutex<HashMap<(PathBuf, u64, u128), Fingerprint>>;
+    static MEMO: std::sync::OnceLock<Memo> = std::sync::OnceLock::new();
+    let meta = std::fs::metadata(path).with_context(|| format!("{}", path.display()))?;
+    let mtime =
+        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let key = (path.to_path_buf(), meta.len(), mtime);
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(fp) = memo.lock().get(&key) {
+        return Ok(*fp);
     }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= *b as u64;
-            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
-        }
-    }
-
-    fn finish(&self) -> u64 {
-        self.0
-    }
+    let fp = Fingerprint::of(path).with_context(|| format!("{}", path.display()))?;
+    memo.lock().insert(key, fp);
+    Ok(fp)
 }
 
 fn worker(
@@ -381,7 +437,12 @@ fn worker(
                 set(job.source, ProxyStatus::Ready(path));
             }
             Ok(path) => {
-                let _ = std::fs::remove_file(path);
+                // Unwanted (deleted, or project closed) unless a new request
+                // already picked the finished file up.
+                let in_use = shared.lock().status.values().any(|s| matches!(s, ProxyStatus::Ready(p) if *p == path));
+                if !in_use {
+                    let _ = std::fs::remove_file(path);
+                }
             }
             Err(e) if still_wanted && !cancel.load(Ordering::Relaxed) => {
                 log::error!("proxy for {}: {e:#}", job.path.display());
@@ -726,6 +787,43 @@ mod tests {
         assert!(a.file_name().unwrap().to_string_lossy().contains("-720p-"));
         std::fs::write(&f, b"different length").unwrap();
         assert_ne!(a, proxy_path(&dir, &f, res).unwrap(), "size change → new key");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn moved_source_keeps_its_proxy() {
+        let dir = std::env::temp_dir().join(format!("void-proxy-move-{}", std::process::id()));
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let f = dir.join("clip.mp4");
+        std::fs::write(&f, b"some video").unwrap();
+        let res = ProxyResolution::P720;
+        let built = proxy_path(&cache, &f, res).unwrap();
+        std::fs::write(&built, b"proxy").unwrap();
+        // Moved and renamed: same content, so the proxy is adopted, not rebuilt.
+        let moved = dir.join("new").join("renamed clip.mp4");
+        std::fs::rename(&f, &moved).unwrap();
+        let found = proxy_path(&cache, &moved, res).unwrap();
+        assert_ne!(found, built);
+        assert_eq!(std::fs::read(&found).unwrap(), b"proxy");
+        assert!(!built.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_cache_names_are_adopted() {
+        let dir = std::env::temp_dir().join(format!("void-proxy-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("clip.mp4");
+        std::fs::write(&f, b"video").unwrap();
+        let res = ProxyResolution::P720;
+        let extra: [&[u8]; 2] = [&PROXY_VERSION.to_le_bytes(), &res.short_side().to_le_bytes()];
+        let (s, h) = legacy_cache_key(&f, &extra).unwrap();
+        let old = dir.join(format!("{s}-720p-{h:016x}.mp4"));
+        std::fs::write(&old, b"old proxy").unwrap();
+        let p = proxy_path(&dir, &f, res).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"old proxy");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

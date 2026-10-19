@@ -1,0 +1,146 @@
+//! `.void` files: round trip of a complex project, and migration of an old version.
+
+use std::path::{Path, PathBuf};
+use void_core::file::{self, ExportPrefs, ViewState};
+use void_core::{
+    Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, StreamRef, Time, TrackKind,
+};
+
+fn secs(s: f64) -> Time {
+    Time::from_seconds(s)
+}
+
+fn source(path: &str, audio_streams: usize, len: f64, fps: i64) -> Source {
+    Source {
+        id: 0,
+        path: path.into(),
+        name: Path::new(path).file_name().unwrap().to_string_lossy().into_owned(),
+        duration: secs(len),
+        video: Some(SourceVideo {
+            width: 1920,
+            height: 1080,
+            frame_rate: Rational::new(fps, 1),
+            codec: "h264".into(),
+            bit_rate: 80_000_000,
+        }),
+        audio: (0..audio_streams)
+            .map(|i| SourceAudio {
+                stream: i + 1,
+                channels: 2,
+                sample_rate: 48000,
+                title: Some(format!("Track \"{i}\" ünïcode")),
+            })
+            .collect(),
+        fingerprint: Some(Fingerprint { size: 9_200_000_000 + len as u64, mtime: 1_760_000_000, hash: 0xdead_beef }),
+    }
+}
+
+/// Several sources (one with two audio streams), cuts, a ripple delete, moves
+/// onto extra tracks, gains, fades, track mixer state and in/out marks.
+fn complex_project() -> Project {
+    let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+    let a = p.add_source(source("/home/u/videos/dual audio.mp4", 2, 368.0, 120));
+    let b = p.add_source(source("/home/u/videos/cbr80.mp4", 1, 87.0, 120));
+    let c = p.add_source(source("/mnt/other/music.mp4", 1, 60.0, 60));
+    p.append_source(a);
+    p.append_source(b);
+    p.place_source(c, secs(30.0));
+    let split = p.split_all_at(secs(100.0));
+    p.split_all_at(secs(200.0));
+    p.split_all_at(secs(250.0));
+    let v1: Vec<_> = p.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+    p.ripple_delete(&[v1[2]]);
+    p.trim(v1[0], Edge::Start, secs(5.0), false);
+    let audio: Vec<_> = p.tracks_of(TrackKind::Audio).flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+    p.set_clip_gain(&audio[..2], 3.5);
+    p.set_fade(audio[0], Edge::Start, secs(1.0));
+    p.set_fade(audio[1], Edge::End, secs(0.25));
+    let tracks: Vec<_> = p.tracks_of(TrackKind::Audio).map(|t| t.id).collect();
+    p.set_track_volume(tracks[1], -6.0);
+    p.set_track_mute(tracks[0], true);
+    p.set_track_solo(tracks[2], true);
+    p.in_point = Some(secs(12.5));
+    p.out_point = Some(secs(180.0));
+    assert!(!split.is_empty());
+    p
+}
+
+#[test]
+fn complex_project_round_trips_exactly() {
+    let project = complex_project();
+    assert!(project.tracks.iter().map(|t| t.clips.len()).sum::<usize>() > 10);
+    let mut f = ProjectFile::new(project.clone());
+    f.set_relative_paths(Path::new("/home/u/projects/edit.void"));
+    f.view = ViewState { playhead: secs(123.456), px_per_sec: 37.5, scroll: 88.25, scroll_y: 40.0 };
+    f.export = Some(ExportPrefs {
+        path: "/home/u/Videos/out.mp4".into(),
+        preset: "Shorts 1080×1920".into(),
+        codec: "hevc".into(),
+        bitrate_mbps: Some(18.5),
+        use_marks: false,
+        separate_audio: true,
+        crop: true,
+        crop_offset: -0.3,
+        software_fallback: false,
+    });
+    f.proxy_resolution = Some("540p".into());
+    let text = file::to_string(&f);
+    let loaded = file::from_str(&text).unwrap();
+    assert_eq!(loaded, f);
+    assert_eq!(loaded.project, project);
+    // Human-readable: relative media paths and plain fields.
+    assert!(text.contains("\"../videos/dual audio.mp4\""), "{text}");
+    assert!(text.contains("\"../../../mnt/other/music.mp4\""));
+    assert!(text.contains("solo: true"));
+    // Ids keep counting from where they were: the next edit makes the same ids.
+    let (mut x, mut y) = (project, loaded.project);
+    assert_eq!(x.split_all_at(secs(20.0)), y.split_all_at(secs(20.0)));
+    assert_eq!(x, y);
+}
+
+#[test]
+fn media_candidates_prefer_relative() {
+    let mut f = ProjectFile::new(complex_project());
+    f.set_relative_paths(Path::new("/home/u/projects/edit.void"));
+    let id = f.project.sources[0].id;
+    // Project folder moved together with its media: relative first.
+    let c = f.candidates(id, Path::new("/backup/u/projects/edit.void"));
+    assert_eq!(
+        c,
+        vec![PathBuf::from("/backup/u/videos/dual audio.mp4"), PathBuf::from("/home/u/videos/dual audio.mp4")]
+    );
+    // Unmoved: both resolve to the same file, listed once.
+    assert_eq!(f.candidates(id, Path::new("/home/u/projects/edit.void")).len(), 1);
+}
+
+#[test]
+fn version_1_file_migrates() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let p = &f.project;
+    assert_eq!(p.sources.len(), 1);
+    assert_eq!(p.sources[0].path, PathBuf::from("/media/obs/game.mp4"));
+    assert_eq!(p.sources[0].fingerprint, None);
+    assert_eq!(p.sources[0].audio[0].title.as_deref(), Some("Game"));
+    assert_eq!(p.tracks.len(), 3);
+    let v1 = p.tracks_of(TrackKind::Video).next().unwrap();
+    assert_eq!(v1.clips.len(), 2);
+    assert_eq!(v1.clips[1].start, secs(5.0));
+    assert_eq!(v1.clips[0].link, Some(7));
+    let a2 = p.tracks_of(TrackKind::Audio).nth(1).unwrap();
+    assert_eq!(a2.clips[0].stream, StreamRef::Audio(2));
+    // New fields get neutral defaults.
+    assert!(p.tracks.iter().all(|t| t.volume_db == 0.0 && !t.mute && !t.solo));
+    assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.gain_db == 0.0 && c.fade_in == Time::ZERO));
+    assert_eq!((p.in_point, p.out_point), (None, None));
+    assert_eq!(f.view, ViewState::default());
+    assert!(f.media.is_empty() && f.export.is_none());
+    // Edits after migration don't reuse ids.
+    let mut p = p.clone();
+    let new = p.split_all_at(secs(1.0));
+    assert!(new.iter().all(|&id| id >= 11), "{new:?}");
+    // And it saves as the current version.
+    let again = file::from_str(&file::to_string(&f)).unwrap();
+    assert_eq!(again, f);
+}

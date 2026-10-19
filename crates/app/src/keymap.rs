@@ -75,6 +75,10 @@ actions! {
     ToggleStats,     "toggle_stats",      "View",     "Performance overlay",              ["F3"];
     ResetStats,      "reset_stats",       "View",     "Reset performance counters",       ["Shift+F3"];
     ReloadTheme,     "reload_theme",      "View",     "Reload theme and keymap",          ["F5"];
+    NewProject,      "new_project",       "File",     "New project",                      ["Ctrl+N"];
+    OpenProject,     "open_project",      "File",     "Open project…",                    ["Ctrl+O"];
+    Save,            "save",              "File",     "Save project",                     ["Ctrl+S"];
+    SaveAs,          "save_as",           "File",     "Save project as…",                 ["Ctrl+Shift+S"];
     Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];
     Export,          "export",            "File",     "Export…",                          ["Ctrl+M"];
 }

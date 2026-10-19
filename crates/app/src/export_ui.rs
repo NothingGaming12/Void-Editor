@@ -20,9 +20,6 @@ pub struct ExportDialog {
     software_fallback: bool,
     /// Waiting for "replace existing file?" confirmation.
     confirm_replace: bool,
-    /// The window was asked to close while exporting.
-    confirm_quit: bool,
-    quit_confirmed: bool,
     pub job: Option<ExportJob>,
 }
 
@@ -41,8 +38,6 @@ impl Default for ExportDialog {
             offset: 0.0,
             software_fallback: true,
             confirm_replace: false,
-            confirm_quit: false,
-            quit_confirmed: false,
             job: None,
         }
     }
@@ -53,6 +48,47 @@ impl ExportDialog {
         self.job.as_ref().is_some_and(|j| !j.finished())
     }
 
+    /// The output path chosen with Browse….
+    pub fn set_path(&mut self, path: &std::path::Path) {
+        self.path = path.display().to_string();
+    }
+
+    /// Settings to store in the project file.
+    pub fn prefs(&self) -> void_core::file::ExportPrefs {
+        void_core::file::ExportPrefs {
+            path: self.path.clone(),
+            preset: self.preset().name.to_string(),
+            codec: match self.codec {
+                Codec::H264 => "h264",
+                Codec::Hevc => "hevc",
+            }
+            .into(),
+            bitrate_mbps: self.bitrate,
+            use_marks: self.use_marks,
+            separate_audio: self.separate,
+            crop: self.crop,
+            crop_offset: self.offset,
+            software_fallback: self.software_fallback,
+        }
+    }
+
+    /// Restore settings from a project file (unknown values keep the current ones).
+    pub fn apply_prefs(&mut self, p: &void_core::file::ExportPrefs) {
+        if !p.path.is_empty() {
+            self.path = p.path.clone();
+        }
+        if let Some(i) = Preset::ALL.iter().position(|x| x.name == p.preset) {
+            self.preset = i;
+        }
+        self.codec = if p.codec == "hevc" { Codec::Hevc } else { Codec::H264 };
+        self.bitrate = p.bitrate_mbps;
+        self.use_marks = p.use_marks;
+        self.separate = p.separate_audio;
+        self.crop = p.crop;
+        self.offset = p.crop_offset.clamp(-1.0, 1.0);
+        self.software_fallback = p.software_fallback;
+    }
+
     fn preset(&self) -> Preset {
         Preset::ALL[self.preset]
     }
@@ -60,38 +96,6 @@ impl ExportDialog {
     fn mbps(&self) -> f32 {
         self.bitrate.unwrap_or(self.preset().default_kbps(self.codec) as f32 / 1000.0)
     }
-}
-
-/// Closing the window during an export asks first; quitting cancels it (and
-/// `on_exit` waits for the partial file to be removed).
-pub fn guard_close(app: &mut EditorApp, ctx: &egui::Context) {
-    let d = &mut app.export;
-    if ctx.input(|i| i.viewport().close_requested()) && d.busy() && !d.quit_confirmed {
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        d.confirm_quit = true;
-    }
-    if !d.confirm_quit {
-        return;
-    }
-    if !d.busy() {
-        d.confirm_quit = false;
-        return;
-    }
-    let r = &app.theme.roles;
-    egui::Modal::new(egui::Id::unique("export-quit")).show(ctx, |ui| {
-        ui.label(RichText::new("An export is still running.").strong());
-        ui.label(RichText::new("Quitting cancels it and deletes the unfinished file.").color(r.text_hint));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.button("Keep exporting").clicked() {
-                d.confirm_quit = false;
-            }
-            if ui.button(RichText::new("Cancel export and quit").color(r.danger)).clicked() {
-                d.quit_confirmed = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        });
-    });
 }
 
 /// One-line progress for the transport bar while the dialog is closed.
@@ -125,20 +129,23 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let mut open = true;
     let project = app.player.project().clone();
     let marks = project.marked_range();
+    let offline_count = app.offline.len();
     egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(
         ctx,
         |ui| {
             let d = &mut app.export;
+            let dialogs = &app.dialogs;
             let busy = d.busy();
             ui.add_enabled_ui(!busy, |ui| {
                 egui::Grid::new("export-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label(RichText::new("File").color(r.text_hint));
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut d.path).desired_width(290.0));
-                        if ui.button("Browse…").clicked()
-                            && let Some(p) = crate::file_dialog::save_file("Export to", std::path::Path::new(&d.path))
-                        {
-                            d.path = p.display().to_string();
+                        if ui.button("Browse…").clicked() {
+                            let current = PathBuf::from(&d.path);
+                            dialogs.show(crate::file_dialog::Purpose::ExportPath, move || {
+                                crate::file_dialog::save_file("Export to", &current).into_iter().collect()
+                            });
                         }
                     });
                     ui.end_row();
@@ -266,7 +273,15 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     }
                     return;
                 }
-                let ready = !d.path.trim().is_empty() && project.duration() > void_core::Time::ZERO;
+                // Never export with clips silently missing.
+                let offline = offline_count;
+                if offline > 0 {
+                    ui.label(
+                        RichText::new(format!("{offline} media file(s) offline: relink them before exporting."))
+                            .color(r.danger),
+                    );
+                }
+                let ready = !d.path.trim().is_empty() && project.duration() > void_core::Time::ZERO && offline == 0;
                 if ui.add_enabled(ready, egui::Button::new(RichText::new("Export").strong())).clicked() {
                     if PathBuf::from(d.path.trim()).exists() {
                         d.confirm_replace = true;

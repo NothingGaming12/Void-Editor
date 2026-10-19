@@ -1,0 +1,200 @@
+//! `void-bench project`: project file save/load timing, round-trip equality,
+//! and "a loaded project exports identically to the saved one".
+//!
+//! ```text
+//! void-bench project <dual-audio clip> <cbr clip> [--long] [--out DIR] [--software]
+//! void-bench project-writeloop <file.void>   rewrite the file atomically forever (kill -9 tests)
+//! void-bench project-check <file.void>       parse and summarise; exit code 1 if unreadable
+//! ```
+
+use crate::export::{ExportOpts, build_project};
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use void_core::file::{self, ExportPrefs, ViewState};
+use void_core::{Project, ProjectFile, Time};
+use void_engine::export::{self, Codec, ExportSettings, Framing, Phase, Preset};
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn stats(v: &mut [f64]) -> String {
+    v.sort_by(f64::total_cmp);
+    format!("median {:.2} ms, max {:.2} ms", v[v.len() / 2], v[v.len() - 1])
+}
+
+pub fn run(files: &[PathBuf], o: &ExportOpts) -> Result<()> {
+    let dir = o.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-project-bench"));
+    std::fs::create_dir_all(&dir)?;
+    let mut project = build_project(files, o.long, false)?;
+    project.in_point = Some(Time::from_seconds(10.0));
+    project.out_point = Some(Time::from_seconds(14.0));
+    let clips: usize = project.tracks.iter().map(|t| t.clips.len()).sum();
+    println!(
+        "== project: {} clips on {} tracks, {} sources, timeline {:.1} s",
+        clips,
+        project.tracks.len(),
+        project.sources.len(),
+        project.duration().as_seconds()
+    );
+    let path = dir.join(if o.long { "long.void" } else { "short.void" });
+    let mut f = ProjectFile::new(project.clone());
+    f.view = ViewState { playhead: Time::from_seconds(61.5), px_per_sec: 12.0, scroll: 40.0, scroll_y: 0.0 };
+    f.export = Some(ExportPrefs { path: dir.join("out.mp4").display().to_string(), ..Default::default() });
+    f.proxy_resolution = Some("720p".into());
+
+    // Save: serialize + atomic write (temp, fsync, rename, fsync dir).
+    let (mut ser, mut write) = (vec![], vec![]);
+    let mut size = 0;
+    for _ in 0..20 {
+        let t = Instant::now();
+        let mut g = f.clone();
+        g.set_relative_paths(&path);
+        let text = file::to_string(&g);
+        ser.push(ms(t.elapsed()));
+        let t = Instant::now();
+        file::write_atomic(&path, text.as_bytes())?;
+        write.push(ms(t.elapsed()));
+        size = text.len();
+    }
+    println!(
+        "  save: serialize {} · atomic write {} · file {:.0} KB",
+        stats(&mut ser),
+        stats(&mut write),
+        size as f64 / 1024.0
+    );
+
+    // Load: read + parse (+ migrate), then find media (fingerprints).
+    let (mut parse, mut resolve) = (vec![], vec![]);
+    let mut loaded = None;
+    for i in 0..20 {
+        let t = Instant::now();
+        let mut g = file::load(&path)?;
+        parse.push(ms(t.elapsed()));
+        let t = Instant::now();
+        let (issues, _) = void_engine::media_link::resolve_media(&mut g, Some(&path));
+        let d = ms(t.elapsed());
+        if i == 0 {
+            // The memo was filled at import; time the real reads too.
+            let t = Instant::now();
+            for s in &g.project.sources {
+                void_core::Fingerprint::of(&s.path)?;
+            }
+            println!(
+                "  load: fingerprinting {} sources from disk (no memo, page cache warm) {:.2} ms",
+                g.project.sources.len(),
+                ms(t.elapsed())
+            );
+        }
+        resolve.push(d);
+        if !issues.is_empty() {
+            bail!("media not found: {issues:?}");
+        }
+        loaded = Some(g);
+    }
+    println!("  load: read + parse {} · media check (memoized) {}", stats(&mut parse), stats(&mut resolve));
+    let loaded = loaded.unwrap();
+    let mut expect = f.clone();
+    expect.set_relative_paths(&path);
+    if loaded != expect {
+        bail!("loaded project differs from the saved one");
+    }
+    println!("  round trip: loaded == saved (project, {} clips, view, export settings, proxy resolution)", clips);
+
+    // Export the in/out range (crosses a cut) from both and compare.
+    let codec = if o.software { "x264" } else { "VAAPI H.264" };
+    let a = export_range(&project, &dir.join("from-original.mp4"), o.software)?;
+    let b = export_range(&loaded.project, &dir.join("from-loaded.mp4"), o.software)?;
+    let (ha, hb) = (framemd5(&a)?, framemd5(&b)?);
+    let same_bytes = std::fs::read(&a)? == std::fs::read(&b)?;
+    let differ = ha.iter().zip(&hb).filter(|(x, y)| x != y).count();
+    let video = |h: &[String]| h.iter().filter(|l| l.starts_with("0,")).count();
+    println!(
+        "  export ({codec}, in/out 10–14 s): {} vs {} video frames ({} vs {} hashed packets incl. audio), {} hashes differ, files byte-identical: {}",
+        video(&ha),
+        video(&hb),
+        ha.len(),
+        hb.len(),
+        differ + ha.len().abs_diff(hb.len()),
+        same_bytes
+    );
+    if ha != hb {
+        if o.software {
+            // Same raw input encoded twice by libx264 (VBV + frame threads) also
+            // differs, so this run can't show identity; VAAPI output is deterministic.
+            println!("  note: libx264 is nondeterministic here; use the VAAPI run for the identity check");
+        } else {
+            bail!("exports differ");
+        }
+    }
+    Ok(())
+}
+
+fn export_range(project: &Project, out: &Path, software: bool) -> Result<PathBuf> {
+    let _ = std::fs::remove_file(out);
+    let settings = ExportSettings {
+        path: out.to_path_buf(),
+        preset: Preset::YOUTUBE_1080P60,
+        codec: Codec::H264,
+        bitrate_kbps: 24000,
+        range: project.marked_range(),
+        separate_audio: false,
+        framing: Framing::Crop { offset: 0.0 },
+        software_fallback: true,
+        force_software: software,
+    };
+    let job = export::start_export(Arc::new(project.clone()), settings, || {});
+    while !job.finished() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let phase = job.progress.lock().phase.clone();
+    if phase != Phase::Done {
+        bail!("export failed: {phase:?}");
+    }
+    Ok(out.to_path_buf())
+}
+
+/// Per-frame MD5 of the decoded video and audio packets (`ffmpeg -f framemd5`).
+fn framemd5(path: &Path) -> Result<Vec<String>> {
+    let out = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-f", "framemd5", "-"]).output()?;
+    if !out.status.success() {
+        bail!("ffmpeg framemd5 failed");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.starts_with('#')).map(str::to_owned).collect())
+}
+
+/// Rewrite `path` atomically in a loop (changing the playhead each time) so
+/// a test script can `kill -9` this process mid-write.
+pub fn write_loop(path: &Path) -> Result<()> {
+    let mut f = file::load(path).context("loading the project to rewrite")?;
+    for n in 0u64.. {
+        f.view.playhead = Time(n as i64);
+        file::write_atomic(path, file::to_string(&f).as_bytes())?;
+        if n % 50 == 0 {
+            eprintln!("writes: {n}");
+        }
+    }
+    Ok(())
+}
+
+/// Parse a project file and print a one-line summary.
+pub fn check(path: &Path) -> Result<()> {
+    let t = Instant::now();
+    let f = file::load(path).with_context(|| format!("{} is not readable", path.display()))?;
+    let clips: usize = f.project.tracks.iter().map(|t| t.clips.len()).sum();
+    println!(
+        "ok: version {}, {} clips, {} sources, in {:?} out {:?}, playhead {}, autosave of {:?}, parsed in {:.1} ms",
+        f.version,
+        clips,
+        f.project.sources.len(),
+        f.project.in_point,
+        f.project.out_point,
+        f.view.playhead.0,
+        f.autosave.as_ref().map(|a| a.project_path.clone()),
+        ms(t.elapsed())
+    );
+    Ok(())
+}

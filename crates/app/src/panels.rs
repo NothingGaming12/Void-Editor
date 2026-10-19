@@ -36,6 +36,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
     let r = app.theme.roles.clone();
     let mut append: Option<SourceId> = None;
+    let mut relink: Option<SourceId> = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         for s in &app.project.sources {
             let id = ui.make_persistent_id(("media", s.id));
@@ -54,7 +55,11 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                         n => info.push(format!("{n} audio tracks")),
                     }
                     ui.label(RichText::new(info.join(" · ")).size(11.0).color(r.text_hint));
-                    if let Some(v) = &s.video {
+                    if app.offline.contains(&s.id) {
+                        ui.label(
+                            RichText::new("offline: file missing (right-click to relink)").size(11.0).color(r.danger),
+                        );
+                    } else if let Some(v) = &s.video {
                         proxy_line(
                             ui,
                             &r,
@@ -65,7 +70,14 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                 })
                 .response;
             let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
-            if s.video.is_some() {
+            if app.offline.contains(&s.id) {
+                resp.context_menu(|ui| {
+                    if ui.button("Relink…").clicked() {
+                        relink = Some(s.id);
+                        ui.close();
+                    }
+                });
+            } else if s.video.is_some() {
                 resp.context_menu(|ui| {
                     if ui.button("Rebuild proxy").clicked() {
                         app.proxies.rebuild(s);
@@ -86,6 +98,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     });
     if let Some(id) = append {
         app.append(id);
+    }
+    if let Some(id) = relink {
+        app.open_relink(&[id]);
     }
 }
 
@@ -260,8 +275,6 @@ pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
                 app.export.open = true;
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-        } else if let Some(status) = &app.status {
-            ui.label(RichText::new(status.lines().next().unwrap_or_default()).color(r.text_hint));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let levels = app.player.levels();
@@ -295,6 +308,13 @@ pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
             }
             if ui.button("Shortcuts").on_hover_text("F1").clicked() {
                 app.run_cheat_sheet_toggle();
+            }
+            // Status fills the space left between the clock and the controls.
+            if crate::export_ui::status_line(app).is_none()
+                && let Some(status) = &app.status
+            {
+                let line = status.lines().next().unwrap_or_default().to_string();
+                ui.add(egui::Label::new(RichText::new(line).color(r.text_hint)).truncate()).on_hover_text(status);
             }
         });
     });
