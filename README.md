@@ -54,11 +54,16 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Runs in the background with progress, ETA and Cancel. It always renders from the originals, never proxies, through the same compositor as the preview.
   - Nothing is overwritten without asking. Cancelled or failed exports leave no partial file, and the output is decode-checked before it's accepted.
 - **Projects.**
-  - Saved as human-readable `.void` files (RON) with Ctrl+S / Ctrl+Shift+S; Ctrl+O opens, Ctrl+N starts a new one, and `void-editor project.void` opens one from the command line.
+  - **New project** (Ctrl+N, or the start screen): name, folder, resolution (1080p, 1440p, 4K, 720p, vertical 1080×1920 / 1440×2560, or custom) and frame rate. Create saves `<folder>/<name>/<name>.void` and opens it. The resolution and frame rate drive the preview, the timeline and export ("Match project" is the default export preset); change them later with **Project settings…** in the properties panel.
+  - Saved as human-readable `.void` files (RON) with Ctrl+S / Ctrl+Shift+S; Ctrl+O opens, Ctrl+W closes the project (back to the start screen), and `void-editor project.void` opens one from the command line. Dropping a `.void` file on the window opens it.
   - Everything is restored: tracks, clips and links, in/out marks, track volume/mute/solo, clip volume and fades, export settings, playhead, timeline zoom and scroll, and the proxy resolution.
   - Media is stored relative to the project file (and absolute as a fallback) and checked by a content fingerprint, so a project folder can be moved together with its footage. Missing or replaced files open a relink window: locate one file and the others from the same folder are offered too. Clips are never dropped; offline clips show on the timeline until relinked. Proxies and waveforms are found again without being rebuilt, even after media moves.
   - **Autosave** writes in the background 2 s after an edit (and at least every 30 s while editing) to `~/.local/share/void-editor/autosave/`, never over your project file. After a crash, the next start offers to restore it.
   - The window title shows the project name with `•` when there are unsaved changes; closing, New and Open ask to save first. The start screen lists the last 10 projects.
+- **Media types.** Video (mp4, mkv, mov, avi, webm), audio (mp3, wav, opus, ogg, flac, m4a, aac; cover art is ignored) and images (png, jpg, jpeg, webp, gif, including animated GIFs).
+  - Images keep their transparency and are letterboxed (never stretched) into the project frame, in the preview and in export; so is any source with a different aspect ratio.
+  - A still image is placed with the **Image length** from the properties panel (5 s by default) and can be dragged to any length.
+  - Remove media with right-click → **Remove from project**, or select it and press Delete. If clips use it you're asked first, and the clips are removed with it (undoable).
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -112,7 +117,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |
 | Ctrl+S / Ctrl+Shift+S | Save / save as |
-| Ctrl+O / Ctrl+N | Open project / new project |
+| Ctrl+O / Ctrl+N / Ctrl+W | Open / new / close project |
 | Ctrl+I | Import |
 | I / O / Alt+X | Mark in / mark out / clear marks |
 | Ctrl+M | Export |
@@ -123,7 +128,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | File | Purpose |
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
-| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
+| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`), `image_seconds = 5.0` (still-image length on placement), `project_folder` (where New Project starts). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
 | `~/.local/share/void-editor/autosave/` | Autosaves of open projects (one per window). Deleted after a save or a clean exit; whatever is left after a crash is offered for restore at the next start. |
 | `~/.local/share/void-editor/recent.txt` | The recent projects list. |
 | `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |

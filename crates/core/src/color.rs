@@ -1,13 +1,16 @@
 //! Plain descriptions of decoded video pixels, shared by the media and render
 //! layers so neither needs to know about the other.
 
-/// Memory layout of an 8-bit 4:2:0 frame.
+/// Memory layout of an 8-bit frame.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PixelLayout {
-    /// Y plane + interleaved UV plane (VAAPI download).
+    /// Y plane + interleaved UV plane (VAAPI download), 4:2:0.
     Nv12,
-    /// Separate Y, U, V planes (software decoders).
+    /// Separate Y, U, V planes (software decoders), 4:2:0.
     Yuv420p,
+    /// One plane of gamma-encoded R'G'B' with straight (non-premultiplied)
+    /// alpha: images (PNG, WebP, GIF) and any source with an alpha channel.
+    Rgba,
 }
 
 /// Which YUV ↔ RGB matrix the source uses.

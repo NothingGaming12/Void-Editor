@@ -53,7 +53,10 @@ fn pid_alive(pid: u32) -> bool {
 #[derive(Clone, Debug)]
 pub enum Pending {
     Quit,
-    New,
+    /// Close the project and go back to the start screen.
+    Close,
+    /// Create the project from the New Project dialog, then open it.
+    Create(crate::new_project::NewProjectSpec),
     /// `None`: ask for the file.
     Open(Option<PathBuf>),
 }
@@ -372,6 +375,7 @@ impl EditorApp {
                 }
             }
             Purpose::ExportPath => self.export.set_path(&first),
+            Purpose::ProjectFolder => self.new_project.set_folder(&first),
             Purpose::Locate(source) => self.located(source, &first),
         }
     }
@@ -448,7 +452,8 @@ impl EditorApp {
                 self.session.quit_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Pending::New => self.new_project(),
+            Pending::Close => self.close_project(),
+            Pending::Create(spec) => self.create_project(&spec),
             Pending::Open(Some(path)) => self.open_path(&path),
             Pending::Open(None) => {
                 let start = self.session.path.clone().or_else(|| self.session.recent.first().cloned());
@@ -465,12 +470,47 @@ impl EditorApp {
         }
     }
 
-    pub fn new_project(&mut self) {
+    /// Close the project (after the prompt): an empty untitled project, which
+    /// shows the start screen.
+    pub fn close_project(&mut self) {
         self.session.discard_autosave();
-        let fps = self.project.frame_rate;
-        let f = ProjectFile::new(Project::new(fps, self.project.width, self.project.height));
+        let f = ProjectFile::new(Project::new(self.default_fps, 1920, 1080));
         self.load_file(f, None, false);
-        self.status = Some("New project".into());
+        self.status = None;
+    }
+
+    /// Create `<folder>/<name>/<name>.void` with an empty project and open it.
+    pub fn create_project(&mut self, spec: &crate::new_project::NewProjectSpec) {
+        let path = spec.path();
+        if path.exists() {
+            self.status = Some(format!("{} already exists", path.display()));
+            return;
+        }
+        if let Err(e) = path.parent().map_or(Ok(()), std::fs::create_dir_all) {
+            self.status = Some(format!("Couldn't create {}: {e}", path.display()));
+            return;
+        }
+        self.session.discard_autosave();
+        let f = ProjectFile::new(Project::new(spec.frame_rate(), spec.width, spec.height));
+        self.load_file(f, Some(path.clone()), false);
+        if self.save_to(&path) {
+            self.status = Some(format!("Created {}", path.display()));
+        }
+        self.settings.project_folder = Some(spec.parent.clone());
+        self.settings.save();
+    }
+
+    /// Open the New Project dialog in the last-used project folder.
+    pub fn open_new_project_dialog(&mut self) {
+        let folder = self
+            .settings
+            .project_folder
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(dirs::video_dir)
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
+        self.new_project.open_new(folder);
     }
 
     pub fn open_path(&mut self, path: &Path) {
@@ -865,6 +905,7 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
     let mut action: Option<Pending> = None;
     let mut import = false;
+    let mut new = false;
     let mut forget = None;
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.18).max(16.0));
@@ -873,8 +914,8 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let w = 3.0 * 130.0 + 2.0 * ui.spacing().item_spacing.x;
             ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-            if ui.add_sized([130.0, 30.0], egui::Button::new("New project")).clicked() {
-                action = Some(Pending::New);
+            if ui.add_sized([130.0, 30.0], egui::Button::new("New project…")).clicked() {
+                new = true;
             }
             if ui.add_sized([130.0, 30.0], egui::Button::new("Open project…")).clicked() {
                 action = Some(Pending::Open(None));
@@ -915,6 +956,9 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
     if import {
         app.open_import_dialog();
+    }
+    if new {
+        app.open_new_project_dialog();
     }
     if let Some(a) = action {
         let ctx = ui.ctx().clone();

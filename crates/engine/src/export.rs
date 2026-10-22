@@ -78,6 +78,21 @@ impl Preset {
         Preset { name: "1080p120", width: 1920, height: 1080, fps: 120, bitrate_kbps: (40_000, 28_000) };
 
     pub const ALL: [Preset; 3] = [Preset::YOUTUBE_1080P60, Preset::SHORTS_1080X1920, Preset::P1080_120];
+    pub const MATCH_PROJECT: &'static str = "Match project";
+
+    /// The project's own size and frame rate. Bitrate scales from the 1080p60
+    /// default by pixel count and by (fps/60)^0.77 (120 fps → 1.7×, as above).
+    pub fn matching(width: u32, height: u32, fps: i64) -> Preset {
+        let scale = (width as f64 * height as f64) / (1920.0 * 1080.0) * (fps.max(1) as f64 / 60.0).powf(0.77);
+        let kbps = |base: f64| ((base * scale).round() as u32).clamp(2_000, 200_000);
+        Preset {
+            name: Self::MATCH_PROJECT,
+            width,
+            height,
+            fps: fps.max(1),
+            bitrate_kbps: (kbps(24_000.0), kbps(16_000.0)),
+        }
+    }
 
     pub fn default_kbps(&self, codec: Codec) -> u32 {
         match codec {
@@ -620,11 +635,20 @@ fn collect_stderr(child: &mut Child) -> Arc<Mutex<Vec<String>>> {
 /// Decodes original source frames in timeline order.
 struct SourceFrames {
     decoders: HashMap<SourceId, (VideoDecoder, Option<void_media::VideoFrame>)>,
+    /// Still images, decoded once.
+    stills: HashMap<SourceId, void_media::VideoFrame>,
 }
 
 impl SourceFrames {
     /// The source frame shown at `source_time` of `source`.
     fn frame(&mut self, source: &void_core::Source, source_time: Time) -> Result<Option<&void_media::VideoFrame>> {
+        if source.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still) {
+            let frame = match self.stills.entry(source.id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(crate::decode_still(&source.path)?),
+            };
+            return Ok(Some(frame));
+        }
         let (dec, last) = match self.decoders.entry(source.id) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
@@ -667,7 +691,7 @@ fn encode_video(
     let (device, queue) = void_render::headless_device().context("no GPU adapter for export")?;
     let mut renderer = VideoRenderer::new(&device);
     let mut conv = Nv12Converter::new(&device);
-    let mut frames = SourceFrames { decoders: HashMap::new() };
+    let mut frames = SourceFrames { decoders: HashMap::new(), stills: HashMap::new() };
     let mut nv12 = Vec::new();
     let stdin = child.stdin.as_mut().context("encoder stdin")?;
     let fps = Rational::new(s.preset.fps, 1);
@@ -691,7 +715,11 @@ fn encode_video(
                             planes: vf.plane_refs(),
                             color: vf.color,
                         };
-                        let crop = framing_rect(vf.width, vf.height, w, h, s.framing);
+                        // Source fitted into the project canvas, then the
+                        // canvas framed into the output (same as the preview).
+                        let window = framing_rect(project.width, project.height, w, h, s.framing);
+                        let crop =
+                            void_render::source_rect([vf.width, vf.height], [project.width, project.height], window);
                         renderer.draw_cropped(&device, &queue, &img, w, h, crop);
                     }
                     None => {
@@ -751,6 +779,16 @@ mod tests {
             force_software: false,
         };
         assert_eq!(export_range(&p, &s), (Time::ZERO, Time::ZERO), "empty project");
+    }
+
+    #[test]
+    fn matching_preset_scales_bitrate() {
+        let p = Preset::matching(1920, 1080, 60);
+        assert_eq!(p.bitrate_kbps, Preset::YOUTUBE_1080P60.bitrate_kbps);
+        assert_eq!(Preset::matching(1080, 1920, 60).bitrate_kbps, p.bitrate_kbps, "same pixel rate");
+        let p120 = Preset::matching(1920, 1080, 120);
+        assert!((p120.bitrate_kbps.0 as f64 / 24_000.0 - 1.7).abs() < 0.02);
+        assert_eq!(Preset::matching(1280, 720, 30).fps, 30);
     }
 
     #[test]

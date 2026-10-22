@@ -336,7 +336,8 @@ fn verify(project: &Project, s: &ExportSettings, out: &Path, samples: usize) -> 
         let src = hit.source.path.clone();
         let v = hit.source.video.as_ref().context("video")?;
         let k = hit.source_time.to_frame(v.frame_rate);
-        let crop = export::framing_rect(v.width, v.height, w, h, s.framing);
+        let window = export::framing_rect(project.width, project.height, w, h, s.framing);
+        let crop = void_render::source_rect([v.width, v.height], [project.width, project.height], window);
         let exported = ffmpeg_rgb(out, i, w, h, None)?;
         let source = ffmpeg_rgb(&src, k, w, h, Some(crop).filter(|c| *c != void_render::FULL_FRAME))?;
         let preview = preview_rgb(&src, hit.source_time, w, h, crop)?;

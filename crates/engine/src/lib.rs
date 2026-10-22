@@ -22,7 +22,7 @@ pub use waveform::{Peaks, WaveformCache};
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Arc;
-use void_core::{Project, Source, SourceAudio, SourceId, SourceVideo};
+use void_core::{Project, Source, SourceAudio, SourceId, SourceVideo, Time, VideoKind};
 
 /// Sources whose file is missing (offline until relinked).
 pub fn offline_sources(project: &Project) -> Vec<SourceId> {
@@ -53,7 +53,15 @@ pub fn probe_source(path: &Path) -> Result<Source> {
         frame_rate: v.frame_rate,
         codec: v.codec.clone(),
         bit_rate: v.bit_rate,
+        kind: video_kind(&v.codec, v.frame_count),
     });
+    // A still has no length of its own: clips of it start at the default
+    // image length (the app overrides it from its settings) and can be
+    // trimmed to any length.
+    let duration = match video.as_ref().map(|v| v.kind) {
+        Some(VideoKind::Still) => Time::from_seconds(DEFAULT_STILL_SECONDS),
+        _ => info.duration,
+    };
     let audio = info
         .audio_streams()
         .map(|a| SourceAudio {
@@ -67,5 +75,28 @@ pub fn probe_source(path: &Path) -> Result<Source> {
     // Absolute, so the project can store it relative to its own file later.
     let path = path.canonicalize().with_context(|| format!("{}", path.display()))?;
     let fingerprint = Some(fingerprint(&path)?);
-    Ok(Source { id: 0, path, name, duration: info.duration, video, audio, fingerprint })
+    Ok(Source { id: 0, path, name, duration, video, audio, fingerprint })
+}
+
+/// Decode the picture of a still image (PNG, JPEG, WebP, GIF frame): RGBA
+/// when it has alpha or is RGB/palette, so transparency is kept.
+pub fn decode_still(path: &Path) -> Result<void_media::VideoFrame> {
+    let mut dec = void_media::VideoDecoder::open(path, void_media::HwAccel::Software)?;
+    let f = dec.next_frame()?.with_context(|| format!("{}: no picture", path.display()))?;
+    dec.take_frame(f)
+}
+
+/// Default length of a still image placed on the timeline.
+pub const DEFAULT_STILL_SECONDS: f64 = 5.0;
+
+/// Image codecs are stills (one frame) or animations (GIF/WebP/APNG with
+/// several frames); everything else, including multi-frame MJPEG, is video.
+pub fn video_kind(codec: &str, frame_count: i64) -> VideoKind {
+    match codec {
+        "gif" | "webp" | "apng" if frame_count > 1 => VideoKind::Animated,
+        "png" | "mjpeg" | "webp" | "gif" | "apng" | "bmp" | "tiff" | "qoi" | "jpegxl" if frame_count <= 1 => {
+            VideoKind::Still
+        }
+        _ => VideoKind::Video,
+    }
 }

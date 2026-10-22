@@ -79,7 +79,12 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         let params = stream.parameters();
         let raw = unsafe { &*params.as_ptr() };
         let codec = codec::Id::from(raw.codec_id).name().to_string();
+        // Cover art in audio files (MP3, M4A, FLAC) is a one-picture "video"
+        // stream; it isn't picture content for the timeline.
+        let attached_pic =
+            unsafe { (*stream.as_ptr()).disposition } & ffmpeg_next::ffi::AV_DISPOSITION_ATTACHED_PIC != 0;
         match params.medium() {
+            media::Type::Video if attached_pic => {}
             media::Type::Video => {
                 let frame_rate = crate::rational(stream.avg_frame_rate());
                 let time_base = crate::rational(stream.time_base());

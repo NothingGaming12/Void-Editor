@@ -76,7 +76,8 @@ Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 o
 - Playback: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · ↑/↓ previous/next edit point · Home/End.
 - Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping.
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
-- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new · Ctrl+M export.
+- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+W close project · Ctrl+M export.
+- Held keys repeat only playhead stepping, edit-point jumps and zoom (`Action::repeats`); edits fire once per press.
 
 Timeline mouse:
 - Drag on the ruler or empty lane space to scrub.
@@ -458,6 +459,17 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - Remaining decode max (~60–70 ms) is single heavy software frames on the 440 Mbit/s section. The queue absorbs them.
 - Every test clip alone (`--bench-play 15`): LATE 0, queue min 32–33, 0 underruns, decode max 8–29 ms, 0 decoder switches (they stay on hardware).
 - The bench's `decode max` in `--bench-log` runs covers only the last second (the per-second log resets it). Read the per-second column there.
+
+## Projects and media (feedback PR A1, fix-projects-media)
+- **New Project dialog** (`app::new_project`): name, folder (`file_dialog::pick_folder`, portal/zenity/kdialog), resolution presets + custom (even, 16–8192), frame rate presets + custom (1–240). Create → `Pending::Create(NewProjectSpec)` through the unsaved-changes prompt → `create_project`: `<folder>/<name>/<name>.void`, refuses an existing file (offers to open it), saves the empty project and opens it; remembers the folder (`settings.project_folder`). The same dialog in Settings mode edits the open project's size/rate as an undoable edit. Unit tests: `new_project::tests`.
+- **Close project** (Ctrl+W, `Pending::Close`) loads an empty untitled project, which shows the start screen.
+- **Export follows the project:** `Preset::matching(w, h, fps)` ("Match project", the default) with bitrate scaled from 24/16 Mbit/s at 1080p60 by pixel count × (fps/60)^0.77. Saved as preset name "Match project".
+- **Remove media:** `Project::remove_source` / `clips_using`; media rows are selectable (click), Delete removes the selected media when no timeline clip is selected, right-click → Remove from project. Used media asks first ("Remove media and its N clips"). Ids are never reused, so undo restores both and caches need no reset.
+- **Media types:** import filters in `file_dialog::{VIDEO,AUDIO,IMAGE}_EXTS`. Probe skips `AV_DISPOSITION_ATTACHED_PIC` streams (MP3/M4A cover art would otherwise make audio files look like images). `SourceVideo.kind: Video | Still | Animated` (`#[serde(default)]` = Video, no schema bump): image codecs with ≤ 1 frame are stills, GIF/WebP/APNG with more are animated (`engine::video_kind`).
+- **RGBA path:** `PixelLayout::Rgba` (straight alpha). `VideoDecoder::take_frame` converts formats with the ALPHA/RGB/PAL descriptor flag to RGBA (others to YUV420P as before). `VideoRenderer` uploads one `Rgba8Unorm` plane; `fs_rgba` composites over black (`rgb * a`) until the A2 compositor blends layers. Test: `rgba_images_reach_the_screen` (opaque, 50% and 0% alpha, pillarbox; 0 levels error).
+- **Placement:** every source is fitted (letterboxed, centred) into the project canvas: `void_render::source_rect(src, canvas, window)`, used by the preview (`window = FULL_FRAME`) and export (`window = framing_rect(project → output)`). Before, the preview stretched sources with another aspect ratio while export letterboxed them. Same-aspect sources are unchanged.
+- **Stills:** decoded once (`engine::decode_still`, software) and cached per source in the video worker (keyed by path, so relinks re-decode) and in export's `SourceFrames`. No proxy, no bitrate check, no pre-roll decoder, one thumbnail. `Source.duration` of a still = `settings.image_seconds` at import; trims ignore source bounds and keep `source_in = 0` (`Project::is_still`, `UNLIMITED`). Animated GIFs decode like video (the VAAPI default falls back to software; RGBA frames).
+- **Results:** a 1080×1920 @ 30 project with JPEG, alpha PNG, animated GIF, MKV, FLAC and cover-art MP3: preview letterboxes each correctly; export 1080×1920 @ 30, 690/690 frames, alpha PNG centre (126, 0, 0) vs 128 expected, bars black. Benches unchanged: LATE 0 on all four test clips (decode max 15–21 ms), scrub 67 / 100–117 ms behind the playhead, cut-heavy short.void LATE 0 / 0 underruns, project round trip and export identity still exact. Tests: `crates/engine/tests/media_types.rs` (generated with the ffmpeg CLI; skipped without it), `files_without_kind_load_as_video`, `remove_source_takes_its_clips`, `held_keys_repeat_only_navigation`, `matching_preset_scales_bitrate`, `source_rects`.
 
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅

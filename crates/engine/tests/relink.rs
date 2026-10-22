@@ -38,6 +38,7 @@ fn fixture(name: &str) -> Fixture {
                 frame_rate: Rational::new(60, 1),
                 codec: "h264".into(),
                 bit_rate: 0,
+                kind: Default::default(),
             }),
             audio: vec![],
         }));

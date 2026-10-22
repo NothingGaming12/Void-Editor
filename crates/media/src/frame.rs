@@ -78,12 +78,14 @@ impl VideoFrame {
             Pixel::NV12 => (PixelLayout::Nv12, false, 2),
             Pixel::YUV420P => (PixelLayout::Yuv420p, false, 3),
             Pixel::YUVJ420P => (PixelLayout::Yuv420p, true, 3),
+            Pixel::RGBA => (PixelLayout::Rgba, true, 1),
             _ => return None,
         };
         let h = f.height() as usize;
         let planes = (0..n)
             .map(|i| {
                 let rows = if i == 0 { h } else { h.div_ceil(2) };
+                // (RGBA has a single plane of `h` rows.)
                 let stride = f.stride(i);
                 (pooled_copy(&f.data(i)[..stride * rows]), stride)
             })

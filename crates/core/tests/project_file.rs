@@ -22,6 +22,7 @@ fn source(path: &str, audio_streams: usize, len: f64, fps: i64) -> Source {
             frame_rate: Rational::new(fps, 1),
             codec: "h264".into(),
             bit_rate: 80_000_000,
+            kind: Default::default(),
         }),
         audio: (0..audio_streams)
             .map(|i| SourceAudio {
@@ -45,6 +46,13 @@ fn complex_project() -> Project {
     p.append_source(a);
     p.append_source(b);
     p.place_source(c, secs(30.0));
+    // An end-screen PNG (still image, no audio), stretched to 12 s.
+    let mut png = source("/home/u/videos/end screen.png", 0, 5.0, 25);
+    png.video.as_mut().unwrap().kind = void_core::VideoKind::Still;
+    let png = p.add_source(png);
+    let still = p.append_source(png)[0];
+    let end = p.clip(still).unwrap().1.end();
+    p.trim(still, Edge::End, end + secs(7.0), false);
     let split = p.split_all_at(secs(100.0));
     p.split_all_at(secs(200.0));
     p.split_all_at(secs(250.0));
@@ -92,10 +100,34 @@ fn complex_project_round_trips_exactly() {
     assert!(text.contains("\"../videos/dual audio.mp4\""), "{text}");
     assert!(text.contains("\"../../../mnt/other/music.mp4\""));
     assert!(text.contains("solo: true"));
+    assert!(text.contains("kind: Still"));
     // Ids keep counting from where they were: the next edit makes the same ids.
     let (mut x, mut y) = (project, loaded.project);
     assert_eq!(x.split_all_at(secs(20.0)), y.split_all_at(secs(20.0)));
     assert_eq!(x, y);
+}
+
+#[test]
+fn files_without_kind_load_as_video() {
+    // Version 2 files saved before images existed have no `kind`.
+    let f = ProjectFile::new(complex_project());
+    let text = file::to_string(&f);
+    // Drop `kind` only where it follows `bit_rate` (SourceVideo), not Track's.
+    let mut out = String::new();
+    let mut after_bitrate = false;
+    for line in text.lines() {
+        if after_bitrate && line.trim_start().starts_with("kind:") {
+            after_bitrate = false;
+            continue;
+        }
+        after_bitrate = line.trim_start().starts_with("bit_rate:");
+        out.push_str(line);
+        out.push('\n');
+    }
+    assert!(!out.contains("kind: Still"));
+    let text = out;
+    let loaded = file::from_str(&text).unwrap();
+    assert!(loaded.project.sources.iter().all(|s| s.video.as_ref().unwrap().kind == void_core::VideoKind::Video));
 }
 
 #[test]

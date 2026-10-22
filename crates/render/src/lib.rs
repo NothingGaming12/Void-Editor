@@ -12,7 +12,7 @@ mod video;
 pub use color::ColorSpaceExt;
 pub use headless::{displayed_rgb, headless_device};
 pub use nv12::Nv12Converter;
-pub use video::{FULL_FRAME, VideoRenderer, YuvImage};
+pub use video::{FULL_FRAME, VideoRenderer, YuvImage, fit_rect, source_rect};
 pub use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 
 /// Format of the offscreen output texture.

@@ -4,12 +4,12 @@ use crate::{ColorSpaceExt, OUTPUT_FORMAT};
 use void_core::{ColorSpace, PixelLayout};
 use wgpu::util::DeviceExt;
 
-/// A borrowed 8-bit 4:2:0 image in CPU memory.
+/// A borrowed 8-bit image in CPU memory (4:2:0 YUV, or RGBA).
 pub struct YuvImage<'a> {
     pub width: u32,
     pub height: u32,
     pub layout: PixelLayout,
-    /// `(data, stride)` per plane: 2 planes for NV12, 3 for YUV420P.
+    /// `(data, stride)` per plane: 2 planes for NV12, 3 for YUV420P, 1 for RGBA.
     pub planes: [(&'a [u8], usize); 3],
     pub color: ColorSpace,
 }
@@ -29,6 +29,7 @@ pub struct VideoRenderer {
     layout: wgpu::BindGroupLayout,
     nv12: wgpu::RenderPipeline,
     planar: wgpu::RenderPipeline,
+    rgba: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     params_key: Option<(ColorSpace, u32, u32, [u32; 4])>,
@@ -116,6 +117,7 @@ impl VideoRenderer {
         Self {
             nv12: pipeline("fs_nv12"),
             planar: pipeline("fs_planar"),
+            rgba: pipeline("fs_rgba"),
             layout,
             sampler,
             params,
@@ -197,13 +199,17 @@ impl VideoRenderer {
         let planes = &self.planes[0];
 
         let (cw, ch) = (img.width.div_ceil(2), img.height.div_ceil(2));
-        upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
         match img.layout {
-            PixelLayout::Nv12 => upload(queue, &planes.u, img.planes[1], cw, ch, 2),
+            PixelLayout::Nv12 => {
+                upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
+                upload(queue, &planes.u, img.planes[1], cw, ch, 2);
+            }
             PixelLayout::Yuv420p => {
+                upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
                 upload(queue, &planes.u, img.planes[1], cw, ch, 1);
                 upload(queue, &planes.v, img.planes[2], cw, ch, 1);
             }
+            PixelLayout::Rgba => upload(queue, &planes.y, img.planes[0], img.width, img.height, 4),
         }
 
         let recreated = self.ensure_output(device, out_w, out_h);
@@ -231,6 +237,7 @@ impl VideoRenderer {
             pass.set_pipeline(match img.layout {
                 PixelLayout::Nv12 => &self.nv12,
                 PixelLayout::Yuv420p => &self.planar,
+                PixelLayout::Rgba => &self.rgba,
             });
             pass.set_bind_group(0, &planes.bind_group, &[]);
             pass.draw(0..3, 0..1);
@@ -297,13 +304,19 @@ impl VideoRenderer {
                 view_formats: &[],
             })
         };
-        let y = tex("y", img.width, img.height, wgpu::TextureFormat::R8Unorm);
+        let y = match img.layout {
+            PixelLayout::Rgba => tex("rgba", img.width, img.height, wgpu::TextureFormat::Rgba8Unorm),
+            _ => tex("y", img.width, img.height, wgpu::TextureFormat::R8Unorm),
+        };
         let (u, v) = match img.layout {
             PixelLayout::Nv12 => {
                 (tex("uv", cw, ch, wgpu::TextureFormat::Rg8Unorm), tex("unused", 1, 1, wgpu::TextureFormat::R8Unorm))
             }
             PixelLayout::Yuv420p => {
                 (tex("u", cw, ch, wgpu::TextureFormat::R8Unorm), tex("v", cw, ch, wgpu::TextureFormat::R8Unorm))
+            }
+            PixelLayout::Rgba => {
+                (tex("unused", 1, 1, wgpu::TextureFormat::R8Unorm), tex("unused", 1, 1, wgpu::TextureFormat::R8Unorm))
             }
         };
         let views = [&y, &u, &v].map(|t| t.create_view(&Default::default()));
@@ -322,9 +335,35 @@ impl VideoRenderer {
     }
 }
 
-/// Shader uniform: 3 matrix rows + chroma offset (normalised to texture coords).
 /// The full source frame (no crop).
 pub const FULL_FRAME: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// Where a `src`-sized frame sits in a `canvas`-sized frame when fitted
+/// whole and centred (letterboxed), as a normalised canvas rectangle.
+pub fn fit_rect(src: [u32; 2], canvas: [u32; 2]) -> [f32; 4] {
+    let src_ar = src[0] as f64 / src[1].max(1) as f64;
+    let canvas_ar = canvas[0] as f64 / canvas[1].max(1) as f64;
+    if (src_ar - canvas_ar).abs() < 1e-3 {
+        FULL_FRAME
+    } else if src_ar > canvas_ar {
+        let h = (canvas_ar / src_ar) as f32;
+        [0.0, (1.0 - h) / 2.0, 1.0, h]
+    } else {
+        let w = (src_ar / canvas_ar) as f32;
+        [(1.0 - w) / 2.0, 0.0, w, 1.0]
+    }
+}
+
+/// The shader's source rectangle (see [`VideoRenderer::draw_cropped`]) for a
+/// source fitted into the project canvas, viewed through `window` (a
+/// normalised rectangle of the canvas: [`FULL_FRAME`] for the preview, the
+/// export framing for other output shapes). Preview and export both use this,
+/// so a source with another aspect ratio (a square PNG, a vertical clip) is
+/// letterboxed identically in both.
+pub fn source_rect(src: [u32; 2], canvas: [u32; 2], window: [f32; 4]) -> [f32; 4] {
+    let r = fit_rect(src, canvas);
+    [(window[0] - r[0]) / r[2], (window[1] - r[1]) / r[3], window[2] / r[2], window[3] / r[3]]
+}
 
 /// Shader uniform: 3 matrix rows, chroma offset (normalised to texture
 /// coords) and the source crop rectangle.
@@ -382,5 +421,27 @@ impl VideoRenderer {
             out.extend_from_slice(&data[y * padded as usize..][..row as usize]);
         }
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_rects() {
+        // Same aspect: the whole source fills the window.
+        assert_eq!(source_rect([1280, 720], [1920, 1080], FULL_FRAME), FULL_FRAME);
+        // Square image in 16:9: pillarboxed, centred.
+        let r = source_rect([1000, 1000], [1920, 1080], FULL_FRAME);
+        let w = 1080.0 / 1920.0;
+        assert!((r[2] - 1.0 / w).abs() < 1e-5 && (r[0] + (1.0 - w) / 2.0 / w).abs() < 1e-5, "{r:?}");
+        assert_eq!(r[1], 0.0);
+        // Output uv 0.5 maps to source uv 0.5 (centred).
+        assert!((r[0] + 0.5 * r[2] - 0.5).abs() < 1e-5);
+        // A window equal to the fitted rectangle shows exactly the source.
+        let fit = fit_rect([1000, 1000], [1920, 1080]);
+        let s = source_rect([1000, 1000], [1920, 1080], fit);
+        assert!(s.iter().zip(FULL_FRAME).all(|(a, b)| (a - b).abs() < 1e-5), "{s:?}");
     }
 }
