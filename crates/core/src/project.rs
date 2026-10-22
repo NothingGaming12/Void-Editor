@@ -99,6 +99,106 @@ pub struct Clip {
     /// Placement of a video/image clip in the frame (identity = fitted, centred).
     #[serde(default, skip_serializing_if = "Transform::is_identity")]
     pub transform: Transform,
+    /// Playback speed: source time advances `speed` × as fast as the
+    /// timeline. `duration` is the length *on the timeline*, so the clip
+    /// covers `duration × speed` of the source.
+    #[serde(default, skip_serializing_if = "Speed::is_normal")]
+    pub speed: Speed,
+    /// With a speed change, keep the audio's pitch (time-stretch) instead of
+    /// resampling it (higher/lower pitch, like a tape).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub keep_pitch: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// A clip's playback speed as an exact ratio (source seconds per timeline
+/// second), so timeline ↔ source mapping stays integer flicks with no drift.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Speed(pub Rational);
+
+impl Speed {
+    pub const NORMAL: Speed = Speed(Rational::new(1, 1));
+    pub const MIN: f64 = 0.1;
+    pub const MAX: f64 = 10.0;
+    /// Steps for the faster/slower keys (Ctrl+] / Ctrl+[).
+    pub const STEPS: &[f64] = &[0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0];
+
+    /// Nearest ratio with denominator ≤ 1000 (0.1 % steps), clamped to
+    /// [`MIN`](Self::MIN)…[`MAX`](Self::MAX).
+    pub fn from_f64(x: f64) -> Speed {
+        let x = if x.is_finite() { x.clamp(Self::MIN, Self::MAX) } else { 1.0 };
+        let num = (x * 1000.0).round() as i64;
+        let g = gcd(num, 1000);
+        Speed(Rational::new(num / g, 1000 / g)).checked()
+    }
+
+    pub fn as_f64(self) -> f64 {
+        self.0.as_f64()
+    }
+
+    pub fn is_normal(&self) -> bool {
+        self.0.num == self.0.den
+    }
+
+    /// Valid and within range (a hand-edited file could hold anything).
+    pub fn checked(self) -> Speed {
+        let Rational { num, den } = self.0;
+        if num <= 0 || den <= 0 || num > 1_000_000 || den > 1_000_000 {
+            return Speed::NORMAL;
+        }
+        let x = self.as_f64();
+        if (Self::MIN - 1e-9..=Self::MAX + 1e-9).contains(&x) {
+            let g = gcd(num, den);
+            Speed(Rational::new(num / g, den / g))
+        } else {
+            Speed::from_f64(x)
+        }
+    }
+
+    /// Source time covered by `timeline` time at this speed (floor).
+    pub fn source_span(self, timeline: Time) -> Time {
+        Time((timeline.0 as i128 * self.0.num as i128).div_euclid(self.0.den as i128) as i64)
+    }
+
+    /// Timeline time needed to play `source` time at this speed (floor).
+    pub fn timeline_span(self, source: Time) -> Time {
+        Time((source.0 as i128 * self.0.den as i128).div_euclid(self.0.num as i128) as i64)
+    }
+
+    /// The next step up (`faster`) or down from [`STEPS`](Self::STEPS).
+    pub fn step(self, faster: bool) -> Speed {
+        let x = self.as_f64();
+        let next = if faster {
+            Self::STEPS.iter().copied().find(|&s| s > x + 1e-6).unwrap_or(Self::MAX)
+        } else {
+            Self::STEPS.iter().rev().copied().find(|&s| s < x - 1e-6).unwrap_or(Self::MIN)
+        };
+        Speed::from_f64(next)
+    }
+
+    /// "200%", "33.3%".
+    pub fn label(self) -> String {
+        let pct = self.as_f64() * 100.0;
+        if (pct - pct.round()).abs() < 0.05 { format!("{:.0}%", pct) } else { format!("{:.1}%", pct) }
+    }
+}
+
+impl Default for Speed {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 { a.abs().max(1) } else { gcd(b, a % b) }
 }
 
 /// Where a video or image clip sits in the project frame, on top of the
@@ -152,7 +252,17 @@ impl Clip {
 
     /// Source time shown/heard at timeline time `t`.
     pub fn source_time(&self, t: Time) -> Time {
-        self.source_in + (t - self.start)
+        self.source_in + self.speed.source_span(t - self.start)
+    }
+
+    /// Timeline time at which source time `st` plays (inverse of [`Self::source_time`]).
+    pub fn timeline_time(&self, st: Time) -> Time {
+        self.start + self.speed.timeline_span(st - self.source_in)
+    }
+
+    /// End of the source range the clip plays.
+    pub fn source_end(&self) -> Time {
+        self.source_time(self.end())
     }
 }
 
@@ -245,8 +355,9 @@ impl Project {
         self.next_id = next;
     }
 
-    /// Make a loaded project consistent: clips sorted per track, and the id
-    /// counter past every id in use (a hand-edited file can't cause id reuse).
+    /// Make a loaded project consistent: clips sorted per track, speeds in
+    /// range, and the id counter past every id in use (a hand-edited file
+    /// can't cause id reuse).
     /// Never drops anything.
     pub fn repair(&mut self) {
         let mut max = 0u64;
@@ -256,8 +367,9 @@ impl Project {
         for t in &mut self.tracks {
             max = max.max(t.id as u64);
             t.clips.sort_by_key(|c| c.start);
-            for c in &t.clips {
+            for c in &mut t.clips {
                 max = max.max(c.id).max(c.link.unwrap_or(0));
+                c.speed = c.speed.checked();
             }
         }
         self.next_id = self.next_id.max(max + 1);
@@ -449,6 +561,8 @@ impl Project {
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
             transform: Transform::IDENTITY,
+            speed: Speed::NORMAL,
+            keep_pitch: true,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id

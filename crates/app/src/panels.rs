@@ -267,6 +267,48 @@ fn proxy_line(ui: &mut egui::Ui, r: &crate::theme::Roles, status: Option<void_en
 }
 
 /// Context-sensitive info about the selection (read-only until editing lands).
+/// Speed (%) and keep-pitch for the selected clips (with their links).
+fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Project, clip: &void_core::Clip) {
+    let r = app.theme.roles.clone();
+    let ids: Vec<void_core::ClipId> =
+        if app.selection.contains(&clip.id) { app.selection.iter().copied().collect() } else { vec![clip.id] };
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Speed").color(r.text_hint));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let reset = ui.add_enabled(!clip.speed.is_normal(), egui::Button::new("100%").small());
+            if reset.on_hover_text("Normal speed").clicked() {
+                app.set_speed(&ids, void_core::Speed::NORMAL);
+            }
+            let mut pct = clip.speed.as_f64() * 100.0;
+            let resp = ui.add(
+                egui::DragValue::new(&mut pct)
+                    .range(void_core::Speed::MIN * 100.0..=void_core::Speed::MAX * 100.0)
+                    .speed(1.0)
+                    .max_decimals(1)
+                    .suffix(" %"),
+            );
+            let resp = resp.on_hover_text("Clip speed (Ctrl+] faster, Ctrl+[ slower). Later clips ripple to fit.");
+            if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
+                let done = !resp.dragged() && !resp.has_focus();
+                let speed = void_core::Speed::from_f64(pct / 100.0);
+                let mut p = project.clone();
+                if !p.set_speed(&ids, speed) && clip.speed != speed {
+                    app.status = Some(format!("Speed {}: no room, it would overlap another clip", speed.label()));
+                }
+                app.apply_live("Speed", p, done);
+            }
+        });
+    });
+    let mut keep = clip.keep_pitch;
+    let resp = ui
+        .checkbox(&mut keep, RichText::new("Keep pitch").color(r.text))
+        .on_hover_text("On: time-stretch the audio (same pitch). Off: resample it (pitch follows the speed).");
+    if resp.changed() {
+        app.edit("Keep pitch", |p| p.set_keep_pitch(&ids, keep));
+    }
+}
+
 pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
     heading(ui, app, "Properties");
@@ -304,8 +346,12 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             row(ui, "End", clip.end().to_string());
             row(ui, "Duration", clip.duration.to_string());
             row(ui, "Source in", clip.source_in.to_string());
+            row(ui, "Source out", clip.source_end().to_string());
             if clip.link.is_some() {
                 row(ui, "Linked", "yes".into());
+            }
+            if !project.is_still(clip) {
+                speed_controls(app, ui, &project, clip);
             }
             if clip.stream == StreamRef::Video {
                 ui.add_space(10.0);

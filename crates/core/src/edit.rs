@@ -8,7 +8,7 @@
 //! largest amount that fits.
 
 use crate::Time;
-use crate::project::{Clip, ClipId, LinkId, Project, TrackId, VideoKind};
+use crate::project::{Clip, ClipId, LinkId, Project, Speed, TrackId, VideoKind};
 use std::collections::{BTreeSet, HashMap};
 
 /// "No source limit" for stills: far beyond any timeline (≈ 1.5 years).
@@ -51,12 +51,14 @@ impl Project {
         self.clip(id).map(|(t, _)| t.id)
     }
 
-    /// Source duration available after `clip.source_in` (unlimited for stills).
+    /// Timeline length the source can fill from `clip.source_in` at the
+    /// clip's speed (unlimited for stills).
     fn source_remaining(&self, clip: &Clip) -> Time {
         if self.is_still(clip) {
             return UNLIMITED;
         }
-        self.source(clip.source).map_or(clip.source_in + clip.duration, |s| s.duration) - clip.source_in
+        let end = self.source(clip.source).map_or(clip.source_end(), |s| s.duration);
+        clip.speed.timeline_span(end - clip.source_in)
     }
 
     /// A clip of a still image: any length, no source position.
@@ -79,7 +81,7 @@ impl Project {
             let right = Clip {
                 id: self.next_id(),
                 start: at,
-                source_in: clip.source_in + (at - clip.start),
+                source_in: clip.source_time(at),
                 duration: clip.end() - at,
                 link: right_link,
                 // The cut point gets no fade; each half keeps its outer fade.
@@ -197,7 +199,7 @@ impl Project {
                     m
                 }
                 Edge::Start => {
-                    let mut m = if self.is_still(c) { UNLIMITED } else { c.source_in };
+                    let mut m = if self.is_still(c) { UNLIMITED } else { c.speed.timeline_span(c.source_in) };
                     if !ripple {
                         let prev = track
                             .clips
@@ -229,12 +231,12 @@ impl Project {
                 (Edge::End, _) => c.duration += grow,
                 // Ripple start: content trimmed at the head, clip start stays.
                 (Edge::Start, true) => {
-                    c.source_in -= grow;
+                    c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
                     c.duration += grow;
                 }
                 (Edge::Start, false) => {
                     c.start -= grow;
-                    c.source_in -= grow;
+                    c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
                     c.duration += grow;
                 }
             }
@@ -254,6 +256,71 @@ impl Project {
             t.clips.sort_by_key(|c| c.start);
         }
         grow
+    }
+
+    /// Set the playback speed of `ids` and their links. Each clip keeps its
+    /// start and the source range it plays, so its timeline length becomes
+    /// `source range / speed` (at least one frame); clips after it ripple by
+    /// the change on all tracks (sync-lock, like ripple trims). Stills have no
+    /// speed and are skipped. Returns false (changing nothing) if nothing
+    /// changed or the result would overlap.
+    pub fn set_speed(&mut self, ids: &[ClipId], speed: Speed) -> bool {
+        let speed = speed.checked();
+        let frame = self.one_frame();
+        let mut next = self.clone();
+        let mut done: BTreeSet<ClipId> = BTreeSet::new();
+        let mut changed = false;
+        for &id in ids {
+            if done.contains(&id) {
+                continue;
+            }
+            let group: Vec<ClipId> = next
+                .with_links(&[id])
+                .into_iter()
+                .filter(|&g| next.clip(g).is_some_and(|(_, c)| !next.is_still(c)))
+                .collect();
+            done.extend(next.with_links(&[id]));
+            if group.is_empty() {
+                continue;
+            }
+            let end_of = |p: &Project| group.iter().filter_map(|&g| p.clip(g)).map(|(_, c)| c.end()).max().unwrap();
+            let old_end = end_of(&next);
+            for &g in &group {
+                let c = next.clip_mut(g).unwrap();
+                if c.speed == speed {
+                    continue;
+                }
+                let span = c.source_end() - c.source_in;
+                c.speed = speed;
+                c.duration = speed.timeline_span(span).max(frame);
+                clamp_fades(c);
+                changed = true;
+            }
+            let delta = end_of(&next) - old_end;
+            if delta != Time::ZERO {
+                next.shift_after(old_end, delta, &group);
+            }
+            for t in &mut next.tracks {
+                t.clips.sort_by_key(|c| c.start);
+            }
+        }
+        let overlaps = next.tracks.iter().any(|t| t.clips.windows(2).any(|w| w[1].start < w[0].end()));
+        if !changed || overlaps {
+            return false;
+        }
+        *self = next;
+        true
+    }
+
+    /// Choose time-stretching (keep pitch) or resampling for `ids` and their links.
+    pub fn set_keep_pitch(&mut self, ids: &[ClipId], keep: bool) -> bool {
+        let mut changed = false;
+        for id in self.with_links(ids) {
+            if let Some(c) = self.clip_mut(id) {
+                changed |= std::mem::replace(&mut c.keep_pitch, keep) != keep;
+            }
+        }
+        changed
     }
 
     /// Set clip volume (dB) on `ids`. Returns true if anything changed.
@@ -611,5 +678,86 @@ mod tests {
         let (p, v) = project(1);
         let g = p.with_links(&[v[0]]);
         assert!(g.iter().any(|&id| p.clip(id).unwrap().1.stream == StreamRef::Audio(1)));
+    }
+
+    #[test]
+    fn speed_changes_length_and_ripples() {
+        let (mut p, v) = project(3);
+        add_video(&mut p, 1, 25.0, 2.0); // overlay after the edit point
+        // 2×: the 10 s clip plays its 10 s of source in 5 s; later clips (and
+        // the overlay) move left 5 s on every track, linked audio follows.
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(2.0)));
+        assert_eq!(v1(&p), vec![(0.0, 5.0, 0.0), (5.0, 10.0, 0.0), (15.0, 10.0, 0.0)]);
+        assert_eq!(a1(&p), vec![(0.0, 5.0), (5.0, 10.0), (15.0, 10.0)]);
+        assert_eq!(p.tracks_of(TrackKind::Video).nth(1).unwrap().clips[0].start, secs(20.0));
+        let c = p.clip(v[0]).unwrap().1.clone();
+        assert_eq!(c.source_time(secs(2.5)), secs(5.0));
+        assert_eq!(c.timeline_time(secs(5.0)), secs(2.5));
+        assert_eq!(c.source_end(), secs(10.0));
+        // Half speed: twice as long, pushes the rest right.
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(0.5)));
+        assert_eq!(v1(&p)[..2], [(0.0, 20.0, 0.0), (20.0, 10.0, 0.0)]);
+        assert!(!p.set_speed(&[v[0]], Speed::from_f64(0.5)), "unchanged");
+        // Back to normal restores the original layout exactly.
+        assert!(p.set_speed(&[v[0]], Speed::NORMAL));
+        assert_eq!(v1(&p), vec![(0.0, 10.0, 0.0), (10.0, 10.0, 0.0), (20.0, 10.0, 0.0)]);
+        assert_eq!(p.tracks_of(TrackKind::Video).nth(1).unwrap().clips[0].start, secs(25.0));
+    }
+
+    #[test]
+    fn split_and_trim_follow_speed() {
+        let (mut p, v) = project(1);
+        p.trim(v[0], Edge::Start, secs(2.0), true); // source 2..10
+        p.set_speed(&[v[0]], Speed::from_f64(2.0)); // timeline 0..4
+        // Split at 1 s on the timeline = 2 s into the source range.
+        let right = p.split(&[v[0]], secs(1.0));
+        assert_eq!(v1(&p), vec![(0.0, 1.0, 2.0), (1.0, 3.0, 4.0)]);
+        let r = p.clip(right[0]).unwrap().1.clone();
+        assert_eq!(r.speed, Speed::from_f64(2.0), "halves keep the speed");
+        assert_eq!(r.source_end(), secs(10.0));
+        // The source (30 s) limits the end: 18 s of source left = 9 s at 2×.
+        p.trim(right[0], Edge::End, secs(100.0), false);
+        assert_eq!(v1(&p)[1], (1.0, 13.0, 4.0));
+        // The start can extend back over the 2 s of source before it = 1 s.
+        p.trim(v[0], Edge::Start, secs(-10.0), true);
+        assert_eq!(v1(&p)[0], (0.0, 2.0, 0.0));
+    }
+
+    #[test]
+    fn speed_rejects_collisions_and_skips_stills() {
+        let (mut p, v) = project(1);
+        // The linked audio was trimmed alone to 0..6, and an unlinked clip
+        // sits at 7..9 on A1, before the group's end (10 s), so it doesn't ripple.
+        let audio = p.with_links(&[v[0]])[1];
+        p.clip_mut(audio).unwrap().duration = secs(6.0);
+        let a1_id = p.tracks_of(TrackKind::Audio).next().unwrap().id;
+        let src = p.sources[0].id;
+        p.insert_clip(a1_id, src, crate::StreamRef::Audio(1), secs(7.0), secs(2.0), None);
+        let before = p.clone();
+        assert!(!p.set_speed(&[v[0]], Speed::from_f64(0.5)), "audio would grow over the 7 s clip");
+        assert_eq!(p, before, "nothing changed");
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(2.0)), "speeding up fits");
+        let mut still = before.clone();
+        still.sources[0].video.as_mut().unwrap().kind = VideoKind::Still;
+        assert!(!still.set_speed(&[v[0]], Speed::from_f64(2.0)) || still.clip(v[0]).unwrap().1.speed.is_normal());
+        assert!(still.clip(v[0]).unwrap().1.speed.is_normal(), "stills have no speed");
+    }
+
+    #[test]
+    fn speed_values() {
+        assert_eq!(Speed::from_f64(0.5), Speed(crate::Rational::new(1, 2)));
+        assert_eq!(Speed::from_f64(1.0 / 3.0), Speed(crate::Rational::new(333, 1000)));
+        assert_eq!(Speed::from_f64(50.0).as_f64(), Speed::MAX);
+        assert_eq!(Speed::from_f64(f64::NAN), Speed::NORMAL);
+        assert_eq!(Speed::NORMAL.step(true), Speed::from_f64(1.25));
+        assert_eq!(Speed::NORMAL.step(false), Speed::from_f64(0.75));
+        assert_eq!(Speed::from_f64(1.1).step(false), Speed::NORMAL);
+        assert_eq!(Speed::from_f64(10.0).step(true), Speed::from_f64(10.0));
+        assert_eq!(Speed::from_f64(2.0).label(), "200%");
+        assert_eq!(Speed::from_f64(1.0 / 3.0).label(), "33.3%");
+        // Exact mapping: 2 h at 1/3 speed round-trips within a flick.
+        let s = Speed::from_f64(1.0 / 3.0);
+        let t = secs(7200.0);
+        assert!((s.source_span(s.timeline_span(t)) - t).0.abs() <= 1);
     }
 }

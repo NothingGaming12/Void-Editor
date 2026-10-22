@@ -9,6 +9,12 @@
 //! gain, fade-in/out (equal-power) and track volume; the sum is metered, then
 //! clamped to [-1, 1].
 //!
+//! Clip speed: a clip at speed *s* reads `frames × s` of source per `frames`
+//! of output. With `keep_pitch` (the default) the decoded source goes
+//! through a Rubber Band [`Stretcher`]; without it the decoder's resampler
+//! plays the source *s* × as fast, so the pitch moves with the speed. Both
+//! run here, so preview and export sound the same.
+//!
 //! Opening a decoder and seeking costs 15–45 ms per audio stream on large
 //! files, which is too long for the realtime worker: it keeps only ~150 ms
 //! queued, and a cut can start two streams at once. With
@@ -21,8 +27,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use void_audio::mix::{self, ClipEnvelope};
+use void_audio::stretch::Stretcher;
 use void_core::time::TICKS_PER_SECOND;
-use void_core::{ClipId, Project, StreamRef, Time, TrackKind};
+use void_core::{Clip, ClipId, Project, Speed, StreamRef, Time, TrackKind};
 use void_media::AudioDecoder;
 
 /// Output channels (stereo).
@@ -40,8 +47,13 @@ struct ClipReader {
     dec: AudioDecoder,
     /// Source time of the first sample in `buf` (`None` until the first read).
     next: Option<Time>,
+    /// Output samples (after any speed change), interleaved.
     buf: VecDeque<f32>,
     eof: bool,
+    /// The speed this reader is set up for.
+    speed: Speed,
+    /// Pitch-preserving speed change (`keep_pitch` and speed ≠ 1).
+    stretch: Option<Stretcher>,
 }
 
 /// Open readers for clips starting this far ahead of the playhead.
@@ -57,6 +69,8 @@ struct PrepareRequest {
     stream: usize,
     /// Source time to seek to (the clip's first sample).
     at: Time,
+    speed: Speed,
+    keep_pitch: bool,
 }
 
 /// Helper thread that opens clip readers ahead of the playhead.
@@ -132,6 +146,8 @@ impl TimelineAudio {
                 name: source.name.clone(),
                 stream,
                 at: clip.source_in,
+                speed: clip.speed,
+                keep_pitch: clip.keep_pitch,
             };
             if pf.requests.send(req).is_ok() {
                 pf.pending.insert(clip.id);
@@ -215,7 +231,7 @@ impl TimelineAudio {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
                         match AudioDecoder::open(&source.path, Some(stream), rate, CHANNELS as u16) {
-                            Ok(dec) => e.insert(ClipReader { dec, next: None, buf: VecDeque::new(), eof: false }),
+                            Ok(dec) => e.insert(ClipReader::new(dec)),
                             Err(err) => {
                                 log::warn!("audio {}: {err:#}", source.name);
                                 continue;
@@ -226,6 +242,7 @@ impl TimelineAudio {
                 let n = (i1 - i0) * CHANNELS;
                 self.scratch.clear();
                 self.scratch.resize(n, 0.0);
+                reader.configure(clip, rate);
                 reader.read(src_time, i1 - i0, rate, &mut self.scratch);
                 mix::mix_clip(
                     &mut out[i0 * CHANNELS..i1 * CHANNELS],
@@ -274,15 +291,72 @@ impl ClipReader {
             log::warn!("{e:#}");
             return None;
         }
-        let mut reader = ClipReader { dec, next: Some(req.at), buf: VecDeque::new(), eof: false };
+        let mut reader = ClipReader::new(dec);
+        reader.set_speed(req.speed, req.keep_pitch, rate);
+        reader.restart(req.at);
+        reader.next = Some(req.at);
         let preroll = (PREROLL_SECONDS * rate as f64) as usize * CHANNELS;
         reader.fill(preroll);
         Some(reader)
     }
 
-    /// Decode until `buf` holds at least `samples` samples (or the stream ends).
+    fn new(dec: AudioDecoder) -> Self {
+        Self { dec, next: None, buf: VecDeque::new(), eof: false, speed: Speed::NORMAL, stretch: None }
+    }
+
+    /// Follow the clip's speed settings (they change with edits). A change
+    /// makes the next read seek.
+    fn configure(&mut self, clip: &Clip, rate: u32) {
+        if self.set_speed(clip.speed, clip.keep_pitch, rate) {
+            self.next = None;
+        }
+    }
+
+    /// Returns whether anything changed.
+    fn set_speed(&mut self, speed: Speed, keep_pitch: bool, rate: u32) -> bool {
+        let stretch = keep_pitch && !speed.is_normal();
+        if speed == self.speed && stretch == self.stretch.is_some() {
+            return false;
+        }
+        self.speed = speed;
+        // Resampling covers the speed unless the stretcher does.
+        self.dec.set_speed(if stretch { Speed::NORMAL.0 } else { speed.0 });
+        self.stretch = stretch.then(|| Stretcher::new(rate, CHANNELS, speed.as_f64()));
+        true
+    }
+
+    /// Seek the decoder to source time `at` and drop everything buffered.
+    fn restart(&mut self, at: Time) {
+        if let Err(e) = self.dec.seek(at) {
+            log::warn!("{e:#}");
+        }
+        self.buf.clear();
+        self.eof = false;
+        if let Some(s) = &mut self.stretch {
+            s.reset();
+        }
+    }
+
+    /// Decode until `buf` holds at least `samples` output samples (or the stream ends).
     fn fill(&mut self, samples: usize) {
-        while self.buf.len() < samples && !self.eof {
+        while self.buf.len() < samples {
+            if let Some(s) = &mut self.stretch {
+                let want = (samples - self.buf.len()).div_ceil(CHANNELS);
+                if s.pull(&mut self.buf, want) > 0 {
+                    continue;
+                }
+                if s.drained() {
+                    return;
+                }
+                match self.dec.next_chunk() {
+                    Ok(Some(c)) => s.push(&c.samples, false),
+                    Ok(None) | Err(_) => s.push(&[], true),
+                }
+                continue;
+            }
+            if self.eof {
+                return;
+            }
             match self.dec.next_chunk() {
                 Ok(Some(c)) => self.buf.extend(c.samples),
                 Ok(None) | Err(_) => self.eof = true,
@@ -290,21 +364,19 @@ impl ClipReader {
         }
     }
 
-    /// Write `frames` frames starting at source time `at` into `out` (zero-filled past the end).
+    /// Write `frames` output frames starting at source time `at` into `out`
+    /// (zero-filled past the end). They cover `frames × speed` of source.
     fn read(&mut self, at: Time, frames: usize, rate: u32, out: &mut [f32]) {
         let tolerance = Time(2 * TICKS_PER_SECOND / 1000);
         if self.next.is_none_or(|next| (at - next).0.abs() > tolerance.0) {
-            if let Err(e) = self.dec.seek(at) {
-                log::warn!("{e:#}");
-            }
-            self.buf.clear();
-            self.eof = false;
+            self.restart(at);
         }
         self.fill(frames * CHANNELS);
         let n = (frames * CHANNELS).min(self.buf.len());
         for (o, s) in out.iter_mut().zip(self.buf.drain(..n)) {
             *o = s;
         }
-        self.next = Some(at + Time(frames as i64 * TICKS_PER_SECOND / rate as i64));
+        let played = Time(frames as i64 * TICKS_PER_SECOND / rate as i64);
+        self.next = Some(at + self.speed.source_span(played));
     }
 }

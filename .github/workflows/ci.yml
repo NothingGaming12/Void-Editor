@@ -14,10 +14,11 @@ jobs:
     steps:
       - name: Install system dependencies
         # rust: cargo, rustfmt, clippy · clang: bindgen · ffmpeg: linked libraries
+        # rubberband: keep-pitch speed changes (linked directly)
         # vulkan-swrast: Mesa lavapipe, so the GPU colour test runs on the CPU
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust clang pkgconf ffmpeg libva alsa-lib vulkan-icd-loader vulkan-swrast
+            git rust clang pkgconf ffmpeg rubberband libva alsa-lib vulkan-icd-loader vulkan-swrast
 
       - uses: actions/checkout@v5
 

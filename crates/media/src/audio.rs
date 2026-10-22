@@ -27,6 +27,9 @@ pub struct AudioDecoder {
     sent_eof: bool,
     /// Drop decoded audio before this time (set by `seek`).
     skip_until: Option<Time>,
+    /// Playback speed (source seconds per output second). Not 1: the
+    /// resampler plays the source faster/slower, shifting its pitch.
+    speed: Rational,
 }
 
 unsafe impl Send for AudioDecoder {}
@@ -63,7 +66,24 @@ impl AudioDecoder {
             frame: frame::Audio::empty(),
             sent_eof: false,
             skip_until: None,
+            speed: Rational::new(1, 1),
         })
+    }
+
+    /// Play the source `speed` × as fast by resampling (pitch changes with
+    /// speed, like a tape). Output stays at `out_rate`. Takes effect from the
+    /// next [`Self::seek`]; returns whether it changed.
+    pub fn set_speed(&mut self, speed: Rational) -> bool {
+        if speed == self.speed || !speed.is_valid() {
+            return false;
+        }
+        self.speed = speed;
+        self.resampler = None;
+        true
+    }
+
+    pub fn speed(&self) -> Rational {
+        self.speed
     }
 
     pub fn out_rate(&self) -> u32 {
@@ -138,6 +158,8 @@ impl AudioDecoder {
             }
         }
         let out_layout = ChannelLayout::default(self.out_channels as i32);
+        // At speed s, the source's rate R is resampled as if it were R × s.
+        let (in_rate, out_rate) = speed_rates(self.frame.rate(), self.out_rate, self.speed);
         if self.resampler.is_none() {
             let mut in_layout = self.frame.channel_layout();
             if in_layout.is_empty() {
@@ -146,13 +168,16 @@ impl AudioDecoder {
             self.resampler = Some(resampling::Context::get(
                 self.frame.format(),
                 in_layout,
-                self.frame.rate(),
+                in_rate,
                 format::Sample::F32(format::sample::Type::Packed),
                 out_layout,
-                self.out_rate,
+                out_rate,
             )?);
         }
-        let capacity = self.frame.samples() * self.out_rate as usize / self.frame.rate().max(1) as usize + 64;
+        // The resampler only reads the frame's rate as a check; label it with
+        // the rate it was configured for.
+        unsafe { (*self.frame.as_mut_ptr()).sample_rate = in_rate as i32 };
+        let capacity = (self.frame.samples() as u64 * out_rate as u64 / in_rate.max(1) as u64) as usize + 64;
         let mut out = frame::Audio::new(format::Sample::F32(format::sample::Type::Packed), capacity, out_layout);
         self.resampler.as_mut().unwrap().run(&self.frame, &mut out)?;
 
@@ -162,7 +187,8 @@ impl AudioDecoder {
         let mut samples = data.to_vec();
 
         if let Some(target) = self.skip_until {
-            let skip_frames = ((target - time).as_seconds() * self.out_rate as f64).round().max(0.0) as usize;
+            let skip_frames =
+                ((target - time).as_seconds() * self.out_rate as f64 / self.speed.as_f64()).round().max(0.0) as usize;
             if skip_frames >= samples.len() / ch {
                 return Ok(None);
             }
@@ -174,8 +200,48 @@ impl AudioDecoder {
     }
 }
 
+/// Resampler rates that play a `source_rate` stream `speed` × as fast at
+/// `out_rate`: the exact ratio `out_rate / (source_rate × speed)`, reduced so
+/// both fit the resampler's `int` rates.
+fn speed_rates(source_rate: u32, out_rate: u32, speed: Rational) -> (u32, u32) {
+    if speed.num == speed.den {
+        return (source_rate, out_rate);
+    }
+    let (mut a, mut b) = (source_rate as u64 * speed.num as u64, out_rate as u64 * speed.den as u64);
+    let g = gcd(a, b);
+    (a, b) = (a / g, b / g);
+    // Still too large (odd rates and fine ratios): approximate, keeping the ratio.
+    while a > i32::MAX as u64 || b > i32::MAX as u64 {
+        (a, b) = (a.div_ceil(2), b.div_ceil(2));
+    }
+    // swresample needs a sensible minimum rate to build its filter.
+    let scale = (8000u64).div_ceil(a.min(b)).max(1);
+    ((a * scale).min(i32::MAX as u64) as u32, (b * scale).min(i32::MAX as u64) as u32)
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a.max(1) } else { gcd(b, a % b) }
+}
+
 fn bytemuck_cast(bytes: &[u8]) -> &[f32] {
     assert_eq!(bytes.as_ptr() as usize % std::mem::align_of::<f32>(), 0);
     // SAFETY: FFmpeg buffers are suitably aligned; length is a multiple of 4.
     unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f32, bytes.len() / 4) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_rates_keep_the_ratio() {
+        assert_eq!(speed_rates(48_000, 48_000, Rational::new(1, 1)), (48_000, 48_000));
+        let ratio = |(a, b): (u32, u32)| b as f64 / a as f64;
+        for (src, num, den) in [(48_000, 2, 1), (44_100, 1, 2), (48_000, 333, 1000), (96_000, 10, 1), (44_100, 1, 10)] {
+            let r = speed_rates(src, 48_000, Rational::new(num, den));
+            let exact = 48_000.0 / (src as f64 * num as f64 / den as f64);
+            assert!((ratio(r) / exact - 1.0).abs() < 1e-9, "{src} × {num}/{den}: {r:?}");
+            assert!(r.0 >= 8000 && r.1 >= 8000 && r.0 <= i32::MAX as u32 && r.1 <= i32::MAX as u32);
+        }
+    }
 }

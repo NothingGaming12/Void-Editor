@@ -6,6 +6,7 @@
 //! for A/V sync. The multi-track mixer (Phase 5) will feed this same queue.
 
 pub mod mix;
+pub mod stretch;
 
 use anyhow::{Context as _, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};

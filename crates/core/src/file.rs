@@ -14,8 +14,14 @@
 //!
 //! Adding a version: copy the current structs into a frozen `vN` module, bump
 //! [`VERSION`], change the current structs, and add `vN → current` to
-//! [`from_str`]. Fields that only gain a default can use `#[serde(default)]`
-//! without a version bump.
+//! [`from_str`]. A version whose only change is new fields with neutral
+//! defaults can migrate by parsing with the current structs (v2 → v3), and
+//! still gets a bump when an older build would silently drop the new data.
+//!
+//! History: v1 = Phase 4 model. v2 = mixer, marks, relative media, view and
+//! export state. v3 = per-clip `speed` and `keep_pitch` (an older build
+//! would ignore them and play the clips at the wrong speed, so v2 builds
+//! refuse v3 files instead).
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -24,7 +30,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -294,8 +300,11 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
     };
     match version {
         1 => Ok(ron::from_str::<v1::File>(s).map_err(parse)?.migrate()),
-        VERSION => {
+        // v2 → v3 only added clip `speed` (default normal) and `keep_pitch`
+        // (default on), so v2 files parse with the current structs.
+        2 | VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
+            file.version = VERSION;
             file.project.repair();
             Ok(file)
         }
@@ -539,6 +548,8 @@ mod v1 {
                             fade_in: Time::ZERO,
                             fade_out: Time::ZERO,
                             transform: cur::Transform::IDENTITY,
+                            speed: cur::Speed::NORMAL,
+                            keep_pitch: true,
                         })
                         .collect(),
                     volume_db: 0.0,

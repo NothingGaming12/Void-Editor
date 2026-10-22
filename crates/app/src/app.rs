@@ -318,6 +318,31 @@ impl EditorApp {
         self.project.top_video_at(at).map(|h| self.project.with_links(&[h.clip.id])).unwrap_or_default()
     }
 
+    /// Clips a speed change applies to: the selection, or else the topmost
+    /// video clip under the playhead (with its links).
+    fn speed_targets(&self) -> Vec<ClipId> {
+        if !self.selection.is_empty() {
+            return self.selection.iter().copied().collect();
+        }
+        let at = self.player.position();
+        self.project.top_video_at(at).map(|h| self.project.with_links(&[h.clip.id])).unwrap_or_default()
+    }
+
+    /// Set the speed of `ids` (and their links) as one undo step, saying so
+    /// in the status line, or why it couldn't.
+    pub fn set_speed(&mut self, ids: &[ClipId], speed: void_core::Speed) {
+        let mut p = self.project.clone();
+        if p.set_speed(ids, speed) {
+            self.edit("Speed", |q| {
+                *q = p;
+                true
+            });
+            self.status = Some(format!("Speed {}", speed.label()));
+        } else if ids.iter().any(|id| self.project.clip(*id).is_some_and(|(_, c)| c.speed != speed)) {
+            self.status = Some(format!("Speed {}: no room, it would overlap another clip", speed.label()));
+        }
+    }
+
     /// Change the proxy resolution (saved): existing proxies at other
     /// resolutions are deleted and regenerated.
     pub fn set_proxy_resolution(&mut self, res: void_engine::ProxyResolution) {
@@ -416,6 +441,26 @@ impl EditorApp {
                     p.ripple_delete(&ids);
                     !ids.is_empty()
                 });
+            }
+            Action::SpeedUp | Action::SpeedDown | Action::SpeedReset => {
+                let ids = self.speed_targets();
+                let Some(current) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| c.speed) else {
+                    return;
+                };
+                let speed = match action {
+                    Action::SpeedUp => current.step(true),
+                    Action::SpeedDown => current.step(false),
+                    _ => void_core::Speed::NORMAL,
+                };
+                self.set_speed(&ids, speed);
+            }
+            Action::ToggleKeepPitch => {
+                let ids = self.speed_targets();
+                let Some(keep) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| !c.keep_pitch) else {
+                    return;
+                };
+                self.edit("Keep pitch", |p| p.set_keep_pitch(&ids, keep));
+                self.status = Some(format!("Keep pitch {}", if keep { "on" } else { "off (pitch follows speed)" }));
             }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),

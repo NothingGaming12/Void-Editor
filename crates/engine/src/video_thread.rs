@@ -24,6 +24,14 @@
 //! Decoders and cached frames are keyed by (source, proxy?), so the two never
 //! mix, and every frame carries a `proxy` flag for the UI indicator.
 //!
+//! Clip speed: timeline frame *n* shows source time `clip.source_time(n)`, so
+//! playback steps the source by `speed` per frame (slow motion repeats source
+//! frames; a speed-up decodes `speed` × as many). Decode cost scales with
+//! speed, so clips faster than [`PROXY_SPEED`] play from the proxy when it's
+//! ready. The measured [`DecoderPolicy`] describes a source at normal speed:
+//! speed-changed clips don't feed its measurement, and the bitrate look-ahead
+//! scales by speed only up to [`PROXY_SPEED`].
+//!
 //! Cuts: entering a clip means a keyframe seek plus decoding up to a GOP (119
 //! frames for 1 s at 120 fps: 0.3–0.5 s on heavy footage), which nearly
 //! drains the frame queue. So whenever the queue is full, playback *pre-rolls*
@@ -40,7 +48,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use void_core::{Project, Source, SourceId, Time, TrackId};
+use void_core::{Project, Source, SourceId, Speed, Time, TrackId};
 use void_media::{HwAccel, VideoDecoder, VideoFrame};
 
 /// Decode forward instead of seeking when the target is at most this far ahead.
@@ -71,6 +79,10 @@ const BITRATE_LOOKAHEAD: Time = Time(2 * void_core::time::TICKS_PER_SECOND);
 const SEEK_WARMUP: u32 = 10;
 /// Pre-roll the next clip when its cut is at most this far ahead.
 const PREROLL_AHEAD: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
+/// Clips faster than this play from the proxy (when ready): decoding an
+/// original at more than ~2× its frame rate outruns hardware decoders on
+/// 1080p120 footage.
+const PROXY_SPEED: f64 = 2.0;
 
 pub(crate) enum VideoCmd {
     Project(Arc<Project>),
@@ -340,25 +352,33 @@ impl Worker {
         }
     }
 
-    /// What playback decodes for `source`: the original if it can sustain real
-    /// time, else the proxy (when ready). See the module docs.
-    fn playback_media(&self, source: &Source) -> Media {
+    /// What playback decodes for `source` played at `speed`: the original if
+    /// it can sustain real time, else the proxy (when ready). See the module docs.
+    fn playback_media(&self, source: &Source, speed: Speed) -> Media {
         let heavy = source
             .video
             .as_ref()
             .is_some_and(|v| crate::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()) > 1.0);
         let too_slow = self.policy.get(&(source.id, false)).is_some_and(|p| p.too_slow);
-        self.media(source, !(heavy || too_slow))
+        let fast = speed.as_f64() > PROXY_SPEED;
+        self.media(source, !(heavy || too_slow || fast))
     }
 
     /// Why playback uses what it uses (for the stats overlay).
-    fn playback_reason(&self, source: &Source, media: &Media) -> String {
+    fn playback_reason(&self, source: &Source, speed: Speed, media: &Media) -> String {
         if media.key.1 {
             let heavy = source
                 .video
                 .as_ref()
                 .is_some_and(|v| crate::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()) > 1.0);
-            return format!("proxy ({})", if heavy { "heavy source" } else { "original too slow" });
+            let why = if heavy {
+                "heavy source".to_string()
+            } else if speed.as_f64() > PROXY_SPEED {
+                format!("{} speed", speed.label())
+            } else {
+                "original too slow".to_string()
+            };
+            return format!("proxy ({why})");
         }
         let accel = self.decoders.get(&media.key).map(|d| d.dec.accel()).unwrap_or(self.accel);
         let note = if self.proxies.contains_key(&source.id) || !self.use_proxies { "" } else { ", no proxy yet" };
@@ -434,7 +454,7 @@ impl Worker {
                 if let Ok(d) = self.decoder(&media)
                     && let Some(k) = d.dec.keyframe_at_or_after(hit.source_time)
                 {
-                    let at = hit.clip.start + (k - hit.clip.source_in);
+                    let at = hit.clip.timeline_time(k);
                     if at < hit.clip.end() {
                         target = at;
                     }
@@ -464,14 +484,14 @@ impl Worker {
         if let Some(hit) = &hit
             && (entering || self.play_frame % per_second == 0)
         {
-            self.check_bitrate(hit.source, hit.source_time, hit.clip.end() - t, true)?;
+            self.check_bitrate(hit.source, hit.clip.speed, hit.source_time, hit.clip.end() - t, true)?;
         }
         if entering {
             if let Some(hit) = &hit {
                 // Measure the new clip on its own (cuts can move between very
                 // different bitrates), minus its entry seek. Not on catch-up
                 // seeks: those must not keep restarting the measurement.
-                let key = self.playback_media(hit.source).key;
+                let key = self.playback_media(hit.source, hit.clip.speed).key;
                 if let Some(d) = self.decoders.get_mut(&key) {
                     d.perf = (0, 0, usize::MAX);
                     d.warmup = d.warmup.max(SEEK_WARMUP);
@@ -497,9 +517,13 @@ impl Worker {
         let us = start.elapsed().as_micros() as u64;
         self.stats.record_play(us, budget as u64);
         if let Some(hit) = self.project.clone().top_video_at(t) {
-            let media = self.playback_media(hit.source);
-            self.adapt_decoder(&media, us, budget)?;
-            let reason = self.playback_reason(hit.source, &media);
+            let speed = hit.clip.speed;
+            let media = self.playback_media(hit.source, speed);
+            // The policy describes the source at normal speed.
+            if speed.is_normal() {
+                self.adapt_decoder(&media, us, budget)?;
+            }
+            let reason = self.playback_reason(hit.source, speed, &media);
             let mut cur = self.stats.source.lock();
             if *cur != reason {
                 *cur = reason;
@@ -517,11 +541,18 @@ impl Worker {
     /// late frames first. `reopen` replaces the shared decoder now; the
     /// pre-roll of a cut within the same media passes `false`, because the
     /// current clip is still playing from it.
-    fn check_bitrate(&mut self, source: &Source, source_time: Time, remaining: Time, reopen: bool) -> Result<()> {
+    fn check_bitrate(
+        &mut self,
+        source: &Source,
+        speed: Speed,
+        source_time: Time,
+        remaining: Time,
+        reopen: bool,
+    ) -> Result<()> {
         if is_still(source) {
             return Ok(());
         }
-        let media = self.playback_media(source);
+        let media = self.playback_media(source, speed);
         if media.key.1 || std::env::var_os("VOID_NO_ADAPT").is_some() {
             return Ok(());
         }
@@ -539,16 +570,23 @@ impl Worker {
         if self.accel == HwAccel::Software || policy.is_some_and(|p| p.settled) {
             return Ok(());
         }
-        let span = remaining.min(BITRATE_LOOKAHEAD);
+        // Playing at speed s decodes s seconds of source per second. Faster
+        // than PROXY_SPEED without a proxy, catch-up copes; switching the
+        // whole source to software for it would outlive the clip.
+        let factor = speed.as_f64().min(PROXY_SPEED);
+        let span = speed.source_span(remaining.min(BITRATE_LOOKAHEAD));
         let Some(bitrate) = self.decoder(&media)?.dec.bitrate_between(source_time, span) else { return Ok(()) };
+        let bitrate = bitrate * factor;
         if bitrate <= HW_BITSTREAM_LIMIT {
             return Ok(());
         }
         log::warn!(
-            "{}: next {:.1} s is {:.0} Mbit/s, over the ~{:.0} Mbit/s hardware decoders sustain; using software",
+            "{}: next {:.1} s of source needs {:.0} Mbit/s at {}, over the ~{:.0} Mbit/s hardware decoders sustain; \
+             using software",
             media.name,
             span.as_seconds(),
             bitrate / 1e6,
+            speed.label(),
             HW_BITSTREAM_LIMIT / 1e6
         );
         self.stats.decoder_switches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -602,9 +640,9 @@ impl Worker {
             self.still(next.source)?; // decode it ahead of the cut
             return Ok(false);
         }
-        let current_key = project.top_video_at(t).map(|h| self.playback_media(h.source).key);
+        let current_key = project.top_video_at(t).map(|h| self.playback_media(h.source, h.clip.speed).key);
         if self.preroll.as_ref().is_none_or(|p| p.clip != clip_id) {
-            let media = self.playback_media(next.source);
+            let media = self.playback_media(next.source, next.clip.speed);
             // Recorded first, so a failure below marks it done instead of
             // being retried every step.
             self.preroll = Some(Preroll {
@@ -617,7 +655,7 @@ impl Worker {
             });
             // A different media's shared decoder is idle and may be reopened.
             let same_media = Some(media.key) == current_key;
-            self.check_bitrate(next.source, next.source_time, next.clip.end() - at, !same_media)?;
+            self.check_bitrate(next.source, next.clip.speed, next.source_time, next.clip.end() - at, !same_media)?;
             if same_media {
                 let accel = self.policy.get(&media.key).map_or(self.accel, |p| p.accel);
                 let dec = VideoDecoder::open(&media.path, accel)?;
@@ -641,7 +679,7 @@ impl Worker {
         let d = match &mut p.own {
             Some(d) => d,
             None => {
-                let media = self.playback_media(next.source);
+                let media = self.playback_media(next.source, next.clip.speed);
                 self.decoder(&media)?
             }
         };
@@ -773,7 +811,7 @@ impl Worker {
         if is_still(hit.source) {
             return self.still(hit.source).map(Some);
         }
-        let media = self.playback_media(hit.source);
+        let media = self.playback_media(hit.source, hit.clip.speed);
         let key = (media.key.0, media.key.1, hit.source_time.to_frame(media.fps));
         if let Some(f) = self.cache.get(key) {
             return Ok(Some(f));
@@ -827,7 +865,7 @@ impl Worker {
         // Nearest cached frame first (within half a second), refined below.
         let half_second = (fps.num / fps.den / 2).max(1);
         if let Some((n, f)) = self.cache.nearest((id, is_proxy, st.to_frame(fps)), half_second) {
-            let time = clip.start + (Time::from_frame(n, fps) - clip.source_in);
+            let time = clip.timeline_time(Time::from_frame(n, fps));
             self.send(TaggedFrame { generation: self.generation, time, frame: Some(f) });
         }
 
@@ -862,7 +900,7 @@ impl Worker {
                 self.cache.put((id, is_proxy, f.time.to_frame(fps)), frame.clone());
                 self.stats.cache_frames.store(self.cache.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 self.stats.cache_bytes.store(self.cache.bytes() as u64, std::sync::atomic::Ordering::Relaxed);
-                let shown_at = clip.start + (f.time - clip.source_in);
+                let shown_at = clip.timeline_time(f.time);
                 let generation = self.generation;
                 let sent =
                     self.send(TaggedFrame { generation, time: if exact { t } else { shown_at }, frame: Some(frame) });
