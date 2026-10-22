@@ -233,6 +233,52 @@ pub fn layers(files: &[PathBuf], max: usize, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Speed benches: `speed-<pct>.void` with one 20 s clip of `file` (from its
+/// 10 s mark) at each speed, plus `speed-mixed.void`: 6 s source stretches
+/// at 100, 50, 200, 400, 150 (pitch resampled), 25 and 300 %, back to back.
+pub fn speed(file: &Path, out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!("wrote {} ({:.1} s)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+    // Place `src` at `at` with `source_in`, covering `span` of source at `speed`.
+    let place = |p: &mut Project, id, at: Time, source_in: f64, span: f64, speed: f64, keep: bool| {
+        let ids = p.place_source(id, at);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                c.source_in = Time::from_seconds(source_in);
+                c.duration = Time::from_seconds(span);
+            }
+        }
+        assert!(p.set_speed(&ids, void_core::Speed::from_f64(speed)) || speed == 1.0);
+        p.set_keep_pitch(&ids, keep);
+        p.duration()
+    };
+    let room = (src.duration.as_seconds() - 10.0).max(1.0);
+    for speed in [0.25_f64, 0.5, 1.5, 2.0, 3.0, 4.0] {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let id = p.add_source(src.clone());
+        place(&mut p, id, Time::ZERO, 10.0, (20.0 * speed).min(room), speed, true);
+        write(p, &format!("speed-{:.0}", speed * 100.0))?;
+    }
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    let id = p.add_source(src.clone());
+    let mut at = Time::ZERO;
+    for (i, (speed, keep)) in
+        [(1.0, true), (0.5, true), (2.0, true), (4.0, true), (1.5, false), (0.25, true), (3.0, true)].iter().enumerate()
+    {
+        let from = 10.0 + (i as f64 * 6.0) % (room - 6.0).max(1.0);
+        at = place(&mut p, id, at, from, 6.0_f64.min(room), *speed, *keep);
+    }
+    write(p, "speed-mixed")
+}
+
 /// Export a saved project (whole timeline, project size and rate) and report
 /// the speed: `void-bench export-project file.void --out out.mp4`.
 pub fn export_project(path: &Path, out: &Path) -> Result<()> {

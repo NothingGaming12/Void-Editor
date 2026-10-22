@@ -816,7 +816,8 @@ impl TimelineView {
             let mid = body.center().y;
             let half = body.height() / 2.0;
             let color = crate::theme::with_alpha(theme.clip_color(kind), if audible { 0.85 } else { 0.35 });
-            let secs_per_px = 1.0 / self.px_per_sec as f64;
+            // Source seconds per pixel: a sped-up clip packs more source in.
+            let secs_per_px = clip.speed.as_f64() / self.px_per_sec as f64;
             let mut x = visible.left().floor();
             while x < visible.right() {
                 let t0 = clip.source_time(self.time_at(lanes, x)).as_seconds();
@@ -887,6 +888,11 @@ impl TimelineView {
                 (None, _) => "missing".into(),
             };
             let label = if clip.gain_db.abs() >= 0.05 { format!("{label}  {:+.1} dB", clip.gain_db) } else { label };
+            let label = match (clip.speed.is_normal(), clip.keep_pitch || kind == ClipKind::Video) {
+                (true, _) => label,
+                (false, true) => format!("{label}  {}", clip.speed.label()),
+                (false, false) => format!("{label}  {} · resampled", clip.speed.label()),
+            };
             let text_pos = Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0);
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
                 text_pos,

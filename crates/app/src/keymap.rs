@@ -63,6 +63,10 @@ actions! {
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
     ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
+    SpeedUp,         "speed_up",          "Editing",  "Faster (clip speed up a step)",    ["Ctrl+CloseBracket"];
+    SpeedDown,       "speed_down",        "Editing",  "Slower (clip speed down a step)",  ["Ctrl+OpenBracket"];
+    SpeedReset,      "speed_reset",       "Editing",  "Normal speed (100%)",              [];
+    ToggleKeepPitch, "toggle_keep_pitch", "Editing",  "Keep pitch on / off (sped-up audio)", [];
     MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
     ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];

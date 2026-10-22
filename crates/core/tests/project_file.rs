@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 use void_core::file::{self, ExportPrefs, ViewState};
 use void_core::{
-    Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, StreamRef, Time, TrackKind,
+    Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, Time,
+    TrackKind,
 };
 
 fn secs(s: f64) -> Time {
@@ -75,6 +76,11 @@ fn complex_project() -> Project {
     p.in_point = Some(secs(12.5));
     p.out_point = Some(secs(180.0));
     assert!(!split.is_empty());
+    // Slow motion on one clip, a pitch-shifting speed-up on another.
+    let v1: Vec<_> = p.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+    assert!(p.set_speed(&[v1[1]], Speed::from_f64(0.5)));
+    assert!(p.set_speed(&[v1[2]], Speed::from_f64(1.5)));
+    assert!(p.set_keep_pitch(&[v1[2]], false));
     p
 }
 
@@ -108,6 +114,10 @@ fn complex_project_round_trips_exactly() {
     assert!(text.contains("kind: Still"));
     assert!(text.contains("scale: 0.25"), "transform saved");
     assert_eq!(text.matches("transform:").count(), 1, "identity transforms aren't written");
+    let compact: String = text.split_whitespace().collect();
+    assert!(compact.contains("speed:(num:1,den:2,)"), "speed saved as an exact ratio");
+    assert!(text.contains("keep_pitch: false"));
+    assert!(!text.contains("keep_pitch: true"), "the default isn't written");
     // Ids keep counting from where they were: the next edit makes the same ids.
     let (mut x, mut y) = (project, loaded.project);
     assert_eq!(x.split_all_at(secs(20.0)), y.split_all_at(secs(20.0)));
@@ -182,4 +192,32 @@ fn version_1_file_migrates() {
     // And it saves as the current version.
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
+}
+
+#[test]
+fn version_2_file_migrates() {
+    // Saved by the v2 build (before clip speed): every clip plays at normal
+    // speed with pitch kept, and it re-saves as the current version.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert_eq!(clips.len(), 4);
+    assert!(clips.iter().all(|c| c.speed == Speed::NORMAL && c.keep_pitch));
+    assert_eq!(clips[0].source_time(secs(1.0)), secs(3.0), "source_in 2 s");
+    assert_eq!(f.view.playhead, secs(1.5));
+    let again = file::from_str(&file::to_string(&f)).unwrap();
+    assert_eq!(again, f);
+    assert!(file::to_string(&f).contains("version: 3"));
+}
+
+#[test]
+fn bad_speeds_are_repaired() {
+    let mut f = ProjectFile::new(complex_project());
+    let c = f.project.tracks.iter_mut().flat_map(|t| &mut t.clips).next().unwrap();
+    c.speed = Speed(Rational::new(-3, 0));
+    let id = c.id;
+    let text = file::to_string(&f);
+    let loaded = file::from_str(&text).unwrap();
+    assert_eq!(loaded.project.clip(id).unwrap().1.speed, Speed::NORMAL);
 }

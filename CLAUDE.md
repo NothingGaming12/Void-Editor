@@ -49,14 +49,14 @@ License: GPL-3.0-or-later.
 - `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), **edit ops** (`edit.rs`), time, color descriptors, and the `.void` file format (`file.rs`: versioned RON, migrations, fingerprints, atomic writes). **No media/GPU/GUI deps** (serde + ron only).
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
-- `audio` (`void-audio`): cpal output, sample queue, the master clock (`heard_seconds`, interpolated between device callbacks), the scrub-snippet path, and `mix`: pure mixing math (dB↔gain, equal-power fades, mute/solo rules, peaks, clipping).
+- `audio` (`void-audio`): cpal output, sample queue, the master clock (`heard_seconds`, interpolated between device callbacks), the scrub-snippet path, `mix`: pure mixing math (dB↔gain, equal-power fades, mute/solo rules, peaks, clipping), and `stretch`: pitch-preserving time-stretch (Rubber Band FFI).
 - `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice (measured, plus a bitrate look-ahead), next-cut pre-roll and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
 - `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, action dispatch, edits), `timeline` (widget and gestures, with headless gesture tests), `keymap` (action registry, `keymap.toml`, cheat sheet), `history` (undo/redo), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
 - The preview and export composite every video track (`void_render::Compositor`, one video worker per track; see "Overlays and layers").
 
 ## Build / run
-Arch/Artix deps: `rust ffmpeg libva mesa clang` (bindgen needs clang).
+Arch/Artix deps: `rust ffmpeg rubberband libva mesa clang` (bindgen needs clang; rubberband is linked directly for keep-pitch speed).
 ```
 cargo build --release
 cargo test
@@ -68,13 +68,14 @@ cargo run --release -- <file> --bench-play 15                         # real-win
 cargo run --release -- <file> --bench-scrub 8                         # real-window scrub bench
 cargo run --release -p void-bench -- export <files> [--codec hevc] [--preset shorts]   # export + verify
 cargo run --release -p void-bench -- project <files> [--long]         # save/load timing, round trip, export identity
+cargo run --release -p void-bench -- speed <file> --out DIR           # speed-<pct>.void + speed-mixed.void (speed benches)
 cargo run --release -- project.void [--bench-play 20 --bench-autosave] # open a project (autosave hitch bench)
 ```
 App: `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]`. Files on the command line are imported and appended to the timeline. The project defaults to 1920×1080 @ 60 fps; `--fps` overrides the rate until project settings exist.
 
 Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 or `?`):
 - Playback: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · ↑/↓ previous/next edit point · Home/End.
-- Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping.
+- Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping · **Ctrl+] / Ctrl+[** clip speed faster/slower (selection, else the clip under the playhead; `speed_reset` and `toggle_keep_pitch` have no default key).
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
 - File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: the exit icon at the top left of the media panel (no default key: Ctrl+W was too close to W).
 - Held keys repeat only playhead stepping, edit-point jumps and zoom (`Action::repeats`); edits fire once per press.
@@ -407,7 +408,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 
 ## Projects (Phase 8)
 - **File format** (`void_core::file`): `ProjectFile { version, project, media, view, export, proxy_resolution, autosave }` serialized with ron 0.12 (pretty, two-space indent, a comment header). Model types derive serde directly; `Time` is `#[serde(transparent)]` (integer flicks). `Project::next_id` is saved, so ids continue exactly; `Project::repair()` re-sorts clips and bumps `next_id` past every id in use (hand-edited files can't cause id reuse).
-- **Versions and migrations:** `VERSION = 2`. Each old version is a frozen struct module (`v1`) with `migrate() -> ProjectFile`; `from_str` dispatches on the version. Files from a newer version are refused ("saved by a newer Void Editor"). v1 = the model as of Phase 4 (no mixer fields, no marks, absolute paths only, no view/export state); `crates/core/tests/fixtures/v1.void` proves the path. No v1 file was ever released: the fixture exists so the migration machinery is exercised from day one. Adding a field with a neutral default needs only `#[serde(default)]`; renames or meaning changes need a new version.
+- **Versions and migrations:** `VERSION = 3` (v3 = clip speed, see "Clip speed"). Each old version is a frozen struct module (`v1`) with `migrate() -> ProjectFile`; `from_str` dispatches on the version. Files from a newer version are refused ("saved by a newer Void Editor"). v1 = the model as of Phase 4 (no mixer fields, no marks, absolute paths only, no view/export state); `crates/core/tests/fixtures/v1.void` proves the path. No v1 file was ever released: the fixture exists so the migration machinery is exercised from day one. Adding a field with a neutral default needs only `#[serde(default)]`; renames or meaning changes need a new version.
 - **Version peek:** `peek_version` reads the leading `version:` by hand. Deserializing a version-only header struct makes ron skip every other field through its slow `ignored_any` path (79 ms for a 450-clip file vs 1.2 ms for the typed parse).
 - **Media identity:** `Source::path` is absolute (canonicalized on import); `media[].relative` is relative to the project file. Load tries relative first (project moved with its footage), then absolute, accepting a file only if its `Fingerprint` (size + FNV-1a of size and the first/last 2 MB; `mtime` stored but ignored for matching) matches. A file at the old path with different content is reported as *replaced*, never used silently. `engine::media_link::{resolve_media, find_siblings}`.
 - **Relink:** missing sources stay in the project; the playback workers see a copy without their clips (`engine::without_offline`), so they play as gaps instead of stopping playback, while the timeline (which edits the real project) keeps them and draws them "offline". The relink window locates one file; `find_siblings` then offers the other missing files at the same relative layout or with the same name in the new folder (content-checked). Relinking is an undoable edit. Export refuses while anything is offline.
@@ -419,7 +420,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - **File dialogs run off the UI thread** (`file_dialog::Dialogs`): a worker thread runs rfd/zenity and the answer comes back through a channel (`EditorApp::on_dialog`). Before, the blocking dialog froze repaint and Hyprland showed "Void Editor is not responding" after a few seconds (also for Import and export Browse).
 - **Window title** `name • — Void Editor` via `ViewportCommand::Title` when it changes. **Start screen** (empty untitled project): New / Open / Import and the last 10 projects (`recent.txt`).
 - **Loading resets per-project state:** undo history, selection, the proxy manager (`ProxyManager::reset`, keeps cached files), and new thumbnail/waveform workers (ids are per project, so stale results must not land on a reused id). A dropped `WaveformCache` stops its worker instead of draining the old queue.
-- **Not stored:** undo history (by design), per-clip speed (arrives with Phase 7; give it a serde default of 1.0 so v2 files keep loading without a version bump).
+- **Not stored:** undo history (by design).
 
 **Results** (`void-bench project`, dual-audio + CBR clips; `cargo test`):
 - 450-clip, 22.5-minute project (the long export timeline): file 142 KB. Save: serialize 0.5 ms + atomic write 12 ms. Load: read + parse 1.2 ms (79 ms before the version peek), fingerprinting both sources from disk 8 ms, media check memoized 0.01 ms. Opening in the app: 21 ms including resolve.
@@ -501,6 +502,27 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - Exporting while playing 3 layers (6 decodes at once) drops playback to LATE 26 and export to 28 fps: don't benchmark that as normal use.
 - Tests: `compositor_blends_layers` (premultiplied overlay 192, 50% opacity 191, empty = black), `transformed_layers`, `tracks_add_remove_renumber`, `transforms_are_clamped_and_survive_splits`, round trip with a transformed overlay, `image_layer_screen_rect_and_drags`, `topmost_visible_layer_first`, `thumbnails_fit`.
 
+## Clip speed (PR B1, phase-7-speed)
+- **Model** (`void-core`): `Clip.speed: Speed` (an exact `Rational`, source seconds per timeline second, 0.1×–10×; `Speed::from_f64` quantises to 1/1000) and `Clip.keep_pitch: bool` (default true). `duration` stays the *timeline* length; the clip plays `duration × speed` of source. `source_time(t) = source_in + speed.source_span(t − start)` (i128 floor, integer flicks, no drift); `timeline_time` is the inverse, `source_end()` the end of the range.
+- **Edit ops:** `set_speed(ids, speed)` expands to link groups and keeps each clip's start and source range: new duration = range / speed (≥ 1 frame), later clips ripple on all tracks (`shift_after`, sync-lock like ripple trims), fades re-clamped. It works on a copy and refuses (returns false, nothing changes) if any track would overlap, e.g. a linked clip trimmed shorter than its partner growing into a neighbour. Stills are skipped. `set_keep_pitch` toggles link groups. `split` (`source_in = source_time(at)`), `trim` (source limits via `timeline_span`, start trims move `source_in` by `source_span(grow)`) and the waveform/thumbnail drawing all go through the speed mapping.
+- **File format v3:** `speed`/`keep_pitch` are skipped when default. v2 → v3 parses with the current structs (the only change is the two defaulted fields), but the version still bumps so a v2 build refuses v3 files instead of silently playing sped-up clips at 1× (serde ignores unknown fields). Fixture `crates/core/tests/fixtures/v2.void` was written by the real v2 build (main at 720671b). `repair()` resets invalid or out-of-range speeds (`Speed::checked`).
+- **Audio** (`engine::audio_render::ClipReader`, shared by playback, scrub snippets, prefetch and export):
+  - keep pitch → decoder at speed 1 → `void_audio::stretch::Stretcher` (Rubber Band 4, R3 "finer" engine, real-time mode, no threads, channels together; FFI declared by hand, `#[link(name = "rubberband")]`). Reset after every seek: pad with `get_preferred_start_pad` zeros and drop `get_start_delay` output frames, so output lines up with the seek point.
+  - no keep pitch → `AudioDecoder::set_speed`: swresample runs at the exact ratio `out_rate / (source_rate × speed)` (`speed_rates`, gcd-reduced to fit `int` rates), so the pitch follows the speed with proper anti-alias filtering.
+  - Reader position advances `speed.source_span(played)`; a speed or keep-pitch change re-seeks the reader (no reopen). Prefetch requests carry speed and keep-pitch.
+  - Rubber Band cost per stereo stream (`bench_engines`, ignored test): R3 2–8.5% of a core across 0.25×–10× (it plateaus), R3 short window 1.3–5.5%, R2 1.6–15% (R2 grows with speed). R3 was kept for quality.
+- **Video worker:** frame *n* shows `source_time(n)`, so slow motion repeats frames and a speed-up decodes `speed ×` as many. **Clips faster than `PROXY_SPEED` (2×) play from the proxy** (when ready; F3 shows `proxy (300% speed)`), and the at-rest swap to the original still applies. Speed-changed clips don't feed `DecoderPolicy` measurement (it describes 1× playback; a fast clip mustn't mark a source too slow for good). The bitrate look-ahead scans `speed.source_span(2 s)` and scales the bitrate by `min(speed, 2)`. Catch-up and scrub preview times use `timeline_time`.
+- **UI:** Ctrl+] / Ctrl+[ step through `Speed::STEPS` (10…1000%) on the selection, else the top clip at the playhead; properties panel Speed (%) field (live, one undo step) + **100%** + **Keep pitch**; `speed_reset` and `toggle_keep_pitch` actions without default keys. Clips show "200%" ("· resampled" on audio without keep pitch). A refused change says "no room, it would overlap another clip".
+- **Bench:** `void-bench speed <clip> --out DIR` writes `speed-{25,50,150,200,300,400}.void` (one 20 s clip from the 10 s mark) and `speed-mixed.void` (6 s source stretches at 100, 50, 200, 400, 150 resampled, 25, 300%; 52.5 s).
+
+**Results** (120 Hz display, 60 fps timeline, 720p proxies ready; CBR 80 = 120 fps H.264 80 Mbit/s, HEVC 60 = 6 Mbit/s, dual-audio = 199 Mbit/s with 2 audio streams):
+- Playback (`--bench-play 15 --bench-start 0`, mixed 50 s), all 21 runs: **LATE 0, skipped 0, catch-ups 0, underruns 0**, A/V −0.3…−8.3 ms, 0 UI frames over 20 ms. 25–200% play the original (CBR 80 at 200% moves to software via the scaled bitrate check, 1 switch); 300/400% play the proxy (decode max 4–12 ms). Tightest: dual-audio original at 150/200% (queue min 13–17, decode max 38–51 ms) and mixed cuts (decode max 50–115 ms, queue min 13–23).
+- Mixer CPU (realtime audio thread, includes decoding source audio at speed): 1 stream 3–13% of a core, 2 streams 5–24% (e.g. 400% dual-audio 23.7%), worst chunk ≤ 16 ms against 150 ms queued. 1× clips cost the same as before (0.25–0.56%).
+- Scrub (`--bench-scrub 3` on the 20 s projects, 8 on mixed): 67–83 / 117 ms behind the playhead forward and backward at 50/200/400% and mixed (main at 1×: 67 / 117), 0 UI frames over 20 ms. At rest the original shows 133–358 ms after stopping.
+- Normal speed vs main (`--bench-play 15`, 4 test clips; `--bench-scrub 8`, 2 clips): identical: LATE 0, decode max 12–18 ms both, scrub 67 / 100–117 ms both, at-rest 375–417 ms both on CBR 80 (varies run to run).
+- Export of `speed-mixed.void` (CBR 80, VAAPI H.264): 3150/3150 frames, 52.5 s audio, 2.67× realtime. Exported frames vs ffmpeg's decode of the expected source frame (`source_time(t)`) at each speed: mean abs 0.1–0.7 levels at the exact frame vs 3–24 for frames ±1…4 away.
+- Tests: `edit::tests::{speed_changes_length_and_ripples, split_and_trim_follow_speed, speed_rejects_collisions_and_skips_stills, speed_values}`, `version_2_file_migrates`, `bad_speeds_are_repaired`, speed in `complex_project_round_trips_exactly`, `stretch::tests` (pitch 440 Hz kept at 0.5/1.5/2×, click alignment ±10 ms, chunking-independent), `audio::tests::speed_rates_keep_the_ratio`, `crates/engine/tests/speed_audio.rs` (resampled ramp reads 2× faster, pitch kept vs ×2/×½, alignment after seeks at 2× and 0.5×, chunk-size independence for both modes, prefetched stretched clip = direct).
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
@@ -509,7 +531,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 4. Background proxies, transparent switching ✅
 5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
 6. Export (VAAPI H.264/HEVC, presets, background job) ✅
-7. Overlays and transforms ✅ (A2); text, zoom lane, speed (PR B); blur, chroma key, crop, transitions (PR C)
+7. Overlays and transforms ✅ (A2); speed (PR B1, in review); text, zoom lane (PR B2/B3); blur, chroma key, crop, transitions (PR C)
 8. Project save/load, autosave, crash recovery, relink ✅
 9. Polish, theme, Windows port (D3D11VA, AMF)
 
