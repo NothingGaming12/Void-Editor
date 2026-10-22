@@ -24,6 +24,7 @@ mod text_props;
 mod theme;
 mod thumbs;
 mod timeline;
+mod zoom_ui;
 
 use anyhow::Result;
 use std::path::PathBuf;

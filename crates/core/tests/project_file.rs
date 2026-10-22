@@ -221,7 +221,7 @@ fn version_2_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 4"));
+    assert!(file::to_string(&f).contains("version: 5"));
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn version_3_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 4"));
+    assert!(file::to_string(&f).contains("version: 5"));
 }
 
 #[test]
@@ -251,4 +251,44 @@ fn bad_speeds_are_repaired() {
     let text = file::to_string(&f);
     let loaded = file::from_str(&text).unwrap();
     assert_eq!(loaded.project.clip(id).unwrap().1.speed, Speed::NORMAL);
+}
+
+#[test]
+fn version_4_file_migrates() {
+    // Saved by the real v4 build (text clips, before the zoom lane): loads
+    // with an empty zoom lane and re-saves as v5, still without a `zooms` key.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v4.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(f.project.zooms.is_empty());
+    assert!(f.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text()));
+    let text = file::to_string(&f);
+    assert!(text.contains("version: 5") && !text.contains("zooms"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn zoom_blocks_round_trip_and_repair() {
+    let mut p = complex_project();
+    let a = p.add_zoom(secs(4.0), secs(3.0)).unwrap();
+    let b = p.add_zoom(secs(10.0), secs(2.0)).unwrap();
+    let mut z = p.zoom(a).unwrap().clone();
+    z.amount = 3.0;
+    z.focus = [0.2, 0.7];
+    z.ease_out = secs(1.25);
+    assert!(p.set_zoom(a, &z));
+    let f = ProjectFile::new(p.clone());
+    let text = file::to_string(&f);
+    let loaded = file::from_str(&text).unwrap();
+    assert_eq!(loaded, f);
+    assert_eq!(loaded.project.zooms.len(), 2);
+    // Ids continue past the blocks: a new clip or block never reuses one.
+    let mut again = loaded.project;
+    let c = again.add_zoom(secs(20.0), secs(1.0)).unwrap();
+    assert!(c > a.max(b));
+
+    // A hand-edited file with out-of-range values and overlapping blocks is repaired.
+    let bad = text.replace("amount: 3.0", "amount: 40.0");
+    let fixed = file::from_str(&bad).unwrap();
+    assert_eq!(fixed.project.zooms[0].amount, void_core::MAX_ZOOM_AMOUNT);
 }

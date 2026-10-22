@@ -63,6 +63,12 @@ pub struct EditorApp {
     pub pending_remove: Option<SourceId>,
     /// A layer being moved / resized on the preview.
     pub transform_drag: Option<crate::preview_handles::TransformDrag>,
+    /// A zoom block's focus rectangle being dragged on the preview.
+    pub zoom_drag: Option<crate::zoom_ui::FocusDrag>,
+    /// Show the unzoomed frame (with the focus rectangle) while a zoom block is selected and paused.
+    pub zoom_edit_view: bool,
+    /// The zoom window the preview texture was last drawn with.
+    drawn_zoom: Option<[f32; 4]>,
     /// Track waiting for "delete it and its clips?" confirmation.
     pub pending_track_delete: Option<void_core::TrackId>,
     /// Frame rate of new untitled projects (`--fps`, default 60).
@@ -146,6 +152,9 @@ impl EditorApp {
             pending_remove: None,
             pending_track_delete: None,
             transform_drag: None,
+            zoom_drag: None,
+            zoom_edit_view: true,
+            drawn_zoom: None,
             default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
             offline: vec![],
             egui_ctx: cc.egui_ctx.clone(),
@@ -258,6 +267,44 @@ impl EditorApp {
         }
     }
 
+    /// Add a zoom block and select it: over the marked in/out range if there
+    /// is one, else over the span of the selected clips, else
+    /// [`void_core::DEFAULT_ZOOM_SECONDS`] from the playhead.
+    pub fn add_zoom(&mut self) {
+        let (start, len, what) =
+            crate::zoom_ui::new_block_range(&self.project, &self.selection, self.player.position());
+        let mut created = None;
+        self.edit("Add zoom", |p| {
+            created = p.add_zoom(start, len);
+            created.is_some()
+        });
+        match created {
+            Some(id) => {
+                self.selection = [id].into_iter().collect();
+                self.status = Some(format!(
+                    "Zoom added at {what}: set the amount and ease in the properties panel, drag its rectangle on the preview"
+                ));
+            }
+            None => self.status = Some("No room for a zoom block there (it would overlap another)".into()),
+        }
+    }
+
+    /// The playhead snapped to a timeline frame: the time the zoom is
+    /// evaluated at (the export evaluates it at each output frame).
+    fn zoom_time(&self) -> Time {
+        let fps = self.project.frame_rate;
+        Time::from_frame(self.player.position().to_frame(fps), fps)
+    }
+
+    /// The window of the canvas the preview shows now (`None` = the whole
+    /// frame). The focus editor and "edit focus" mode show the whole frame.
+    pub(crate) fn zoom_view(&self) -> Option<[f32; 4]> {
+        if crate::zoom_ui::editing(self) {
+            return None;
+        }
+        self.project.zoom_view_at(self.zoom_time())
+    }
+
     pub fn append(&mut self, source: SourceId) {
         self.edit("Append clip", |p| !p.append_source(source).is_empty());
     }
@@ -306,7 +353,7 @@ impl EditorApp {
     pub fn commit(&mut self) {
         // Forget selected clips that no longer exist.
         let project = &self.project;
-        self.selection.retain(|id| project.clip(*id).is_some());
+        self.selection.retain(|id| project.clip(*id).is_some() || project.zoom(*id).is_some());
         self.offline = void_engine::offline_sources(&self.project);
         self.timeline.offline = self.offline.clone();
         self.session.touch();
@@ -456,20 +503,29 @@ impl EditorApp {
                 }
             }
             Action::Delete => {
-                let ids = self.project.with_links(&self.selection.iter().copied().collect::<Vec<_>>());
+                let selected: Vec<ClipId> = self.selection.iter().copied().collect();
+                let ids = self.project.with_links(&selected);
                 self.edit("Delete", |p| {
                     p.delete(&ids);
-                    !ids.is_empty()
+                    let zooms = p.delete_zooms(&selected);
+                    zooms || !ids.is_empty()
                 });
             }
             Action::RippleDelete => {
                 let ids: Vec<ClipId> = self.selection.iter().copied().collect();
                 self.edit("Ripple delete", |p| {
+                    // Zoom blocks have nothing to close up: they're just removed.
+                    let zooms = p.delete_zooms(&ids);
                     p.ripple_delete(&ids);
-                    !ids.is_empty()
+                    zooms || !ids.is_empty()
                 });
             }
             Action::AddText => self.add_text(),
+            Action::AddZoom => self.add_zoom(),
+            Action::ToggleZoomEditView => {
+                self.zoom_edit_view = !self.zoom_edit_view;
+                self.zoom_drag = None;
+            }
             Action::SpeedUp | Action::SpeedDown | Action::SpeedReset => {
                 let ids = self.speed_targets();
                 let Some(current) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| c.speed) else {
@@ -650,9 +706,14 @@ impl eframe::App for EditorApp {
             }
             ctx.request_repaint();
         }
-        if self.player.update() {
+        let zoom = self.zoom_view();
+        // Redraw when a new picture is due, or when only the zoom window moved
+        // (an ease while playing, an edit or the focus view while paused).
+        let new_picture = self.player.update();
+        if new_picture || zoom != self.drawn_zoom {
+            self.drawn_zoom = zoom;
             let (w, h) = (self.project.width, self.project.height);
-            upload(&mut self.renderer, &mut self.texture, frame, &self.player.layers(), w, h);
+            upload(&mut self.renderer, &mut self.texture, frame, &self.player.layers(), zoom, w, h);
             if let (Some(b), Some(t)) = (&mut self.bench, self.player.shown_time()) {
                 b.on_presented(&self.player, t);
             }
@@ -843,10 +904,13 @@ fn upload(
     texture: &mut Option<egui::TextureId>,
     frame: &mut eframe::Frame,
     shown: &[void_engine::ShownLayer],
+    zoom: Option<[f32; 4]>,
     width: u32,
     height: u32,
 ) {
     let Some(rs) = frame.wgpu_render_state() else { return };
+    // The whole canvas, or the zoom window of it (the export does the same).
+    let window = void_render::zoom_window(void_render::FULL_FRAME, zoom);
     let layers: Vec<Layer> = shown
         .iter()
         .map(|l| {
@@ -863,19 +927,10 @@ fn upload(
                 },
                 // Fitted into the project canvas, then the clip's transform (as in export).
                 rect: match l.native_size {
-                    Some(size) => void_render::native_layer_rect(
-                        size,
-                        [width, height],
-                        void_render::FULL_FRAME,
-                        [width, height],
-                        &l.transform,
-                    ),
-                    None => void_render::layer_rect(
-                        [vf.width, vf.height],
-                        [width, height],
-                        void_render::FULL_FRAME,
-                        &l.transform,
-                    ),
+                    Some(size) => {
+                        void_render::native_layer_rect(size, [width, height], window, [width, height], &l.transform)
+                    }
+                    None => void_render::layer_rect([vf.width, vf.height], [width, height], window, &l.transform),
                 },
                 opacity: l.transform.opacity,
             }

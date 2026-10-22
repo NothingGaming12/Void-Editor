@@ -66,6 +66,14 @@ fn selected_layer(app: &EditorApp, t: Time) -> Option<ClipId> {
     visible_at(&app.project, t).into_iter().find(|id| app.selection.contains(id))
 }
 
+/// Where the whole canvas lies on screen when the preview shows only `view`
+/// (a window of the canvas, normalised) in `screen`.
+pub fn virtual_canvas(screen: Rect, view: Option<[f32; 4]>) -> Rect {
+    let Some(v) = view else { return screen };
+    let size = Vec2::new(screen.width() / v[2], screen.height() / v[3]);
+    Rect::from_min_size(screen.min - Vec2::new(v[0] * size.x, v[1] * size.y), size)
+}
+
 /// The transform after dragging to `p` (screen) on a preview drawn at `canvas`.
 fn dragged(d: &TransformDrag, p: Pos2, canvas: Rect) -> Transform {
     let mut t = d.start;
@@ -84,10 +92,18 @@ fn dragged(d: &TransformDrag, p: Pos2, canvas: Rect) -> Transform {
 }
 
 /// Handle interaction and draw handles over the preview picture `canvas`.
-pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
+pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
+    // A selected zoom block turns the paused preview into the focus editor.
+    if crate::zoom_ui::editing(app) {
+        crate::zoom_ui::focus_marker(app, ui, screen);
+        return;
+    }
     let t = app.player.position();
     let project = app.player.project().clone();
-    let resp = ui.interact(canvas, ui.scope_id().with("preview-layers"), Sense::click_and_drag());
+    let resp = ui.interact(screen, ui.scope_id().with("preview-layers"), Sense::click_and_drag());
+    // While a zoom is on screen, the picture shows only part of the canvas:
+    // do the layer maths on the whole canvas laid out so that part fills `screen`.
+    let canvas = virtual_canvas(screen, app.zoom_view());
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
     let selected = selected_layer(app, t);
     let texts = text_sizes(app, &project, t);
@@ -169,7 +185,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
     let texts = text_sizes(app, &project, t);
     if let Some(r) = selected_layer(app, t).and_then(|id| screen_rect(&project, id, canvas, &texts)) {
         let roles = &app.theme.roles;
-        let painter = ui.painter_at(canvas.expand(HANDLE));
+        let painter = ui.painter_at(screen.expand(HANDLE));
         painter.rect_stroke(r, 0.0, Stroke::new(1.5, roles.accent), StrokeKind::Middle);
         for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
             let h = Rect::from_center_size(c, Vec2::splat(HANDLE));
@@ -182,6 +198,19 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoomed_preview_maps_layers_through_the_window() {
+        let screen = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 450.0));
+        assert_eq!(virtual_canvas(screen, None), screen);
+        // Zoomed 2× on the lower right quarter: the whole canvas is twice the
+        // size and starts up and left of the screen rect.
+        let c = virtual_canvas(screen, Some([0.5, 0.5, 0.5, 0.5]));
+        assert_eq!(c.size(), Vec2::new(1600.0, 900.0));
+        assert_eq!(c.min, Pos2::new(10.0 - 800.0, 20.0 - 450.0));
+        // The window's corner lands on the screen's corner.
+        assert_eq!(c.min + Vec2::new(0.5 * c.width(), 0.5 * c.height()), screen.min);
+    }
 
     fn project_with_image() -> (Project, ClipId) {
         let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);

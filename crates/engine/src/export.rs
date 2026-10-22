@@ -771,6 +771,12 @@ fn encode_video(
                 bail!("cancelled");
             }
             let t = start + Time::from_frame(i as i64, fps);
+            // The zoom lane: the composited picture is seen through a smaller
+            // window of the canvas (same function as the preview). Text is drawn
+            // at the nearest whole multiple of the zoom so it stays sharp.
+            let view = project.zoom_view_at(t);
+            let window = void_render::zoom_window(window, view);
+            let text_scale = text_scale * view.map_or(1.0, |v| (1.0 / v[2]).round().max(1.0));
             // (slot, clip, picture, size of a text picture in canvas pixels, opacity)
             let mut shown = Vec::with_capacity(tracks.len());
             for (track, rx) in tracks.iter().zip(&workers) {

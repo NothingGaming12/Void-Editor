@@ -7,6 +7,7 @@
 
 use crate::file::Fingerprint;
 use crate::text::TextClip;
+use crate::zoom::ZoomBlock;
 use crate::{Rational, Time};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -344,6 +345,9 @@ pub struct Project {
     /// In / out marks (I / O), used for range export.
     pub in_point: Option<Time>,
     pub out_point: Option<Time>,
+    /// The zoom lane: zoom blocks sorted by start, non-overlapping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zooms: Vec<ZoomBlock>,
     next_id: u64,
 }
 
@@ -363,6 +367,7 @@ impl Project {
             tracks: vec![],
             in_point: None,
             out_point: None,
+            zooms: vec![],
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -399,6 +404,8 @@ impl Project {
                 }
             }
         }
+        max = self.zooms.iter().fold(max, |m, z| m.max(z.id));
+        self.fit_zooms();
         self.next_id = self.next_id.max(max + 1);
     }
 
