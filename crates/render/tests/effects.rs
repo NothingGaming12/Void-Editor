@@ -202,3 +202,25 @@ fn blur_follows_the_zoom_window() {
     assert!((90..170).contains(&mid), "the edge is blurred where the region lands: {mid}");
     assert_eq!(px(&out, 4, 4), [255; 3], "outside the region");
 }
+
+#[test]
+fn mosaic_cells_on_the_region_border_see_the_whole_cell() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    // The left edge (x = 18.9 px) sits late in a 3.84 px cell whose centre (17.28)
+    // is more than a pixel outside the region. A uniform picture: whatever the cells read, they must read the picture,
+    // not untouched (black) texels beyond the copied area.
+    let data = picture(|_, _| [200, 120, 40]);
+    let mut comp = Compositor::new();
+    comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
+    let pass = BlurPass { rect: [0.2953, 0.3, 0.4, 0.4], ellipse: false, mosaic: true, strength: 1.0 };
+    comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[pass]);
+    let out = comp.read_output(&device, &queue).unwrap();
+    for y in 0..N {
+        for x in 0..N {
+            assert!(near(px(&out, x, y), [200, 120, 40], 2), "({x}, {y}) = {:?}", px(&out, x, y));
+        }
+    }
+}

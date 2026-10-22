@@ -223,7 +223,7 @@ impl BlurRenderer {
             };
             if job.mosaic {
                 // The pass reads what it overwrites, so read a copy of the region.
-                let [x, y, w, h] = job.area;
+                let [x, y, w, h] = job.padded;
                 enc.copy_texture_to_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: output,
@@ -294,7 +294,8 @@ struct Job {
     cell: f32,
     /// Pixels the region covers (with a pixel of margin for the edge).
     area: [u32; 4],
-    /// `area` extended vertically by the blur radius (the horizontal pass).
+    /// `area` extended by the blur radius vertically (the horizontal pass), or
+    /// by a mosaic cell on every side (the pixels the cells are read from).
     padded: [u32; 4],
 }
 
@@ -309,7 +310,10 @@ impl Job {
         let radius = (3.0 * sigma).ceil();
         let spacing = (radius / MAX_TAPS).ceil().max(1.0);
         let taps = (radius / spacing).ceil();
-        let pad = if p.mosaic { 0.0 } else { radius };
+        let cell = ((CELL_MIN + strength * CELL_SPAN) * canvas[1] as f32).max(2.0);
+        // A mosaic cell on the region's border reads from its centre, up to a cell away.
+        let cell_px = (cell * scale / canvas[1] as f32).ceil() + 1.0;
+        let (pad_x, pad_y) = if p.mosaic { (cell_px, cell_px) } else { (0.0, radius) };
         let bounds = |pad_x: f32, pad_y: f32| -> Option<[u32; 4]> {
             let x0 = (rect_uv[0] * size[0] as f32 - 1.0 - pad_x).floor().max(0.0);
             let y0 = (rect_uv[1] * size[1] as f32 - 1.0 - pad_y).floor().max(0.0);
@@ -327,9 +331,9 @@ impl Job {
             size,
             window,
             canvas,
-            cell: ((CELL_MIN + strength * CELL_SPAN) * canvas[1] as f32).max(2.0),
+            cell,
             area: bounds(0.0, 0.0)?,
-            padded: bounds(0.0, pad)?,
+            padded: bounds(pad_x, pad_y)?,
         })
     }
 
