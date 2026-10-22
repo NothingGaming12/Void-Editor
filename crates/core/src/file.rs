@@ -21,7 +21,8 @@
 //! History: v1 = Phase 4 model. v2 = mixer, marks, relative media, view and
 //! export state. v3 = per-clip `speed` and `keep_pitch` (an older build
 //! would ignore them and play the clips at the wrong speed, so v2 builds
-//! refuse v3 files instead).
+//! refuse v3 files instead). v4 = text clips. v5 = the zoom lane
+//! (`Project::zooms`); a v4 build would drop the blocks, so it refuses v5.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -30,7 +31,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -302,8 +303,9 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         1 => Ok(ron::from_str::<v1::File>(s).map_err(parse)?.migrate()),
         // v2 → v3 only added clip `speed` (default normal) and `keep_pitch`
         // (default on); v3 → v4 only added text clips (`Clip::text`, absent
-        // by default). Both parse with the current structs.
-        2 | 3 | VERSION => {
+        // by default); v4 → v5 only added the zoom lane (`Project::zooms`,
+        // absent when empty). All parse with the current structs.
+        2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
             file.project.repair();

@@ -72,6 +72,8 @@ actions! {
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
     ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];
     ToggleAudioScrub, "toggle_audio_scrub", "Playback", "Audio while scrubbing",         ["Shift+S"];
+    AddZoom,         "add_zoom",          "Zoom",     "Add zoom block (marked range, else selected clips, else 3 s at playhead)", ["Z"];
+    ToggleZoomEditView, "toggle_zoom_edit_view", "Zoom", "Edit focus on the unzoomed frame / review the zoom", ["Shift+Z"];
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
     ZoomOut,         "zoom_out",          "View",     "Zoom timeline out",                ["Minus"];
@@ -114,6 +116,9 @@ pub const MOUSE: &[(&str, &str)] = &[
     ("Shift/Ctrl + click clip", "Add to / remove from selection"),
     ("Drag clip", "Move (Alt: ignore links)"),
     ("Drag clip edge", "Trim (Ctrl: ripple trim)"),
+    ("Drag zoom block", "Move it along the zoom lane (top row)"),
+    ("Drag zoom block edge", "Resize it"),
+    ("Drag on preview (block selected)", "Move the focus rectangle · corner: amount · elsewhere: draw a new one"),
     ("Wheel", "Pan timeline"),
     ("Ctrl + wheel", "Zoom at cursor"),
     ("Shift + wheel", "Scroll tracks"),

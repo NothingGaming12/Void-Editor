@@ -392,3 +392,89 @@ pub fn export_project(path: &Path, out: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Write zoom benchmark projects into `out`: `zoom-few.void` (one 60 s clip
+/// with six 5 s zoom blocks of different amounts, focus points and eases),
+/// `zoom-many.void` (a 1.5 s block every 2 s, 29 in all, so the picture is
+/// zoomed or easing nearly all the time) and `zoom-text.void` (the same as
+/// few, with captions over it that zoom along). For
+/// `void-editor zoom-few.void --bench-play 40` and `export-project`.
+pub fn zoom(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{TextClip, ZoomBlock};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let secs = |s: f64| Time::from_seconds(s);
+    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let base = || {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let id = p.add_source(src.clone());
+        let ids = p.place_source(id, Time::ZERO);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                c.source_in = secs(10.0);
+                c.duration = secs(length);
+            }
+        }
+        p
+    };
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!(
+            "wrote {} ({:.1} s, {} zoom blocks)",
+            path.display(),
+            f.project.duration().as_seconds(),
+            f.project.zooms.len()
+        );
+        Ok(())
+    };
+    let set = |p: &mut Project, at: f64, len: f64, amount: f32, focus: [f32; 2], ease: f64| {
+        if let Some(id) = p.add_zoom(secs(at), secs(len)) {
+            let z = ZoomBlock {
+                amount,
+                focus,
+                ease_in: secs(ease),
+                ease_out: secs(ease),
+                ..p.zoom(id).expect("just added").clone()
+            };
+            p.set_zoom(id, &z);
+        }
+    };
+    let few = |p: &mut Project| {
+        let blocks: [(f32, [f32; 2], f64); 6] = [
+            (1.5, [0.5, 0.5], 0.5),
+            (2.0, [0.25, 0.3], 0.5),
+            (3.0, [0.8, 0.7], 1.0),
+            (4.0, [0.5, 0.2], 0.75),
+            (2.0, [1.0, 1.0], 0.25),
+            (2.5, [0.1, 0.9], 1.0),
+        ];
+        for (i, (amount, focus, ease)) in blocks.into_iter().enumerate() {
+            set(p, 2.0 + 9.0 * i as f64, 5.0, amount, focus, ease);
+        }
+    };
+
+    let mut p = base();
+    few(&mut p);
+    write(p, "zoom-few")?;
+
+    let mut p = base();
+    for i in 0..((length - 2.0) / 2.0) as usize {
+        let focus = [0.2 + 0.6 * ((i * 37 % 10) as f32 / 10.0), 0.2 + 0.6 * ((i * 53 % 10) as f32 / 10.0)];
+        set(&mut p, 2.0 * i as f64, 1.5, 1.5 + (i % 6) as f32 * 0.5, focus, 0.4);
+    }
+    write(p, "zoom-many")?;
+
+    let mut p = base();
+    few(&mut p);
+    for (i, text) in ["Void Editor", "Zoom with captions", "GG"].into_iter().enumerate() {
+        let mut t = TextClip::new(text);
+        t.style.size = 120.0;
+        t.style.shadow_distance = 6.0;
+        let id = p.add_text(t, secs(1.0 + 17.0 * i as f64), secs(14.0), 1);
+        p.set_transform(id, void_core::Transform { x: 0.0, y: 0.3, scale: 1.0, opacity: 1.0 });
+    }
+    write(p, "zoom-text")
+}

@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | done |
-| 7 | Overlays and transforms, clip speed, text (in review); zooms, effects, transitions | in progress |
+| 7 | Overlays and transforms, clip speed, text, zoom lane (in review); effects, transitions | in progress |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -79,6 +79,12 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - **Keep pitch** (on by default, per clip and its linked audio) time-stretches the audio with [Rubber Band](https://breakfastquay.com/rubberband/) so voices sound normal. Turn it off for a resampled, tape-style speed change where the pitch follows the speed. Preview and export use the same audio code, so they sound the same.
   - Clips faster than 200% play from their proxy (decoding the original costs speed × as much); when you stop, the full-quality frame replaces it as usual. Export always uses the originals.
   - The timeline shows the speed on the clip ("200%"; "· resampled" when keep pitch is off).
+- **Zoom.** A zoom lane sits above V1 with zoom blocks. A block zooms the whole composited picture (footage, overlays and text) in the preview and in export, with no keyframes.
+  - **Z** adds a block: over the in/out marks if set, else over the selected clips, else 3 s at the playhead. A block that would overlap another is cut short; with no room at all you get a message.
+  - Drag a block to move it, drag its edges to resize it (they snap), **Delete** removes it. Moves and resizes never overlap neighbours.
+  - The properties panel has the **amount** (1× to 4×), **ease in** and **ease out** (a smooth curve; the timeline block draws it) and the **focus** X/Y.
+  - **Focus on the preview:** while a block is selected and playback is paused, the preview shows the whole frame with the focus rectangle (the part of the picture the zoom fills the frame with). Drag inside it to move the focus, drag a corner to change the amount, or drag anywhere else to draw a new rectangle; a click puts the focus there. Untick **Edit focus on the unzoomed frame** (or press **Shift+Z**) to review the zoomed result instead. Playing always shows the result.
+  - The zoom scales every layer straight from its source (not a stretched snapshot), and the export draws text at the nearest whole multiple of the zoom so captions stay sharp.
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -130,6 +136,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Delete / Shift+Delete | Delete (leave gap) / ripple delete |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+] / Ctrl+[ | Clip speed faster / slower |
+| Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
 | N | Toggle snapping |
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |

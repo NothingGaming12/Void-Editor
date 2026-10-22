@@ -16,7 +16,7 @@ use void_engine::Player;
 
 const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 26.0;
-const ZOOM_LANE_H: f32 = 18.0;
+const ZOOM_LANE_H: f32 = 24.0;
 const VIDEO_H: f32 = 62.0;
 const AUDIO_H: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -54,9 +54,30 @@ const FADE_HANDLE: f32 = 7.0;
 enum Drag {
     None,
     Scrub,
-    Move { ids: Vec<ClipId>, grab: Time, row: usize, kind: TrackKind },
-    Trim { clip: ClipId, edge: Edge, ripple: bool },
-    Fade { clip: ClipId, edge: Edge },
+    Move {
+        ids: Vec<ClipId>,
+        grab: Time,
+        row: usize,
+        kind: TrackKind,
+    },
+    Trim {
+        clip: ClipId,
+        edge: Edge,
+        ripple: bool,
+    },
+    Fade {
+        clip: ClipId,
+        edge: Edge,
+    },
+    /// A zoom block (ids share the clip id space): move it along the zoom lane.
+    ZoomMove {
+        id: ClipId,
+        grab: Time,
+    },
+    ZoomTrim {
+        id: ClipId,
+        edge: Edge,
+    },
 }
 
 struct RowLayout {
@@ -199,11 +220,25 @@ impl TimelineView {
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
+        if let Some(p) = hover.filter(|_| matches!(self.drag, Drag::None))
+            && let Some((_, Some(_))) = self.zoom_hit(base, &base_layout, lanes, p)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
 
         // Hit-test where the button went down, not where the drag was recognised.
         if primary_started && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
+            let zoom = if ruler.contains(p) { None } else { self.zoom_hit(base, &base_layout, lanes, p) };
             match hit {
+                _ if zoom.is_some() => {
+                    let (id, edge) = zoom.unwrap();
+                    *selection = [id].into_iter().collect();
+                    self.drag = match edge {
+                        Some(edge) => Drag::ZoomTrim { id, edge },
+                        None => Drag::ZoomMove { id, grab: self.time_at(lanes, p.x) },
+                    };
+                }
                 Some(Hit { clip, fade: Some(edge), .. }) => {
                     *selection = [clip].into_iter().collect();
                     self.drag = Drag::Fade { clip, edge };
@@ -241,7 +276,18 @@ impl TimelineView {
             && let Some(p) = resp.interact_pointer_pos()
         {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
+            let zoom = if ruler.contains(p) { None } else { self.zoom_hit(base, &base_layout, lanes, p) };
             match hit {
+                _ if zoom.is_some() => {
+                    let id = zoom.unwrap().0;
+                    if modifiers.shift || modifiers.command {
+                        if !selection.remove(&id) {
+                            selection.insert(id);
+                        }
+                    } else {
+                        *selection = [id].into_iter().collect();
+                    }
+                }
                 Some(Hit { clip, .. }) => {
                     let group = if modifiers.alt { vec![clip] } else { base.with_links(&[clip]) };
                     if modifiers.shift || modifiers.command {
@@ -270,6 +316,7 @@ impl TimelineView {
         // Live preview of the gesture.
         let mut preview: Option<Project> = None;
         let mut invalid_ghost: Option<Vec<(usize, Time, Time)>> = None;
+        let mut invalid_zoom: Option<(Time, Time)> = None;
         let mut snap_line: Option<Time> = None;
         let released = !resp.dragged_by(egui::PointerButton::Primary) && !primary_started;
         match &self.drag {
@@ -303,6 +350,48 @@ impl TimelineView {
                     edited.set_fade(*clip, *edge, len);
                     preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
+            Drag::ZoomTrim { id, edge } => {
+                if let Some(p) = pointer {
+                    let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
+                    snap_line = snapped;
+                    let mut edited = base.clone();
+                    edited.trim_zoom(*id, *edge, t);
+                    preview = Some(edited);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
+            Drag::ZoomMove { id, grab } => {
+                if let (Some(p), Some(z)) = (pointer, base.zoom(*id)) {
+                    let fps = base.frame_rate;
+                    let raw = self.time_at(lanes, p.x) - *grab;
+                    let mut delta = Time::from_frame(raw.to_frame(fps), fps);
+                    if snapping {
+                        let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
+                        let targets = self.snap_targets(base, &[*id], playhead);
+                        let mut best: Option<(Time, Time)> = None;
+                        for e in [z.start + delta, z.end() + delta] {
+                            for &t in &targets {
+                                let d = t - e;
+                                if d.0.abs() <= tol.0 && best.is_none_or(|(bd, _)| d.0.abs() < bd.0.abs()) {
+                                    best = Some((d, t));
+                                }
+                            }
+                        }
+                        if let Some((d, t)) = best {
+                            delta += d;
+                            snap_line = Some(t);
+                        }
+                    }
+                    let mut edited = base.clone();
+                    if edited.move_zoom(*id, delta) {
+                        preview = Some(edited);
+                    } else if delta != Time::ZERO {
+                        // Overlaps another block (or goes before zero): show it in the danger colour.
+                        invalid_zoom = Some((z.start + delta, z.end() + delta));
+                    }
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
             }
             Drag::Move { ids, grab, row, kind } => {
@@ -357,6 +446,8 @@ impl TimelineView {
                 Drag::Trim { .. } => Some("Trim"),
                 Drag::Move { .. } => Some("Move"),
                 Drag::Fade { .. } => Some("Fade"),
+                Drag::ZoomMove { .. } => Some("Move zoom"),
+                Drag::ZoomTrim { .. } => Some("Resize zoom"),
                 _ => None,
             };
             if let (Some(label), Some(edited)) = (label, preview.take()) {
@@ -398,7 +489,7 @@ impl TimelineView {
             rows_painter.rect_filled(lane, 0.0, r.lanes);
             let track = row.track.and_then(|id| project.track(id));
             let (name, color) = match track {
-                // The corner row holds the add-track buttons (the zoom lane comes later).
+                // The zoom lane's header holds the add-track buttons.
                 None => (String::new(), r.text_hint),
                 Some(t) => (t.name.clone(), r.text_secondary),
             };
@@ -455,6 +546,21 @@ impl TimelineView {
             {
                 action = Some(a);
             }
+            if track.is_none() {
+                let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
+                if project.zooms.is_empty() {
+                    lane_painter.text(
+                        lane.left_center() + Vec2::new(8.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        "Zoom lane · Z adds a zoom block",
+                        FontId::proportional(11.0),
+                        r.text_disabled,
+                    );
+                }
+                for z in &project.zooms {
+                    self.draw_zoom_block(&lane_painter, theme, lanes, lane, z, selection.contains(&z.id));
+                }
+            }
             if let Some(track) = track {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 for clip in &track.clips {
@@ -483,6 +589,13 @@ impl TimelineView {
                 );
                 rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
             }
+        }
+        if let (Some((s, e)), Some(l)) = (invalid_zoom, base_layout.iter().find(|l| l.track.is_none())) {
+            let rect = Rect::from_min_max(
+                Pos2::new(self.x(lanes, s), l.rect.top() + 1.0),
+                Pos2::new(self.x(lanes, e), l.rect.bottom() - 1.0),
+            );
+            rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
         }
         if let Some(t) = snap_line {
             let x = self.x(lanes, t);
@@ -627,6 +740,87 @@ impl TimelineView {
         track.clip_at(t).map(|c| Hit { clip: c.id, edge: None, fade: None, row })
     }
 
+    /// The zoom block (and edge, if within grabbing distance) under `p` on
+    /// the zoom lane (the row without a track).
+    fn zoom_hit(
+        &self,
+        project: &Project,
+        layout: &[RowLayout],
+        lanes: Rect,
+        p: Pos2,
+    ) -> Option<(ClipId, Option<Edge>)> {
+        if !lanes.contains(p) || !layout.iter().any(|l| l.track.is_none() && l.rect.contains(p)) {
+            return None;
+        }
+        for z in &project.zooms {
+            let (x0, x1) = (self.x(lanes, z.start), self.x(lanes, z.end()));
+            if x1 - x0 >= 3.0 * EDGE_PX {
+                if (p.x - x0).abs() <= EDGE_PX {
+                    return Some((z.id, Some(Edge::Start)));
+                }
+                if (p.x - x1).abs() <= EDGE_PX {
+                    return Some((z.id, Some(Edge::End)));
+                }
+            }
+            if p.x >= x0 && p.x <= x1 {
+                return Some((z.id, None));
+            }
+        }
+        None
+    }
+
+    fn draw_zoom_block(
+        &self,
+        painter: &egui::Painter,
+        theme: &Theme,
+        lanes: Rect,
+        lane: Rect,
+        z: &void_core::ZoomBlock,
+        selected: bool,
+    ) {
+        let r = &theme.roles;
+        let (x0, x1) = (self.x(lanes, z.start), self.x(lanes, z.end()));
+        if x1 < lanes.left() || x0 > lanes.right() {
+            return;
+        }
+        let rect =
+            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
+        let radius = CornerRadius::same(3);
+        painter.rect_filled(rect, radius, theme.clip_fill(ClipKind::Zoom));
+        // The zoom curve: how far in the picture is across the block.
+        let steps = ((rect.width() / 3.0).ceil() as usize).clamp(2, 400);
+        let curve: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let t = z.start + Time((z.duration.0 as f64 * i as f64 / steps as f64) as i64);
+                let e = z.progress(t.min(z.end() - Time(1)));
+                Pos2::new(
+                    rect.left() + rect.width() * i as f32 / steps as f32,
+                    rect.bottom() - 2.0 - e * (rect.height() - 6.0),
+                )
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            curve,
+            Stroke::new(1.5, crate::theme::with_alpha(theme.clip_color(ClipKind::Zoom), 0.9)),
+        ));
+        painter.rect_filled(
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0)),
+            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
+            theme.clip_color(ClipKind::Zoom),
+        );
+        if rect.width() > 36.0 {
+            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
+                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 3.0),
+                Align2::LEFT_TOP,
+                format!("{:.1}×", z.amount),
+                FontId::proportional(11.0),
+                r.text,
+            );
+        }
+        let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
+        painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+    }
+
     /// Track offsets for a vertical move: `(video, audio)`, positive = away from V1/A1.
     fn track_deltas(
         &self,
@@ -663,6 +857,7 @@ impl TimelineView {
             .filter(|c| !exclude.contains(&c.id))
             .flat_map(|c| [c.start, c.end()])
             .collect();
+        v.extend(project.zooms.iter().filter(|z| !exclude.contains(&z.id)).flat_map(|z| [z.start, z.end()]));
         v.push(playhead);
         v.push(Time::ZERO);
         v
@@ -1022,8 +1217,9 @@ mod gesture_tests {
 
     const W: f32 = 1200.0;
     const H: f32 = 400.0;
-    // Layout: ruler 0..26, zoom lane 26..44, V1 46..108, A1 110..154; lanes from x=88.
+    // Layout: ruler 0..26, zoom lane 26..50, V1 52..114, A1 116..160; lanes from x=88.
     const V1_Y: f32 = 77.0;
+    const ZOOM_Y: f32 = 38.0;
     const PX_PER_SEC: f32 = 50.0;
 
     fn x_at(secs: f32) -> f32 {
@@ -1166,6 +1362,11 @@ mod gesture_tests {
             }
         }
 
+        /// `(start, duration)` in seconds of the zoom blocks.
+        fn zooms(&self) -> Vec<(f64, f64)> {
+            self.project.zooms.iter().map(|z| (z.start.as_seconds(), z.duration.as_seconds())).collect()
+        }
+
         fn v1(&self) -> Vec<(f64, f64)> {
             self.project
                 .tracks_of(TrackKind::Video)
@@ -1267,5 +1468,42 @@ mod gesture_tests {
         h.click(pos(4.0, 180.0), egui::Modifiers::NONE);
         assert!(h.selection.is_empty());
         assert!((h.player.position().as_seconds() - 4.0).abs() < 0.05, "playhead at {}", h.player.position());
+    }
+
+    #[test]
+    fn zoom_blocks_select_move_and_resize() {
+        let mut h = Harness::new();
+        let id = h.project.add_zoom(Time::from_seconds(4.0), Time::from_seconds(4.0)).unwrap();
+        h.project.add_zoom(Time::from_seconds(14.0), Time::from_seconds(2.0)).unwrap();
+        // Click selects the block (and only it).
+        h.click(pos(6.0, ZOOM_Y), egui::Modifiers::NONE);
+        assert_eq!(h.selection, [id].into_iter().collect());
+        // Drag the body: moves along the lane.
+        let a = h.drag(pos(6.0, ZOOM_Y), pos(8.0, ZOOM_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Move zoom");
+        assert_eq!(h.zooms(), vec![(6.0, 4.0), (14.0, 2.0)]);
+        // Moving into the neighbour is refused: the move is not applied.
+        let a = h.drag(pos(8.0, ZOOM_Y), pos(14.0, ZOOM_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "none");
+        assert_eq!(h.zooms(), vec![(6.0, 4.0), (14.0, 2.0)]);
+        // Drag the end edge: resizes, stopping at the neighbour.
+        let a = h.drag(pos(10.0, ZOOM_Y) + Vec2::new(2.0, 0.0), pos(12.0, ZOOM_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Resize zoom");
+        assert_eq!(h.zooms(), vec![(6.0, 6.0), (14.0, 2.0)]);
+        // The start edge too.
+        let a = h.drag(pos(6.0, ZOOM_Y) - Vec2::new(2.0, 0.0), pos(5.0, ZOOM_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Resize zoom");
+        assert_eq!(h.zooms(), vec![(5.0, 7.0), (14.0, 2.0)]);
+        // Clips are untouched.
+        assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)]);
+    }
+
+    #[test]
+    fn clicking_empty_zoom_lane_seeks_and_deselects() {
+        let mut h = Harness::new();
+        let id = h.project.add_zoom(Time::from_seconds(4.0), Time::from_seconds(2.0)).unwrap();
+        h.selection = [id].into_iter().collect();
+        h.click(pos(12.0, ZOOM_Y), egui::Modifiers::NONE);
+        assert!(h.selection.is_empty());
     }
 }

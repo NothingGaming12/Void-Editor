@@ -372,6 +372,19 @@ impl VideoRenderer {
 /// The full source frame (no crop).
 pub const FULL_FRAME: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
+/// The window to draw the canvas through when a zoom is active: `view` (a
+/// normalised rectangle of the canvas, `void_core::ZoomBlock::view`) seen
+/// through `window` (the base window: [`FULL_FRAME`] in the preview, the
+/// export framing otherwise). Layers drawn through the result are sampled
+/// straight from their sources, so a zoom stays as sharp as the footage
+/// allows, and the preview and export get identical results from this one function.
+pub fn zoom_window(window: [f32; 4], view: Option<[f32; 4]>) -> [f32; 4] {
+    match view {
+        None => window,
+        Some(v) => [window[0] + v[0] * window[2], window[1] + v[1] * window[3], v[2] * window[2], v[3] * window[3]],
+    }
+}
+
 /// Where a `src`-sized frame sits in a `canvas`-sized frame when fitted
 /// whole and centred (letterboxed), as a normalised canvas rectangle.
 pub fn fit_rect(src: [u32; 2], canvas: [u32; 2]) -> [f32; 4] {

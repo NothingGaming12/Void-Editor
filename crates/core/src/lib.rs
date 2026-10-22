@@ -9,6 +9,7 @@ pub mod file;
 pub mod project;
 pub mod text;
 pub mod time;
+pub mod zoom;
 
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
@@ -19,3 +20,7 @@ pub use project::{
 };
 pub use text::{DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Rgba, TextAlign, TextClip, TextStyle};
 pub use time::{Rational, Time};
+pub use zoom::{
+    DEFAULT_ZOOM_AMOUNT, DEFAULT_ZOOM_EASE_SECONDS, DEFAULT_ZOOM_SECONDS, MAX_ZOOM_AMOUNT, MIN_ZOOM_AMOUNT, ZoomBlock,
+    ZoomId,
+};

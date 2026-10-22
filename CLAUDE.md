@@ -46,7 +46,7 @@ License: GPL-3.0-or-later.
 | Text | `glyphon`. File dialogs: `rfd`. |
 
 ### Crates (`crates/`)
-- `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement), **edit ops** (`edit.rs`), time, color descriptors, and the `.void` file format (`file.rs`: versioned RON, migrations, fingerprints, atomic writes). **No media/GPU/GUI deps** (serde + ron only).
+- `core` (`void-core`): `Project` (sources, tracks, clips, linked multi-stream placement, the zoom lane), **edit ops** (`edit.rs`), zoom blocks (`zoom.rs`), time, color descriptors, and the `.void` file format (`file.rs`: versioned RON, migrations, fingerprints, atomic writes). **No media/GPU/GUI deps** (serde + ron only).
 - `media` (`void-media`): FFmpeg probe/decode/encode. `HwAccel` enum isolates platform backends (`Vaapi` on Linux; `D3d11va` later).
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
 - `audio` (`void-audio`): cpal output, sample queue, the master clock (`heard_seconds`, interpolated between device callbacks), the scrub-snippet path, `mix`: pure mixing math (dB↔gain, equal-power fades, mute/solo rules, peaks, clipping), and `stretch`: pitch-preserving time-stretch (Rubber Band FFI).
@@ -76,6 +76,7 @@ App: `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub
 
 Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 or `?`):
 - Playback: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · ↑/↓ previous/next edit point · Home/End.
+- Zoom: **Z** add a zoom block (marked range, else selected clips, else 3 s at the playhead) · **Shift+Z** edit the focus on the unzoomed frame / review the zoomed result · Delete removes the selected block.
 - Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping · **Ctrl+] / Ctrl+[** clip speed faster/slower (selection, else the clip under the playhead; `speed_reset` and `toggle_keep_pitch` have no default key).
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
 - File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: the exit icon at the top left of the media panel (no default key: Ctrl+W was too close to W).
@@ -86,6 +87,7 @@ Timeline mouse:
 - Click a clip to select it with its links (Shift/Ctrl adds or removes; Alt ignores links).
 - **Drag a clip to move it**, including onto other tracks; dragging above the top track creates a new one. Alt moves it without its links. Moves that would overlap show a red outline and are rejected.
 - **Drag a clip edge to trim; Ctrl+drag for a ripple trim.**
+- **Zoom lane** (top row): drag a block to move it, drag its edges to resize; both snap and never overlap a neighbour (red outline when refused).
 - Wheel pans · Ctrl+wheel zooms at the cursor · Shift+wheel scrolls tracks · middle-drag pans.
 
 Gestures preview live and become one undo step on release. Drag a media-list item onto the timeline (snaps to frames and clip edges) or double-click it to append. Overlapping drops go to the next free video track. Dropping files on the window imports them, and appends them if the timeline is empty.
@@ -535,6 +537,28 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - **Bench**: `void-bench text <clip> --out DIR` writes `text-few.void` (5 styled captions with fades) and `text-many.void` (a caption every 0.5 s on V2/V3, 120 captions).
 - **Results** (120 Hz display, 60 fps timeline, CBR 80 clip, `--bench-play 25`): footage alone, text-few, text-many all **LATE 0, skipped 0, queue min 32–33, underruns 0, 0 UI frames over 20 ms** (UI work p95 0.94 / 1.20 / 1.12 ms; max 13.9 / 15.2 / 10.1 ms frame). Raster time per picture 9 ms median, 30 ms max (background thread). Scrub on text-many (`--bench-scrub 8`): 67 / 117 ms behind the playhead, unchanged. Export (`export-project`, 60 s, VAAPI H.264): text-few 2.69×, text-many 2.55× realtime. Tests: `void-text` (geometry, margins, outline/box/shadow, wrap, alignment, scale), `engine/tests/text.rs` (compositor placement within 2 levels, fades, export vs preview mean error 1.3 vs 2.2 for a 2 px shift), `version_3_file_migrates`, `text_clips_are_unbounded_and_split_with_their_text`, `fades_ramp_opacity_linearly`, `text_layer_screen_rect_and_drag`.
 
+## Zoom lane (PR B3, phase-7-zoom)
+- **Model** (`void_core::zoom`): `Project::zooms: Vec<ZoomBlock>`, sorted by start and non-overlapping, `#[serde(default, skip_serializing_if = empty)]`. `ZoomBlock { id, start, duration, amount 1–4×, ease_in, ease_out, focus [x, y] (frame fractions) }`; ids come from the project's one id counter, so a block id never equals a clip id and **the selection set holds both** (`zoom_ui::selected` = a selected block when no clip is selected). Ops on `Project`: `add_zoom` (cut short at the next block, refused if the start is inside one), `set_zoom` (clamped; id and position kept), `move_zoom` / `trim_zoom` (never overlap, ≥ 1 frame, eases re-fit), `delete_zooms`, `zoom_view_at(t)`. Ripple edits go through `shift_after`, which also shifts blocks (`shift_zooms`, sync-lock like clips) and then cuts the head off any block a shift made overlap its predecessor. `repair()` re-fits blocks and bumps `next_id` past their ids.
+- **Curve:** progress `e` = smootherstep over the ease lengths (min of the in and out ramps; 0 outside the block). Zoom factor = `amount^e` (equal perceived speed). The window scales about a fixed *pivot* chosen so the full-zoom window is centred on the focus (clamped to stay inside the frame), so it never leaves the frame at any `e` (tested). `ZoomBlock::view(t)` is a normalised canvas rectangle `[x, y, w, h]`; `focus_rect()` is the full-zoom window (the rectangle on the preview); `from_rect` turns a dragged rectangle into focus + amount.
+- **Rendering: one function for preview and export.** The zoom is a *window*: `void_render::zoom_window(window, project.zoom_view_at(t))` is the `window` argument that `layer_rect` / `native_layer_rect` already take (preview: `FULL_FRAME`; export: the framing rectangle). Every layer is therefore sampled straight from its source at the zoomed placement (no resampling of a finished 1080p composite, so a 2× zoom of 1080p footage is as sharp as the footage), and no extra pass or texture exists, so playback cost is unchanged. Preview and export both evaluate it at the timeline-frame time (the preview quantises the playhead to a frame). Export draws **text** at `round(zoom)`× its normal raster scale so captions stay sharp (preview rasterizes text at 1×, which looks fine on a window-sized preview).
+- **Preview app** (`EditorApp::zoom_view`): the compositor is redrawn when a new frame is due *or* the zoom window changed (an ease while playing, an edit or focus drag while paused). Layer handles/picking use `preview_handles::virtual_canvas`, the whole canvas laid out so the visible window fills the preview.
+- **Focus editor** (`app::zoom_ui`): while a block is selected and playback is paused, the preview shows the **unzoomed** frame (`zoom_edit_view`, default on, Shift+Z or the properties checkbox) with the focus rectangle: drag inside = move the focus, drag a corner = amount, drag outside = draw a new rectangle (focus + amount), click = focus point. Drags are pure (`zoom_ui::dragged`, unit-tested) and applied live (`apply_live`, one undo step). Playing always shows the zoomed result.
+- **Timeline:** the zoom lane is the top row (`RowLayout.track == None`, also the corner with the + Video / + Audio buttons). Blocks draw the ease curve and amount; `Drag::ZoomMove` / `ZoomTrim` snap to clip edges, the playhead and other blocks, and a refused move shows a red outline. **Z** (`Action::AddZoom`): marked range, else the span of the selected clips, else 3 s at the playhead (`zoom_ui::new_block_range`). Delete removes selected blocks. Actions `add_zoom`, `toggle_zoom_edit_view`, in the cheat sheet under "Zoom" and remappable.
+- **File format v5:** only adds `Project::zooms` (absent when empty). v2–v4 parse with the current structs; the version bumps so a v4 build refuses v5 files instead of silently dropping the blocks. Fixture `crates/core/tests/fixtures/v4.void` was written by the real v4 build (main at ec50616).
+- **Bench:** `void-bench zoom <clip> --out DIR` writes `zoom-few.void` (six 5 s blocks, 1.5–4×, varied focus and eases), `zoom-many.void` (29 blocks of 1.5 s, zoomed or easing nearly all the time) and `zoom-text.void` (few + captions).
+- **Not done:** holding Z and dragging on the preview to create a block (the Z press already creates one; to place a zoom visually, create it and draw its rectangle on the preview); splitting a block at the playhead; zooms that outlast the last clip aren't exported (the timeline ends at the last clip).
+
+**Results** (120 Hz display, 60 fps timeline, `--bench-play 25 --bench-start 0`, zoom vs the same clip without zooms; every run: **LATE 0, skipped 0, catch-ups 0, underruns 0, 0 UI frames over 20 ms**):
+| Clip / project | Queue min | Decode max | UI work p95 | A/V offset |
+|---|---|---|---|---|
+| CBR 80, no zoom | 33 | 18.8 ms | 0.94 ms | −0.5 ms |
+| CBR 80, zoom-few / zoom-many / zoom-text | 32 / 32 / 33 | 18.2 / 17.7 / 19.8 ms | 1.00 / 0.95 / 1.26 ms | −8.0 / −7.0 / −0.2 ms |
+| HEVC 60, no zoom → zoom-few / zoom-many | 32 → 33 / 33 | 36.4 → 13.5 / 15.2 ms | 0.83 → 0.85 / 0.86 ms | within ±6 ms |
+| dual-audio 199 Mbit/s, no zoom → zoom-few / zoom-many | 24 → 25 / 26 | 28.7 → 27.6 / 26.7 ms | 0.97 → 0.91 / 0.97 ms | within ±8 ms |
+- Scrub (`--bench-scrub 8`): CBR 80 alone 67 / 117 ms behind the playhead forward and backward; with zoom-many 67 / 117 forward, 67 / 100 backward; HEVC 60 zoom-many 67 / 117. 0 UI frames over 20 ms.
+- Export (`export-project`, 60 s, VAAPI H.264): zoom-few 2.73× realtime, zoom-text 2.65× (text-few without zoom was 2.69×); 3600/3600 frames. Frame at full zoom (t = 4 s, 1.5× on the CBR 80 clip) vs ffmpeg `crop=1280:720:320:180,scale=1920:1080` of the source frame: PSNR 39.4 dB (the unzoomed frame vs the same reference: 12.9 dB).
+- Tests: `zoom::tests` (focus centring, edge clamping, ease shape, clamping, drawn rectangle), add/move/trim/ripple op tests, `version_4_file_migrates`, `zoom_blocks_round_trip_and_repair`, `crates/engine/tests/zoom.rs` (compositor shows the zoom window on a quadrant image; ease-out mirrors ease-in; export vs zoomed preview mean error under 2 levels and clearly different from the unzoomed preview), timeline gesture tests (select, move, refused overlap, resize both edges, empty lane click), `zoom_ui::tests` (focus drags, new block range), `zoomed_preview_maps_layers_through_the_window`.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
@@ -543,7 +567,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 4. Background proxies, transparent switching ✅
 5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
 6. Export (VAAPI H.264/HEVC, presets, background job) ✅
-7. Overlays and transforms ✅ (A2); speed ✅ (B1); text (PR B2, in review); zoom lane (PR B3); blur, chroma key, crop, transitions (PR C)
+7. Overlays and transforms ✅ (A2); speed ✅ (B1); text ✅ (B2); zoom lane (PR B3, in review); blur, chroma key, crop, transitions (PR C)
 8. Project save/load, autosave, crash recovery, relink ✅
 9. Polish, theme, Windows port (D3D11VA, AMF)
 

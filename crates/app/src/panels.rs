@@ -329,6 +329,10 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             });
         });
     };
+    if let Some(z) = crate::zoom_ui::selected(&project, &app.selection).cloned() {
+        crate::zoom_ui::properties(app, ui, &z);
+        return;
+    }
     let first = app.selection.iter().next().copied();
     if app.selection.len() > 1 {
         let n = app.selection.len();
