@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | done |
-| 7 | Overlays and transforms, clip speed (in review); text, zooms, effects, transitions | in progress |
+| 7 | Overlays and transforms, clip speed, text (in review); zooms, effects, transitions | in progress |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -69,6 +69,10 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Video and image clips on tracks above V1 are composited on top, bottom to top, with transparency respected (in the preview and in export).
   - Drop media onto a track row to place it there (or on the next free track above). **+ Video** / **+ Audio** in the timeline's top-left corner add tracks; right-click a track header → **Delete track** (asks first if it has clips).
   - **Move and resize on the preview:** click a picture to select its clip, drag inside to move it, drag a corner to scale it. The properties panel has X, Y, Scale and Opacity fields and **Reset** (fit the frame, centred).
+- **Text.** **T** (or the **Text** button above the media list) adds a 4 s text clip at the playhead on an overlay track (V2 or above).
+  - The properties panel has the words, any installed font (searchable list, default JetBrains Mono), size, bold/italic, alignment, fill colour, and ticks for **outline**, **shadow** and a background **box**, each with its own colour (alpha included) and amount, plus **fade in/out**. Fades also drag on the clip's top corners.
+  - Drag the text on the preview to move it, drag a corner to resize it (the same handles as any overlay). Text clips trim, split and move like other clips, with no length limit.
+  - Preview and export draw the same picture (one rasterizer, shaped with ligatures, kerning and font fallback; the export draws it at the output's resolution). Pictures are drawn ahead of the playhead on a background thread, so playback stays smooth.
 - **Speed.** Slow motion and speed-ups from 10% to 1000% per clip.
   - **Ctrl+]** / **Ctrl+[** step the selected clips (or the clip under the playhead) faster / slower: 10, 25, 50, 75, 100, 125, 150, 200, 300, 400, 600, 800, 1000%. The properties panel has a **Speed** field (any value in 0.1% steps) and a **100%** reset.
   - The clip keeps its start and the part of the source it plays, so its length on the timeline follows the speed, and later clips ripple on every track (like a ripple trim). A slow-down that would run into a clip on another track is refused with a message. Trims, splits and moves work as usual on sped-up clips.

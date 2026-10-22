@@ -7,7 +7,8 @@
 
 use crate::app::EditorApp;
 use egui::{CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use void_core::{ClipId, Project, StreamRef, Time, TrackKind, Transform};
+use std::collections::HashMap;
+use void_core::{ClipId, Project, Time, TrackKind, Transform};
 
 /// Corner handle size and grab distance (screen px).
 const HANDLE: f32 = 7.0;
@@ -30,11 +31,20 @@ pub struct TransformDrag {
     start_pointer: Pos2,
 }
 
+/// Sizes (canvas pixels) of the pictures of text clips, by clip: text has no
+/// source to measure, so its rectangle comes from the drawn picture.
+pub type TextSizes = HashMap<ClipId, [f32; 2]>;
+
 /// The screen rectangle of a clip's picture in a preview drawn at `canvas`.
-pub fn screen_rect(project: &Project, clip: ClipId, canvas: Rect) -> Option<Rect> {
+pub fn screen_rect(project: &Project, clip: ClipId, canvas: Rect, texts: &TextSizes) -> Option<Rect> {
     let (_, c) = project.clip(clip)?;
-    let v = project.source(c.source)?.video.as_ref()?;
-    let r = void_render::placed_rect([v.width, v.height], [project.width, project.height], &c.transform);
+    let canvas_px = [project.width, project.height];
+    let r = if c.is_text() {
+        void_render::native_rect(*texts.get(&clip)?, canvas_px, &c.transform)
+    } else {
+        let v = project.source(c.source)?.video.as_ref()?;
+        void_render::placed_rect([v.width, v.height], canvas_px, &c.transform)
+    };
     Some(Rect::from_min_size(
         canvas.min + Vec2::new(r[0] * canvas.width(), r[1] * canvas.height()),
         Vec2::new(r[2] * canvas.width(), r[3] * canvas.height()),
@@ -44,6 +54,11 @@ pub fn screen_rect(project: &Project, clip: ClipId, canvas: Rect) -> Option<Rect
 /// Video/image clips visible at `t`, top layer first.
 fn visible_at(project: &Project, t: Time) -> Vec<ClipId> {
     project.tracks_of(TrackKind::Video).rev().filter_map(|tr| tr.clip_at(t)).map(|c| c.id).collect()
+}
+
+/// The drawn sizes of the text clips visible at `t`.
+fn text_sizes(app: &EditorApp, project: &Project, t: Time) -> TextSizes {
+    visible_at(project, t).into_iter().filter_map(|id| Some((id, app.player.text_size(id)?))).collect()
 }
 
 /// The selected layer at the playhead (topmost if several are selected).
@@ -75,7 +90,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
     let resp = ui.interact(canvas, ui.scope_id().with("preview-layers"), Sense::click_and_drag());
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
     let selected = selected_layer(app, t);
-    let sel_rect = selected.and_then(|id| screen_rect(&project, id, canvas));
+    let texts = text_sizes(app, &project, t);
+    let sel_rect = selected.and_then(|id| screen_rect(&project, id, canvas, &texts));
     let corner_at = |p: Pos2| {
         sel_rect.and_then(|r| {
             [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()]
@@ -98,7 +114,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
 
     // Pick the topmost layer under the pointer.
     let pick = |p: Pos2| {
-        visible_at(&project, t).into_iter().find(|id| screen_rect(&project, *id, canvas).is_some_and(|r| r.contains(p)))
+        visible_at(&project, t)
+            .into_iter()
+            .find(|id| screen_rect(&project, *id, canvas, &texts).is_some_and(|r| r.contains(p)))
     };
 
     if resp.clicked()
@@ -123,7 +141,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         };
         if let Some((clip, mode)) = target
             && let Some((_, c)) = project.clip(clip)
-            && c.stream == StreamRef::Video
+            && (c.stream == void_core::StreamRef::Video || c.is_text())
         {
             app.transform_drag = Some(TransformDrag { clip, mode, start: c.transform, start_pointer: p });
         }
@@ -148,7 +166,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
 
     // Outline and handles for the selected layer (after any change this frame).
     let project = app.player.project().clone();
-    if let Some(r) = selected_layer(app, t).and_then(|id| screen_rect(&project, id, canvas)) {
+    let texts = text_sizes(app, &project, t);
+    if let Some(r) = selected_layer(app, t).and_then(|id| screen_rect(&project, id, canvas, &texts)) {
         let roles = &app.theme.roles;
         let painter = ui.painter_at(canvas.expand(HANDLE));
         painter.rect_stroke(r, 0.0, Stroke::new(1.5, roles.accent), StrokeKind::Middle);
@@ -191,7 +210,7 @@ mod tests {
         let (mut p, id) = project_with_image();
         // A 960×540 preview: the square image is 540 px, centred.
         let canvas = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(960.0, 540.0));
-        let r = screen_rect(&p, id, canvas).unwrap();
+        let r = screen_rect(&p, id, canvas, &TextSizes::new()).unwrap();
         assert!((r.width() - 540.0).abs() < 0.01 && (r.center().x - 580.0).abs() < 0.01, "{r:?}");
         // Drag inside by (+96, −54) px: moves 10% right, 10% up.
         let d = TransformDrag { clip: id, mode: DragMode::Move, start: Transform::IDENTITY, start_pointer: r.center() };
@@ -208,11 +227,45 @@ mod tests {
         assert!((t2.scale - 0.5).abs() < 1e-5 && t2.x == t.x, "{t2:?}");
         // The new rect follows: half the size, still centred where it was moved.
         p.set_transform(id, t2);
-        let r2 = screen_rect(&p, id, canvas).unwrap();
+        let r2 = screen_rect(&p, id, canvas, &TextSizes::new()).unwrap();
         assert!((r2.width() - 270.0).abs() < 0.01 && (r2.center().x - (580.0 + 96.0)).abs() < 0.01, "{r2:?}");
         // Extreme drags stay within limits.
         let t3 = dragged(&d, r.center(), canvas);
         assert_eq!(t3.scale, Transform::MIN_SCALE);
+    }
+
+    #[test]
+    fn text_layer_screen_rect_and_drag() {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let id = p.add_text(void_core::TextClip::new("Hello"), Time::ZERO, Time::from_seconds(4.0), 0);
+        let canvas = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(960.0, 540.0));
+        // Until the picture is drawn there's nothing to grab.
+        assert!(screen_rect(&p, id, canvas, &TextSizes::new()).is_none());
+        // A 400×100 picture (canvas px) is drawn 1:1 (not fitted), centred: 200×50 on a half-size preview.
+        let sizes: TextSizes = [(id, [400.0, 100.0])].into();
+        let r = screen_rect(&p, id, canvas, &sizes).unwrap();
+        assert!((r.width() - 200.0).abs() < 0.01 && (r.height() - 50.0).abs() < 0.01, "{r:?}");
+        assert!((r.center().x - 480.0).abs() < 0.01 && (r.center().y - 270.0).abs() < 0.01);
+        // Dragging moves the transform like any layer; the rect follows.
+        let d = TransformDrag { clip: id, mode: DragMode::Move, start: Transform::IDENTITY, start_pointer: r.center() };
+        let t = dragged(&d, r.center() + Vec2::new(96.0, 54.0), canvas);
+        assert!((t.x - 0.1).abs() < 1e-5 && (t.y - 0.1).abs() < 1e-5);
+        p.set_transform(id, t);
+        let moved = screen_rect(&p, id, canvas, &sizes).unwrap();
+        assert!((moved.center().x - 576.0).abs() < 0.01 && (moved.center().y - 324.0).abs() < 0.01);
+        // Scaling by dragging a corner scales the picture about its centre.
+        let d = TransformDrag {
+            clip: id,
+            mode: DragMode::Scale { center: moved.center() },
+            start: t,
+            start_pointer: moved.right_bottom(),
+        };
+        let t2 = dragged(&d, moved.center() + (moved.right_bottom() - moved.center()) * 2.0, canvas);
+        p.set_transform(id, t2);
+        let big = screen_rect(&p, id, canvas, &sizes).unwrap();
+        assert!((big.width() - 400.0).abs() < 0.01 && (big.center().x - 576.0).abs() < 0.01, "{big:?}");
+        // Text is picked like any layer.
+        assert_eq!(visible_at(&p, Time::from_seconds(1.0)), vec![id]);
     }
 
     #[test]

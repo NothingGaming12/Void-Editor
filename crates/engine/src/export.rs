@@ -746,6 +746,10 @@ fn encode_video(
     let (w, h) = (s.preset.width, s.preset.height);
     let canvas = [project.width, project.height];
     let window = framing_rect(project.width, project.height, w, h, s.framing);
+    // Output pixels per canvas pixel: text is drawn at this scale, so it's as
+    // sharp as the output allows (not an upscaled preview-size bitmap).
+    let text_scale = w as f32 / (window[2] * project.width as f32);
+    let mut texts = crate::PictureCache::default();
     // Bottom to top; empty tracks never show anything.
     let tracks: Vec<&void_core::Track> =
         project.tracks_of(TrackKind::Video).filter(|tr| !tr.clips.is_empty()).collect();
@@ -767,17 +771,30 @@ fn encode_video(
                 bail!("cancelled");
             }
             let t = start + Time::from_frame(i as i64, fps);
+            // (slot, clip, picture, size of a text picture in canvas pixels, opacity)
             let mut shown = Vec::with_capacity(tracks.len());
             for (track, rx) in tracks.iter().zip(&workers) {
                 let frame = rx.recv().map_err(|_| anyhow::anyhow!("a layer decoder stopped"))??;
-                if let (Some(frame), Some(clip)) = (frame, track.clip_at(t)) {
-                    shown.push((track.id, clip, frame));
+                let Some(clip) = track.clip_at(t) else { continue };
+                if let Some(text) = crate::text_of(clip) {
+                    if let Some(p) = texts.get(text, canvas, text_scale) {
+                        let opacity = clip.transform.opacity * clip.fade_opacity(t);
+                        shown.push((
+                            crate::text_layers::TEXT_SLOT_BASE + track.id as u64,
+                            clip,
+                            p.frame.clone(),
+                            Some(p.size),
+                            opacity,
+                        ));
+                    }
+                } else if let Some(frame) = frame {
+                    shown.push((track.id as u64, clip, frame, None, clip.transform.opacity));
                 }
             }
             let layers: Vec<Layer> = shown
                 .iter()
-                .map(|(track, clip, vf)| Layer {
-                    slot: *track as u64,
+                .map(|(slot, clip, vf, native, opacity)| Layer {
+                    slot: *slot,
                     frame_id: vf.id,
                     image: YuvImage {
                         width: vf.width,
@@ -786,10 +803,14 @@ fn encode_video(
                         planes: vf.plane_refs(),
                         color: vf.color,
                     },
-                    // Fitted into the project canvas, transformed, then the
-                    // canvas framed into the output (same as the preview).
-                    rect: void_render::layer_rect([vf.width, vf.height], canvas, window, &clip.transform),
-                    opacity: clip.transform.opacity,
+                    // Fitted into the project canvas (text: drawn at its own
+                    // size), transformed, then the canvas framed into the
+                    // output (same as the preview).
+                    rect: match native {
+                        Some(size) => void_render::native_layer_rect(*size, canvas, window, [w, h], &clip.transform),
+                        None => void_render::layer_rect([vf.width, vf.height], canvas, window, &clip.transform),
+                    },
+                    opacity: *opacity,
                 })
                 .collect();
             renderer.draw(&device, &queue, &layers, w, h);

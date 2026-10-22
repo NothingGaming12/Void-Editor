@@ -30,7 +30,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -301,8 +301,9 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
     match version {
         1 => Ok(ron::from_str::<v1::File>(s).map_err(parse)?.migrate()),
         // v2 → v3 only added clip `speed` (default normal) and `keep_pitch`
-        // (default on), so v2 files parse with the current structs.
-        2 | VERSION => {
+        // (default on); v3 → v4 only added text clips (`Clip::text`, absent
+        // by default). Both parse with the current structs.
+        2 | 3 | VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
             file.project.repair();
@@ -550,6 +551,7 @@ mod v1 {
                             transform: cur::Transform::IDENTITY,
                             speed: cur::Speed::NORMAL,
                             keep_pitch: true,
+                            text: None,
                         })
                         .collect(),
                     volume_db: 0.0,

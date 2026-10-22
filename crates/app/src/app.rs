@@ -89,6 +89,8 @@ impl EditorApp {
         max_audio_streams: Option<usize>,
         proxy_res: Option<void_engine::ProxyResolution>,
     ) -> Result<Self> {
+        // Fonts take a moment to scan; do it now so the first text is instant.
+        void_text::warm_up();
         let settings = crate::settings::Settings::load();
         let proxy_res = proxy_res.unwrap_or(settings.proxy_resolution());
         let rs = cc.wgpu_render_state.as_ref().context("wgpu renderer unavailable")?;
@@ -241,6 +243,21 @@ impl EditorApp {
         self.status = Some(format!("Removed {name}"));
     }
 
+    /// Add a text clip at the playhead on an overlay track and select it.
+    pub fn add_text(&mut self) {
+        let at = self.player.position();
+        let len = void_core::Time::from_seconds(void_core::DEFAULT_TEXT_SECONDS);
+        let mut created = None;
+        self.edit("Add text", |p| {
+            created = Some(p.add_text(void_core::TextClip::default(), at, len, 1));
+            true
+        });
+        if let Some(id) = created {
+            self.selection = [id].into_iter().collect();
+            self.status = Some("Text added: edit it in the properties panel, drag it on the preview".into());
+        }
+    }
+
     pub fn append(&mut self, source: SourceId) {
         self.edit("Append clip", |p| !p.append_source(source).is_empty());
     }
@@ -265,6 +282,16 @@ impl EditorApp {
         self.commit();
         if done && let Some((label, before)) = self.live_before.take() {
             self.history.push(label, before);
+        }
+    }
+
+    /// Close an open live gesture with this label as one undo step (no-op
+    /// if there is none).
+    pub fn finish_live(&mut self, label: &str) {
+        if self.live_before.as_ref().is_some_and(|(l, _)| l == label)
+            && let Some((label, before)) = self.live_before.take()
+        {
+            self.history.push(&label, before);
         }
     }
 
@@ -442,6 +469,7 @@ impl EditorApp {
                     !ids.is_empty()
                 });
             }
+            Action::AddText => self.add_text(),
             Action::SpeedUp | Action::SpeedDown | Action::SpeedReset => {
                 let ids = self.speed_targets();
                 let Some(current) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| c.speed) else {
@@ -824,7 +852,7 @@ fn upload(
         .map(|l| {
             let vf = &l.frame;
             Layer {
-                slot: l.track as u64,
+                slot: l.slot,
                 frame_id: vf.id,
                 image: YuvImage {
                     width: vf.width,
@@ -834,12 +862,21 @@ fn upload(
                     color: vf.color,
                 },
                 // Fitted into the project canvas, then the clip's transform (as in export).
-                rect: void_render::layer_rect(
-                    [vf.width, vf.height],
-                    [width, height],
-                    void_render::FULL_FRAME,
-                    &l.transform,
-                ),
+                rect: match l.native_size {
+                    Some(size) => void_render::native_layer_rect(
+                        size,
+                        [width, height],
+                        void_render::FULL_FRAME,
+                        [width, height],
+                        &l.transform,
+                    ),
+                    None => void_render::layer_rect(
+                        [vf.width, vf.height],
+                        [width, height],
+                        void_render::FULL_FRAME,
+                        &l.transform,
+                    ),
+                },
                 opacity: l.transform.opacity,
             }
         })

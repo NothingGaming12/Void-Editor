@@ -94,9 +94,18 @@ struct Lane {
 /// A layer on screen, for the compositor.
 pub struct ShownLayer {
     pub track: TrackId,
+    /// Compositor slot: keeps the layer's GPU textures between frames.
+    pub slot: u64,
     pub frame: Arc<VideoFrame>,
+    /// Placement; for text, `opacity` already includes the clip's fades.
     pub transform: Transform,
+    /// Text layers are drawn at their own size (canvas pixels) rather than
+    /// fitted into the frame (see `void_render::native_layer_rect`).
+    pub native_size: Option<[f32; 2]>,
 }
+
+/// How far ahead of the playhead text pictures are drawn.
+const TEXT_PREFETCH: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
 
 pub struct Player {
     project: Arc<Project>,
@@ -124,6 +133,11 @@ pub struct Player {
     base_for_rate: Option<(Time, Instant)>,
     audio_scrub: bool,
     last_scrub: Option<(Time, Instant)>,
+    /// Text clip pictures (drawn on a background thread).
+    texts: crate::TextPictures,
+    /// Whether the project has any text clips (they change the picture
+    /// without any decoded frame arriving).
+    has_text: bool,
 }
 
 impl Player {
@@ -150,10 +164,12 @@ impl Player {
             }
         };
 
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(notify);
+        let text_notify = notify.clone();
         Ok(Self {
             project: Arc::new(Project::default()),
             accel,
-            notify: Arc::new(notify),
+            notify,
             lanes: Vec::new(),
             proxies: (Default::default(), true),
             audio,
@@ -168,6 +184,8 @@ impl Player {
             base_for_rate: None,
             audio_scrub: true,
             last_scrub: None,
+            texts: crate::TextPictures::new(move || text_notify()),
+            has_text: false,
         })
     }
 
@@ -192,6 +210,8 @@ impl Player {
     pub fn set_project(&mut self, project: Arc<Project>) {
         let pos = self.position();
         self.project = project.clone();
+        self.has_text = project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text());
+        self.prefetch_text(pos);
         let lanes_changed = self.sync_lanes();
         for l in &self.lanes {
             let _ = l.cmds.send(VideoCmd::Project(project.clone()));
@@ -209,11 +229,15 @@ impl Player {
         }
     }
 
-    /// One lane per video track with clips, in stacking order. Returns
-    /// whether lanes were started or stopped.
+    /// One lane per video track with footage (text clips need no decoding),
+    /// in stacking order. Returns whether lanes were started or stopped.
     fn sync_lanes(&mut self) -> bool {
-        let wanted: Vec<TrackId> =
-            self.project.tracks_of(TrackKind::Video).filter(|t| !t.clips.is_empty()).map(|t| t.id).collect();
+        let wanted: Vec<TrackId> = self
+            .project
+            .tracks_of(TrackKind::Video)
+            .filter(|t| t.clips.iter().any(|c| !c.is_text()))
+            .map(|t| t.id)
+            .collect();
         if wanted == self.lanes.iter().map(|l| l.track).collect::<Vec<_>>() {
             return false;
         }
@@ -421,6 +445,9 @@ impl Player {
         for l in &mut self.lanes {
             l.upcoming.clear();
         }
+        self.prefetch_text(time);
+        // Text changes with the playhead without any frame arriving.
+        self.fresh |= self.has_text;
         let generation = self.generation;
         self.broadcast(|| VideoCmd::Seek { time, generation });
         if let Some(a) = &self.audio {
@@ -451,6 +478,12 @@ impl Player {
     pub fn update(&mut self) -> bool {
         if self.playing && self.position() >= self.duration() {
             self.pause();
+        }
+        // A text picture finished drawing, or text may be fading / starting /
+        // ending as the clock moves: redraw.
+        self.fresh |= self.texts.take_arrived() || (self.has_text && self.playing && !self.waiting_for_video);
+        if self.has_text && self.playing {
+            self.prefetch_text(self.position());
         }
         if !self.playing {
             return self.update_paused();
@@ -563,20 +596,53 @@ impl Player {
         std::mem::take(&mut self.fresh)
     }
 
+    /// Draw the pictures of text clips that are on screen or about to be.
+    fn prefetch_text(&self, from: Time) {
+        if !self.has_text {
+            return;
+        }
+        let canvas = [self.project.width, self.project.height];
+        let horizon = from + TEXT_PREFETCH;
+        for c in self.project.tracks_of(TrackKind::Video).flat_map(|t| &t.clips) {
+            if c.end() > from
+                && c.start < horizon
+                && let Some(t) = crate::text_of(c)
+            {
+                self.texts.request(t, canvas);
+            }
+        }
+    }
+
+    /// Size (canvas pixels) of the picture of a text clip, once drawn.
+    pub fn text_size(&self, clip: void_core::ClipId) -> Option<[f32; 2]> {
+        self.texts.size_of(clip)
+    }
+
     /// The layers on screen, bottom to top (gaps left out), with each clip's
     /// transform. An empty list means black.
     pub fn layers(&self) -> Vec<ShownLayer> {
-        self.lanes
-            .iter()
-            .filter_map(|l| {
+        let t = self.position();
+        let canvas = [self.project.width, self.project.height];
+        self.project
+            .tracks_of(TrackKind::Video)
+            .filter_map(|track| {
+                if let Some(clip) = track.clip_at(t).filter(|c| c.is_text()) {
+                    let picture = self.texts.get(clip.id, crate::text_of(clip)?, canvas)?;
+                    let mut transform = clip.transform;
+                    transform.opacity *= clip.fade_opacity(t);
+                    return Some(ShownLayer {
+                        track: track.id,
+                        slot: crate::text_layers::TEXT_SLOT_BASE + track.id as u64,
+                        frame: picture.frame.clone(),
+                        transform,
+                        native_size: Some(picture.size),
+                    });
+                }
+                let l = self.lanes.iter().find(|l| l.track == track.id)?;
                 let shown = l.current.as_ref()?;
                 let frame = shown.frame.clone()?;
-                let transform = self
-                    .project
-                    .track(l.track)
-                    .and_then(|t| t.clip_at(shown.time))
-                    .map_or(Transform::IDENTITY, |c| c.transform);
-                Some(ShownLayer { track: l.track, frame, transform })
+                let transform = track.clip_at(shown.time).map_or(Transform::IDENTITY, |c| c.transform);
+                Some(ShownLayer { track: l.track, slot: l.track as u64, frame, transform, native_size: None })
             })
             .collect()
     }

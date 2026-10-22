@@ -1,0 +1,169 @@
+//! Text clips as layers: rasterize (`void-text`) into frames the compositor
+//! draws like any other layer.
+//!
+//! The preview rasterizes on a background thread ([`TextPictures`]), ahead
+//! of the playhead, so a caption appearing mid-playback costs nothing and
+//! typing in the properties panel never blocks the UI (the previous picture
+//! stays up until the new one is ready). The export rasterizes synchronously
+//! ([`PictureCache`]) at its own output scale. Both use [`render_picture`],
+//! so they draw identical pixels.
+
+use crossbeam_channel::{Receiver, Sender};
+use lru::LruCache;
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use void_core::{Clip, ClipId, TextClip};
+use void_media::VideoFrame;
+
+/// Pictures kept (about 0.1–2 MB each).
+const CACHE_PICTURES: usize = 64;
+
+/// First compositor slot used by text layers (above any track id), so a
+/// track's text and footage keep separate GPU textures.
+pub(crate) const TEXT_SLOT_BASE: u64 = 1 << 32;
+
+/// A rasterized text clip, ready for the compositor.
+pub struct TextPicture {
+    /// Premultiplied RGBA at `scale` output pixels per canvas pixel.
+    pub frame: Arc<VideoFrame>,
+    /// What it occupies in the project frame, canvas pixels.
+    pub size: [f32; 2],
+}
+
+/// Identity of a picture: its content and style, the canvas and the scale.
+type Key = (u64, [u32; 2], u32);
+
+fn key(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Key {
+    (clip.picture_key(), canvas, scale.to_bits())
+}
+
+/// Rasterize a text clip (`None` for blank text).
+pub fn render_picture(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Arc<TextPicture>> {
+    let r = void_text::rasterize(clip, canvas, scale)?;
+    Some(Arc::new(TextPicture {
+        frame: Arc::new(VideoFrame::from_premultiplied_rgba(r.width, r.height, r.rgba)),
+        size: r.size,
+    }))
+}
+
+/// Synchronous cache for the export: one picture per distinct text, drawn
+/// once however many frames show it.
+pub struct PictureCache {
+    pictures: LruCache<Key, Option<Arc<TextPicture>>>,
+}
+
+impl Default for PictureCache {
+    fn default() -> Self {
+        Self { pictures: LruCache::new(NonZeroUsize::new(CACHE_PICTURES).unwrap()) }
+    }
+}
+
+impl PictureCache {
+    pub fn get(&mut self, clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Arc<TextPicture>> {
+        self.pictures.get_or_insert(key(clip, canvas, scale), || render_picture(clip, canvas, scale)).clone()
+    }
+}
+
+struct Job {
+    key: Key,
+    clip: TextClip,
+    canvas: [u32; 2],
+}
+
+struct Shared {
+    pictures: Mutex<LruCache<Key, Option<Arc<TextPicture>>>>,
+    pending: Mutex<HashSet<Key>>,
+    /// The last picture shown for each clip, for use while a new one is drawn.
+    last: Mutex<HashMap<ClipId, Arc<TextPicture>>>,
+    /// Set when a background picture finished: the preview must redraw.
+    arrived: AtomicBool,
+}
+
+/// Preview-side text pictures, drawn on a background thread.
+pub struct TextPictures {
+    shared: Arc<Shared>,
+    jobs: Sender<Job>,
+}
+
+impl TextPictures {
+    /// `notify` is called from the worker whenever a picture finishes.
+    pub fn new(notify: impl Fn() + Send + 'static) -> Self {
+        let shared = Arc::new(Shared {
+            pictures: Mutex::new(LruCache::new(NonZeroUsize::new(CACHE_PICTURES).unwrap())),
+            pending: Mutex::default(),
+            last: Mutex::default(),
+            arrived: AtomicBool::new(false),
+        });
+        let (jobs, rx) = crossbeam_channel::unbounded();
+        let s = shared.clone();
+        let _ = std::thread::Builder::new().name("text-raster".into()).spawn(move || worker(s, rx, notify));
+        Self { shared, jobs }
+    }
+
+    /// Make sure the picture for `clip` is drawn or being drawn.
+    pub fn request(&self, clip: &TextClip, canvas: [u32; 2]) {
+        let k = key(clip, canvas, 1.0);
+        if self.shared.pictures.lock().contains(&k) {
+            return;
+        }
+        if self.shared.pending.lock().insert(k) {
+            let _ = self.jobs.send(Job { key: k, clip: clip.clone(), canvas });
+        }
+    }
+
+    /// The picture of `clip` (a text clip with id `id`) if it's ready;
+    /// otherwise the one last shown for it (the style is being edited), and
+    /// the new one is requested. `None` = nothing to show (blank, or never drawn yet).
+    pub fn get(&self, id: ClipId, clip: &TextClip, canvas: [u32; 2]) -> Option<Arc<TextPicture>> {
+        let k = key(clip, canvas, 1.0);
+        let hit = self.shared.pictures.lock().get(&k).cloned();
+        match hit {
+            Some(Some(p)) => {
+                let mut last = self.shared.last.lock();
+                if last.len() > 256 {
+                    last.clear();
+                }
+                last.insert(id, p.clone());
+                Some(p)
+            }
+            Some(None) => {
+                self.shared.last.lock().remove(&id);
+                None
+            }
+            None => {
+                self.request(clip, canvas);
+                self.shared.last.lock().get(&id).cloned()
+            }
+        }
+    }
+
+    /// The size (canvas pixels) of the picture last shown for a clip.
+    pub fn size_of(&self, id: ClipId) -> Option<[f32; 2]> {
+        self.shared.last.lock().get(&id).map(|p| p.size)
+    }
+
+    /// Whether a picture finished since the last call.
+    pub fn take_arrived(&self) -> bool {
+        self.shared.arrived.swap(false, Ordering::AcqRel)
+    }
+}
+
+fn worker(shared: Arc<Shared>, jobs: Receiver<Job>, notify: impl Fn()) {
+    while let Ok(job) = jobs.recv() {
+        let started = std::time::Instant::now();
+        let picture = render_picture(&job.clip, job.canvas, 1.0);
+        log::debug!("text picture drawn in {:?}", started.elapsed());
+        shared.pictures.lock().put(job.key, picture);
+        shared.pending.lock().remove(&job.key);
+        shared.arrived.store(true, Ordering::Release);
+        notify();
+    }
+}
+
+/// The text of a clip, if it is a text clip.
+pub fn text_of(clip: &Clip) -> Option<&TextClip> {
+    clip.text.as_ref().filter(|_| clip.is_text())
+}

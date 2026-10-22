@@ -410,7 +410,41 @@ pub fn placed_rect(src: [u32; 2], canvas: [u32; 2], t: &Transform) -> [f32; 4] {
 /// [`source_rect`] for a transformed layer: the shader rectangle that draws
 /// the source at [`placed_rect`] when viewing the canvas through `window`.
 pub fn layer_rect(src: [u32; 2], canvas: [u32; 2], window: [f32; 4], t: &Transform) -> [f32; 4] {
-    let r = placed_rect(src, canvas, t);
+    shader_rect(window, placed_rect(src, canvas, t))
+}
+
+/// Where a layer drawn at its own size sits in the canvas (text): `size` is
+/// in canvas pixels (not fitted), centred on the canvas, then scaled about
+/// its centre and moved by the transform (normalised canvas rect).
+pub fn native_rect(size: [f32; 2], canvas: [u32; 2], t: &Transform) -> [f32; 4] {
+    let (w, h) = (size[0] / canvas[0].max(1) as f32 * t.scale, size[1] / canvas[1].max(1) as f32 * t.scale);
+    let (cx, cy) = (0.5 + t.x, 0.5 + t.y);
+    [cx - w / 2.0, cy - h / 2.0, w, h]
+}
+
+/// [`layer_rect`] for a layer drawn at its own size ([`native_rect`]),
+/// seen through `window` in an `output`-sized frame. The layer's top left is
+/// snapped to a whole output pixel, so unscaled text (one bitmap pixel per
+/// output pixel) stays crisp instead of being smeared by half-pixel sampling.
+pub fn native_layer_rect(
+    size: [f32; 2],
+    canvas: [u32; 2],
+    window: [f32; 4],
+    output: [u32; 2],
+    t: &Transform,
+) -> [f32; 4] {
+    let mut r = native_rect(size, canvas, t);
+    for axis in 0..2 {
+        let px = output[axis] as f32 / window[2 + axis];
+        let at = (r[axis] - window[axis]) * px;
+        r[axis] += (at.round() - at) / px;
+    }
+    shader_rect(window, r)
+}
+
+/// The shader rectangle that draws a layer placed at `r` when viewing the
+/// canvas through `window` (both normalised canvas rectangles).
+fn shader_rect(window: [f32; 4], r: [f32; 4]) -> [f32; 4] {
     [(window[0] - r[0]) / r[2], (window[1] - r[1]) / r[3], window[2] / r[2], window[3] / r[3]]
 }
 
@@ -496,6 +530,26 @@ mod tests {
         let fit = fit_rect([1000, 1000], [1920, 1080]);
         let s = source_rect([1000, 1000], [1920, 1080], fit);
         assert!(s.iter().zip(FULL_FRAME).all(|(a, b)| (a - b).abs() < 1e-5), "{s:?}");
+    }
+
+    #[test]
+    fn native_layers_are_one_to_one_and_pixel_aligned() {
+        let canvas = [1920, 1080];
+        let t = Transform { x: 0.013, y: -0.021, scale: 1.0, opacity: 1.0 };
+        // A 301×77 bitmap in a 1920×1080 output: the shader rect puts its top left on
+        // a whole output pixel.
+        let s = native_layer_rect([301.0, 77.0], canvas, FULL_FRAME, canvas, &t);
+        let (left, top) = (-s[0] / s[2] * 1920.0, -s[1] / s[3] * 1080.0);
+        assert!((left - left.round()).abs() < 1e-3 && (top - top.round()).abs() < 1e-3, "{left} {top}");
+        // One output pixel moves one texel.
+        let step = 1.0 / 1920.0 * s[2] * 301.0;
+        assert!((step - 1.0).abs() < 1e-3, "{step}");
+        // Identity transform centres it.
+        let c = native_rect([400.0, 100.0], canvas, &Transform::IDENTITY);
+        assert!((c[0] + c[2] / 2.0 - 0.5).abs() < 1e-6 && (c[1] + c[3] / 2.0 - 0.5).abs() < 1e-6);
+        // Scaling about the centre doubles the size.
+        let d = native_rect([400.0, 100.0], canvas, &Transform { scale: 2.0, ..Transform::IDENTITY });
+        assert!((d[2] - 2.0 * c[2]).abs() < 1e-6);
     }
 
     #[test]

@@ -233,6 +233,75 @@ pub fn layers(files: &[PathBuf], max: usize, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Text benches from one footage file (60 s from its 10 s mark on V1):
+/// `text-few.void` has five styled captions with fades on V2 (outline,
+/// shadow, box, big and small, left/centre/right); `text-many.void` has a
+/// new caption every 0.5 s, each lasting 1 s, alternating between V2 and V3
+/// (120 captions), so every half second a picture has to be ready. For
+/// `void-editor text-many.void --bench-play 40` and `export-project`.
+pub fn text(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{TextAlign, TextClip};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let secs = |s: f64| Time::from_seconds(s);
+    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let base = |p: &mut Project| {
+        let id = p.add_source(src.clone());
+        let ids = p.place_source(id, Time::ZERO);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                c.source_in = secs(10.0);
+                c.duration = secs(length);
+            }
+        }
+    };
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!("wrote {} ({:.1} s)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    base(&mut p);
+    let styles: [(&str, f32, TextAlign, f32); 5] = [
+        ("Void Editor", 110.0, TextAlign::Center, 0.0),
+        ("Subscribe for more clips!", 64.0, TextAlign::Left, 0.35),
+        ("Round 2\nFIGHT", 140.0, TextAlign::Center, -0.2),
+        ("a small caption sitting in the lower third of the picture", 44.0, TextAlign::Right, 0.4),
+        ("GG ✓", 220.0, TextAlign::Center, 0.0),
+    ];
+    for (i, (text, size, align, y)) in styles.iter().enumerate() {
+        let mut t = TextClip::new(*text);
+        t.style.size = *size;
+        t.style.align = *align;
+        t.style.shadow_distance = if i % 2 == 0 { 8.0 } else { 0.0 };
+        t.style.box_color[3] = if i % 3 == 1 { 190 } else { 0 };
+        t.style.color = [[255, 255, 255, 255], [255, 220, 90, 255], [255, 90, 90, 255]][i % 3];
+        let id = p.add_text(t, secs(2.0 + 10.0 * i as f64), secs(5.0), 1);
+        p.set_transform(id, void_core::Transform { x: 0.0, y: *y, scale: 1.0, opacity: 1.0 });
+        p.set_fade(id, void_core::Edge::Start, secs(0.5));
+        p.set_fade(id, void_core::Edge::End, secs(0.5));
+    }
+    write(p, "text-few")?;
+
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    base(&mut p);
+    p.add_track(void_core::TrackKind::Video);
+    for i in 0..(length * 2.0) as usize - 2 {
+        let mut t = TextClip::new(format!("Caption number {i}: the quick brown fox"));
+        t.style.size = 56.0 + (i % 5) as f32 * 8.0;
+        t.style.box_color[3] = if i % 2 == 0 { 170 } else { 0 };
+        t.style.shadow_distance = 4.0;
+        let id = p.add_text(t, secs(i as f64 * 0.5), secs(1.0), 1 + i % 2);
+        p.set_transform(id, void_core::Transform { x: 0.0, y: 0.3, scale: 1.0, opacity: 1.0 });
+        p.set_fade(id, void_core::Edge::Start, secs(0.1));
+    }
+    write(p, "text-many")
+}
+
 /// Speed benches: `speed-<pct>.void` with one 20 s clip of `file` (from its
 /// 10 s mark) at each speed, plus `speed-mixed.void`: 6 s source stretches
 /// at 100, 50, 200, 400, 150 (pitch resampled), 25 and 300 %, back to back.

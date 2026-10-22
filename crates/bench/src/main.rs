@@ -87,6 +87,10 @@ fn main() -> Result<()> {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-speed"));
             return project::speed(&opts.files[0], &out);
         }
+        "text" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-text"));
+            return project::text(&opts.files[0], &out);
+        }
         "layers" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-layers"));
             return project::layers(&opts.files, opts.count.min(4), &out);

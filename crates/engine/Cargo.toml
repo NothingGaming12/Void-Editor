@@ -10,6 +10,7 @@ void-core.workspace = true
 void-media.workspace = true
 void-audio.workspace = true
 void-render.workspace = true
+void-text.workspace = true
 anyhow.workspace = true
 log.workspace = true
 crossbeam-channel.workspace = true
@@ -19,3 +20,6 @@ dirs.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+wgpu.workspace = true

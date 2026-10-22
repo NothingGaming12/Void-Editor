@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use void_core::file::{self, ExportPrefs, ViewState};
 use void_core::{
-    Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, Time,
-    TrackKind,
+    Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
+    TextClip, Time, TrackKind,
 };
 
 fn secs(s: f64) -> Time {
@@ -81,6 +81,17 @@ fn complex_project() -> Project {
     assert!(p.set_speed(&[v1[1]], Speed::from_f64(0.5)));
     assert!(p.set_speed(&[v1[2]], Speed::from_f64(1.5)));
     assert!(p.set_keep_pitch(&[v1[2]], false));
+    // A styled caption on an overlay track, with a fade.
+    let mut caption = TextClip::new("Line one\nünïcode \"quoted\" ✓");
+    caption.style.family = "Noto Sans".into();
+    caption.style.size = 96.5;
+    caption.style.bold = true;
+    caption.style.color = [250, 200, 20, 255];
+    caption.style.box_color = [10, 10, 10, 180];
+    caption.style.align = TextAlign::Left;
+    let id = p.add_text(caption, secs(40.0), secs(3.0), 1);
+    p.set_transform(id, void_core::Transform { x: 0.0, y: 0.3, scale: 1.0, opacity: 1.0 });
+    assert!(p.set_fade(id, Edge::Start, secs(0.5)));
     p
 }
 
@@ -113,10 +124,12 @@ fn complex_project_round_trips_exactly() {
     assert!(text.contains("solo: true"));
     assert!(text.contains("kind: Still"));
     assert!(text.contains("scale: 0.25"), "transform saved");
-    assert_eq!(text.matches("transform:").count(), 1, "identity transforms aren't written");
+    assert_eq!(text.matches("transform:").count(), 2, "identity transforms aren't written");
     let compact: String = text.split_whitespace().collect();
     assert!(compact.contains("speed:(num:1,den:2,)"), "speed saved as an exact ratio");
     assert!(text.contains("keep_pitch: false"));
+    assert_eq!(text.matches("text: Some(").count(), 1, "only text clips carry text");
+    assert!(text.contains("stream: Text"));
     assert!(!text.contains("keep_pitch: true"), "the default isn't written");
     // Ids keep counting from where they were: the next edit makes the same ids.
     let (mut x, mut y) = (project, loaded.project);
@@ -208,7 +221,25 @@ fn version_2_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 3"));
+    assert!(file::to_string(&f).contains("version: 4"));
+}
+
+#[test]
+fn version_3_file_migrates() {
+    // Saved by the v3 build (clip speed, before text clips): a 2× clip with a
+    // transform. It loads unchanged, has no text, and re-saves as v4.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v3.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert_eq!(clips.len(), 2);
+    assert!(clips.iter().all(|c| c.text.is_none() && c.stream != StreamRef::Text));
+    assert_eq!(clips[0].speed, Speed::from_f64(2.0));
+    assert_eq!(clips[0].transform.scale, 0.5);
+    assert_eq!(f.view.playhead, secs(1.5));
+    let again = file::from_str(&file::to_string(&f)).unwrap();
+    assert_eq!(again, f);
+    assert!(file::to_string(&f).contains("version: 4"));
 }
 
 #[test]

@@ -61,9 +61,10 @@ impl Project {
         clip.speed.timeline_span(end - clip.source_in)
     }
 
-    /// A clip of a still image: any length, no source position.
+    /// A clip of a still image or a text clip: any length, no source position.
     pub fn is_still(&self, clip: &Clip) -> bool {
-        self.source(clip.source).and_then(|s| s.video.as_ref()).is_some_and(|v| v.kind == VideoKind::Still)
+        clip.is_text()
+            || self.source(clip.source).and_then(|s| s.video.as_ref()).is_some_and(|v| v.kind == VideoKind::Still)
     }
 
     /// Split the given clips (and their links) at `at`. Clips not spanning `at`
@@ -759,5 +760,34 @@ mod tests {
         let s = Speed::from_f64(1.0 / 3.0);
         let t = secs(7200.0);
         assert!((s.source_span(s.timeline_span(t)) - t).0.abs() <= 1);
+    }
+
+    #[test]
+    fn text_clips_are_unbounded_and_split_with_their_text() {
+        use crate::text::TextClip;
+        let (mut p, _) = project(1);
+        let id = p.add_text(TextClip::new("hi"), secs(2.0), secs(4.0), 1);
+        assert_eq!(p.tracks_of(TrackKind::Video).count(), 2, "an overlay track above V1");
+        assert_eq!(p.clip(id).unwrap().1.stream, StreamRef::Text);
+        // Trims are not limited by any source length, in either direction.
+        assert_eq!(p.trim(id, Edge::End, secs(60.0), false), secs(54.0));
+        assert_eq!(p.trim(id, Edge::Start, secs(0.5), false), secs(1.5));
+        let c = p.clip(id).unwrap().1;
+        assert_eq!((c.start, c.duration), (secs(0.5), secs(59.5)));
+        let right = p.split(&[id], secs(10.0));
+        let (l, r) = (p.clip(id).unwrap().1, p.clip(right[0]).unwrap().1);
+        assert_eq!((l.text.as_ref().unwrap().text.as_str(), r.text.as_ref().unwrap().text.as_str()), ("hi", "hi"));
+        assert_eq!((l.end(), r.start), (secs(10.0), secs(10.0)));
+        // Speed doesn't apply to text.
+        assert!(!p.set_speed(&[id], Speed::from_f64(2.0)));
+        // Style edits are clamped and report changes.
+        let mut t = TextClip::new("changed");
+        t.style.size = 1e9;
+        assert!(p.set_text(id, t.clone()));
+        assert_eq!(p.clip(id).unwrap().1.text.as_ref().unwrap().style.size, crate::TextStyle::MAX_SIZE);
+        t.style.size = crate::TextStyle::MAX_SIZE;
+        assert!(!p.set_text(id, t), "unchanged");
+        let (_, video) = project(1);
+        assert!(!p.set_text(video[0], TextClip::default()), "not a text clip");
     }
 }
