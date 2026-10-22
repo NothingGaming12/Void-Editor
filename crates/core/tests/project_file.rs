@@ -112,6 +112,16 @@ fn complex_project_round_trips_exactly() {
         crop: true,
         crop_offset: -0.3,
         software_fallback: false,
+        simple: false,
+        quality: "high".into(),
+        resolution: "1080x1920".into(),
+        fps: "30".into(),
+        rate_mode: "cbr".into(),
+        container: "mkv".into(),
+        audio_codec: "opus".into(),
+        audio_kbps: Some(128),
+        audio_only: true,
+        audio_format: "flac".into(),
     });
     f.proxy_resolution = Some("540p".into());
     let text = file::to_string(&f);

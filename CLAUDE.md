@@ -16,7 +16,7 @@ License: GPL-3.0-or-later.
 - Audio: each source audio stream becomes its own track, linked to the video but editable on its own. Extra tracks hold SFX and music. Tracks get volume/mute/solo. Clips get volume and fade in/out. Show waveforms and a master meter. Export mixes down to stereo by default, with an option to keep tracks separate.
 - Effects for v1: blur and chroma key only.
 - Zoom: no keyframes. Zooms live on a **zoom lane** above V1 as blocks with amount, ease in/out and a focus rect. Create one by selecting a range and pressing `Z`, or by holding `Z` and dragging a rectangle on the preview (3 s default). Drag the edges to resize.
-- Export: 1080p60 YouTube and 1080×1920 Shorts, up to 120 fps. Encode on the GPU (VAAPI now, AMF on Windows later), H.264 and HEVC. Export runs in the background and never freezes the UI.
+- Export: 1080p60 YouTube and 1080×1920 Shorts, up to 120 fps (plain resolution and frame-rate dropdowns, no presets; see "Export redesign"). Encode on the GPU (VAAPI now, AMF on Windows later), H.264 and HEVC. Export runs in the background and never freezes the UI.
 - UI: dark and minimal, with four panels: preview, timeline, a small context-sensitive properties panel and a media list. Theming is data-driven from the "nothing" palette (Catppuccin Mocha layout, mauve accent `#c186f9`). See "Theme" below. **No hardcoded colors in UI code.**
 - Keyboard-heavy but mouse-friendly. Keybinds are consistent, remappable via `~/.config/void-editor/keymap.toml`, and listed on an in-app cheat sheet generated from the action registry.
 - Projects: RON `.void` files with autosave and full undo/redo.
@@ -79,7 +79,7 @@ Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 o
 - Zoom: **Z** add a zoom block (marked range, else selected clips, else 3 s at the playhead) · **Shift+Z** edit the focus on the unzoomed frame / review the zoomed result · Delete removes the selected block.
 - Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping · **Ctrl+] / Ctrl+[** clip speed faster/slower (selection, else the clip under the playhead; `speed_reset` and `toggle_keep_pitch` have no default key).
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
-- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: the exit icon at the top left of the media panel (no default key: Ctrl+W was too close to W).
+- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: File menu (no default key: Ctrl+W was too close to W). The top bar has a **File** menu (New, Open, Save, Save as, Import, Export, Close project) and an **Export** button at the right.
 - Held keys repeat only playhead stepping, edit-point jumps and zoom (`Action::repeats`); edits fire once per press.
 
 Timeline mouse:
@@ -387,7 +387,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - **Safety:** output goes to `<name>.partial.<ext>`, registered as `<pid>\t<path>` in `~/.cache/void-editor/export/in-progress.txt`. Cancel/failure deletes it; a killed process leaves it, and `cleanup_stale()` at the next start removes entries whose pid is dead (other running instances are left alone). The dialog asks before replacing an existing file.
 - **Encoder choice:** `vaapi_works` probes a 1-frame encode **at the export size** (hevc_vaapi needs width ≥ 384, so a small probe gave false negatives). If VAAPI is unavailable, software is used when "software fallback" is on; otherwise the export fails with a clear message.
 - **hevc_vaapi + `hvc1` = corrupt file.** hevc_vaapi changes its PPS between GOPs. Under the `hvc1` tag the MP4 muxer keeps parameter sets only in `hvcC` and drops the in-band ones, so decoders use a wrong init QP ("cu_qp_delta outside [-26, 25]", picture garbage, right frame count). VAAPI HEVC uses the default `hev1` tag; libx265 (constant parameter sets) keeps `hvc1`. Guarded by the `encoder_arguments` test and by `decode_check`.
-- **Presets and default bitrates** (VBR, maxrate 1.25×, bufsize 2.5×, GOP 2 s):
+- **Default bitrates** (`Preset` is now only the internal size/rate/bitrate struct; the UI has no presets). VBR, maxrate 1.25×, bufsize 2.5×, GOP 2 s:
 
   | Preset | Size | H.264 | HEVC |
   |---|---|---|---|
@@ -408,6 +408,25 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - Memory: peak RSS ~520 MB, VRAM +230–290 MB. **22.5 min timeline** (450 clips, `--long`): 81000 frames exact, audio exact with lag 0, 2.4× realtime, 4.1 GB file, peak RSS 546 MB, flat through the video phase (540 / 546 / 547 MB at 10 / 50 / 90%), VRAM +312 MB. Before `render_audio` called `TimelineAudio::prune` it kept one decoder per clip open, and peaked at 1.6 GB.
 - UI during export (`--bench-play 25 --bench-export`, CBR clip playing from the original while it exports): LATE 0, 0 UI frames over 20 ms (max 15 ms, p95 8 ms), underruns 0; the export ran at 124 fps (2.1× realtime) at the same time.
 - Cancel: stopped in 0.2 s, no output, no partial, 0 ffmpeg children. `kill -9` mid-export: ffmpeg dies with it (0 orphans), the partial is removed at the next start. Killing the encoder mid-export: "the encoder stopped accepting frames … The VAAPI H.264 encoder quit (signal 9); nothing was written", no files left.
+
+## Export redesign (PR D, phase-d-export)
+The encode/composite/verify pipeline is unchanged; this is the dialog, the settings and new outputs.
+- **Engine** (`engine::export`): `ExportSettings` gained `rate_mode` (`Vbr` | `Cbr`), `audio_format` (`AudioFormat`: Aac, Mp3, Opus, Flac, Wav), `audio_kbps` (`None` = codec default: AAC 320 / 256 per stream when separate, as before), `audio_only`; it has a `Default` (YouTube 1080p60 H.264, AAC), so use `..Default::default()` in literals. `Container` (Mp4/Mkv/Mov, `supports(AudioFormat)`: MP4/MOV hold AAC and MP3, MKV adds Opus and FLAC) is still picked by the output extension. `Quality` (Small 0.5× / Balanced 1× / High 2× of the size-based default bitrate; audio tiers per codec). `estimate_size(settings, seconds, audio_streams)` = bitrate × length + audio (+1 % container; WAV 24-bit PCM rate, FLAC about 60 % of it).
+- **Audio-only** (`audio_only: true`): `render_audio` (the same `TimelineAudio` offline mix as video export, always one mixdown) → `encode_audio_only` (ffmpeg from the raw f32: `libmp3lame`, `libopus`, `flac` 24-bit, `pcm_s24le`, `aac` in `.m4a`) → accepted only if the duration is within 0.1 s and it decodes without errors; same `.partial.<ext>` + registry + cleanup as video. The progress fraction is the mix progress (`ExportProgress::audio_done`).
+- **CBR:** `-rc_mode CBR` (VAAPI) and min = max = target rate (software).
+- **Dialog** (`app::export_ui`): **Simple** (quality dropdown by file size, always H.264 / MP4 / AAC, no bitrate numbers) or **Advanced** (container, codec, variable/constant + Mbit/s, audio codec + kbit/s, separate tracks, software fallback). Resolution (`SIZES`: 4K … 480p, vertical, square) and frame rate (`FRAME_RATES`) are dropdowns defaulting to *Match project*; bitrate follows `Preset::matching`. Type: Video or Audio only. Separate **Folder** (+ Browse… via `pick_folder`, `Purpose::ExportFolder`) and **File name** fields (empty = the project name, a typed matching extension is not doubled, a missing folder or a slash blocks Export). Live estimate line (`ExportDialog::estimate`). The "In to out" range is disabled without marks, with a note and a tooltip. **Never use `→`/`←` in UI strings**: the bundled font lacks them (`labels_use_renderable_text` checks the dialog's fixed strings).
+- **Persistence:** the dialog's state is `void_core::file::ExportPrefs` (new defaulted fields; no file version bump, an older build just ignores them). It is saved in `settings.toml` under `[export]` (global last folder, name and options, written when the dialog closes, a folder is picked, an export starts, or on exit) and per project in the `.void` file. Opening a project applies its prefs, except that a saved folder that no longer exists keeps the current one, so the path never resets to a default. Old files carry only `preset`; `apply_prefs` maps the old preset names to size and rate.
+- **Menu:** `panels::menu_bar` (top panel): File menu with each action's first keybinding, Export button right. The Export button left the transport bar and the exit icon left the media panel (`Icon::Exit` removed).
+- **Bench:** `void-bench export` takes `--audio-only FMT`, `--audio-codec`, `--mkv`, `--cbr`, `--size WxH`, `--fps N`; audio-only runs verify the decoded file against the live mixer and print the size estimate against the actual size.
+- **Tests:** `export_ui::tests` (settings from the form, simple tiers, advanced fields, names and problems, estimate, prefs round trip through TOML, old files, glyphs), `export::tests::{rate_modes, soundtrack_codecs_in_videos, audio_only_encoders, size_estimates, quality_tiers}`, `settings::tests::export_settings_persist_and_old_files_load`, `crates/engine/tests/audio_export.rs` (all five formats vs the mixer for a range inside a fade, whole timeline exact, cancel leaves nothing).
+
+**Results** (dual-audio 199 Mbit/s + CBR 80 clips, the 45 s cut-up timeline; same `void-bench export` as Phase 6):
+- **No regression vs `origin/main`**, same machine and clips: 1080p60 H.264 VAAPI 2.44× realtime on both (18.4 s), 2700/2700 frames, 0 timestamp mismatches, A/V offset 0.00 ms, audio error 40.5 dB below signal, picture error vs ffmpeg / vs preview mean 5.84 / 5.89 and brightness shift 0.75 levels on both (the same high-bitrate source sections as Phase 6's "up to ~6"). 1080p120 H.264 1.70× (5400/5400), HEVC Shorts 2.34× (2700/2700), all exact with lag 0. Peak RSS 571–589 MB.
+- **New paths:** MKV + Opus + CBR, 1280×720 @ 30: 1350/1350 frames (the bench's per-frame timestamp check reports 450 "mismatches" only because MKV stores millisecond timestamps, 33/34 ms apart), 3.46× realtime.
+- **Audio-only** (45 s, vs the live mixer's render of the same range): WAV and FLAC 102 dB below signal (24-bit quantization), exact 2,160,000 samples, lag 0; MP3 48.5 dB, AAC 40.5 dB, Opus 28.6 dB (low bitrate on quiet audio); 20–56× realtime; no video stream in the output.
+- **Size estimate vs actual:** H.264 1080p60 138 vs 142 MB (+3 %), 1080p120 229 vs 237 MB, HEVC Shorts 93 vs 91 MB, MKV CBR 36.4 vs 35.7 MB, WAV 13.0 vs 13.0 MB, MP3 192k 1.8 vs 1.8 MB. Lossy audio-only and FLAC overestimate (estimate = target bitrate; this quiet game audio compresses well: FLAC 7.8 vs 2.1 MB, AAC 1.8 vs 0.8 MB, Opus 0.9 vs 0.6 MB). Treat it as an upper bound for audio.
+- **UI** (`--bench-play 5` with the new menu bar): LATE 0, 0 UI frames over 20 ms (avg 8.33, max 8.76 ms).
+
 
 ## Projects (Phase 8)
 - **File format** (`void_core::file`): `ProjectFile { version, project, media, view, export, proxy_resolution, autosave }` serialized with ron 0.12 (pretty, two-space indent, a comment header). Model types derive serde directly; `Time` is `#[serde(transparent)]` (integer flicks). `Project::next_id` is saved, so ids continue exactly; `Project::repair()` re-sorts clips and bumps `next_id` past every id in use (hand-edited files can't cause id reuse).
@@ -566,7 +585,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 3. Split/trim/ripple, move, snapping, undo/redo, keymap + cheat sheet ✅
 4. Background proxies, transparent switching ✅
 5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
-6. Export (VAAPI H.264/HEVC, presets, background job) ✅
+6. Export (VAAPI H.264/HEVC, background job) ✅; redesign (Simple/Advanced dialog, audio-only, size estimate, File menu; PR D, in review)
 7. Overlays and transforms ✅ (A2); speed ✅ (B1); text ✅ (B2); zoom lane (PR B3, in review); blur, chroma key, crop, transitions (PR C)
 8. Project save/load, autosave, crash recovery, relink ✅
 9. Polish, theme, Windows port (D3D11VA, AMF)

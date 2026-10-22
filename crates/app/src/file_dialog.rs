@@ -180,7 +180,8 @@ pub enum Purpose {
     OpenProject,
     /// Save the project there, then carry on with the pending action (if any).
     SaveProject(Option<crate::session::Pending>),
-    ExportPath,
+    /// Folder for the Export dialog.
+    ExportFolder,
     /// Folder for the New Project dialog.
     ProjectFolder,
     /// Relink this source to the chosen file.

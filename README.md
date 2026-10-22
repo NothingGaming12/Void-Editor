@@ -20,7 +20,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 3 | Split, trim, ripple, move, undo/redo, remappable keymap | done |
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
-| 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | done |
+| 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
 | 7 | Overlays and transforms, clip speed, text, zoom lane (in review); effects, transitions | in progress |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
@@ -46,16 +46,18 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - A master peak meter with clip light, and waveforms on audio clips (dB-scaled; cached, so they load instantly the second time).
   - Audio scrubbing: short snippets while dragging the playhead or stepping frames. Toggle it with **Shift+S** or the transport chip.
   - The same mixer code renders offline for export.
-- **Export** (Ctrl+M, or **Export…** in the transport bar).
-  - Presets: YouTube 1080p60, Shorts 1080×1920 @ 60, and 1080p120. H.264 or HEVC, encoded on the GPU (VAAPI), with x264/x265 as a fallback.
-  - Exports the whole timeline or the range between the in/out marks (**I** / **O**, **Alt+X** clears).
-  - Audio is mixed down to stereo AAC, or kept as one AAC track per timeline audio track.
-  - Shorts are centre-cropped by default, with an offset slider to move the crop; or "fit" shows the whole frame with black bars.
-  - Runs in the background with progress, ETA and Cancel. It always renders from the originals, never proxies, through the same compositor as the preview.
-  - Nothing is overwritten without asking. Cancelled or failed exports leave no partial file, and the output is decode-checked before it's accepted.
+- **Export** (Ctrl+M, the **Export** button at the top right, or File → Export…).
+  - **Simple / Advanced** toggle. Simple names quality by file size: *Small file*, *Balanced*, *High quality* (H.264 in an MP4, no numbers to pick). Advanced exposes container (MP4, MKV, MOV), video codec (H.264 or HEVC, on the GPU with VAAPI and x264/x265 as a fallback), variable or constant bitrate and its value, audio codec (AAC, MP3, Opus, FLAC where the container allows) and its bitrate, and keeping audio tracks separate.
+  - **Resolution** and **Frame rate** are plain dropdowns: *Match project* (the default), 4K down to 480p, vertical 1080×1920 / 720×1280 and square, and 24–120 fps. There are no presets.
+  - **Audio only**: MP3, Opus, WAV (24-bit), FLAC or AAC (`.m4a`), from the same offline mixer as the preview.
+  - A separate **Folder** (with Browse…) and **File name** field. The folder, name and every option are remembered across restarts in `settings.toml` (and per project in the `.void` file), so the dialog never resets to a default path. Nothing is overwritten without asking.
+  - A live **estimated file size** (bitrate × length, plus audio) updates as settings change.
+  - Exports the whole timeline or the range between the in/out marks (**I** / **O**, **Alt+X** clears; the range option explains itself when there are no marks).
+  - Shorts-style sizes are centre-cropped by default, with an offset slider to move the crop; or "fit" shows the whole frame with black bars.
+  - Runs in the background with progress, ETA and Cancel. It always renders from the originals, never proxies, through the same compositor as the preview. Cancelled or failed exports leave no partial file, and the output is decode-checked before it's accepted.
 - **Projects.**
-  - **New project** (Ctrl+N, or the start screen): name, folder, resolution (1080p, 1440p, 4K, 720p, vertical 1080×1920 / 1440×2560, or custom) and frame rate. Create saves `<folder>/<name>/<name>.void` and opens it. The resolution and frame rate drive the preview, the timeline and export ("Match project" is the default export preset); change them later with **Project settings…** in the properties panel.
-  - Saved as human-readable `.void` files (RON) with Ctrl+S / Ctrl+Shift+S; Ctrl+O opens, the exit button at the top left of the media panel closes the project (back to the start screen; no default key, bind `close_project` in `keymap.toml` if you want one), and `void-editor project.void` opens one from the command line. Dropping a `.void` file on the window opens it.
+  - **New project** (Ctrl+N, or the start screen): name, folder, resolution (1080p, 1440p, 4K, 720p, vertical 1080×1920 / 1440×2560, or custom) and frame rate. Create saves `<folder>/<name>/<name>.void` and opens it. The resolution and frame rate drive the preview, the timeline and export ("Match project" is the default export size and rate); change them later with **Project settings…** in the properties panel.
+  - Saved as human-readable `.void` files (RON) with Ctrl+S / Ctrl+Shift+S; Ctrl+O opens, File → Close project returns to the start screen (no default key, bind `close_project` in `keymap.toml` if you want one), and `void-editor project.void` opens one from the command line. Dropping a `.void` file on the window opens it.
   - Everything is restored: tracks, clips and links, in/out marks, track volume/mute/solo, clip volume, fades and speed, export settings, playhead, timeline zoom and scroll, and the proxy resolution.
   - Media is stored relative to the project file (and absolute as a fallback) and checked by a content fingerprint, so a project folder can be moved together with its footage. Missing or replaced files open a relink window: locate one file and the others from the same folder are offered too. Clips are never dropped; offline clips show on the timeline until relinked. Proxies and waveforms are found again without being rebuilt, even after media moves.
   - **Autosave** writes in the background 2 s after an edit (and at least every 30 s while editing) to `~/.local/share/void-editor/autosave/`, never over your project file. After a crash, the next start offers to restore it.
@@ -152,7 +154,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | File | Purpose |
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
-| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`), `image_seconds = 5.0` (still-image length on placement), `project_folder` (where New Project starts). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
+| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`), `image_seconds = 5.0` (still-image length on placement), `project_folder` (where New Project starts), and an `[export]` table with the export dialog's last folder, file name and options (written by the app; delete it to reset). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
 | `~/.local/share/void-editor/autosave/` | Autosaves of open projects (one per window). Deleted after a save or a clean exit; whatever is left after a crash is offered for restore at the next start. |
 | `~/.local/share/void-editor/recent.txt` | The recent projects list. |
 | `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |
@@ -169,7 +171,7 @@ Developed and benchmarked on an AMD Ryzen 7 5800X with a Radeon RX 9070 XT (Mesa
 - **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Such sources are flagged "heavy" in the media list, get their proxy first, and play from it (720p by default) with 0 late frames.
 - **OBS CBR 80 Mbit/s** (H.264, 1080p120, 1 s keyframes, no B-frames) plays from the original on the hardware decoder with about 2× headroom (232 fps decode against 120 needed).
 - **Export speed.** 2.2–2.6× realtime at 1080p60 with VAAPI (H.264 or HEVC), 1.5–1.9× at 1080p120; decoding high-bitrate originals is the limit. Overlay tracks decode in parallel: about 1.7× with two 1080p layers and 1.25× with three.
-- **Default export bitrates.** 24 Mbit/s H.264 / 16 Mbit/s HEVC at 1080p60 and Shorts, 40 / 28 Mbit/s at 1080p120. That's about 2× YouTube's upload recommendation, because YouTube re-encodes everything and fast game footage needs the headroom.
+- **Default export bitrates.** *Balanced* (and Advanced's default) is 24 Mbit/s H.264 / 16 Mbit/s HEVC at 1080p60, scaled by pixel count and frame rate (40 / 28 Mbit/s at 1080p120). *Small file* is half of that and *High quality* double. That's about 2× YouTube's upload recommendation, because YouTube re-encodes everything and fast game footage needs the headroom.
 - **Recording settings.** For editing originals directly, record at 50–100 Mbit/s (H.264) or 40–80 Mbit/s (HEVC).
 
 Other GPUs should work through wgpu (Vulkan) and VAAPI, but haven't been tested. Windows support is planned.

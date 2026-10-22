@@ -7,8 +7,6 @@ use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Icon {
     Trash,
-    /// Leave / close (a door with an arrow).
-    Exit,
     /// Audio (a speaker).
     Audio,
 }
@@ -29,16 +27,6 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.add(Shape::line(vec![p(0.24, 0.32), p(0.3, 0.88), p(0.7, 0.88), p(0.76, 0.32)], stroke));
             painter.line_segment([p(0.43, 0.42), p(0.44, 0.76)], stroke);
             painter.line_segment([p(0.57, 0.42), p(0.56, 0.76)], stroke);
-        }
-        Icon::Exit => {
-            // Door frame open on the right, arrow pointing out to the left.
-            painter.add(Shape::line(
-                vec![p(0.55, 0.22), p(0.55, 0.12), p(0.88, 0.12), p(0.88, 0.88), p(0.55, 0.88), p(0.55, 0.78)],
-                stroke,
-            ));
-            painter.line_segment([p(0.68, 0.5), p(0.14, 0.5)], stroke);
-            painter.line_segment([p(0.14, 0.5), p(0.32, 0.32)], stroke);
-            painter.line_segment([p(0.14, 0.5), p(0.32, 0.68)], stroke);
         }
         Icon::Audio => {
             // Speaker body and two sound waves.

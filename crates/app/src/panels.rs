@@ -68,11 +68,6 @@ fn media_thumb(ui: &mut egui::Ui, app: &EditorApp, s: &void_core::Source) {
 /// Imported files. Drag an item onto the timeline, or double-click to append.
 pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        let r = &app.theme.roles;
-        if crate::icons::button(ui, crate::icons::Icon::Exit, 22.0, r.text_hint, r.text, "Close project").clicked() {
-            let ctx = ui.ctx().clone();
-            app.request(crate::session::Pending::Close, &ctx);
-        }
         heading(ui, app, "Media");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Import").on_hover_text("Import media (Ctrl+I)").clicked() {
@@ -543,6 +538,49 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Top bar: the File menu (project and media commands) and, at the right, Export.
+pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
+    use crate::keymap::Action;
+    let ctx = ui.ctx().clone();
+    let mut run: Option<Action> = None;
+    ui.horizontal_centered(|ui| {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                let items = [
+                    (Action::NewProject, "New project…"),
+                    (Action::OpenProject, "Open project…"),
+                    (Action::Save, "Save"),
+                    (Action::SaveAs, "Save as…"),
+                    (Action::Import, "Import media…"),
+                    (Action::Export, "Export…"),
+                    (Action::CloseProject, "Close project"),
+                ];
+                for (action, text) in items {
+                    // Separators group project files, media and output.
+                    if matches!(action, Action::Import | Action::CloseProject) {
+                        ui.separator();
+                    }
+                    let shortcut = app.keymap.bindings(action).first().map(|b| b.label()).unwrap_or_default();
+                    if ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked() {
+                        run = Some(action);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let exporting = app.export.busy();
+            let text = RichText::new(if exporting { "Exporting…" } else { "Export" }).strong();
+            if ui.button(text).on_hover_text("Export the timeline (Ctrl+M)").clicked() {
+                run = Some(Action::Export);
+            }
+        });
+    });
+    if let Some(action) = run {
+        app.run(action, &ctx);
+    }
+}
+
 pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
     ui.horizontal_centered(|ui| {
@@ -587,9 +625,6 @@ pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
             let snap = if app.snapping { "Snap on" } else { "Snap off" };
             if ui.selectable_label(app.snapping, snap).on_hover_text("Toggle snapping (N)").clicked() {
                 app.snapping = !app.snapping;
-            }
-            if ui.button("Export…").on_hover_text("Ctrl+M").clicked() {
-                app.export.open = true;
             }
             if ui.button("Shortcuts").on_hover_text("F1").clicked() {
                 app.run_cheat_sheet_toggle();

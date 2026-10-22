@@ -51,6 +51,208 @@ impl Codec {
     }
 }
 
+/// How the video bitrate is spent.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum RateMode {
+    /// Average bitrate with a 1.25× peak cap (the default).
+    #[default]
+    Vbr,
+    /// Constant bitrate (min = max = target).
+    Cbr,
+}
+
+/// Video file container, chosen by the output file's extension.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Container {
+    #[default]
+    Mp4,
+    Mkv,
+    Mov,
+}
+
+impl Container {
+    pub const ALL: [Container; 3] = [Container::Mp4, Container::Mkv, Container::Mov];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Container::Mp4 => "MP4",
+            Container::Mkv => "MKV",
+            Container::Mov => "MOV",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Container> {
+        Container::ALL.into_iter().find(|c| c.ext() == s)
+    }
+
+    pub fn ext(self) -> &'static str {
+        match self {
+            Container::Mp4 => "mp4",
+            Container::Mkv => "mkv",
+            Container::Mov => "mov",
+        }
+    }
+
+    /// Audio codecs this container can hold (the ones we offer).
+    pub fn supports(self, audio: AudioFormat) -> bool {
+        match self {
+            Container::Mp4 | Container::Mov => matches!(audio, AudioFormat::Aac | AudioFormat::Mp3),
+            Container::Mkv => !matches!(audio, AudioFormat::Wav),
+        }
+    }
+}
+
+/// Audio codec, for the soundtrack of a video or an audio-only file.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum AudioFormat {
+    #[default]
+    Aac,
+    Mp3,
+    Opus,
+    Flac,
+    Wav,
+}
+
+impl AudioFormat {
+    pub const ALL: [AudioFormat; 5] =
+        [AudioFormat::Mp3, AudioFormat::Opus, AudioFormat::Wav, AudioFormat::Flac, AudioFormat::Aac];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AudioFormat::Aac => "AAC",
+            AudioFormat::Mp3 => "MP3",
+            AudioFormat::Opus => "Opus",
+            AudioFormat::Flac => "FLAC",
+            AudioFormat::Wav => "WAV",
+        }
+    }
+
+    /// Settings key.
+    pub fn key(self) -> &'static str {
+        match self {
+            AudioFormat::Aac => "aac",
+            AudioFormat::Mp3 => "mp3",
+            AudioFormat::Opus => "opus",
+            AudioFormat::Flac => "flac",
+            AudioFormat::Wav => "wav",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AudioFormat> {
+        AudioFormat::ALL.into_iter().find(|f| f.key() == s)
+    }
+
+    /// File extension of a stand-alone file (AAC goes in an `.m4a`).
+    pub fn ext(self) -> &'static str {
+        match self {
+            AudioFormat::Aac => "m4a",
+            AudioFormat::Mp3 => "mp3",
+            AudioFormat::Opus => "opus",
+            AudioFormat::Flac => "flac",
+            AudioFormat::Wav => "wav",
+        }
+    }
+
+    pub fn lossless(self) -> bool {
+        matches!(self, AudioFormat::Flac | AudioFormat::Wav)
+    }
+
+    /// Default bitrate (kbit/s per stereo stream) of a lossy codec.
+    pub fn default_kbps(self, streams: usize) -> u32 {
+        match self {
+            AudioFormat::Aac if streams > 1 => 256,
+            AudioFormat::Aac | AudioFormat::Mp3 => 320,
+            AudioFormat::Opus => 160,
+            AudioFormat::Flac | AudioFormat::Wav => 0,
+        }
+    }
+
+    /// Bitrate for a simple-mode quality tier (0 for lossless codecs).
+    pub fn tier_kbps(self, q: Quality) -> u32 {
+        let (small, balanced, high) = match self {
+            AudioFormat::Aac | AudioFormat::Mp3 => (128, 192, 320),
+            AudioFormat::Opus => (64, 112, 192),
+            AudioFormat::Flac | AudioFormat::Wav => return 0,
+        };
+        match q {
+            Quality::Small => small,
+            Quality::Balanced => balanced,
+            Quality::High => high,
+        }
+    }
+
+    /// Bitrate range the encoder accepts, kbit/s (`None` for lossless).
+    pub fn kbps_range(self) -> Option<(u32, u32)> {
+        match self {
+            AudioFormat::Aac | AudioFormat::Mp3 => Some((64, 320)),
+            AudioFormat::Opus => Some((32, 256)),
+            AudioFormat::Flac | AudioFormat::Wav => None,
+        }
+    }
+
+    /// ffmpeg encoder arguments (without the bitrate).
+    fn encoder_args(self) -> &'static [&'static str] {
+        match self {
+            AudioFormat::Aac => &["-c:a", "aac"],
+            AudioFormat::Mp3 => &["-c:a", "libmp3lame"],
+            AudioFormat::Opus => &["-c:a", "libopus"],
+            AudioFormat::Flac => &["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"],
+            AudioFormat::Wav => &["-c:a", "pcm_s24le"],
+        }
+    }
+}
+
+/// Simple-mode quality, named by what it does to the file size.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Quality {
+    Small,
+    #[default]
+    Balanced,
+    High,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Small, Quality::Balanced, Quality::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::Small => "Small file",
+            Quality::Balanced => "Balanced",
+            Quality::High => "High quality",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Quality::Small => "Smallest file; fine for sharing and quick uploads",
+            Quality::Balanced => "Good for YouTube: it re-encodes, so this is a clean source",
+            Quality::High => "Largest file; for masters and fast game motion",
+        }
+    }
+
+    /// Video bitrate relative to the size-based default (24 Mbit/s H.264 at 1080p60).
+    pub fn video_scale(self) -> f64 {
+        match self {
+            Quality::Small => 0.5,
+            Quality::Balanced => 1.0,
+            Quality::High => 2.0,
+        }
+    }
+
+    /// Settings key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Quality::Small => "small",
+            Quality::Balanced => "balanced",
+            Quality::High => "high",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Quality> {
+        Quality::ALL.into_iter().find(|q| q.key() == s)
+    }
+}
+
 /// Output size and frame rate.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Preset {
@@ -130,6 +332,57 @@ pub struct ExportSettings {
     pub software_fallback: bool,
     /// Force the software encoder (testing / user choice).
     pub force_software: bool,
+    pub rate_mode: RateMode,
+    /// Soundtrack codec of a video (the container must support it).
+    pub audio_format: AudioFormat,
+    /// Soundtrack bitrate (kbit/s per stream); `None` = the codec's default.
+    pub audio_kbps: Option<u32>,
+    /// Write only the mixed audio (`path`'s extension picks the format, which
+    /// is `audio_format`); no video is rendered.
+    pub audio_only: bool,
+}
+
+impl Default for ExportSettings {
+    /// YouTube 1080p60 H.264 MP4, whole timeline, mixdown, AAC.
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            preset: Preset::YOUTUBE_1080P60,
+            codec: Codec::H264,
+            bitrate_kbps: Preset::YOUTUBE_1080P60.bitrate_kbps.0,
+            range: None,
+            separate_audio: false,
+            framing: Framing::Crop { offset: 0.0 },
+            software_fallback: true,
+            force_software: false,
+            rate_mode: RateMode::Vbr,
+            audio_format: AudioFormat::Aac,
+            audio_kbps: None,
+            audio_only: false,
+        }
+    }
+}
+
+/// Estimated size of the finished file in bytes, for the dialog. Video is the
+/// bitrate × duration (VBR usually lands a little under it); audio is its
+/// bitrate × duration × streams, or the PCM rate for WAV (24-bit) and about
+/// 60 % of that for FLAC. `audio_streams` is the number of audio streams
+/// written (1 for a mixdown).
+pub fn estimate_size(s: &ExportSettings, seconds: f64, audio_streams: usize) -> u64 {
+    let seconds = seconds.max(0.0);
+    let streams = if s.audio_only { 1 } else { audio_streams } as f64;
+    let audio_bps = match s.audio_format {
+        AudioFormat::Wav => AUDIO_RATE as f64 * 2.0 * 3.0 * 8.0,
+        AudioFormat::Flac => AUDIO_RATE as f64 * 2.0 * 3.0 * 8.0 * 0.6,
+        f => s.audio_kbps.unwrap_or_else(|| f.default_kbps(audio_streams)) as f64 * 1000.0,
+    };
+    let audio = audio_bps / 8.0 * seconds * streams;
+    if s.audio_only {
+        return audio as u64;
+    }
+    let video = s.bitrate_kbps as f64 * 1000.0 / 8.0 * seconds;
+    // Container overhead (index, interleaving): about 1 %.
+    ((video + audio) * 1.01) as u64
 }
 
 /// Where an export is.
@@ -154,6 +407,10 @@ pub struct ExportProgress {
     pub started: Instant,
     /// When the video phase started (for speed / ETA).
     pub video_started: Option<Instant>,
+    /// Audio-only export: no video phase, so the audio mix is the progress.
+    pub audio_only: bool,
+    /// Fraction of the audio mix rendered, 0..1.
+    pub audio_done: f32,
 }
 
 impl ExportProgress {
@@ -161,6 +418,7 @@ impl ExportProgress {
     pub fn fraction(&self) -> f32 {
         match self.phase {
             Phase::Preparing => 0.0,
+            Phase::Audio if self.audio_only => 0.95 * self.audio_done,
             Phase::Audio => 0.02,
             Phase::Video => 0.05 + 0.93 * self.frames_done as f32 / self.frames_total.max(1) as f32,
             Phase::Finishing => 0.99,
@@ -218,6 +476,8 @@ pub fn start_export(project: Arc<Project>, settings: ExportSettings, notify: imp
         encoder: String::new(),
         started: Instant::now(),
         video_started: None,
+        audio_only: settings.audio_only,
+        audio_done: 0.0,
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (p, c, s) = (progress.clone(), cancel.clone(), settings.clone());
@@ -359,7 +619,7 @@ fn run(
         bail!("nothing to export (empty range)");
     }
     let fps = Rational::new(s.preset.fps, 1);
-    let total = (end - start).to_frame(fps) as u64;
+    let total = if s.audio_only { 0 } else { (end - start).to_frame(fps) as u64 };
     {
         let mut p = progress.lock();
         p.frames_total = total;
@@ -375,7 +635,10 @@ fn run(
         // 1. Audio.
         progress.lock().phase = Phase::Audio;
         notify();
-        let audio = render_audio(project, s, start, end, &tmp, cancel)?;
+        let audio = render_audio(project, s, start, end, &tmp, cancel, Some(progress))?;
+        if s.audio_only {
+            return encode_audio_only(s, &audio[0].0, &partial, (end - start).as_seconds(), progress, notify);
+        }
 
         // 2. Encoder.
         let vaapi_ok = !s.force_software && vaapi_works(s.codec, s.preset.width, s.preset.height);
@@ -447,11 +710,12 @@ fn render_audio(
     end: Time,
     dir: &Path,
     cancel: &AtomicBool,
+    progress: Option<&Mutex<ExportProgress>>,
 ) -> Result<Vec<(PathBuf, String)>> {
     let tracks: Vec<_> = project.tracks_of(TrackKind::Audio).collect();
     let audible = void_audio::mix::audible(&tracks.iter().map(|t| (t.mute, t.solo)).collect::<Vec<_>>());
     let mut jobs: Vec<(Project, String)> = vec![];
-    if s.separate_audio {
+    if s.separate_audio && !s.audio_only {
         for (t, _) in tracks.iter().zip(&audible).filter(|(_, a)| **a) {
             let mut p = project.clone();
             for other in p.tracks.iter_mut().filter(|o| o.kind == TrackKind::Audio) {
@@ -480,6 +744,9 @@ fn render_audio(
             audio.render(t, chunk);
             file.write_all(bytemuck_f32(chunk))?;
             done += n;
+            if let Some(p) = progress {
+                p.lock().audio_done = done as f32 / frames_total.max(1) as f32;
+            }
             // Exact sample positions (no accumulated rounding).
             t = start + audio.frames_to_time(done);
             // Close decoders of clips already passed (long timelines).
@@ -557,7 +824,7 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, v
             cmd.args(["-vf", "format=nv12,hwupload"]);
             cmd.args(["-c:v", if codec == Codec::H264 { "h264_vaapi" } else { "hevc_vaapi" }]);
             cmd.args(["-profile:v", if codec == Codec::H264 { "high" } else { "main" }]);
-            cmd.args(["-rc_mode", "VBR"]);
+            cmd.args(["-rc_mode", if s.rate_mode == RateMode::Cbr { "CBR" } else { "VBR" }]);
             // HEVC keeps the default `hev1` tag: hevc_vaapi changes its PPS
             // between GOPs, and under `hvc1` the muxer drops those in-band
             // parameter sets, leaving an undecodable stream.
@@ -569,12 +836,31 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, v
             cmd.args(["-c:v", "libx265", "-preset", "medium", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"]);
         }
     }
-    cmd.args(["-b:v", &format!("{kbps}k"), "-maxrate", &format!("{max}k"), "-bufsize", &format!("{}k", max * 2)]);
+    match s.rate_mode {
+        RateMode::Vbr => {
+            cmd.args([
+                "-b:v",
+                &format!("{kbps}k"),
+                "-maxrate",
+                &format!("{max}k"),
+                "-bufsize",
+                &format!("{}k", max * 2),
+            ]);
+        }
+        RateMode::Cbr => {
+            cmd.args(["-b:v", &format!("{kbps}k"), "-minrate", &format!("{kbps}k"), "-maxrate", &format!("{kbps}k")]);
+            cmd.args(["-bufsize", &format!("{}k", kbps * 2)]);
+        }
+    }
     cmd.args(["-g", &gop]);
     cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
     if !audio.is_empty() {
-        let audio_kbps = if audio.len() == 1 { "320k" } else { "256k" };
-        cmd.args(["-c:a", "aac", "-b:a", audio_kbps, "-ar", &AUDIO_RATE.to_string()]);
+        cmd.args(s.audio_format.encoder_args());
+        if !s.audio_format.lossless() {
+            let kbps = s.audio_kbps.unwrap_or_else(|| s.audio_format.default_kbps(audio.len()));
+            cmd.args(["-b:a", &format!("{kbps}k")]);
+        }
+        cmd.args(["-ar", &AUDIO_RATE.to_string()]);
         for (i, (_, name)) in audio.iter().enumerate() {
             cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("title={name}"));
         }
@@ -586,6 +872,61 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, v
     if is_mp4 {
         cmd.args(["-movflags", "+faststart"]);
     }
+    cmd.arg(out);
+    cmd
+}
+
+/// Encode the mixed audio (raw f32 stereo) to the output file and check it:
+/// it must decode without errors and last as long as the range.
+fn encode_audio_only(
+    s: &ExportSettings,
+    mix: &Path,
+    partial: &Path,
+    seconds: f64,
+    progress: &Mutex<ExportProgress>,
+    notify: &dyn Fn(),
+) -> Result<()> {
+    {
+        let mut p = progress.lock();
+        p.phase = Phase::Finishing;
+        p.encoder = s.audio_format.label().to_string();
+    }
+    notify();
+    let out = audio_only_command(s, mix, partial).stdin(Stdio::null()).stderr(Stdio::piped()).output();
+    let out = out.context("starting ffmpeg (is it installed?)")?;
+    if !out.status.success() {
+        bail!("the audio encoder failed ({}):\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+    }
+    let info = void_media::probe(partial).context("checking the exported file")?;
+    let got = info.duration.as_seconds();
+    // Lossy codecs pad a few ms (MP3 about 50 ms of priming).
+    if (got - seconds).abs() > 0.1 {
+        bail!("exported file lasts {got:.3} s, expected {seconds:.3} s");
+    }
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"]).arg(partial).args(["-f", "null", "-"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    die_with_parent(&mut cmd);
+    let check = cmd.output().context("running ffmpeg")?;
+    let errors = String::from_utf8_lossy(&check.stderr);
+    if !check.status.success() || !errors.trim().is_empty() {
+        bail!("the encoded audio doesn't decode cleanly:\n{}", errors.lines().take(3).collect::<Vec<_>>().join("\n"));
+    }
+    std::fs::rename(partial, &s.path)?;
+    Ok(())
+}
+
+/// `ffmpeg` command that encodes the raw f32 stereo mix to a stand-alone audio file.
+fn audio_only_command(s: &ExportSettings, mix: &Path, out: &Path) -> Command {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+    cmd.args(["-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i"]).arg(mix);
+    cmd.args(s.audio_format.encoder_args());
+    if !s.audio_format.lossless() {
+        let kbps = s.audio_kbps.unwrap_or_else(|| s.audio_format.default_kbps(1));
+        cmd.args(["-b:a", &format!("{kbps}k")]);
+    }
+    cmd.args(["-ar", &AUDIO_RATE.to_string(), "-vn"]);
     cmd.arg(out);
     cmd
 }
@@ -867,6 +1208,7 @@ mod tests {
             framing: Framing::Fit,
             software_fallback: true,
             force_software: false,
+            ..Default::default()
         };
         assert_eq!(export_range(&p, &s), (Time::ZERO, Time::ZERO), "empty project");
     }
@@ -893,6 +1235,7 @@ mod tests {
             framing: Framing::Fit,
             software_fallback: true,
             force_software: false,
+            ..Default::default()
         };
         let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
         let args = |s: &ExportSettings, vaapi| -> Vec<String> {
@@ -915,6 +1258,103 @@ mod tests {
         s.codec = Codec::H264;
         assert!(has(&args(&s, true), ["-c:v", "h264_vaapi"]));
         assert!(has(&args(&s, false), ["-c:v", "libx264"]));
+    }
+
+    fn args_of(cmd: &Command) -> Vec<String> {
+        cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    fn has(a: &[String], pair: [&str; 2]) -> bool {
+        a.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1])
+    }
+
+    #[test]
+    fn rate_modes() {
+        let mut s = ExportSettings { bitrate_kbps: 10_000, ..Default::default() };
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let vbr = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), true));
+        assert!(has(&vbr, ["-rc_mode", "VBR"]) && has(&vbr, ["-maxrate", "12500k"]));
+        s.rate_mode = RateMode::Cbr;
+        let cbr = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), true));
+        assert!(has(&cbr, ["-rc_mode", "CBR"]));
+        assert!(has(&cbr, ["-minrate", "10000k"]) && has(&cbr, ["-maxrate", "10000k"]));
+        let sw = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), false));
+        assert!(has(&sw, ["-minrate", "10000k"]) && !sw.contains(&"-rc_mode".to_string()));
+    }
+
+    #[test]
+    fn soundtrack_codecs_in_videos() {
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let mut s = ExportSettings::default();
+        // Default: AAC at 320k for a mixdown (unchanged from before the redesign).
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), true));
+        assert!(has(&a, ["-c:a", "aac"]) && has(&a, ["-b:a", "320k"]));
+        s.audio_format = AudioFormat::Opus;
+        s.audio_kbps = Some(128);
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mkv"), true));
+        assert!(has(&a, ["-c:a", "libopus"]) && has(&a, ["-b:a", "128k"]));
+        assert!(!has(&a, ["-movflags", "+faststart"]), "faststart is MP4-only");
+        s.audio_format = AudioFormat::Flac;
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mkv"), true));
+        assert!(has(&a, ["-c:a", "flac"]) && !a.iter().any(|x| x == "-b:a"), "lossless has no bitrate");
+        // What the containers hold.
+        assert!(Container::Mp4.supports(AudioFormat::Aac) && !Container::Mp4.supports(AudioFormat::Opus));
+        assert!(Container::Mkv.supports(AudioFormat::Opus) && !Container::Mkv.supports(AudioFormat::Wav));
+    }
+
+    #[test]
+    fn audio_only_encoders() {
+        let cmd = |f: AudioFormat, kbps| {
+            let s = ExportSettings { audio_only: true, audio_format: f, audio_kbps: kbps, ..Default::default() };
+            args_of(&audio_only_command(&s, Path::new("mix.f32"), Path::new("o.partial.x")))
+        };
+        let mp3 = cmd(AudioFormat::Mp3, Some(192));
+        assert!(has(&mp3, ["-c:a", "libmp3lame"]) && has(&mp3, ["-b:a", "192k"]) && mp3.contains(&"-vn".into()));
+        assert!(has(&mp3, ["-f", "f32le"]) && has(&mp3, ["-ar", "48000"]));
+        assert!(has(&cmd(AudioFormat::Opus, None), ["-b:a", "160k"]));
+        assert!(has(&cmd(AudioFormat::Aac, None), ["-c:a", "aac"]));
+        let wav = cmd(AudioFormat::Wav, Some(999));
+        assert!(has(&wav, ["-c:a", "pcm_s24le"]) && !wav.contains(&"-b:a".into()));
+        let flac = cmd(AudioFormat::Flac, None);
+        assert!(has(&flac, ["-c:a", "flac"]) && !flac.contains(&"-b:a".into()));
+        assert_eq!(
+            AudioFormat::ALL.map(|f| f.ext()),
+            ["mp3", "opus", "wav", "flac", "m4a"],
+            "the five formats offered"
+        );
+    }
+
+    #[test]
+    fn size_estimates() {
+        let video = ExportSettings { bitrate_kbps: 24_000, ..Default::default() };
+        // 60 s of 24 Mbit/s video + 320 kbit/s AAC, +1 %.
+        let mb = estimate_size(&video, 60.0, 1) as f64 / 1e6;
+        assert!((mb - (24_000.0 + 320.0) / 8.0 * 60.0 * 1.01 / 1000.0).abs() < 0.5, "{mb}");
+        // Separate tracks add one audio stream each.
+        assert!(estimate_size(&video, 60.0, 3) > estimate_size(&video, 60.0, 1));
+        let audio =
+            |f, kbps| ExportSettings { audio_only: true, audio_format: f, audio_kbps: kbps, ..Default::default() };
+        assert_eq!(estimate_size(&audio(AudioFormat::Mp3, Some(192)), 100.0, 5), 2_400_000, "one stream, no video");
+        assert_eq!(estimate_size(&audio(AudioFormat::Wav, None), 10.0, 1), 48_000 * 2 * 3 * 10);
+        let flac = estimate_size(&audio(AudioFormat::Flac, None), 10.0, 1);
+        assert!(flac < 48_000 * 2 * 3 * 10 && flac > 48_000 * 2 * 3 * 4);
+        assert_eq!(estimate_size(&video, -5.0, 1), 0);
+    }
+
+    #[test]
+    fn quality_tiers() {
+        assert_eq!(Quality::parse("small"), Some(Quality::Small));
+        assert_eq!(Quality::parse("nope"), None);
+        assert!(Quality::Small.video_scale() < Quality::Balanced.video_scale());
+        assert!(Quality::Balanced.video_scale() < Quality::High.video_scale());
+        for f in AudioFormat::ALL {
+            let (s, b, h) = (f.tier_kbps(Quality::Small), f.tier_kbps(Quality::Balanced), f.tier_kbps(Quality::High));
+            assert!(f.lossless() && (s, b, h) == (0, 0, 0) || s < b && b < h, "{f:?}");
+            if let Some((lo, hi)) = f.kbps_range() {
+                assert!((lo..=hi).contains(&s) && (lo..=hi).contains(&h), "{f:?} tiers inside the encoder's range");
+            }
+            assert_eq!(AudioFormat::parse(f.key()), Some(f));
+        }
     }
 
     #[test]

@@ -149,6 +149,7 @@ fn export_matches_the_preview() {
         framing: Framing::Fit,
         software_fallback: true,
         force_software: true,
+        ..Default::default()
     };
     let job = start_export(Arc::new(p.clone()), settings, || {});
     while !job.finished() {
