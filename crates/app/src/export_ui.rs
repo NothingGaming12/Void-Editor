@@ -28,6 +28,19 @@ pub const SIZES: &[(&str, u32, u32)] = &[
     ("1080×1080 (square)", 1080, 1080),
 ];
 
+/// Extensions the dialog can produce, plus a few common ones people paste.
+const MEDIA_EXTS: &[&str] = &["mp4", "mkv", "mov", "m4a", "mp3", "opus", "flac", "wav", "aac", "ogg", "webm"];
+
+/// `name` trimmed, without a trailing media extension (any case). A name that is
+/// only an extension (".mp4") is empty. Other dots stay: "clip.final" is a name.
+fn base_name(name: &str) -> &str {
+    let name = name.trim();
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if MEDIA_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) => stem.trim_end(),
+        _ => name,
+    }
+}
+
 /// Frame rates offered besides "Match project".
 pub const FRAME_RATES: &[i64] = &[24, 25, 30, 50, 60, 120];
 
@@ -151,8 +164,10 @@ impl ExportDialog {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty() && d.is_dir()) {
             self.folder = dir.display().to_string();
         }
-        if let Some(stem) = path.file_stem().filter(|_| !p.path.is_empty()) {
-            self.name = stem.to_string_lossy().into_owned();
+        // The saved path of an unnamed export is just ".mp4": keep the current name then.
+        let stem = base_name(p.path.rsplit(['/', '\\']).next().unwrap_or_default()).to_string();
+        if !stem.is_empty() {
+            self.name = stem;
         }
         // Files from before the presets went away only have a preset name.
         let legacy = if p.resolution.is_empty() { legacy_preset(&p.preset) } else { None };
@@ -184,17 +199,10 @@ impl ExportDialog {
     }
 
     /// The file name without extension; `default_name` (the project's name)
-    /// when the field is empty. A typed extension matching the format is dropped.
+    /// when the field is empty. A typed or pasted media extension is dropped.
     fn stem(&self, default_name: &str) -> String {
-        let typed = self.name.trim();
-        let typed = if typed.is_empty() { default_name } else { typed };
-        let suffix = format!(".{}", self.ext());
-        match typed.len().checked_sub(suffix.len()) {
-            Some(cut) if typed.is_char_boundary(cut) && typed[cut..].eq_ignore_ascii_case(&suffix) && cut > 0 => {
-                typed[..cut].to_string()
-            }
-            _ => typed.to_string(),
-        }
+        let typed = base_name(&self.name);
+        if typed.is_empty() { base_name(default_name) } else { typed }.to_string()
     }
 
     /// Full output path.
@@ -388,11 +396,18 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
                     label(ui, "File name");
                     ui.horizontal(|ui| {
-                        ui.add(
+                        if d.name.trim().is_empty() {
+                            d.name = default_name.clone();
+                        }
+                        let edit = ui.add(
                             egui::TextEdit::singleline(&mut d.name)
                                 .desired_width(270.0)
                                 .hint_text(default_name.clone()),
                         );
+                        if edit.changed() {
+                            // The format supplies the extension; never keep a typed one.
+                            d.name = base_name(&d.name).to_string();
+                        }
                         ui.label(RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint));
                     });
                     ui.end_row();
@@ -809,6 +824,25 @@ mod tests {
         // MP4 can't hold Opus here: falls back to AAC rather than failing later.
         d.container = Container::Mp4;
         assert_eq!(d.settings(&p, None, "short").audio_format, AudioFormat::Aac);
+    }
+
+    #[test]
+    fn name_field_holds_only_the_base_name() {
+        assert_eq!(base_name(".mp4"), "");
+        assert_eq!(base_name("take 1.MKV"), "take 1");
+        assert_eq!(base_name("  a.b.mp4 "), "a.b");
+        assert_eq!(base_name("clip.final"), "clip.final");
+        let mut d = ExportDialog::default();
+        // A pre-fix settings file saved the unnamed export as ".mp4".
+        d.apply_prefs(&ExportPrefs { path: "/tmp/.mp4".into(), ..Default::default() });
+        assert_eq!(d.name, "");
+        assert_eq!(d.stem("proj"), "proj");
+        assert_eq!(d.stem(""), "");
+        d.apply_prefs(&ExportPrefs { path: "/tmp/render.mp4".into(), ..Default::default() });
+        assert_eq!(d.name, "render");
+        d.name = "pasted.mov".into();
+        d.audio_only = true;
+        assert_eq!(d.path("x").file_name().unwrap(), "pasted.mp3");
     }
 
     #[test]
