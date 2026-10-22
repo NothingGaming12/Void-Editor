@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use void_core::{Edge, Project, Rational, Time, TrackKind};
-use void_engine::export::{self, Codec, ExportSettings, Framing, Phase, Preset};
+use void_engine::export::{self, AudioFormat, Codec, ExportSettings, Framing, Phase, Preset, RateMode};
 use void_media::{HwAccel, VideoDecoder};
 
 #[derive(Default, Clone)]
@@ -29,6 +29,17 @@ pub struct ExportOpts {
     pub long: bool,
     pub cancel_after: Option<f64>,
     pub out: Option<PathBuf>,
+    /// Export only the audio in this format (mp3, opus, wav, flac, aac).
+    pub audio_only: Option<String>,
+    /// Soundtrack codec of a video (aac, mp3, opus, flac).
+    pub audio_codec: Option<String>,
+    /// MKV instead of MP4.
+    pub mkv: bool,
+    /// Constant bitrate.
+    pub cbr: bool,
+    /// Output size `WxH` and frame rate overriding the preset.
+    pub size: Option<String>,
+    pub fps: Option<i64>,
 }
 
 /// Segments (source index, source start s, length s) of the scripted edit.
@@ -110,9 +121,22 @@ fn rss_mb(key: &str) -> f64 {
 
 pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
     let project = build_project(files, o.long, o.mute_a1)?;
-    let p = preset(o.preset.as_deref());
+    let mut p = preset(o.preset.as_deref());
+    if let Some((w, h)) = o.size.as_deref().and_then(|s| s.split_once('x')) {
+        p = Preset::matching(w.parse()?, h.parse()?, o.fps.unwrap_or(p.fps));
+    } else if let Some(fps) = o.fps {
+        p = Preset::matching(p.width, p.height, fps);
+    }
     let codec = if o.codec.as_deref() == Some("hevc") { Codec::Hevc } else { Codec::H264 };
-    let out = o.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-export-test.mp4"));
+    let audio_only =
+        o.audio_only.as_deref().map(|f| AudioFormat::parse(f).context("--audio-only mp3|opus|wav|flac|aac"));
+    let audio_only = audio_only.transpose()?;
+    let ext = match audio_only {
+        Some(f) => f.ext(),
+        None if o.mkv => "mkv",
+        None => "mp4",
+    };
+    let out = o.out.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("void-export-test.{ext}")));
     // Same startup cleanup as the app: partials of killed exports go away.
     let stale = export::partial_path(&out);
     let had_stale = stale.exists();
@@ -131,6 +155,10 @@ pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
         framing: if o.fit { Framing::Fit } else { Framing::Crop { offset: o.offset } },
         software_fallback: true,
         force_software: o.software,
+        rate_mode: if o.cbr { RateMode::Cbr } else { RateMode::Vbr },
+        audio_format: audio_only.or(o.audio_codec.as_deref().and_then(AudioFormat::parse)).unwrap_or_default(),
+        audio_only: audio_only.is_some(),
+        ..Default::default()
     };
     let duration = project.duration().as_seconds();
     println!(
@@ -308,6 +336,16 @@ fn verify(project: &Project, s: &ExportSettings, out: &Path, samples: usize) -> 
     for line in ffprobe(out)?.lines() {
         println!("  ffprobe: {line}");
     }
+    let estimate = export::estimate_size(s, (end - start).as_seconds(), 1);
+    println!(
+        "  size estimate: {:.1} MB vs actual {:.1} MB ({:+.0}%)",
+        estimate as f64 / 1e6,
+        size as f64 / 1e6,
+        (size as f64 / estimate.max(1) as f64 - 1.0) * 100.0
+    );
+    if s.audio_only {
+        return verify_audio_only(project, s, out);
+    }
 
     // 1. Frame count and timestamps.
     let mut dec = VideoDecoder::open(out, HwAccel::Software)?;
@@ -385,6 +423,33 @@ fn verify(project: &Project, s: &ExportSettings, out: &Path, samples: usize) -> 
     } else {
         println!("  audio: {} streams (separate tracks)", streams.len());
     }
+    Ok(())
+}
+
+/// Audio-only export: no video; the decoded file must line up with the live
+/// mixer's render of the same range (lossless formats nearly exactly).
+fn verify_audio_only(project: &Project, s: &ExportSettings, out: &Path) -> Result<()> {
+    let (start, end) = export::export_range(project, s);
+    let info = void_media::probe(out)?;
+    println!("  streams: {} video, {} audio", info.video_streams().count(), info.audio_streams().count());
+    let stream = info.audio_streams().next().context("no audio stream in the output")?.index;
+    let frames = ((end - start).as_seconds() * export::AUDIO_RATE as f64).round() as usize;
+    let mut reference = vec![0f32; frames * 2];
+    void_engine::TimelineAudio::new(Arc::new(project.clone()), export::AUDIO_RATE).render(start, &mut reference);
+    let mut d = void_media::AudioDecoder::open(out, Some(stream), export::AUDIO_RATE, 2)?;
+    let mut got = Vec::with_capacity(reference.len());
+    while let Some(c) = d.next_chunk()? {
+        got.extend(c.samples);
+    }
+    let (lag, snr, rms_ref) = align(&reference, &got);
+    println!(
+        "  audio: {} samples exported vs {} expected ({:+.2} ms); best alignment lag {lag} samples = {:.2} ms; error {snr:.1} dB below signal (signal RMS {:.1} dBFS)",
+        got.len() / 2,
+        reference.len() / 2,
+        (got.len() as f64 - reference.len() as f64) / 2.0 / export::AUDIO_RATE as f64 * 1000.0,
+        lag as f64 / export::AUDIO_RATE as f64 * 1000.0,
+        20.0 * rms_ref.log10()
+    );
     Ok(())
 }
 

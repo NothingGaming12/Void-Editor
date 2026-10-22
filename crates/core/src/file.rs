@@ -144,7 +144,8 @@ impl Default for ViewState {
 #[serde(default)]
 pub struct ExportPrefs {
     pub path: String,
-    /// Preset name ("YouTube 1080p60", …).
+    /// Legacy preset name ("YouTube 1080p60", …); superseded by `resolution`
+    /// and `fps`, still read from old files.
     pub preset: String,
     /// "h264" | "hevc".
     pub codec: String,
@@ -156,6 +157,27 @@ pub struct ExportPrefs {
     pub crop: bool,
     pub crop_offset: f32,
     pub software_fallback: bool,
+    /// Simple dialog (quality by purpose) rather than Advanced.
+    pub simple: bool,
+    /// Simple-mode quality: "small" | "balanced" | "high".
+    pub quality: String,
+    /// "match" or "<w>x<h>". Empty in files from before the presets went away
+    /// (`preset` is then read instead).
+    pub resolution: String,
+    /// "match" or a frame rate. Empty: see `resolution`.
+    pub fps: String,
+    /// "vbr" | "cbr".
+    pub rate_mode: String,
+    /// "mp4" | "mkv" | "mov".
+    pub container: String,
+    /// Soundtrack codec of a video: "aac" | "mp3" | "opus" | "flac".
+    pub audio_codec: String,
+    /// `None`: the codec's default.
+    pub audio_kbps: Option<u32>,
+    /// Export only the audio.
+    pub audio_only: bool,
+    /// Format of an audio-only export: "mp3" | "opus" | "wav" | "flac" | "aac".
+    pub audio_format: String,
 }
 
 impl Default for ExportPrefs {
@@ -170,6 +192,16 @@ impl Default for ExportPrefs {
             crop: true,
             crop_offset: 0.0,
             software_fallback: true,
+            simple: true,
+            quality: "balanced".into(),
+            resolution: String::new(),
+            fps: String::new(),
+            rate_mode: "vbr".into(),
+            container: "mp4".into(),
+            audio_codec: "aac".into(),
+            audio_kbps: None,
+            audio_only: false,
+            audio_format: "mp3".into(),
         }
     }
 }

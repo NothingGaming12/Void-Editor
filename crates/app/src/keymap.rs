@@ -84,7 +84,7 @@ actions! {
     ReloadTheme,     "reload_theme",      "View",     "Reload theme and keymap",          ["F5"];
     NewProject,      "new_project",       "File",     "New project…",                     ["Ctrl+N"];
     OpenProject,     "open_project",      "File",     "Open project…",                    ["Ctrl+O"];
-    CloseProject,    "close_project",     "File",     "Close project (exit button, top left)", [];
+    CloseProject,    "close_project",     "File",     "Close project", [];
     Save,            "save",              "File",     "Save project",                     ["Ctrl+S"];
     SaveAs,          "save_as",           "File",     "Save project as…",                 ["Ctrl+Shift+S"];
     Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];

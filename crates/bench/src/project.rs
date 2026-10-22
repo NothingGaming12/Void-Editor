@@ -145,6 +145,7 @@ fn export_range(project: &Project, out: &Path, software: bool) -> Result<PathBuf
         framing: Framing::Crop { offset: 0.0 },
         software_fallback: true,
         force_software: software,
+        ..Default::default()
     };
     let job = export::start_export(Arc::new(project.clone()), settings, || {});
     while !job.finished() {
@@ -370,6 +371,7 @@ pub fn export_project(path: &Path, out: &Path) -> Result<()> {
         framing: Framing::Fit,
         software_fallback: true,
         force_software: false,
+        ..Default::default()
     };
     let layers = p.tracks_of(void_core::TrackKind::Video).filter(|t| !t.clips.is_empty()).count();
     let started = Instant::now();

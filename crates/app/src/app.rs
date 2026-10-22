@@ -123,7 +123,7 @@ impl EditorApp {
             },
             live_before: None,
             meter: Default::default(),
-            export: Default::default(),
+            export: crate::export_ui::ExportDialog::from_prefs(&settings.export),
             renderer: Compositor::new(),
             texture: None,
             timeline: TimelineView::default(),
@@ -417,6 +417,16 @@ impl EditorApp {
         }
     }
 
+    /// Save the export dialog's settings (folder, name, options) to
+    /// `settings.toml` if they changed, so they survive a restart.
+    pub fn remember_export_settings(&mut self) {
+        let prefs = self.export.prefs();
+        if prefs != self.settings.export {
+            self.settings.export = prefs;
+            self.settings.save();
+        }
+    }
+
     /// Change the proxy resolution (saved): existing proxies at other
     /// resolutions are deleted and regenerated.
     pub fn set_proxy_resolution(&mut self, res: void_engine::ProxyResolution) {
@@ -447,7 +457,7 @@ impl EditorApp {
         self.show_cheat_sheet = !self.show_cheat_sheet;
     }
 
-    fn run(&mut self, action: Action, ctx: &egui::Context) {
+    pub fn run(&mut self, action: Action, ctx: &egui::Context) {
         let fps = self.player.frame_rate();
         let second = (fps.num / fps.den).max(1);
         let at = self.player.position();
@@ -632,6 +642,7 @@ impl eframe::App for EditorApp {
         // Closing was confirmed (saved, discarded, or nothing to save): the
         // autosave isn't needed for recovery.
         self.session.shutdown();
+        self.remember_export_settings();
         // Never leave a partial export behind (cleanup_stale is the backstop).
         if let Some(job) = &self.export.job
             && !job.finished()
@@ -725,6 +736,7 @@ impl eframe::App for EditorApp {
             self.timeline.request_fit(self.project.duration());
         }
 
+        egui::Panel::top("menu").exact_size(28.0).show(ui, |ui| panels::menu_bar(self, ui));
         egui::Panel::left("media").resizable(true).default_size(230.0).show(ui, |ui| panels::media_list(self, ui));
         egui::Panel::right("properties")
             .resizable(true)

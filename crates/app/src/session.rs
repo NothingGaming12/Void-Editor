@@ -374,7 +374,10 @@ impl EditorApp {
                     self.perform(p, ctx);
                 }
             }
-            Purpose::ExportPath => self.export.set_path(&first),
+            Purpose::ExportFolder => {
+                self.export.set_folder(&first);
+                self.remember_export_settings();
+            }
             Purpose::ProjectFolder => self.new_project.set_folder(&first),
             Purpose::Locate(source) => self.located(source, &first),
         }

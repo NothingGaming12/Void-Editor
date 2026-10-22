@@ -2,6 +2,11 @@
 //!
 //! ```toml
 //! proxy_resolution = "720p"   # "540p" | "720p" | "1080p"
+//!
+//! [export]                    # the export dialog's last settings
+//! path = "/home/me/Videos/clip.mp4"
+//! simple = true
+//! quality = "balanced"        # "small" | "balanced" | "high"
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -16,11 +21,19 @@ pub struct Settings {
     pub project_folder: Option<PathBuf>,
     /// Length of a still image when placed on the timeline, seconds.
     pub image_seconds: f64,
+    /// Export dialog: last folder, file name and every option. Kept here so a
+    /// new project starts from them instead of a default path.
+    pub export: void_core::file::ExportPrefs,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { proxy_resolution: ProxyResolution::default().label().into(), project_folder: None, image_seconds: 5.0 }
+        Self {
+            proxy_resolution: ProxyResolution::default().label().into(),
+            project_folder: None,
+            image_seconds: 5.0,
+            export: Default::default(),
+        }
     }
 }
 
@@ -77,5 +90,25 @@ mod tests {
         assert_eq!(s.proxy_resolution(), ProxyResolution::P720, "bad value falls back to the default");
         let s: Settings = toml::from_str("").unwrap();
         assert_eq!(s.proxy_resolution(), ProxyResolution::P720);
+    }
+
+    #[test]
+    fn export_settings_persist_and_old_files_load() {
+        // A settings.toml from before the export section exists still loads.
+        let old: Settings = toml::from_str("proxy_resolution = \"540p\"\nimage_seconds = 3.0").unwrap();
+        assert_eq!(old.export, Default::default());
+        assert!(old.export.simple && old.export.path.is_empty());
+        // Saved export settings survive a TOML round trip, including the
+        // folder (the dialog must never fall back to a default path).
+        let mut s = Settings::default();
+        s.export.path = "/home/me/Videos/Edits/clip.mp4".into();
+        s.export.simple = false;
+        s.export.resolution = "1080x1920".into();
+        s.export.audio_only = true;
+        s.export.audio_format = "opus".into();
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.export, s.export);
+        assert_eq!(back.proxy_resolution(), s.proxy_resolution());
     }
 }
