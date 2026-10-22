@@ -10,10 +10,12 @@
 
 mod app;
 mod bench;
+mod blur_ui;
 mod export_ui;
 mod file_dialog;
 mod history;
 mod icons;
+mod key_props;
 mod keymap;
 mod new_project;
 mod panels;

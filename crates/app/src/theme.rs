@@ -26,7 +26,7 @@ struct ThemeFile {
 macro_rules! roles {
     ($($name:ident),* $(,)?) => {
         /// Resolved role colours. (Some roles are for features landing in later
-        /// phases: proxy status, text clips, zoom lane blocks.)
+        /// phases: proxy status, text clips, zoom and blur lane blocks.)
         #[allow(dead_code)]
         #[derive(Clone, Debug)]
         pub struct Roles { $(pub $name: Color32,)* }
@@ -61,6 +61,7 @@ roles!(
     clip_audio,
     clip_text,
     clip_zoom,
+    clip_blur,
     danger,
     warning,
     proxy_ready,
@@ -84,6 +85,7 @@ pub enum ClipKind {
     Audio,
     Text,
     Zoom,
+    Blur,
 }
 
 impl Theme {
@@ -151,6 +153,7 @@ impl Theme {
             ClipKind::Audio => r.clip_audio,
             ClipKind::Text => r.clip_text,
             ClipKind::Zoom => r.clip_zoom,
+            ClipKind::Blur => r.clip_blur,
         }
     }
 

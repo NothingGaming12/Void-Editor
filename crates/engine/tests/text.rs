@@ -56,6 +56,7 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue)
             },
             rect: native_layer_rect(pic.size, canvas, FULL_FRAME, canvas, tr),
             opacity: *opacity,
+            key: None,
         })
         .collect();
     comp.draw(device, queue, &layers, W, H);

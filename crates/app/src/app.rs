@@ -65,10 +65,22 @@ pub struct EditorApp {
     pub transform_drag: Option<crate::preview_handles::TransformDrag>,
     /// A zoom block's focus rectangle being dragged on the preview.
     pub zoom_drag: Option<crate::zoom_ui::FocusDrag>,
+    /// A blur region being dragged on the preview.
+    pub blur_drag: Option<crate::blur_ui::RegionDrag>,
+    /// The region of the selected blur block being edited.
+    pub blur_region: usize,
+    /// Picking a key colour from the preview for this clip: the preview is
+    /// drawn without keys (and blurs) until a colour is clicked.
+    pub eyedropper: Option<ClipId>,
+    /// Where on the preview (fractions) the eyedropper was clicked.
+    pub pick_request: Option<[f32; 2]>,
     /// Show the unzoomed frame (with the focus rectangle) while a zoom block is selected and paused.
     pub zoom_edit_view: bool,
     /// The zoom window the preview texture was last drawn with.
     drawn_zoom: Option<[f32; 4]>,
+    /// The blur regions the preview texture was last drawn with.
+    drawn_blurs: Vec<void_render::BlurPass>,
+    drawn_unkeyed: bool,
     /// Track waiting for "delete it and its clips?" confirmation.
     pub pending_track_delete: Option<void_core::TrackId>,
     /// Frame rate of new untitled projects (`--fps`, default 60).
@@ -153,8 +165,14 @@ impl EditorApp {
             pending_track_delete: None,
             transform_drag: None,
             zoom_drag: None,
+            blur_drag: None,
+            blur_region: 0,
+            eyedropper: None,
+            pick_request: None,
             zoom_edit_view: true,
             drawn_zoom: None,
+            drawn_blurs: vec![],
+            drawn_unkeyed: false,
             default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
             offline: vec![],
             egui_ctx: cc.egui_ctx.clone(),
@@ -305,6 +323,60 @@ impl EditorApp {
         self.project.zoom_view_at(self.zoom_time())
     }
 
+    /// Set the key colour of the selected clips to the preview's pixel at
+    /// `at` (fractions of the picture), drawn without keys for this.
+    fn pick_key_colour(&mut self, frame: &eframe::Frame, at: [f32; 2]) {
+        let Some(_) = self.eyedropper.take() else { return };
+        let Some(rs) = frame.wgpu_render_state() else { return };
+        let Some([w, h]) = self.renderer.output_size() else { return };
+        let Some(data) = self.renderer.read_output(&rs.device, &rs.queue) else { return };
+        let x = ((at[0] * w as f32) as u32).min(w - 1);
+        let y = ((at[1] * h as f32) as u32).min(h - 1);
+        let i = ((y * w + x) * 4) as usize;
+        let color = [data[i], data[i + 1], data[i + 2]];
+        let ids: Vec<ClipId> = self.selection.iter().copied().collect();
+        let current =
+            ids.iter().find_map(|id| self.project.clip(*id).and_then(|(_, c)| c.chroma_key)).unwrap_or_default();
+        self.edit("Pick key colour", |p| p.set_chroma_key(&ids, Some(void_core::ChromaKey { color, ..current })));
+    }
+
+    /// Add a blur block and select it: over the marked in/out range if there
+    /// is one, else over the span of the selected clips, else
+    /// [`void_core::DEFAULT_BLUR_SECONDS`] from the playhead.
+    pub fn add_blur(&mut self) {
+        let (start, len, what) =
+            crate::zoom_ui::new_block_range(&self.project, &self.selection, self.player.position());
+        let mut created = None;
+        self.edit("Add blur", |p| {
+            created = p.add_blur(start, len);
+            created.is_some()
+        });
+        match created {
+            Some(id) => {
+                self.selection = [id].into_iter().collect();
+                self.blur_region = 0;
+                self.status = Some(format!(
+                    "Blur added at {what}: drag its shape on the preview, set the type and strength in the properties panel"
+                ));
+            }
+            None => self.status = Some("No room for a blur block there (it would overlap another)".into()),
+        }
+    }
+
+    /// Key (or un-key) the selected video clips with the default green screen.
+    fn toggle_chroma_key(&mut self) {
+        let ids: Vec<ClipId> = self.selection.iter().copied().collect();
+        let clips: Vec<_> = ids.iter().filter_map(|id| self.project.clip(*id)).map(|(_, c)| c).collect();
+        let clips: Vec<_> = clips.into_iter().filter(|c| c.stream == void_core::StreamRef::Video).collect();
+        let key = crate::key_props::toggled(&clips);
+        self.edit("Chroma key", |p| p.set_chroma_key(&ids, key));
+    }
+
+    /// The blur regions on screen now (the blur block under the playhead).
+    pub(crate) fn blur_passes(&self) -> Vec<void_render::BlurPass> {
+        self.project.blur_at(self.zoom_time()).map(void_render::BlurPass::of_block).unwrap_or_default()
+    }
+
     pub fn append(&mut self, source: SourceId) {
         self.edit("Append clip", |p| !p.append_source(source).is_empty());
     }
@@ -353,7 +425,8 @@ impl EditorApp {
     pub fn commit(&mut self) {
         // Forget selected clips that no longer exist.
         let project = &self.project;
-        self.selection.retain(|id| project.clip(*id).is_some() || project.zoom(*id).is_some());
+        self.selection
+            .retain(|id| project.clip(*id).is_some() || project.zoom(*id).is_some() || project.blur(*id).is_some());
         self.offline = void_engine::offline_sources(&self.project);
         self.timeline.offline = self.offline.clone();
         self.session.touch();
@@ -517,21 +590,23 @@ impl EditorApp {
                 let ids = self.project.with_links(&selected);
                 self.edit("Delete", |p| {
                     p.delete(&ids);
-                    let zooms = p.delete_zooms(&selected);
-                    zooms || !ids.is_empty()
+                    let blocks = p.delete_zooms(&selected) | p.delete_blurs(&selected);
+                    blocks || !ids.is_empty()
                 });
             }
             Action::RippleDelete => {
                 let ids: Vec<ClipId> = self.selection.iter().copied().collect();
                 self.edit("Ripple delete", |p| {
                     // Zoom blocks have nothing to close up: they're just removed.
-                    let zooms = p.delete_zooms(&ids);
+                    let blocks = p.delete_zooms(&ids) | p.delete_blurs(&ids);
                     p.ripple_delete(&ids);
-                    zooms || !ids.is_empty()
+                    blocks || !ids.is_empty()
                 });
             }
             Action::AddText => self.add_text(),
             Action::AddZoom => self.add_zoom(),
+            Action::AddBlur => self.add_blur(),
+            Action::ToggleChromaKey => self.toggle_chroma_key(),
             Action::ToggleZoomEditView => {
                 self.zoom_edit_view = !self.zoom_edit_view;
                 self.zoom_drag = None;
@@ -721,13 +796,23 @@ impl eframe::App for EditorApp {
         // Redraw when a new picture is due, or when only the zoom window moved
         // (an ease while playing, an edit or the focus view while paused).
         let new_picture = self.player.update();
-        if new_picture || zoom != self.drawn_zoom {
+        // Picking a key colour shows the picture as it is, without keys and blurs.
+        let unkeyed = self.eyedropper.is_some();
+        let blurs = if unkeyed { vec![] } else { self.blur_passes() };
+        if new_picture || zoom != self.drawn_zoom || blurs != self.drawn_blurs || unkeyed != self.drawn_unkeyed {
             self.drawn_zoom = zoom;
+            self.drawn_unkeyed = unkeyed;
             let (w, h) = (self.project.width, self.project.height);
-            upload(&mut self.renderer, &mut self.texture, frame, &self.player.layers(), zoom, w, h);
+            let shown = self.player.layers();
+            upload(&mut self.renderer, &mut self.texture, frame, &shown, zoom, &blurs, unkeyed, w, h);
+            self.drawn_blurs = blurs;
             if let (Some(b), Some(t)) = (&mut self.bench, self.player.shown_time()) {
                 b.on_presented(&self.player, t);
             }
+        }
+        if let Some(at) = self.pick_request.take() {
+            self.pick_key_colour(frame, at);
+            ctx.request_repaint();
         }
         if self.player.is_playing() {
             ctx.request_repaint();
@@ -911,12 +996,15 @@ impl EditorApp {
 /// Upload the shown frame (or black for a gap) and (re)register it with egui.
 /// Composite the layers on screen into the preview texture (registered with
 /// egui on first use or when the output was recreated).
+#[allow(clippy::too_many_arguments)]
 fn upload(
     renderer: &mut Compositor,
     texture: &mut Option<egui::TextureId>,
     frame: &mut eframe::Frame,
     shown: &[void_engine::ShownLayer],
     zoom: Option<[f32; 4]>,
+    blurs: &[void_render::BlurPass],
+    unkeyed: bool,
     width: u32,
     height: u32,
 ) {
@@ -945,10 +1033,12 @@ fn upload(
                     None => void_render::layer_rect([vf.width, vf.height], [width, height], window, &l.transform),
                 },
                 opacity: l.transform.opacity,
+                key: l.key.filter(|_| !unkeyed),
             }
         })
         .collect();
     let recreated = renderer.draw(&rs.device, &rs.queue, &layers, width, height);
+    renderer.apply_blurs(&rs.device, &rs.queue, window, [width, height], blurs);
     if recreated || texture.is_none() {
         let view = renderer.output_view().expect("drawn");
         let mut r = rs.renderer.write();

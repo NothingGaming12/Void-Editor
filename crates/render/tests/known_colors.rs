@@ -215,6 +215,7 @@ fn compositor_blends_layers() {
             image: grey(),
             rect: layer_rect([W, H], canvas, FULL_FRAME, &Transform::IDENTITY),
             opacity: 1.0,
+            key: None,
         },
         Layer {
             slot: 2,
@@ -228,6 +229,7 @@ fn compositor_blends_layers() {
             },
             rect: layer_rect([W, H], canvas, FULL_FRAME, &t),
             opacity: 1.0,
+            key: None,
         },
     ];
     let mut comp = Compositor::new();
@@ -241,7 +243,7 @@ fn compositor_blends_layers() {
     // A YUV layer at 50% opacity: white over grey = 128 + (255 − 128)·0.5 ≈ 191.
     let wy = vec![255u8; (W * H) as usize];
     let layers = [
-        Layer { slot: 1, frame_id: 0, image: grey(), rect: FULL_FRAME, opacity: 1.0 },
+        Layer { slot: 1, frame_id: 0, image: grey(), rect: FULL_FRAME, opacity: 1.0, key: None },
         Layer {
             slot: 3,
             frame_id: 0,
@@ -254,6 +256,7 @@ fn compositor_blends_layers() {
             },
             rect: FULL_FRAME,
             opacity: 0.5,
+            key: None,
         },
     ];
     comp.draw(&device, &queue, &layers, W, H);

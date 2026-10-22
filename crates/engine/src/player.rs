@@ -102,6 +102,8 @@ pub struct ShownLayer {
     /// Text layers are drawn at their own size (canvas pixels) rather than
     /// fitted into the frame (see `void_render::native_layer_rect`).
     pub native_size: Option<[f32; 2]>,
+    /// The clip's chroma key (never on text).
+    pub key: Option<void_core::ChromaKey>,
 }
 
 /// How far ahead of the playhead text pictures are drawn.
@@ -636,13 +638,16 @@ impl Player {
                         frame: picture.frame.clone(),
                         transform,
                         native_size: Some(picture.size),
+                        key: None,
                     });
                 }
                 let l = self.lanes.iter().find(|l| l.track == track.id)?;
                 let shown = l.current.as_ref()?;
                 let frame = shown.frame.clone()?;
-                let transform = track.clip_at(shown.time).map_or(Transform::IDENTITY, |c| c.transform);
-                Some(ShownLayer { track: l.track, slot: l.track as u64, frame, transform, native_size: None })
+                let clip = track.clip_at(shown.time);
+                let transform = clip.map_or(Transform::IDENTITY, |c| c.transform);
+                let key = clip.and_then(|c| c.chroma_key);
+                Some(ShownLayer { track: l.track, slot: l.track as u64, frame, transform, native_size: None, key })
             })
             .collect()
     }

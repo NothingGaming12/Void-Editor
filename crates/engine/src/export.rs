@@ -1158,9 +1158,15 @@ fn encode_video(
                         None => void_render::layer_rect([vf.width, vf.height], canvas, window, &clip.transform),
                     },
                     opacity: *opacity,
+                    key: if native.is_some() { None } else { clip.chroma_key },
                 })
                 .collect();
             renderer.draw(&device, &queue, &layers, w, h);
+            // The blur lane: regions of the composited picture, through the same
+            // window as the layers (they follow the content under a zoom).
+            if let Some(block) = project.blur_at(t) {
+                renderer.apply_blurs(&device, &queue, window, canvas, &void_render::BlurPass::of_block(block));
+            }
             conv.convert(&device, &queue, renderer.output_texture().context("render output")?, &mut nv12);
             stdin.write_all(&nv12).context("the encoder stopped accepting frames")?;
             progress.lock().frames_done = i + 1;

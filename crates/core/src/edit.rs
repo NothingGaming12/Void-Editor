@@ -142,6 +142,7 @@ impl Project {
             t.clips.sort_by_key(|c| c.start);
         }
         self.shift_zooms(from, delta);
+        self.shift_blurs(from, delta);
         delta
     }
 

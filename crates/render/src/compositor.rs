@@ -7,7 +7,7 @@
 //! its own [`VideoRenderer`], so its plane textures persist between frames.
 
 use crate::video::read_texture;
-use crate::{OUTPUT_FORMAT, VideoRenderer, YuvImage};
+use crate::{BlurPass, BlurRenderer, OUTPUT_FORMAT, VideoRenderer, YuvImage};
 use std::collections::HashMap;
 
 /// One picture to composite.
@@ -22,12 +22,15 @@ pub struct Layer<'a> {
     /// Shader source rectangle for the output ([`crate::layer_rect`]).
     pub rect: [f32; 4],
     pub opacity: f32,
+    /// Chroma key (green screen) applied to this layer.
+    pub key: Option<void_core::ChromaKey>,
 }
 
 #[derive(Default)]
 pub struct Compositor {
     renderers: HashMap<u64, VideoRenderer>,
     output: Option<(wgpu::Texture, wgpu::TextureView)>,
+    blur: Option<BlurRenderer>,
 }
 
 impl Compositor {
@@ -53,7 +56,17 @@ impl Compositor {
         }
         for (i, layer) in layers.iter().enumerate() {
             let r = self.renderers.entry(layer.slot).or_insert_with(|| VideoRenderer::new(device));
-            r.render(device, queue, &layer.image, layer.frame_id, &view, layer.rect, layer.opacity, i == 0);
+            r.render(
+                device,
+                queue,
+                &layer.image,
+                layer.frame_id,
+                &view,
+                layer.rect,
+                layer.opacity,
+                layer.key.as_ref(),
+                i == 0,
+            );
         }
         // Drop renderers of layers that are gone (tracks removed); keep a few spare.
         if self.renderers.len() > layers.len() + 4 {
@@ -61,6 +74,23 @@ impl Compositor {
             self.renderers.retain(|slot, _| live.contains(slot));
         }
         recreated
+    }
+
+    /// Blur regions of the composited picture (after [`Self::draw`]): see
+    /// [`BlurRenderer::apply`] for `window` and `canvas`.
+    pub fn apply_blurs(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        window: [f32; 4],
+        canvas: [u32; 2],
+        passes: &[BlurPass],
+    ) {
+        if passes.is_empty() {
+            return;
+        }
+        let Some((output, _)) = &self.output else { return };
+        self.blur.get_or_insert_with(|| BlurRenderer::new(device)).apply(device, queue, output, window, canvas, passes);
     }
 
     pub fn output_texture(&self) -> Option<&wgpu::Texture> {
