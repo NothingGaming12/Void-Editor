@@ -496,6 +496,7 @@ mod v1 {
                         frame_rate: v.frame_rate,
                         codec: v.codec,
                         bit_rate: v.bit_rate,
+                        kind: Default::default(),
                     }),
                     audio: s
                         .audio

@@ -37,6 +37,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
     let mut append: Option<SourceId> = None;
     let mut relink: Option<SourceId> = None;
+    let mut remove: Option<SourceId> = None;
+    let mut select: Option<SourceId> = None;
+    let panel = ui.max_rect();
     egui::ScrollArea::vertical().show(ui, |ui| {
         for s in &app.project.sources {
             let id = ui.make_persistent_id(("media", s.id));
@@ -59,7 +62,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                         ui.label(
                             RichText::new("offline: file missing (right-click to relink)").size(11.0).color(r.danger),
                         );
-                    } else if let Some(v) = &s.video {
+                    } else if let Some(v) = s.video.as_ref().filter(|v| v.kind == void_core::VideoKind::Video) {
                         proxy_line(
                             ui,
                             &r,
@@ -70,15 +73,22 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                 })
                 .response;
             let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
-            if app.offline.contains(&s.id) {
-                resp.context_menu(|ui| {
-                    if ui.button("Relink…").clicked() {
-                        relink = Some(s.id);
-                        ui.close();
-                    }
-                });
-            } else if s.video.is_some() {
-                resp.context_menu(|ui| {
+            if app.media_selected == Some(s.id) {
+                ui.painter().rect_stroke(
+                    resp.rect.expand(2.0),
+                    3.0,
+                    egui::Stroke::new(1.0, r.accent),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            let offline = app.offline.contains(&s.id);
+            let has_proxy = s.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Video);
+            resp.context_menu(|ui| {
+                if offline && ui.button("Relink…").clicked() {
+                    relink = Some(s.id);
+                    ui.close();
+                }
+                if !offline && has_proxy {
                     if ui.button("Rebuild proxy").clicked() {
                         app.proxies.rebuild(s);
                         ui.close();
@@ -87,7 +97,15 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                         app.proxies.delete(s);
                         ui.close();
                     }
-                });
+                    ui.separator();
+                }
+                if ui.button(RichText::new("Remove from project").color(r.danger)).clicked() {
+                    remove = Some(s.id);
+                    ui.close();
+                }
+            });
+            if resp.clicked() || resp.secondary_clicked() {
+                select = Some(s.id);
             }
             if resp.double_clicked() {
                 append = Some(s.id);
@@ -101,6 +119,60 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
     if let Some(id) = relink {
         app.open_relink(&[id]);
+    }
+    // A media item stays selected (for Delete) until a click lands elsewhere.
+    if let Some(id) = select {
+        app.media_selected = Some(id);
+    } else if ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !panel.contains(p))) {
+        app.media_selected = None;
+    }
+    if let Some(id) = remove {
+        app.request_remove_source(id);
+    }
+}
+
+/// "Remove media used on the timeline?" Shown while a removal waits.
+pub fn remove_media_prompt(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(id) = app.pending_remove else { return };
+    let Some(source) = app.project.source(id) else {
+        app.pending_remove = None;
+        return;
+    };
+    let (name, clips) = (source.name.clone(), app.project.clips_using(id));
+    let r = app.theme.roles.clone();
+    let mut choice = None;
+    egui::Modal::new(egui::Id::unique("remove-media")).show(ctx, |ui| {
+        ui.set_max_width(400.0);
+        ui.label(RichText::new(format!("Remove “{name}”?")).strong());
+        ui.label(
+            RichText::new(format!(
+                "It's used by {clips} clip{} on the timeline. Removing the media removes those clips too (Ctrl+Z undoes it).",
+                if clips == 1 { "" } else { "s" }
+            ))
+            .color(r.text_hint),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let remove = ui.button(RichText::new(format!("Remove media and its {clips} clips")).color(r.danger));
+            if remove.clicked() {
+                choice = Some(true);
+            }
+            let cancel = ui.button("Cancel");
+            if ui.memory(|m| m.focused().is_none()) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                choice = Some(false);
+            }
+        });
+    });
+    match choice {
+        Some(true) => {
+            app.pending_remove = None;
+            app.remove_source(id);
+        }
+        Some(false) => app.pending_remove = None,
+        None => {}
     }
 }
 
@@ -237,6 +309,30 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.add_space(8.0);
             row(ui, "Project", format!("{}×{} @ {} fps", project.width, project.height, project.frame_rate));
             row(ui, "Duration", project.duration().to_string());
+            ui.horizontal(|ui| {
+                if ui.button("Project settings…").on_hover_text("Resolution and frame rate").clicked() {
+                    app.new_project.open_settings(project.width, project.height, project.frame_rate);
+                }
+                if ui.button("Close project").on_hover_text("Ctrl+W").clicked() {
+                    let ctx = ui.ctx().clone();
+                    app.request(crate::session::Pending::Close, &ctx);
+                }
+            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Image length").color(r.text_hint));
+                let mut secs = app.settings.image_seconds;
+                let resp = ui.add(egui::DragValue::new(&mut secs).range(0.1..=3600.0).speed(0.1).suffix(" s"));
+                if resp.changed() {
+                    app.settings.image_seconds = secs;
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
+                    app.settings.save();
+                }
+                resp.on_hover_text(
+                    "Length of still images when placed on the timeline (drag a clip's edge to change one)",
+                );
+            });
             ui.add_space(12.0);
             ui.label(RichText::new("Proxy quality").color(r.text_hint));
             let current = app.proxies.resolution();

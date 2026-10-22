@@ -996,6 +996,7 @@ mod gesture_tests {
                     frame_rate: Rational::new(60, 1),
                     codec: "h264".into(),
                     bit_rate: 0,
+                    kind: Default::default(),
                 }),
                 audio: vec![void_core::SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None }],
                 fingerprint: None,

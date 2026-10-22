@@ -12,11 +12,15 @@ use void_engine::ProxyResolution;
 #[serde(default)]
 pub struct Settings {
     pub proxy_resolution: String,
+    /// Folder the New Project dialog starts in (the last one used).
+    pub project_folder: Option<PathBuf>,
+    /// Length of a still image when placed on the timeline, seconds.
+    pub image_seconds: f64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { proxy_resolution: ProxyResolution::default().label().into() }
+        Self { proxy_resolution: ProxyResolution::default().label().into(), project_folder: None, image_seconds: 5.0 }
     }
 }
 

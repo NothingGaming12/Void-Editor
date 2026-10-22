@@ -1,4 +1,4 @@
-// YUV (NV12 or planar 4:2:0) to gamma-encoded R'G'B'.
+// YUV (NV12 or planar 4:2:0) or RGBA to gamma-encoded R'G'B'.
 //
 // The output is display-referred and written as-is to a *non*-sRGB target:
 // no linearisation anywhere between here and the screen.
@@ -13,7 +13,7 @@ struct Params {
     crop: vec4<f32>,
 };
 
-@group(0) @binding(0) var y_tex: texture_2d<f32>;
+@group(0) @binding(0) var y_tex: texture_2d<f32>; // RGBA: the whole image
 @group(0) @binding(1) var u_tex: texture_2d<f32>; // NV12: interleaved UV (rg)
 @group(0) @binding(2) var v_tex: texture_2d<f32>; // planar only
 @group(0) @binding(3) var samp: sampler;
@@ -67,4 +67,16 @@ fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
     let u = textureSample(u_tex, samp, c).r;
     let v = textureSample(v_tex, samp, c).r;
     return to_rgb(y, u, v);
+}
+
+// RGBA images (straight alpha), composited over black. Outside the image
+// (letterbox) is black too.
+@fragment
+fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
+    let suv = params.crop.xy + in.uv * params.crop.zw;
+    if outside(suv) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let c = textureSample(y_tex, samp, suv);
+    return vec4<f32>(c.rgb * c.a, 1.0);
 }

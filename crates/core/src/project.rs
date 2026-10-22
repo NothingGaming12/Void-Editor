@@ -24,6 +24,21 @@ pub struct SourceVideo {
     pub codec: String,
     /// Average video bitrate in bit/s (0 if unknown).
     pub bit_rate: u64,
+    /// Ordinary video, a still image, or an animated image (GIF/WebP).
+    #[serde(default)]
+    pub kind: VideoKind,
+}
+
+/// What kind of picture a source's video stream is.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoKind {
+    #[default]
+    Video,
+    /// A single image (PNG, JPEG, WebP, single-frame GIF): shown for the whole
+    /// clip, which can be any length.
+    Still,
+    /// An animated GIF or WebP: plays like video.
+    Animated,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -212,6 +227,26 @@ impl Project {
         id
     }
 
+    /// Number of timeline clips that use a source.
+    pub fn clips_using(&self, id: SourceId) -> usize {
+        self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.source == id).count()
+    }
+
+    /// Remove a source and every clip that uses it. Returns the number of
+    /// clips removed, or `None` if there is no such source. Ids are never
+    /// reused, so undo (restoring a snapshot) brings both back intact.
+    pub fn remove_source(&mut self, id: SourceId) -> Option<usize> {
+        let i = self.sources.iter().position(|s| s.id == id)?;
+        self.sources.remove(i);
+        let mut removed = 0;
+        for t in &mut self.tracks {
+            let before = t.clips.len();
+            t.clips.retain(|c| c.source != id);
+            removed += before - t.clips.len();
+        }
+        Some(removed)
+    }
+
     pub fn source(&self, id: SourceId) -> Option<&Source> {
         self.sources.iter().find(|s| s.id == id)
     }
@@ -352,6 +387,7 @@ mod tests {
                 frame_rate: Rational::new(60, 1),
                 codec: "h264".into(),
                 bit_rate: 0,
+                kind: Default::default(),
             }),
             audio: (0..audio_streams)
                 .map(|i| SourceAudio { stream: i + 1, channels: 2, sample_rate: 48000, title: None })
@@ -371,6 +407,24 @@ mod tests {
         assert!(links[0].is_some() && links.iter().all(|l| *l == links[0]));
         let a: Vec<_> = p.tracks_of(TrackKind::Audio).map(|t| t.clips[0].stream).collect();
         assert_eq!(a, vec![StreamRef::Audio(1), StreamRef::Audio(2)]);
+    }
+
+    #[test]
+    fn remove_source_takes_its_clips() {
+        let mut p = Project::default();
+        let a = p.add_source(src(2, 10.0));
+        let b = p.add_source(src(1, 10.0));
+        p.append_source(a);
+        p.append_source(b);
+        p.append_source(a);
+        assert_eq!(p.clips_using(a), 6);
+        assert_eq!(p.remove_source(a), Some(6));
+        assert!(p.source(a).is_none());
+        assert_eq!(p.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 2);
+        assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.source == b));
+        assert_eq!(p.remove_source(a), None);
+        assert_eq!(p.remove_source(b), Some(2));
+        assert_eq!(p.duration(), Time::ZERO);
     }
 
     #[test]

@@ -55,19 +55,36 @@ pub fn save_file(title: &str, default: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
+/// Importable file extensions (lower case).
+pub const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "m4v"];
+pub const AUDIO_EXTS: &[&str] = &["mp3", "wav", "opus", "ogg", "flac", "m4a", "aac"];
+pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
+
 /// Ask for media files to open.
 pub fn open_files(title: &str) -> Vec<PathBuf> {
+    let all: Vec<&str> = VIDEO_EXTS.iter().chain(AUDIO_EXTS).chain(IMAGE_EXTS).copied().collect();
     if portal_available() {
         return rfd::FileDialog::new()
             .set_title(title)
-            .add_filter("Video", &["mp4", "mkv", "mov", "webm", "avi", "m4v"])
+            .add_filter("Media", &all)
+            .add_filter("Video", VIDEO_EXTS)
+            .add_filter("Audio", AUDIO_EXTS)
+            .add_filter("Images", IMAGE_EXTS)
             .add_filter("All files", &["*"])
             .pick_files()
             .unwrap_or_default();
     }
+    let globs = |exts: &[&str]| {
+        exts.iter().flat_map(|e| [format!("*.{e}"), format!("*.{}", e.to_uppercase())]).collect::<Vec<_>>().join(" ")
+    };
     let out = if has("zenity") {
         Command::new("zenity")
             .args(["--file-selection", "--multiple", "--separator=\n", "--title", title])
+            .arg(format!("--file-filter=Media | {}", globs(&all)))
+            .arg(format!("--file-filter=Video | {}", globs(VIDEO_EXTS)))
+            .arg(format!("--file-filter=Audio | {}", globs(AUDIO_EXTS)))
+            .arg(format!("--file-filter=Images | {}", globs(IMAGE_EXTS)))
+            .arg("--file-filter=All files | *")
             .output()
             .ok()
     } else if has("kdialog") {
@@ -124,6 +141,32 @@ pub fn open_file(title: &str, filter: Option<(&str, &[&str])>, start: Option<&st
     None
 }
 
+/// Ask for a folder.
+pub fn pick_folder(title: &str, start: Option<&std::path::Path>) -> Option<PathBuf> {
+    let start = start.filter(|d| d.is_dir());
+    if portal_available() {
+        let mut d = rfd::FileDialog::new().set_title(title);
+        if let Some(dir) = start {
+            d = d.set_directory(dir);
+        }
+        return d.pick_folder();
+    }
+    let start = start.map(|d| format!("{}/", d.display())).unwrap_or_default();
+    if has("zenity") {
+        let mut cmd = Command::new("zenity");
+        cmd.args(["--file-selection", "--directory", "--title", title]);
+        if !start.is_empty() {
+            cmd.args(["--filename", &start]);
+        }
+        return run(&mut cmd);
+    }
+    if has("kdialog") {
+        let start = if start.is_empty() { ".".to_string() } else { start };
+        return run(Command::new("kdialog").args(["--title", title, "--getexistingdirectory", &start]));
+    }
+    None
+}
+
 fn run(cmd: &mut Command) -> Option<PathBuf> {
     let o = cmd.output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -138,6 +181,8 @@ pub enum Purpose {
     /// Save the project there, then carry on with the pending action (if any).
     SaveProject(Option<crate::session::Pending>),
     ExportPath,
+    /// Folder for the New Project dialog.
+    ProjectFolder,
     /// Relink this source to the chosen file.
     Locate(void_core::SourceId),
 }

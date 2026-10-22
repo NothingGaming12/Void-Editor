@@ -193,6 +193,8 @@ struct Worker {
     play_clip: Option<void_core::ClipId>,
     preroll: Option<Preroll>,
     pending_seek: Option<Time>,
+    /// Decoded still images (one frame each, shown for the whole clip).
+    stills: HashMap<SourceId, (PathBuf, Arc<VideoFrame>)>,
 }
 
 pub(crate) fn run(
@@ -220,6 +222,7 @@ pub(crate) fn run(
         play_clip: None,
         preroll: None,
         pending_seek: None,
+        stills: HashMap::new(),
     };
     w.run();
 }
@@ -265,6 +268,7 @@ impl Worker {
             VideoCmd::Project(p) => {
                 // Drop decoders for sources that no longer exist.
                 self.decoders.retain(|k, _| p.source(k.0).is_some());
+                self.stills.retain(|id, (path, _)| p.source(*id).is_some_and(|s| s.path == *path));
                 // Clips may have moved; plan the next cut again.
                 self.preroll = None;
                 self.project = crate::without_offline(p);
@@ -306,6 +310,18 @@ impl Worker {
     }
 
     /// The proxy (if ready and enabled, and `original` isn't forced) or the original.
+    /// The decoded picture of a still-image source (decoded once).
+    fn still(&mut self, source: &Source) -> Result<Arc<VideoFrame>> {
+        if let Some((path, f)) = self.stills.get(&source.id)
+            && *path == source.path
+        {
+            return Ok(f.clone());
+        }
+        let frame = Arc::new(crate::decode_still(&source.path)?);
+        self.stills.insert(source.id, (source.path.clone(), frame.clone()));
+        Ok(frame)
+    }
+
     fn media(&self, source: &Source, original: bool) -> Media {
         let fps = source.video.as_ref().map(|v| v.frame_rate).unwrap_or(self.project.frame_rate);
         match self.proxies.get(&source.id).filter(|_| self.use_proxies && !original) {
@@ -403,7 +419,7 @@ impl Worker {
             // proxy is still building).
             let mut target = clock + CATCHUP_LEAD;
             let project = self.project.clone();
-            if let Some(hit) = project.top_video_at(target) {
+            if let Some(hit) = project.top_video_at(target).filter(|h| !is_still(h.source)) {
                 let media = self.media(hit.source, false);
                 if let Ok(d) = self.decoder(&media)
                     && let Some(k) = d.dec.keyframe_at_or_after(hit.source_time)
@@ -492,6 +508,9 @@ impl Worker {
     /// pre-roll of a cut within the same media passes `false`, because the
     /// current clip is still playing from it.
     fn check_bitrate(&mut self, source: &Source, source_time: Time, remaining: Time, reopen: bool) -> Result<()> {
+        if is_still(source) {
+            return Ok(());
+        }
         let media = self.playback_media(source);
         if media.key.1 || std::env::var_os("VOID_NO_ADAPT").is_some() {
             return Ok(());
@@ -569,6 +588,10 @@ impl Worker {
         let Some((at, clip_id)) = self.next_cut(t) else { return Ok(false) };
         let project = self.project.clone();
         let Some(next) = project.top_video_at(at) else { return Ok(false) };
+        if is_still(next.source) {
+            self.still(next.source)?; // decode it ahead of the cut
+            return Ok(false);
+        }
         let current_key = project.top_video_at(t).map(|h| self.playback_media(h.source).key);
         if self.preroll.as_ref().is_none_or(|p| p.clip != clip_id) {
             let media = self.playback_media(next.source);
@@ -737,6 +760,9 @@ impl Worker {
     fn frame_at(&mut self, t: Time) -> Result<Option<Arc<VideoFrame>>> {
         let project = self.project.clone();
         let Some(hit) = project.top_video_at(t) else { return Ok(None) };
+        if is_still(hit.source) {
+            return self.still(hit.source).map(Some);
+        }
         let media = self.playback_media(hit.source);
         let key = (media.key.0, media.key.1, hit.source_time.to_frame(media.fps));
         if let Some(f) = self.cache.get(key) {
@@ -771,6 +797,11 @@ impl Worker {
             return Ok(None);
         };
         let source = hit.source.clone();
+        if is_still(&source) {
+            let frame = self.still(&source)?;
+            self.send(TaggedFrame { generation: self.generation, time: t, frame: Some(frame) });
+            return Ok(None);
+        }
         let clip = hit.clip.clone();
         let media = self.media(&source, false);
         let (fps, (id, is_proxy)) = (media.fps, media.key);
@@ -917,6 +948,10 @@ impl Worker {
 }
 
 /// Wrap a decoded frame, marking whether it came from a proxy.
+fn is_still(source: &Source) -> bool {
+    source.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still)
+}
+
 fn tagged(mut frame: VideoFrame, proxy: bool) -> Arc<VideoFrame> {
     frame.proxy = proxy;
     Arc::new(frame)

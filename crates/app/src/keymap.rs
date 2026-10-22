@@ -75,12 +75,31 @@ actions! {
     ToggleStats,     "toggle_stats",      "View",     "Performance overlay",              ["F3"];
     ResetStats,      "reset_stats",       "View",     "Reset performance counters",       ["Shift+F3"];
     ReloadTheme,     "reload_theme",      "View",     "Reload theme and keymap",          ["F5"];
-    NewProject,      "new_project",       "File",     "New project",                      ["Ctrl+N"];
+    NewProject,      "new_project",       "File",     "New project…",                     ["Ctrl+N"];
     OpenProject,     "open_project",      "File",     "Open project…",                    ["Ctrl+O"];
+    CloseProject,    "close_project",     "File",     "Close project",                    ["Ctrl+W"];
     Save,            "save",              "File",     "Save project",                     ["Ctrl+S"];
     SaveAs,          "save_as",           "File",     "Save project as…",                 ["Ctrl+Shift+S"];
     Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];
     Export,          "export",            "File",     "Export…",                          ["Ctrl+M"];
+}
+
+impl Action {
+    /// Whether holding the key repeats the action: playhead stepping and
+    /// zoom do; edits (split, trim, delete, …) fire once per press.
+    pub fn repeats(self) -> bool {
+        matches!(
+            self,
+            Action::StepBack
+                | Action::StepForward
+                | Action::StepBackSecond
+                | Action::StepForwardSecond
+                | Action::PrevEdit
+                | Action::NextEdit
+                | Action::ZoomIn
+                | Action::ZoomOut
+        )
+    }
 }
 
 /// Mouse gestures (listed in the cheat sheet; not remappable).
@@ -225,13 +244,19 @@ impl Keymap {
         self.bindings.get(&action).map_or(&[], Vec::as_slice)
     }
 
-    /// Actions triggered this frame (exact modifier match, key repeats included).
+    /// Actions triggered this frame (exact modifier match). Holding a key
+    /// repeats only navigation actions ([`Action::repeats`]); edits fire once.
     pub fn triggered(&self, input: &egui::InputState) -> Vec<Action> {
+        self.triggered_by(&input.events)
+    }
+
+    fn triggered_by(&self, events: &[egui::Event]) -> Vec<Action> {
         let mut out = vec![];
-        for ev in &input.events {
-            let egui::Event::Key { key, pressed: true, modifiers, .. } = ev else { continue };
+        for ev in events {
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = ev else { continue };
             for (&action, list) in &self.bindings {
                 if list.iter().any(|b| b.key == *key && modifiers.matches_exact(b.modifiers()))
+                    && (!repeat || action.repeats())
                     && !out.contains(&action)
                 {
                     out.push(action);
@@ -301,6 +326,27 @@ mod tests {
                 .collect(),
         };
         assert!(km.conflicts().is_empty(), "{:?}", km.conflicts());
+    }
+
+    #[test]
+    fn held_keys_repeat_only_navigation() {
+        let km = Keymap {
+            bindings: Action::ALL
+                .iter()
+                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect()))
+                .collect(),
+        };
+        let key = |key, repeat| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(km.triggered_by(&[key(egui::Key::S, false)]), vec![Action::Split]);
+        assert!(km.triggered_by(&[key(egui::Key::S, true)]).is_empty(), "held S must not split again");
+        assert!(km.triggered_by(&[key(egui::Key::Q, true), key(egui::Key::W, true)]).is_empty());
+        assert_eq!(km.triggered_by(&[key(egui::Key::ArrowRight, true)]), vec![Action::StepForward]);
     }
 
     #[test]

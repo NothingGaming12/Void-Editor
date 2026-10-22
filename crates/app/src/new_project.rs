@@ -1,0 +1,348 @@
+//! The New Project dialog (name, folder, resolution, frame rate), also used
+//! to change the current project's resolution and frame rate.
+//!
+//! Create makes `<folder>/<name>/<name>.void`, saves the empty project there
+//! and opens it (after the unsaved-changes prompt, see [`Pending::Create`]).
+
+use crate::app::EditorApp;
+use crate::session::Pending;
+use egui::RichText;
+use std::path::PathBuf;
+use void_core::Rational;
+
+/// Common sizes; the last entry of the dropdown is "Custom".
+pub const RESOLUTIONS: &[(&str, u32, u32)] = &[
+    ("1920×1080 (1080p)", 1920, 1080),
+    ("2560×1440 (1440p)", 2560, 1440),
+    ("3840×2160 (4K)", 3840, 2160),
+    ("1280×720 (720p)", 1280, 720),
+    ("1080×1920 (vertical, Shorts)", 1080, 1920),
+    ("1440×2560 (vertical)", 1440, 2560),
+];
+pub const FRAME_RATES: &[i64] = &[24, 25, 30, 50, 60, 120];
+
+/// A validated request to create a project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewProjectSpec {
+    /// The folder chosen in the dialog (the project gets a subfolder in it).
+    pub parent: PathBuf,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: i64,
+}
+
+impl NewProjectSpec {
+    /// `<parent>/<name>/<name>.void`.
+    pub fn path(&self) -> PathBuf {
+        self.parent.join(&self.name).join(format!("{}.{}", self.name, void_core::file::EXTENSION))
+    }
+
+    pub fn frame_rate(&self) -> Rational {
+        Rational::new(self.fps, 1)
+    }
+}
+
+/// Check a project name: non-empty and usable as a file and folder name.
+pub fn validate_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a project name.".into());
+    }
+    if name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err("The name can't contain / or \\.".into());
+    }
+    Ok(name)
+}
+
+/// Check a size: even (4:2:0 video needs it) and within encoder limits.
+pub fn validate_size(width: u32, height: u32) -> Result<(), String> {
+    if !(16..=8192).contains(&width) || !(16..=8192).contains(&height) {
+        return Err("Width and height must be between 16 and 8192.".into());
+    }
+    if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err("Width and height must be even numbers.".into());
+    }
+    Ok(())
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Mode {
+    New,
+    /// Change the open project's resolution and frame rate.
+    Settings,
+}
+
+pub struct NewProjectDialog {
+    open: bool,
+    mode: Mode,
+    name: String,
+    folder: String,
+    /// Index into [`RESOLUTIONS`]; `RESOLUTIONS.len()` = custom.
+    res: usize,
+    custom: [u32; 2],
+    /// Index into [`FRAME_RATES`]; `FRAME_RATES.len()` = custom.
+    fps: usize,
+    custom_fps: i64,
+    error: Option<String>,
+    /// The project file already exists: offer to open it.
+    exists: Option<PathBuf>,
+}
+
+impl Default for NewProjectDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            mode: Mode::New,
+            name: "Untitled".into(),
+            folder: String::new(),
+            res: 0,
+            custom: [1920, 1080],
+            fps: 4,
+            custom_fps: 60,
+            error: None,
+            exists: None,
+        }
+    }
+}
+
+impl NewProjectDialog {
+    /// Open for a new project, starting in `folder`.
+    pub fn open_new(&mut self, folder: PathBuf) {
+        *self = Self { open: true, folder: folder.display().to_string(), ..Default::default() };
+    }
+
+    /// Open to edit the current project's resolution and frame rate.
+    pub fn open_settings(&mut self, width: u32, height: u32, fps: Rational) {
+        let fps_int = (fps.num as f64 / fps.den.max(1) as f64).round() as i64;
+        *self = Self {
+            open: true,
+            mode: Mode::Settings,
+            res: RESOLUTIONS.iter().position(|r| (r.1, r.2) == (width, height)).unwrap_or(RESOLUTIONS.len()),
+            custom: [width, height],
+            fps: FRAME_RATES.iter().position(|&f| f == fps_int && fps.den == 1).unwrap_or(FRAME_RATES.len()),
+            custom_fps: fps_int.max(1),
+            ..Default::default()
+        };
+    }
+
+    pub fn set_folder(&mut self, folder: &std::path::Path) {
+        self.folder = folder.display().to_string();
+        self.exists = None;
+    }
+
+    fn size(&self) -> (u32, u32) {
+        RESOLUTIONS.get(self.res).map_or((self.custom[0], self.custom[1]), |r| (r.1, r.2))
+    }
+
+    fn rate(&self) -> i64 {
+        FRAME_RATES.get(self.fps).copied().unwrap_or(self.custom_fps)
+    }
+
+    fn spec(&self) -> Result<NewProjectSpec, String> {
+        let name = validate_name(&self.name)?;
+        let parent = PathBuf::from(self.folder.trim());
+        if self.folder.trim().is_empty() || !parent.is_dir() {
+            return Err("Choose an existing folder.".into());
+        }
+        let (width, height) = self.size();
+        validate_size(width, height)?;
+        let fps = self.rate();
+        if !(1..=240).contains(&fps) {
+            return Err("Frame rate must be between 1 and 240.".into());
+        }
+        Ok(NewProjectSpec { parent, name: name.to_string(), width, height, fps })
+    }
+}
+
+pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
+    if !app.new_project.open {
+        return;
+    }
+    let r = app.theme.roles.clone();
+    let mut create = false;
+    let mut cancel = false;
+    let mut browse = false;
+    let mut open_existing = None;
+    let d = &mut app.new_project;
+    let modal = egui::Modal::new(egui::Id::unique("new-project")).show(ctx, |ui| {
+        ui.set_width(440.0);
+        let title = if d.mode == Mode::New { "New project" } else { "Project settings" };
+        ui.label(RichText::new(title).strong().size(15.0).color(r.text));
+        ui.add_space(8.0);
+        egui::Grid::new("new-project-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            if d.mode == Mode::New {
+                ui.label(RichText::new("Name").color(r.text_hint));
+                let name = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(300.0));
+                if name.changed() {
+                    d.exists = None;
+                }
+                ui.end_row();
+                ui.label(RichText::new("Folder").color(r.text_hint));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(220.0));
+                    browse = ui.button("Browse…").clicked();
+                });
+                ui.end_row();
+            }
+            ui.label(RichText::new("Resolution").color(r.text_hint));
+            ui.vertical(|ui| {
+                let label = RESOLUTIONS.get(d.res).map_or("Custom", |r| r.0);
+                egui::ComboBox::from_id_salt("np-res").width(300.0).selected_text(label).show_ui(ui, |ui| {
+                    for (i, (name, _, _)) in RESOLUTIONS.iter().enumerate() {
+                        ui.selectable_value(&mut d.res, i, *name);
+                    }
+                    ui.selectable_value(&mut d.res, RESOLUTIONS.len(), "Custom");
+                });
+                if d.res == RESOLUTIONS.len() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut d.custom[0]).range(16..=8192).suffix(" px"));
+                        ui.label("×");
+                        ui.add(egui::DragValue::new(&mut d.custom[1]).range(16..=8192).suffix(" px"));
+                    });
+                }
+            });
+            ui.end_row();
+            ui.label(RichText::new("Frame rate").color(r.text_hint));
+            ui.horizontal(|ui| {
+                let label = FRAME_RATES.get(d.fps).map_or_else(|| "Custom".to_string(), |f| format!("{f} fps"));
+                egui::ComboBox::from_id_salt("np-fps").width(120.0).selected_text(label).show_ui(ui, |ui| {
+                    for (i, f) in FRAME_RATES.iter().enumerate() {
+                        ui.selectable_value(&mut d.fps, i, format!("{f} fps"));
+                    }
+                    ui.selectable_value(&mut d.fps, FRAME_RATES.len(), "Custom");
+                });
+                if d.fps == FRAME_RATES.len() {
+                    ui.add(egui::DragValue::new(&mut d.custom_fps).range(1..=240).suffix(" fps"));
+                }
+            });
+            ui.end_row();
+        });
+        if d.mode == Mode::New
+            && let Ok(spec) = d.spec()
+        {
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Saved as {}", spec.path().display())).size(11.0).color(r.text_disabled));
+        }
+        if d.mode == Mode::Settings {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Clips keep their timing; the preview and export use the new size and rate.")
+                    .size(11.0)
+                    .color(r.text_disabled),
+            );
+        }
+        if let Some(e) = &d.error {
+            ui.add_space(4.0);
+            ui.label(RichText::new(e).color(r.danger));
+        }
+        if let Some(p) = d.exists.clone()
+            && ui.button("Open the existing project").clicked()
+        {
+            open_existing = Some(p);
+        }
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = if d.mode == Mode::New { "Create" } else { "Apply" };
+            create = ui.button(RichText::new(label).strong()).clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+    });
+    if modal.should_close() {
+        cancel = true;
+    }
+    if browse {
+        let start = Some(PathBuf::from(app.new_project.folder.trim())).filter(|p| p.is_dir());
+        app.dialogs.show(crate::file_dialog::Purpose::ProjectFolder, move || {
+            crate::file_dialog::pick_folder("Project folder", start.as_deref()).into_iter().collect()
+        });
+    }
+    if let Some(p) = open_existing {
+        app.new_project.open = false;
+        app.request(Pending::Open(Some(p)), ctx);
+        return;
+    }
+    if cancel {
+        app.new_project.open = false;
+        return;
+    }
+    if !create {
+        return;
+    }
+    let d = &mut app.new_project;
+    match d.mode {
+        Mode::New => match d.spec() {
+            Ok(spec) if spec.path().exists() => {
+                d.error = Some(format!("{} already exists.", spec.path().display()));
+                d.exists = Some(spec.path());
+            }
+            Ok(spec) => {
+                d.open = false;
+                app.request(Pending::Create(spec), ctx);
+            }
+            Err(e) => d.error = Some(e),
+        },
+        Mode::Settings => {
+            let (w, h) = d.size();
+            let fps = d.rate();
+            if let Err(e) = validate_size(w, h).and_then(|_| {
+                if (1..=240).contains(&fps) { Ok(()) } else { Err("Frame rate must be between 1 and 240.".into()) }
+            }) {
+                d.error = Some(e);
+                return;
+            }
+            d.open = false;
+            app.edit("Project settings", |p| {
+                let rate = Rational::new(fps, 1);
+                let changed = (p.width, p.height, p.frame_rate) != (w, h, rate);
+                p.width = w;
+                p.height = h;
+                p.frame_rate = rate;
+                changed
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_sizes() {
+        assert_eq!(validate_name("  My video "), Ok("My video"));
+        assert!(validate_name("").is_err());
+        assert!(validate_name("a/b").is_err());
+        assert!(validate_name("..").is_err());
+        assert!(validate_size(1080, 1920).is_ok());
+        assert!(validate_size(1081, 1920).is_err(), "odd sizes break 4:2:0 encoding");
+        assert!(validate_size(8, 8).is_err());
+    }
+
+    #[test]
+    fn spec_path_is_a_subfolder() {
+        let s = NewProjectSpec { parent: "/v".into(), name: "Clip".into(), width: 1920, height: 1080, fps: 60 };
+        assert_eq!(s.path(), PathBuf::from("/v/Clip/Clip.void"));
+    }
+
+    #[test]
+    fn dialog_validates() {
+        let dir = std::env::temp_dir();
+        let mut d = NewProjectDialog::default();
+        d.open_new(dir.clone());
+        d.name = "Test".into();
+        d.res = 4; // vertical
+        d.fps = 2; // 30
+        let s = d.spec().unwrap();
+        assert_eq!((s.width, s.height, s.fps), (1080, 1920, 30));
+        d.folder = "/definitely/not/here".into();
+        assert!(d.spec().is_err());
+        d.folder = dir.display().to_string();
+        d.res = RESOLUTIONS.len();
+        d.custom = [1001, 1000];
+        assert!(d.spec().is_err());
+        // Settings mode starts from the project's values.
+        d.open_settings(1440, 2560, Rational::new(25, 1));
+        assert_eq!((d.size(), d.rate()), ((1440, 2560), 25));
+    }
+}

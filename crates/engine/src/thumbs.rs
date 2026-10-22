@@ -25,19 +25,19 @@ pub struct Thumbnail {
 }
 
 pub struct ThumbnailWorker {
-    requests: Sender<(SourceId, PathBuf, Time)>,
+    requests: Sender<(SourceId, PathBuf, Time, bool)>,
     results: Receiver<Thumbnail>,
 }
 
 impl ThumbnailWorker {
     pub fn new(notify: impl Fn() + Send + 'static) -> Self {
-        let (requests, rx) = crossbeam_channel::unbounded::<(SourceId, PathBuf, Time)>();
+        let (requests, rx) = crossbeam_channel::unbounded::<(SourceId, PathBuf, Time, bool)>();
         let (tx, results) = crossbeam_channel::unbounded();
         std::thread::Builder::new()
             .name("thumbnails".into())
             .spawn(move || {
-                for (id, path, duration) in rx {
-                    if let Err(e) = generate(id, &path, duration, &tx, &notify) {
+                for (id, path, duration, image) in rx {
+                    if let Err(e) = generate(id, &path, duration, image, &tx, &notify) {
                         log::warn!("thumbnails for {}: {e:#}", path.display());
                     }
                 }
@@ -46,9 +46,10 @@ impl ThumbnailWorker {
         Self { requests, results }
     }
 
-    /// Queue a source; results stream back via [`Self::poll`].
-    pub fn request(&self, source: SourceId, path: PathBuf, duration: Time) {
-        let _ = self.requests.send((source, path, duration));
+    /// Queue a source; results stream back via [`Self::poll`]. `image`
+    /// sources (stills, GIFs) get one thumbnail of their first frame.
+    pub fn request(&self, source: SourceId, path: PathBuf, duration: Time, image: bool) {
+        let _ = self.requests.send((source, path, duration, image));
     }
 
     /// Thumbnails finished since the last call.
@@ -61,6 +62,7 @@ fn generate(
     id: SourceId,
     path: &Path,
     duration: Time,
+    image: bool,
     tx: &Sender<Thumbnail>,
     notify: &dyn Fn(),
 ) -> anyhow::Result<()> {
@@ -68,6 +70,14 @@ fn generate(
     // hardware decoder stays free for playback. With very high bitrate sources
     // the two otherwise compete for the GPU's fixed decode throughput.
     let mut dec = VideoDecoder::open_with_threads(path, HwAccel::Software, 2)?;
+    if image {
+        if dec.next_frame()?.is_some() {
+            let rgba = dec.thumbnail(THUMB_WIDTH, THUMB_HEIGHT)?;
+            let _ = tx.send(Thumbnail { source: id, time: Time::ZERO, width: THUMB_WIDTH, height: THUMB_HEIGHT, rgba });
+            notify();
+        }
+        return Ok(());
+    }
     let min_step = Time((duration.0 / MAX_PER_SOURCE).max(TICKS_PER_SECOND));
     let mut done: BTreeSet<i64> = BTreeSet::new();
     // Coarse to fine: 8, 32, 128, ... slots, down to `min_step`.

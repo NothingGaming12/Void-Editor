@@ -14,6 +14,7 @@ mod export_ui;
 mod file_dialog;
 mod history;
 mod keymap;
+mod new_project;
 mod panels;
 mod session;
 mod settings;

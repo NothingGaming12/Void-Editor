@@ -352,19 +352,21 @@ impl VideoDecoder {
         if let Some(vf) = VideoFrame::from_ffmpeg(f, time, stream_tags) {
             return Ok(vf);
         }
-        // Fallback: convert anything else (P010, 4:2:2, ...) to YUV420P on the CPU.
+        // Fallback: convert anything else on the CPU: RGB, palette and alpha
+        // formats (images) to RGBA, which keeps transparency; other YUV
+        // (P010, 4:2:2, ...) to YUV420P.
         let (fmt, w, h) = (f.format(), f.width(), f.height());
+        let target = if needs_rgba(fmt) { format::Pixel::RGBA } else { format::Pixel::YUV420P };
         let scaler = match &mut self.scaler {
-            Some(s) if s.input().format == fmt && s.input().width == w && s.input().height == h => s,
-            _ => self.scaler.insert(scaling::Context::get(
-                fmt,
-                w,
-                h,
-                format::Pixel::YUV420P,
-                w,
-                h,
-                scaling::Flags::POINT,
-            )?),
+            Some(s)
+                if s.input().format == fmt
+                    && s.input().width == w
+                    && s.input().height == h
+                    && s.output().format == target =>
+            {
+                s
+            }
+            _ => self.scaler.insert(scaling::Context::get(fmt, w, h, target, w, h, scaling::Flags::POINT)?),
         };
         let mut out = frame::Video::empty();
         let src = if self.frame.format() == format::Pixel::VAAPI { &self.sw_frame } else { &self.frame };
@@ -417,4 +419,13 @@ unsafe extern "C" fn get_hw_format(
         log::warn!("hardware pixel format not offered; decoding in software");
         *formats
     }
+}
+
+/// Pixel formats converted to RGBA rather than YUV: anything with alpha, RGB
+/// or a palette (PNG, WebP, GIF, …).
+fn needs_rgba(fmt: format::Pixel) -> bool {
+    let Some(desc) = fmt.descriptor() else { return false };
+    // SAFETY: the descriptor pointer comes from av_pix_fmt_desc_get and is static.
+    let flags = unsafe { (*desc.as_ptr()).flags };
+    flags & (sys::AV_PIX_FMT_FLAG_ALPHA | sys::AV_PIX_FMT_FLAG_RGB | sys::AV_PIX_FMT_FLAG_PAL) as u64 != 0
 }

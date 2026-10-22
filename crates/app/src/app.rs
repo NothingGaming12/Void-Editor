@@ -56,6 +56,13 @@ pub struct EditorApp {
     max_audio_streams: Option<usize>,
     /// Project file, autosave, recovery and relink state.
     pub session: crate::session::Session,
+    pub new_project: crate::new_project::NewProjectDialog,
+    /// Media item selected in the media list (Delete removes it).
+    pub media_selected: Option<SourceId>,
+    /// Media waiting for "remove its clips too?" confirmation.
+    pub pending_remove: Option<SourceId>,
+    /// Frame rate of new untitled projects (`--fps`, default 60).
+    pub default_fps: void_core::Rational,
     /// Sources whose file is missing (recomputed on every commit).
     pub offline: Vec<SourceId>,
     pub(crate) egui_ctx: egui::Context,
@@ -128,6 +135,10 @@ impl EditorApp {
             max_audio_streams,
             fit_pending: false,
             session: crate::session::Session::new(),
+            new_project: Default::default(),
+            media_selected: None,
+            pending_remove: None,
+            default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
             offline: vec![],
             egui_ctx: cc.egui_ctx.clone(),
             bench_autosave: false,
@@ -159,6 +170,9 @@ impl EditorApp {
                     if let Some(n) = self.max_audio_streams {
                         src.audio.truncate(n);
                     }
+                    if src.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still) {
+                        src.duration = Time::from_seconds(self.settings.image_seconds.clamp(0.1, 3600.0));
+                    }
                     let id = self.project.add_source(src);
                     self.register_media(id);
                     if append {
@@ -177,13 +191,33 @@ impl EditorApp {
     pub(crate) fn register_media(&mut self, id: SourceId) {
         let Some(src) = self.project.source(id) else { return };
         let no_thumbs = std::env::var_os("VOID_NO_THUMBS").is_some(); // diagnostics
-        if !no_thumbs && src.video.is_some() {
-            self.thumb_worker.request(id, src.path.clone(), src.duration);
+        if !no_thumbs && let Some(v) = &src.video {
+            let image = v.kind != void_core::VideoKind::Video;
+            self.thumb_worker.request(id, src.path.clone(), src.duration, image);
         }
         self.proxies.request(src);
         for a in &src.audio {
             self.waveforms.request(id, a.stream, &src.path);
         }
+    }
+
+    /// Remove media from the project: at once if no clip uses it, otherwise
+    /// after confirmation (its clips go too).
+    pub fn request_remove_source(&mut self, id: SourceId) {
+        if self.project.clips_using(id) == 0 {
+            self.remove_source(id);
+        } else {
+            self.pending_remove = Some(id);
+        }
+    }
+
+    pub fn remove_source(&mut self, id: SourceId) {
+        let name = self.project.source(id).map(|s| s.name.clone()).unwrap_or_default();
+        self.edit("Remove media", |p| p.remove_source(id).is_some());
+        if self.media_selected == Some(id) {
+            self.media_selected = None;
+        }
+        self.status = Some(format!("Removed {name}"));
     }
 
     pub fn append(&mut self, source: SourceId) {
@@ -342,6 +376,12 @@ impl EditorApp {
                 let Some(&id) = targets.first() else { return };
                 self.edit("Ripple trim end", |p| p.trim(id, Edge::End, at, true) != Time::ZERO);
             }
+            // Delete with a media item selected (and no clips): remove the media.
+            Action::Delete if self.selection.is_empty() && self.media_selected.is_some() => {
+                if let Some(id) = self.media_selected {
+                    self.request_remove_source(id);
+                }
+            }
             Action::Delete => {
                 let ids = self.project.with_links(&self.selection.iter().copied().collect::<Vec<_>>());
                 self.edit("Delete", |p| {
@@ -381,7 +421,8 @@ impl EditorApp {
                 self.status = Some("Reloaded theme and keymap".into());
             }
             Action::Import => self.open_import_dialog(),
-            Action::NewProject => self.request(crate::session::Pending::New, ctx),
+            Action::NewProject => self.open_new_project_dialog(),
+            Action::CloseProject => self.request(crate::session::Pending::Close, ctx),
             Action::OpenProject => self.request(crate::session::Pending::Open(None), ctx),
             Action::Save => {
                 self.save(None);
@@ -456,7 +497,16 @@ impl eframe::App for EditorApp {
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
-            self.import(dropped, false);
+            // A dropped project opens (after the unsaved-changes prompt); media imports.
+            let (projects, media): (Vec<_>, Vec<_>) = dropped
+                .into_iter()
+                .partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(void_core::file::EXTENSION)));
+            if let Some(p) = projects.into_iter().next() {
+                self.request(crate::session::Pending::Open(Some(p)), &ctx);
+            }
+            if !media.is_empty() {
+                self.import(media, false);
+            }
         }
         self.handle_keys(&ctx);
         if let Some((purpose, paths)) = self.dialogs.poll() {
@@ -554,6 +604,8 @@ impl eframe::App for EditorApp {
         }
         crate::export_ui::show(self, &ctx);
         let prompts = self.bench.is_none();
+        crate::new_project::show(self, &ctx);
+        crate::panels::remove_media_prompt(self, &ctx);
         crate::session::show(self, &ctx, prompts);
         if self.bench_autosave && self.bench.as_ref().is_some_and(|b| b.is_started()) {
             // Bench: an edit-equivalent change and an autosave every second.
@@ -693,7 +745,9 @@ fn upload(
                 planes: vf.plane_refs(),
                 color: vf.color,
             };
-            renderer.draw_into(&rs.device, &rs.queue, &img, width, height)
+            // Fitted (letterboxed) into the project canvas, as in export.
+            let crop = void_render::source_rect([vf.width, vf.height], [width, height], void_render::FULL_FRAME);
+            renderer.draw_cropped(&rs.device, &rs.queue, &img, width, height, crop)
         }
         None => renderer.draw_black(&rs.device, &rs.queue, width, height),
     };

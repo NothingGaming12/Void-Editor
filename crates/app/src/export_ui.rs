@@ -9,7 +9,10 @@ use void_engine::export::{self, Codec, ExportJob, ExportSettings, Framing, Phase
 pub struct ExportDialog {
     pub open: bool,
     path: String,
+    /// 0 = match the project; `i` = `Preset::ALL[i - 1]`.
     preset: usize,
+    /// The project's own size and rate (refreshed from the project).
+    project_preset: Preset,
     codec: Codec,
     /// Mbit/s; `None` = the preset's default for the codec.
     bitrate: Option<f32>,
@@ -30,6 +33,7 @@ impl Default for ExportDialog {
             open: false,
             path: dir.join("export.mp4").display().to_string(),
             preset: 0,
+            project_preset: Preset::matching(1920, 1080, 60),
             codec: Codec::H264,
             bitrate: None,
             use_marks: true,
@@ -77,8 +81,10 @@ impl ExportDialog {
         if !p.path.is_empty() {
             self.path = p.path.clone();
         }
-        if let Some(i) = Preset::ALL.iter().position(|x| x.name == p.preset) {
-            self.preset = i;
+        if p.preset == Preset::MATCH_PROJECT {
+            self.preset = 0;
+        } else if let Some(i) = Preset::ALL.iter().position(|x| x.name == p.preset) {
+            self.preset = i + 1;
         }
         self.codec = if p.codec == "hevc" { Codec::Hevc } else { Codec::H264 };
         self.bitrate = p.bitrate_mbps;
@@ -90,7 +96,22 @@ impl ExportDialog {
     }
 
     fn preset(&self) -> Preset {
-        Preset::ALL[self.preset]
+        match self.preset {
+            0 => self.project_preset,
+            i => Preset::ALL[i - 1],
+        }
+    }
+
+    /// Follow the project's resolution and frame rate for "Match project".
+    fn refresh(&mut self, project: &void_core::Project) {
+        let fps = (project.frame_rate.num as f64 / project.frame_rate.den.max(1) as f64).round() as i64;
+        let p = Preset::matching(project.width, project.height, fps);
+        if p != self.project_preset {
+            self.project_preset = p;
+            if self.preset == 0 {
+                self.bitrate = None;
+            }
+        }
     }
 
     fn mbps(&self) -> f32 {
@@ -128,6 +149,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let r = app.theme.roles.clone();
     let mut open = true;
     let project = app.player.project().clone();
+    app.export.refresh(&project);
     let marks = project.marked_range();
     let offline_count = app.offline.len();
     egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(
@@ -152,9 +174,17 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
                     ui.label(RichText::new("Preset").color(r.text_hint));
                     let before = (d.preset, d.codec);
-                    egui::ComboBox::from_id_salt("preset").selected_text(d.preset().name).show_ui(ui, |ui| {
+                    let label = |p: &Preset| {
+                        if p.name == Preset::MATCH_PROJECT {
+                            format!("Match project ({}×{} @ {} fps)", p.width, p.height, p.fps)
+                        } else {
+                            p.name.to_string()
+                        }
+                    };
+                    egui::ComboBox::from_id_salt("preset").selected_text(label(&d.preset())).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.preset, 0, label(&d.project_preset));
                         for (i, p) in Preset::ALL.iter().enumerate() {
-                            ui.selectable_value(&mut d.preset, i, p.name);
+                            ui.selectable_value(&mut d.preset, i + 1, p.name);
                         }
                     });
                     ui.end_row();
@@ -302,6 +332,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 pub fn start_bench(d: &mut ExportDialog, project: Arc<void_core::Project>, path: PathBuf, ctx: &egui::Context) {
     d.path = path.display().to_string();
     d.use_marks = false;
+    d.refresh(&project);
     let _ = std::fs::remove_file(&path);
     start(d, project, None, ctx);
 }

@@ -32,6 +32,7 @@ fn render(device: &wgpu::Device, queue: &wgpu::Queue, yuv: [u8; 3], layout: Pixe
     let (p1, p2) = match layout {
         PixelLayout::Nv12 => ([yuv[1], yuv[2]].repeat(cw * ch), vec![]),
         PixelLayout::Yuv420p => (vec![yuv[1]; cw * ch], vec![yuv[2]; cw * ch]),
+        PixelLayout::Rgba => unreachable!("YUV helper"),
     };
     let stride1 = if layout == PixelLayout::Nv12 { cw * 2 } else { cw };
     let img = YuvImage { width: W, height: H, layout, planes: [(&y, W as usize), (&p1, stride1), (&p2, cw)], color };
@@ -126,4 +127,56 @@ fn nv12_export_round_trip() {
         worst = worst.max(err);
     }
     eprintln!("nv12 round trip worst error: {worst} levels");
+}
+
+/// Images: RGBA (straight alpha) reaches the screen unchanged where opaque,
+/// composited over black where transparent, and letterboxed when the image
+/// has another aspect ratio.
+#[test]
+fn rgba_images_reach_the_screen() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let color = ColorSpace::default();
+    let mut worst = 0u8;
+    for (px, want) in [
+        ([0xc1u8, 0x86, 0xf9, 255], [0xc1u8, 0x86, 0xf9]),
+        ([255, 0, 0, 128], [128, 0, 0]),
+        ([255, 255, 255, 0], [0, 0, 0]),
+    ] {
+        let data = px.repeat((W * H) as usize);
+        let img = YuvImage {
+            width: W,
+            height: H,
+            layout: PixelLayout::Rgba,
+            planes: [(&data, (W * 4) as usize), (&[], 0), (&[], 0)],
+            color,
+        };
+        let mut r = VideoRenderer::new(&device);
+        r.draw(&device, &queue, &img);
+        let shown = displayed_rgb(&r.read_output(&device, &queue).unwrap());
+        let i = ((H / 2 * W + W / 2) * 3) as usize;
+        let got = [shown[i], shown[i + 1], shown[i + 2]];
+        let err = (0..3).map(|c| got[c].abs_diff(want[c])).max().unwrap();
+        assert!(err <= 1, "{px:?}: want {want:?} got {got:?}");
+        worst = worst.max(err);
+    }
+    // A square white image in a wide output: white centre, black bars.
+    let side = H;
+    let data = [255u8; 4].repeat((side * side) as usize);
+    let img = YuvImage {
+        width: side,
+        height: side,
+        layout: PixelLayout::Rgba,
+        planes: [(&data, (side * 4) as usize), (&[], 0), (&[], 0)],
+        color,
+    };
+    let mut r = VideoRenderer::new(&device);
+    let crop = void_render::source_rect([side, side], [W * 2, H], void_render::FULL_FRAME);
+    r.draw_cropped(&device, &queue, &img, W * 2, H, crop);
+    let shown = displayed_rgb(&r.read_output(&device, &queue).unwrap());
+    let at = |x: u32| shown[((H / 2 * W * 2 + x) * 3) as usize];
+    assert_eq!((at(2), at(W), at(W * 2 - 3)), (0, 255, 0), "pillarboxed");
+    eprintln!("rgba worst error: {worst} levels");
 }

@@ -180,6 +180,10 @@ impl ProxyManager {
     /// Ensure `source` has a proxy: reuse a cached one or queue generation.
     pub fn request(&self, source: &Source) {
         let Some(video) = &source.video else { return };
+        // Images decode instantly: no proxy (stills are decoded once anyway).
+        if video.kind != void_core::VideoKind::Video {
+            return;
+        }
         let res = self.resolution();
         let Ok(final_path) = proxy_path(&self.cache_dir, &source.path, res) else { return };
         let mut sh = self.shared.lock();

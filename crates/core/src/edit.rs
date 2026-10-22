@@ -8,8 +8,11 @@
 //! largest amount that fits.
 
 use crate::Time;
-use crate::project::{Clip, ClipId, LinkId, Project, TrackId};
+use crate::project::{Clip, ClipId, LinkId, Project, TrackId, VideoKind};
 use std::collections::{BTreeSet, HashMap};
+
+/// "No source limit" for stills: far beyond any timeline (≈ 1.5 years).
+const UNLIMITED: Time = Time(1 << 55);
 
 /// Which end of a clip.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -48,9 +51,17 @@ impl Project {
         self.clip(id).map(|(t, _)| t.id)
     }
 
-    /// Source duration available after `clip.source_in`.
+    /// Source duration available after `clip.source_in` (unlimited for stills).
     fn source_remaining(&self, clip: &Clip) -> Time {
+        if self.is_still(clip) {
+            return UNLIMITED;
+        }
         self.source(clip.source).map_or(clip.source_in + clip.duration, |s| s.duration) - clip.source_in
+    }
+
+    /// A clip of a still image: any length, no source position.
+    pub fn is_still(&self, clip: &Clip) -> bool {
+        self.source(clip.source).and_then(|s| s.video.as_ref()).is_some_and(|v| v.kind == VideoKind::Still)
     }
 
     /// Split the given clips (and their links) at `at`. Clips not spanning `at`
@@ -186,7 +197,7 @@ impl Project {
                     m
                 }
                 Edge::Start => {
-                    let mut m = c.source_in;
+                    let mut m = if self.is_still(c) { UNLIMITED } else { c.source_in };
                     if !ripple {
                         let prev = track
                             .clips
@@ -212,6 +223,7 @@ impl Project {
         }
         let old_end = group.iter().filter_map(|&g| self.clip(g)).map(|(_, c)| c.end()).max().unwrap_or(clip.end());
         for &gid in &group {
+            let still = self.clip(gid).is_some_and(|(_, c)| self.is_still(c));
             let c = self.clip_mut(gid).unwrap();
             match (edge, ripple) {
                 (Edge::End, _) => c.duration += grow,
@@ -225,6 +237,9 @@ impl Project {
                     c.source_in -= grow;
                     c.duration += grow;
                 }
+            }
+            if still {
+                c.source_in = Time::ZERO; // a still has no position to keep
             }
         }
         if ripple {
@@ -404,6 +419,7 @@ mod tests {
                 frame_rate: Rational::new(60, 1),
                 codec: "h264".into(),
                 bit_rate: 0,
+                kind: Default::default(),
             }),
             audio: vec![SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None }],
             fingerprint: None,
