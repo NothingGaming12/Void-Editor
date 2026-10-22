@@ -1,0 +1,226 @@
+//! Properties of a text clip: words, font, size, colours and effects, fades.
+//!
+//! Every change is applied live (the preview redraws as you type or drag)
+//! and the whole gesture becomes one undo step when it ends.
+
+use crate::app::EditorApp;
+use egui::{RichText, TextEdit};
+use void_core::{Clip, Edge, Project, Rgba, TextAlign, TextClip, Time};
+
+/// Undo label of every text edit (they merge into one step per gesture).
+const LABEL: &str = "Edit text";
+
+/// What a control did this frame.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Change {
+    None,
+    /// Still going (typing, dragging): apply live.
+    Live,
+    /// A discrete change (a click, a colour chosen): apply and close the step.
+    Done,
+}
+
+impl Change {
+    fn of_drag(resp: &egui::Response) -> Self {
+        if resp.changed() { Change::Live } else { Change::None }
+    }
+
+    fn merge(&mut self, other: Change) {
+        if other != Change::None && (*self == Change::None || other == Change::Done) {
+            *self = other;
+        }
+    }
+}
+
+/// A labelled row: the label on the left, controls right-aligned.
+fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).color(hint));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
+    })
+    .inner
+}
+
+/// A colour button for a straight RGBA colour (the alpha is part of the
+/// colour). The picker's hue/saturation state is kept between frames: the
+/// 8-bit colour alone loses the hue at black, white and grey.
+fn color_button(ui: &mut egui::Ui, salt: &str, c: &mut Rgba) -> Change {
+    let id = ui.make_persistent_id(("text-colour", salt));
+    let mut hsva: egui::ecolor::Hsva = ui
+        .data_mut(|d| d.get_temp::<egui::ecolor::Hsva>(id))
+        .filter(|h| h.to_srgba_unmultiplied() == *c)
+        .unwrap_or_else(|| egui::ecolor::Hsva::from_srgba_unmultiplied(*c));
+    let changed =
+        egui::color_picker::color_edit_button_hsva(ui, &mut hsva, egui::color_picker::Alpha::OnlyBlend).changed();
+    if changed {
+        *c = hsva.to_srgba_unmultiplied();
+    }
+    ui.data_mut(|d| d.insert_temp(id, hsva));
+    if changed { Change::Live } else { Change::None }
+}
+
+fn amount(ui: &mut egui::Ui, v: &mut f32, max: f32, suffix: &str, tip: &str) -> Change {
+    let resp = ui.add(egui::DragValue::new(v).range(0.0..=max).speed(0.25).max_decimals(1).suffix(suffix));
+    let ch = Change::of_drag(&resp);
+    resp.on_hover_text(tip);
+    ch
+}
+
+/// A searchable list of installed font families.
+fn font_picker(ui: &mut egui::Ui, family: &mut String) -> Change {
+    let mut change = Change::None;
+    egui::ComboBox::from_id_salt("text-font").selected_text(family.as_str()).width(ui.available_width()).show_ui(
+        ui,
+        |ui| {
+            let filter_id = ui.scope_id().with("font-filter");
+            let mut filter: String = ui.data_mut(|d| d.get_temp(filter_id).unwrap_or_default());
+            ui.add(TextEdit::singleline(&mut filter).hint_text("Search fonts"));
+            ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+            let Some(families) = void_text::families() else {
+                ui.label("Loading fonts…");
+                return;
+            };
+            let needle = filter.to_lowercase();
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for name in families.iter().filter(|n| needle.is_empty() || n.to_lowercase().contains(&needle)) {
+                    if ui.selectable_label(name == family, name).clicked() {
+                        *family = name.clone();
+                        change = Change::Done;
+                    }
+                }
+            });
+        },
+    );
+    change
+}
+
+/// The text section of the properties panel for one text clip.
+pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
+    let Some(original) = clip.text.as_ref().filter(|_| clip.is_text()) else { return };
+    let r = app.theme.roles.clone();
+    let hint = r.text_hint;
+    let mut tc: TextClip = original.clone();
+    let mut change = Change::None;
+
+    ui.add_space(8.0);
+    let resp = ui.add(
+        TextEdit::multiline(&mut tc.text).desired_rows(3).desired_width(f32::INFINITY).hint_text("Type some text"),
+    );
+    change.merge(Change::of_drag(&resp));
+    let typing = resp.has_focus();
+
+    ui.add_space(4.0);
+    change.merge(font_picker(ui, &mut tc.style.family));
+    let st = &mut tc.style;
+    row(ui, "Size", hint, |ui| {
+        let resp = ui.add(
+            egui::DragValue::new(&mut st.size)
+                .range(void_core::TextStyle::MIN_SIZE..=void_core::TextStyle::MAX_SIZE)
+                .speed(0.5)
+                .max_decimals(0)
+                .suffix(" px"),
+        );
+        change.merge(Change::of_drag(&resp));
+        resp.on_hover_text("Font size in pixels of the project frame");
+        for (on, label, tip) in [(&mut st.italic, "I", "Italic"), (&mut st.bold, "B", "Bold")] {
+            if ui.selectable_label(*on, RichText::new(label).strong()).on_hover_text(tip).clicked() {
+                *on = !*on;
+                change.merge(Change::Done);
+            }
+        }
+    });
+    row(ui, "Align", hint, |ui| {
+        for (a, label) in [(TextAlign::Right, "Right"), (TextAlign::Center, "Centre"), (TextAlign::Left, "Left")] {
+            if ui.selectable_label(st.align == a, label).clicked() && st.align != a {
+                st.align = a;
+                change.merge(Change::Done);
+            }
+        }
+    });
+    row(ui, "Colour", hint, |ui| change.merge(color_button(ui, "fill", &mut st.color)));
+
+    ui.add_space(6.0);
+    // Effects: a tick turns each on; its colour and amounts follow.
+    let mut outline = st.outline_width > 0.0;
+    let mut shadow = st.shadow_distance > 0.0;
+    let mut boxed = st.box_color[3] > 0;
+    row_toggle(ui, "Outline", &mut outline, hint, |ui| {
+        change.merge(amount(ui, &mut st.outline_width, void_core::TextStyle::MAX_LENGTH, " px", "Outline thickness"));
+        change.merge(color_button(ui, "outline", &mut st.outline_color));
+    });
+    row_toggle(ui, "Shadow", &mut shadow, hint, |ui| {
+        change.merge(amount(ui, &mut st.shadow_blur, void_core::TextStyle::MAX_LENGTH, " blur", "Shadow softness"));
+        change.merge(amount(ui, &mut st.shadow_distance, void_core::TextStyle::MAX_LENGTH, " px", "Shadow distance"));
+        change.merge(color_button(ui, "shadow", &mut st.shadow_color));
+    });
+    row_toggle(ui, "Box", &mut boxed, hint, |ui| {
+        change.merge(amount(ui, &mut st.box_padding, void_core::TextStyle::MAX_LENGTH, " px", "Space around the text"));
+        change.merge(color_button(ui, "box", &mut st.box_color));
+    });
+    // Ticks: switching on picks a visible default; off sets the amount to 0.
+    if outline != (st.outline_width > 0.0) {
+        st.outline_width = if outline { 4.0 } else { 0.0 };
+        change.merge(Change::Done);
+    }
+    if shadow != (st.shadow_distance > 0.0) {
+        st.shadow_distance = if shadow { 6.0 } else { 0.0 };
+        if shadow && st.shadow_color[3] == 0 {
+            st.shadow_color[3] = 160;
+        }
+        change.merge(Change::Done);
+    }
+    if boxed != (st.box_color[3] > 0) {
+        st.box_color[3] = if boxed { 190 } else { 0 };
+        change.merge(Change::Done);
+    }
+
+    ui.add_space(6.0);
+    let max_fade = clip.duration.as_seconds() as f32;
+    let (mut fade_in, mut fade_out) = (clip.fade_in.as_seconds() as f32, clip.fade_out.as_seconds() as f32);
+    let mut fade_edit = None;
+    for (label, value, edge) in [("Fade in", &mut fade_in, Edge::Start), ("Fade out", &mut fade_out, Edge::End)] {
+        row(ui, label, hint, |ui| {
+            let resp =
+                ui.add(egui::DragValue::new(value).range(0.0..=max_fade).speed(0.02).fixed_decimals(2).suffix(" s"));
+            if resp.changed() {
+                fade_edit = Some((edge, Time::from_seconds(*value as f64)));
+            }
+            resp.on_hover_text("Opacity ramps linearly (also draggable on the clip's top corners)");
+        });
+    }
+
+    // Apply what changed as one live edit; a gesture closes once the pointer
+    // is up and no text is being typed.
+    let mut edited: Option<Project> = None;
+    if change != Change::None && tc != *original {
+        let mut p = app.project.clone();
+        p.set_text(clip.id, tc);
+        edited = Some(p);
+    }
+    if let Some((edge, len)) = fade_edit {
+        let mut p = edited.take().unwrap_or_else(|| app.project.clone());
+        p.set_fade(clip.id, edge, len);
+        edited = Some(p);
+    }
+    match edited {
+        Some(p) => app.apply_live(LABEL, p, change == Change::Done),
+        None if !typing && !ui.input(|i| i.pointer.any_down()) => app.finish_live(LABEL),
+        None => {}
+    }
+}
+
+/// `label [tick]  <controls>`: the controls only respond while ticked.
+fn row_toggle(
+    ui: &mut egui::Ui,
+    label: &str,
+    on: &mut bool,
+    hint: egui::Color32,
+    controls: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.checkbox(on, RichText::new(label).color(hint));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_enabled_ui(*on, controls);
+        });
+    });
+}

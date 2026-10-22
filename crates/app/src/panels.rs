@@ -78,6 +78,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             if ui.button("Import").on_hover_text("Import media (Ctrl+I)").clicked() {
                 app.open_import_dialog();
             }
+            if ui.button("Text").on_hover_text("Add a text clip at the playhead (T)").clicked() {
+                app.add_text();
+            }
         });
     });
     ui.separator();
@@ -310,6 +313,10 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
 }
 
 pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| properties_body(app, ui));
+}
+
+fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
     heading(ui, app, "Properties");
     ui.separator();
@@ -331,7 +338,8 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
     match first.and_then(|id| project.clip(id)) {
         Some((track, clip)) => {
             let source = project.source(clip.source);
-            ui.label(RichText::new(source.map_or("missing", |s| s.name.as_str())).color(r.text).strong());
+            let title = if clip.is_text() { "Text" } else { source.map_or("missing", |s| s.name.as_str()) };
+            ui.label(RichText::new(title).color(r.text).strong());
             ui.add_space(4.0);
             row(ui, "Track", track.name.clone());
             row(
@@ -340,20 +348,26 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
                 match clip.stream {
                     StreamRef::Video => "video".into(),
                     StreamRef::Audio(i) => format!("audio #{i}"),
+                    StreamRef::Text => "text".into(),
                 },
             );
             row(ui, "Start", clip.start.to_string());
             row(ui, "End", clip.end().to_string());
             row(ui, "Duration", clip.duration.to_string());
-            row(ui, "Source in", clip.source_in.to_string());
-            row(ui, "Source out", clip.source_end().to_string());
+            if !clip.is_text() {
+                row(ui, "Source in", clip.source_in.to_string());
+                row(ui, "Source out", clip.source_end().to_string());
+            }
             if clip.link.is_some() {
                 row(ui, "Linked", "yes".into());
             }
             if !project.is_still(clip) {
                 speed_controls(app, ui, &project, clip);
             }
-            if clip.stream == StreamRef::Video {
+            if clip.is_text() {
+                crate::text_props::show(app, ui, clip);
+            }
+            if matches!(clip.stream, StreamRef::Video | StreamRef::Text) {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Transform").color(r.text_hint));

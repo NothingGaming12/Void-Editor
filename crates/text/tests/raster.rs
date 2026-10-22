@@ -1,0 +1,213 @@
+//! The text rasterizer: sizes, margins, style layers and invariants.
+//! Uses whatever fonts the machine has (the default family falls back to a
+//! generic sans), so assertions are about geometry and colour, not glyph shapes.
+
+use void_core::{TextAlign, TextClip};
+use void_text::{Rasterized, rasterize};
+
+const CANVAS: [u32; 2] = [1920, 1080];
+
+fn px(r: &Rasterized, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * r.width + x) * 4) as usize;
+    r.rgba[i..i + 4].try_into().unwrap()
+}
+
+fn plain(text: &str) -> TextClip {
+    let mut c = TextClip::new(text);
+    c.style.outline_width = 0.0;
+    c.style.shadow_distance = 0.0;
+    c.style.shadow_blur = 0.0;
+    c.style.color = [255, 0, 0, 255];
+    c
+}
+
+/// `[x0, y0, x1, y1]` of the non-transparent pixels.
+fn ink_bounds(r: &Rasterized) -> [u32; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in 0..r.height {
+        for x in 0..r.width {
+            if px(r, x, y)[3] > 0 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+    }
+    [x0, y0, x1, y1]
+}
+
+#[test]
+fn blank_text_draws_nothing() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    assert!(rasterize(&plain(""), CANVAS, 1.0).is_none());
+    assert!(rasterize(&plain("  \n "), CANVAS, 1.0).is_none());
+}
+
+#[test]
+fn bitmap_is_premultiplied_and_fill_is_the_chosen_colour() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let r = rasterize(&plain("HHH"), CANVAS, 1.0).unwrap();
+    assert_eq!(r.rgba.len(), (r.width * r.height * 4) as usize);
+    assert!(r.rgba.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+    assert!(r.rgba.chunks(4).any(|p| p == [255, 0, 0, 255]), "a solid red pixel inside a letter");
+    assert!(r.rgba.chunks(4).all(|p| p[1] == 0 && p[2] == 0), "nothing but red");
+    assert_eq!(r.size, [r.width as f32, r.height as f32], "scale 1: canvas pixels");
+}
+
+#[test]
+fn margins_are_symmetric_so_the_bitmap_centres_the_text() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let mut c = plain("HHHH");
+    c.style.outline_width = 10.0;
+    c.style.outline_color = [0, 0, 255, 255];
+    let outlined = rasterize(&c, CANVAS, 1.0).unwrap();
+    let [x0, y0, x1, y1] = ink_bounds(&outlined);
+    assert!(x0.abs_diff(outlined.width - 1 - x1) <= 2, "centred horizontally");
+    assert!(y0.abs_diff(outlined.height - 1 - y1) <= 2, "centred vertically");
+    // An offset shadow gets more room but must not unbalance the bitmap: the
+    // words stay at the same place relative to the centre.
+    c.style.shadow_distance = 20.0;
+    c.style.shadow_blur = 8.0;
+    c.style.shadow_color = [0, 0, 0, 255];
+    let shadowed = rasterize(&c, CANVAS, 1.0).unwrap();
+    assert!(shadowed.width > outlined.width && shadowed.height > outlined.height);
+    let red = |r: &Rasterized| {
+        let (mut x0, mut x1) = (u32::MAX, 0);
+        for y in 0..r.height {
+            for x in 0..r.width {
+                if px(r, x, y) == [255, 0, 0, 255] {
+                    (x0, x1) = (x0.min(x), x1.max(x));
+                }
+            }
+        }
+        (x0 as f32 + x1 as f32) / 2.0 - r.width as f32 / 2.0
+    };
+    assert!((red(&shadowed) - red(&outlined)).abs() < 1.5, "{} vs {}", red(&shadowed), red(&outlined));
+}
+
+#[test]
+fn outline_surrounds_the_letters_in_its_colour() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let mut c = plain("I");
+    c.style.size = 200.0;
+    c.style.outline_width = 12.0;
+    c.style.outline_color = [0, 0, 255, 255];
+    let with = rasterize(&c, CANVAS, 1.0).unwrap();
+    c.style.outline_width = 0.0;
+    let without = rasterize(&c, CANVAS, 1.0).unwrap();
+    let (wb, nb) = (ink_bounds(&with), ink_bounds(&without));
+    let (letter, outlined) = (nb[2] - nb[0], wb[2] - wb[0]);
+    assert!((outlined as i32 - letter as i32 - 24).abs() <= 3, "outline adds 12 px each side: {outlined} vs {letter}");
+    let y = (wb[1] + wb[3]) / 2;
+    let first = (0..with.width).find(|&x| px(&with, x, y)[3] == 255).unwrap();
+    assert_eq!(px(&with, first, y), [0, 0, 255, 255], "the ring is blue");
+    assert!(with.rgba.chunks(4).any(|p| p == [255, 0, 0, 255]), "the fill is red");
+}
+
+#[test]
+fn box_fills_behind_the_text_with_padding() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let mut c = plain("Hi");
+    c.style.box_color = [0, 255, 0, 255];
+    c.style.box_padding = 30.0;
+    c.style.box_radius = 0.0;
+    let r = rasterize(&c, CANVAS, 1.0).unwrap();
+    let b = ink_bounds(&r);
+    assert_eq!(px(&r, b[0] + 1, b[1] + 1), [0, 255, 0, 255], "box corner");
+    assert!(b[0] <= 3 && b[1] <= 3 && r.width - 1 - b[2] <= 3, "box reaches the bitmap edge: {b:?}");
+    let bare = rasterize(&plain("Hi"), CANVAS, 1.0).unwrap();
+    assert!(r.width as i32 - bare.width as i32 >= 50, "padding adds about 2 × 30 px");
+}
+
+#[test]
+fn transparent_box_is_off() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let mut c = plain("Hi");
+    c.style.box_color = [255, 255, 255, 0];
+    c.style.box_padding = 50.0;
+    let (a, b) = (rasterize(&c, CANVAS, 1.0).unwrap(), rasterize(&plain("Hi"), CANVAS, 1.0).unwrap());
+    assert_eq!((a.width, a.height), (b.width, b.height));
+}
+
+#[test]
+fn scale_multiplies_pixels_but_not_canvas_size() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let c = plain("Scaling");
+    let (one, two) = (rasterize(&c, CANVAS, 1.0).unwrap(), rasterize(&c, CANVAS, 2.0).unwrap());
+    assert!((two.width as f32 / one.width as f32 - 2.0).abs() < 0.1, "{} vs {}", two.width, one.width);
+    assert!((two.size[0] - one.size[0]).abs() < 6.0, "same canvas size: {:?} {:?}", two.size, one.size);
+}
+
+#[test]
+fn long_text_wraps_at_max_width() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let mut c = plain(&"word ".repeat(60));
+    c.style.max_width = 0.5;
+    let r = rasterize(&c, CANVAS, 1.0).unwrap();
+    assert!(r.width <= 960 + 10, "wrapped to half the frame: {}", r.width);
+    assert!(r.height > 3 * 72, "several lines: {}", r.height);
+}
+
+#[test]
+fn alignment_moves_short_lines_within_the_block() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let mut c = plain("WWWWWWWW\nW");
+    let mut second_line_left_edge = |align| {
+        c.style.align = align;
+        let r = rasterize(&c, CANVAS, 1.0).unwrap();
+        let y = r.height * 3 / 4;
+        (0..r.width).find(|&x| px(&r, x, y)[3] > 0).unwrap()
+    };
+    let (l, m, r) = (
+        second_line_left_edge(TextAlign::Left),
+        second_line_left_edge(TextAlign::Center),
+        second_line_left_edge(TextAlign::Right),
+    );
+    assert!(l < m && m < r, "{l} {m} {r}");
+}
+
+#[test]
+fn unknown_family_falls_back() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let mut c = plain("Hello");
+    c.style.family = "No Such Font 12345".into();
+    assert!(rasterize(&c, CANVAS, 1.0).is_some());
+}
+
+#[test]
+fn same_input_same_pixels() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let c = plain("Deterministic");
+    assert_eq!(rasterize(&c, CANVAS, 1.0).unwrap().rgba, rasterize(&c, CANVAS, 1.0).unwrap().rgba);
+}

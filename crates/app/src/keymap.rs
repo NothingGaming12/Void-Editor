@@ -63,6 +63,7 @@ actions! {
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
     ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
+    AddText,         "add_text",          "Editing",  "Add text at playhead",             ["T"];
     SpeedUp,         "speed_up",          "Editing",  "Faster (clip speed up a step)",    ["Ctrl+CloseBracket"];
     SpeedDown,       "speed_down",        "Editing",  "Slower (clip speed down a step)",  ["Ctrl+OpenBracket"];
     SpeedReset,      "speed_reset",       "Editing",  "Normal speed (100%)",              [];

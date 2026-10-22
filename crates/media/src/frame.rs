@@ -137,6 +137,22 @@ impl VideoFrame {
         })
     }
 
+    /// A frame of already-premultiplied RGBA8 pixels made by us (text), not
+    /// decoded: tightly packed, `width * height * 4` bytes.
+    pub fn from_premultiplied_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        debug_assert_eq!(rgba.len(), width as usize * height as usize * 4);
+        Self {
+            time: Time::ZERO,
+            width,
+            height,
+            layout: PixelLayout::Rgba,
+            planes: vec![(rgba, width as usize * 4)],
+            color: ColorSpace { matrix: ColorMatrix::Bt709, full_range: true, chroma: ChromaLocation::Center },
+            proxy: false,
+            id: NEXT_FRAME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
     /// Borrowed `(data, stride)` for up to three planes (unused ones are empty).
     pub fn plane_refs(&self) -> [(&[u8], usize); 3] {
         std::array::from_fn(|i| self.planes.get(i).map(|(d, s)| (d.as_slice(), *s)).unwrap_or((&[][..], 0)))

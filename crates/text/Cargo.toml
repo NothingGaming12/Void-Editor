@@ -1,0 +1,12 @@
+[package]
+name = "void-text"
+description = "Void Editor text rendering: fonts, layout and a styled RGBA rasterizer for text clips"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+void-core.workspace = true
+cosmic-text = "0.19"
+log.workspace = true
+parking_lot.workspace = true

@@ -10,6 +10,7 @@ default-run = "void-editor"
 void-core.workspace = true
 void-media.workspace = true
 void-render.workspace = true
+void-text.workspace = true
 void-engine.workspace = true
 void-audio.workspace = true
 eframe.workspace = true

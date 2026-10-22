@@ -14,6 +14,7 @@ void-media = { path = "crates/media" }
 void-render = { path = "crates/render" }
 void-audio = { path = "crates/audio" }
 void-engine = { path = "crates/engine" }
+void-text = { path = "crates/text" }
 ffmpeg-next = "9.0"
 ffmpeg-sys-next = "9.0"
 anyhow = "1"

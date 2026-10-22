@@ -9,6 +9,7 @@ pub mod media_link;
 mod player;
 mod proxy;
 mod stats;
+mod text_layers;
 mod thumbs;
 mod video_thread;
 mod waveform;
@@ -16,6 +17,7 @@ mod waveform;
 pub use audio_render::{MixLevels, TimelineAudio};
 pub use player::{Player, PlayerStats, ShownLayer};
 pub use proxy::{ProxyManager, ProxyResolution, ProxyStatus, fingerprint, playback_risk, proxy_path};
+pub use text_layers::{PictureCache, TextPicture, TextPictures, render_picture, text_of};
 pub use thumbs::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail, ThumbnailWorker};
 pub use waveform::{Peaks, WaveformCache};
 
@@ -33,15 +35,21 @@ pub fn offline_sources(project: &Project) -> Vec<SourceId> {
 /// clips removed, so `top_video_at` resolves only this layer (cuts, pre-roll
 /// and scrubbing all stay per layer).
 pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId) -> Arc<Project> {
+    let has_text = project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text());
     let others =
         project.tracks.iter().any(|t| t.kind == void_core::TrackKind::Video && t.id != track && !t.clips.is_empty());
-    if !others {
+    if !others && !has_text {
         return project;
     }
     let mut p = (*project).clone();
     for t in &mut p.tracks {
-        if t.kind == void_core::TrackKind::Video && t.id != track {
-            t.clips.clear();
+        if t.kind == void_core::TrackKind::Video {
+            if t.id == track {
+                // Text clips have no frames to decode; the player draws them.
+                t.clips.retain(|c| !c.is_text());
+            } else {
+                t.clips.clear();
+            }
         }
     }
     Arc::new(p)

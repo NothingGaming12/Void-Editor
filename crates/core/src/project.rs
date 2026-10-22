@@ -6,6 +6,7 @@
 //! its own audio track.
 
 use crate::file::Fingerprint;
+use crate::text::TextClip;
 use crate::{Rational, Time};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -77,7 +78,12 @@ pub enum StreamRef {
     Video,
     /// Audio stream index inside the file.
     Audio(usize),
+    /// A text clip: no file, the picture comes from [`Clip::text`].
+    Text,
 }
+
+/// The `source` of clips without a file (text). Real sources never get this id.
+pub const NO_SOURCE: SourceId = 0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
@@ -108,6 +114,10 @@ pub struct Clip {
     /// resampling it (higher/lower pitch, like a tape).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub keep_pitch: bool,
+    /// What a text clip says and how it looks (`stream == Text`). Its fades
+    /// (`fade_in`, `fade_out`) fade the text's opacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<TextClip>,
 }
 
 fn yes() -> bool {
@@ -246,6 +256,20 @@ impl Clip {
         self.start + self.duration
     }
 
+    /// Opacity from the clip's fade-in and fade-out at `t`: linear ramps up
+    /// and down, 1 in between (text fades; audio fades are equal-power in the mixer).
+    pub fn fade_opacity(&self, t: Time) -> f32 {
+        let ramp = |into: Time, len: Time| {
+            if len <= Time::ZERO { 1.0 } else { (into.0 as f64 / len.0 as f64).clamp(0.0, 1.0) as f32 }
+        };
+        ramp(t - self.start, self.fade_in).min(ramp(self.end() - t, self.fade_out))
+    }
+
+    /// A text clip (no source file; any length).
+    pub fn is_text(&self) -> bool {
+        self.stream == StreamRef::Text
+    }
+
     pub fn contains(&self, t: Time) -> bool {
         t >= self.start && t < self.end()
     }
@@ -370,6 +394,9 @@ impl Project {
             for c in &mut t.clips {
                 max = max.max(c.id).max(c.link.unwrap_or(0));
                 c.speed = c.speed.checked();
+                if let Some(t) = &mut c.text {
+                    t.style = std::mem::take(&mut t.style).clamped();
+                }
             }
         }
         self.next_id = self.next_id.max(max + 1);
@@ -449,6 +476,28 @@ impl Project {
         let changed = c.transform != t;
         c.transform = t;
         changed
+    }
+
+    /// Replace a text clip's content and style (style clamped). Returns
+    /// whether it changed; `false` for clips that aren't text.
+    pub fn set_text(&mut self, id: ClipId, mut text: TextClip) -> bool {
+        let Some(c) = self.clip_mut(id).filter(|c| c.is_text()) else { return false };
+        text.style = text.style.clamped();
+        let changed = c.text.as_ref() != Some(&text);
+        c.text = Some(text);
+        changed
+    }
+
+    /// Add a text clip at `at` on the first video track with room at or
+    /// above the `video_min`-th (overlay tracks: pass 1 to keep V1 for
+    /// footage), creating tracks as needed.
+    pub fn add_text(&mut self, text: TextClip, at: Time, duration: Time, video_min: usize) -> ClipId {
+        let track = self.free_track(TrackKind::Video, video_min, at, at + duration);
+        let id = self.insert_clip(track, NO_SOURCE, StreamRef::Text, at, duration, None);
+        if let Some(c) = self.clip_mut(id) {
+            c.text = Some(TextClip { style: text.style.clamped(), ..text });
+        }
+        id
     }
 
     pub fn track(&self, id: TrackId) -> Option<&Track> {
@@ -563,6 +612,7 @@ impl Project {
             transform: Transform::IDENTITY,
             speed: Speed::NORMAL,
             keep_pitch: true,
+            text: None,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id
@@ -657,6 +707,23 @@ mod tests {
         p.set_transform(id, t);
         let right = p.split(&[id], Time::from_seconds(5.0));
         assert_eq!(p.clip(right[0]).unwrap().1.transform, t, "both halves keep the placement");
+    }
+
+    #[test]
+    fn fades_ramp_opacity_linearly() {
+        let mut p = Project::default();
+        let id = p.add_text(TextClip::new("x"), Time::from_seconds(10.0), Time::from_seconds(4.0), 0);
+        p.set_fade(id, crate::Edge::Start, Time::from_seconds(1.0));
+        p.set_fade(id, crate::Edge::End, Time::from_seconds(2.0));
+        let c = p.clip(id).unwrap().1;
+        let at = |s: f64| c.fade_opacity(Time::from_seconds(s));
+        assert_eq!(at(10.0), 0.0);
+        assert!((at(10.5) - 0.5).abs() < 1e-6);
+        assert_eq!((at(11.0), at(11.9)), (1.0, 1.0));
+        assert!((at(13.0) - 0.5).abs() < 1e-6);
+        assert!(at(13.99) < 0.01);
+        let plain = p.add_text(TextClip::new("y"), Time::from_seconds(20.0), Time::from_seconds(1.0), 0);
+        assert_eq!(p.clip(plain).unwrap().1.fade_opacity(Time::from_seconds(20.0)), 1.0, "no fades");
     }
 
     #[test]

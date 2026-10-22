@@ -593,9 +593,9 @@ impl TimelineView {
         let track = project.track(l.track?)?;
         let t = self.time_at(lanes, p.x);
         let tol = Time::from_seconds((EDGE_PX / self.px_per_sec) as f64);
-        // Fade handles (audio clips, top strip) take priority over trim edges.
-        if track.kind == TrackKind::Audio && p.y <= l.rect.top() + LABEL_H {
-            for c in &track.clips {
+        // Fade handles (audio and text clips, top strip) take priority over trim edges.
+        if p.y <= l.rect.top() + LABEL_H {
+            for c in track.clips.iter().filter(|c| track.kind == TrackKind::Audio || c.is_text()) {
                 let (x0, x1) = (self.x(lanes, c.start), self.x(lanes, c.end()));
                 if x1 - x0 < 4.0 * FADE_HANDLE {
                     continue;
@@ -774,6 +774,7 @@ impl TimelineView {
         let rect =
             Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
         let kind = match track.kind {
+            TrackKind::Video if clip.is_text() => ClipKind::Text,
             TrackKind::Video => ClipKind::Video,
             TrackKind::Audio => ClipKind::Audio,
         };
@@ -839,9 +840,10 @@ impl TimelineView {
             }
         }
 
-        // Fades (audio): shade the faded part above an equal-power curve, and
-        // draw the handles used to drag them.
-        if kind == ClipKind::Audio && rect.width() > 4.0 * FADE_HANDLE {
+        // Fades (audio, text): shade the faded part above the gain curve
+        // (equal-power for audio, linear for text opacity), and draw the
+        // handles used to drag them.
+        if matches!(kind, ClipKind::Audio | ClipKind::Text) && rect.width() > 4.0 * FADE_HANDLE {
             let shade = crate::theme::with_alpha(r.letterbox, 0.55);
             let curve = Stroke::new(1.0, crate::theme::with_alpha(r.text, 0.7));
             let top = rect.top() + 2.0;
@@ -854,7 +856,7 @@ impl TimelineView {
                 let steps = (w / 3.0).ceil().max(2.0) as usize;
                 let pt = |i: usize| {
                     let u = i as f32 / steps as f32; // 0..1 across the fade
-                    let g = (u * std::f32::consts::FRAC_PI_2).sin();
+                    let g = if kind == ClipKind::Text { u } else { (u * std::f32::consts::FRAC_PI_2).sin() };
                     let x = if from_left { rect.left() + u * w } else { rect.right() - u * w };
                     Pos2::new(x, rect.bottom() - g * (rect.bottom() - top))
                 };
@@ -880,6 +882,12 @@ impl TimelineView {
         painter.rect_filled(stripe, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme.clip_color(kind));
         if rect.width() > 30.0 {
             let label = match (source, clip.stream) {
+                (_, StreamRef::Text) => {
+                    match clip.text.as_ref().and_then(|t| t.text.lines().find(|l| !l.trim().is_empty())) {
+                        Some(line) => line.trim().to_string(),
+                        None => "Text".into(),
+                    }
+                }
                 (Some(s), StreamRef::Audio(i)) => {
                     let title = s.audio.iter().position(|a| a.stream == i).map(|n| format!(" · audio {}", n + 1));
                     format!("{}{}", s.name, title.unwrap_or_default())
