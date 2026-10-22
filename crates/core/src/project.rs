@@ -96,6 +96,49 @@ pub struct Clip {
     /// Fade-in and fade-out lengths (`fade_in + fade_out <= duration`).
     pub fade_in: Time,
     pub fade_out: Time,
+    /// Placement of a video/image clip in the frame (identity = fitted, centred).
+    #[serde(default, skip_serializing_if = "Transform::is_identity")]
+    pub transform: Transform,
+}
+
+/// Where a video or image clip sits in the project frame, on top of the
+/// default placement (fitted whole and centred, see `void_render::fit_rect`).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Transform {
+    /// Centre offset, as a fraction of the frame width / height (+x right, +y down).
+    pub x: f32,
+    pub y: f32,
+    /// Size relative to the fitted size (1 = fits the frame).
+    pub scale: f32,
+    /// 0 = invisible, 1 = opaque.
+    pub opacity: f32,
+}
+
+impl Transform {
+    pub const IDENTITY: Transform = Transform { x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0 };
+    pub const MIN_SCALE: f32 = 0.02;
+    pub const MAX_SCALE: f32 = 10.0;
+
+    pub fn is_identity(&self) -> bool {
+        *self == Self::IDENTITY
+    }
+
+    /// Clamp to sane ranges (hand-edited files, extreme drags).
+    pub fn clamped(self) -> Transform {
+        Transform {
+            x: self.x.clamp(-4.0, 4.0),
+            y: self.y.clamp(-4.0, 4.0),
+            scale: self.scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE),
+            opacity: self.opacity.clamp(0.0, 1.0),
+        }
+    }
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
 }
 
 impl Clip {
@@ -262,6 +305,40 @@ impl Project {
         id
     }
 
+    /// Delete a track and its clips. Track names are renumbered (V1, V2, …)
+    /// so they stay in stacking order. Returns the number of clips removed.
+    pub fn remove_track(&mut self, id: TrackId) -> Option<usize> {
+        let i = self.tracks.iter().position(|t| t.id == id)?;
+        let removed = self.tracks.remove(i).clips.len();
+        self.renumber_tracks();
+        Some(removed)
+    }
+
+    fn renumber_tracks(&mut self) {
+        let (mut v, mut a) = (0, 0);
+        for t in &mut self.tracks {
+            t.name = match t.kind {
+                TrackKind::Video => {
+                    v += 1;
+                    format!("V{v}")
+                }
+                TrackKind::Audio => {
+                    a += 1;
+                    format!("A{a}")
+                }
+            };
+        }
+    }
+
+    /// Set a clip's transform (clamped). Returns whether it changed.
+    pub fn set_transform(&mut self, id: ClipId, transform: Transform) -> bool {
+        let Some(c) = self.clip_mut(id) else { return false };
+        let t = transform.clamped();
+        let changed = c.transform != t;
+        c.transform = t;
+        changed
+    }
+
     pub fn track(&self, id: TrackId) -> Option<&Track> {
         self.tracks.iter().find(|t| t.id == id)
     }
@@ -307,13 +384,19 @@ impl Project {
     /// (adding tracks as needed), and audio stream *k* on the k-th audio track
     /// at or above which there is room. All clips are linked. Returns the clip ids.
     pub fn place_source(&mut self, source: SourceId, at: Time) -> Vec<ClipId> {
+        self.place_source_at(source, at, 0)
+    }
+
+    /// Like [`Self::place_source`], with the video going on the first free
+    /// video track at or above the `video_min`-th (dropping onto V2 overlays it).
+    pub fn place_source_at(&mut self, source: SourceId, at: Time, video_min: usize) -> Vec<ClipId> {
         let Some(src) = self.source(source).cloned() else { return vec![] };
         let dur = src.duration;
         let link = (src.video.is_some() as usize + src.audio.len() > 1).then(|| self.next_id());
         let mut ids = vec![];
 
         if src.video.is_some() {
-            let track = self.free_track(TrackKind::Video, 0, at, at + dur);
+            let track = self.free_track(TrackKind::Video, video_min, at, at + dur);
             ids.push(self.insert_clip(track, source, StreamRef::Video, at, dur, link));
         }
         let mut min_audio_track = 0;
@@ -365,6 +448,7 @@ impl Project {
             gain_db: 0.0,
             fade_in: Time::ZERO,
             fade_out: Time::ZERO,
+            transform: Transform::IDENTITY,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id
@@ -425,6 +509,40 @@ mod tests {
         assert_eq!(p.remove_source(a), None);
         assert_eq!(p.remove_source(b), Some(2));
         assert_eq!(p.duration(), Time::ZERO);
+    }
+
+    #[test]
+    fn tracks_add_remove_renumber() {
+        let mut p = Project::default();
+        let s = p.add_source(src(1, 10.0));
+        let v2 = p.add_track(TrackKind::Video);
+        let v3 = p.add_track(TrackKind::Video);
+        // Dropping onto V2 at a busy time stays at or above V2.
+        let ids = p.place_source_at(s, Time::ZERO, 1);
+        assert_eq!(p.clip(ids[0]).unwrap().0.id, v2);
+        assert_eq!(p.remove_track(v2), Some(1));
+        let names: Vec<_> = p.tracks_of(TrackKind::Video).map(|t| t.name.clone()).collect();
+        assert_eq!(names, ["V1", "V2"]);
+        assert_eq!(p.tracks_of(TrackKind::Video).nth(1).unwrap().id, v3);
+        assert_eq!(p.remove_track(v2), None);
+        // A clip's audio stays (its own track).
+        assert_eq!(p.tracks_of(TrackKind::Audio).map(|t| t.clips.len()).sum::<usize>(), 1);
+    }
+
+    #[test]
+    fn transforms_are_clamped_and_survive_splits() {
+        let mut p = Project::default();
+        let s = p.add_source(src(0, 10.0));
+        let id = p.append_source(s)[0];
+        let t = Transform { x: 0.2, y: -0.1, scale: 0.5, opacity: 0.8 };
+        assert!(p.set_transform(id, t));
+        assert!(!p.set_transform(id, t), "unchanged");
+        p.set_transform(id, Transform { x: 9.0, y: 0.0, scale: 0.0, opacity: 2.0 });
+        let c = p.clip(id).unwrap().1.transform;
+        assert_eq!((c.x, c.scale, c.opacity), (4.0, Transform::MIN_SCALE, 1.0));
+        p.set_transform(id, t);
+        let right = p.split(&[id], Time::from_seconds(5.0));
+        assert_eq!(p.clip(right[0]).unwrap().1.transform, t, "both halves keep the placement");
     }
 
     #[test]

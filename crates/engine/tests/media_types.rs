@@ -80,7 +80,8 @@ fn image_and_audio_sources() {
     assert_eq!(f.layout, PixelLayout::Rgba);
     let (data, stride) = &f.planes[0];
     let px = &data[stride * 10 + 4 * 10..][..4];
-    assert!(px[0] > 250 && px[1] < 5 && px[2] < 5, "red: {px:?}");
+    // Premultiplied: full red at half alpha is stored as (128, 0, 0, 128).
+    assert!((px[0] as i32 - 128).abs() <= 1 && px[1] < 3 && px[2] < 3, "red: {px:?}");
     assert!((px[3] as i32 - 128).abs() <= 1, "half-transparent: {px:?}");
 
     // JPEG: a still, decoded as YUV (no alpha to keep).

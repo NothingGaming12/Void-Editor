@@ -8,8 +8,9 @@ pub enum PixelLayout {
     Nv12,
     /// Separate Y, U, V planes (software decoders), 4:2:0.
     Yuv420p,
-    /// One plane of gamma-encoded R'G'B' with straight (non-premultiplied)
-    /// alpha: images (PNG, WebP, GIF) and any source with an alpha channel.
+    /// One plane of gamma-encoded R'G'B' with **premultiplied** alpha
+    /// (converted at decode, so GPU filtering of edges is correct): images
+    /// (PNG, WebP, GIF) and any source with an alpha channel.
     Rgba,
 }
 

@@ -67,7 +67,12 @@ pub struct VideoFrame {
     pub color: ColorSpace,
     /// Decoded from a proxy (reduced quality) rather than the original.
     pub proxy: bool,
+    /// Unique per decoded picture: lets the renderer skip re-uploading a
+    /// frame that's already on the GPU (a still overlay, a paused layer).
+    pub id: u64,
 }
+
+static NEXT_FRAME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl VideoFrame {
     /// Copy an NV12 / YUV420P FFmpeg frame. Returns `None` for other formats.
@@ -82,7 +87,7 @@ impl VideoFrame {
             _ => return None,
         };
         let h = f.height() as usize;
-        let planes = (0..n)
+        let mut planes: Vec<(Vec<u8>, usize)> = (0..n)
             .map(|i| {
                 let rows = if i == 0 { h } else { h.div_ceil(2) };
                 // (RGBA has a single plane of `h` rows.)
@@ -90,6 +95,10 @@ impl VideoFrame {
                 (pooled_copy(&f.data(i)[..stride * rows]), stride)
             })
             .collect();
+        if layout == PixelLayout::Rgba {
+            let (data, stride) = &mut planes[0];
+            premultiply(data, f.width() as usize, h, *stride);
+        }
         let space = match f.color_space() {
             color::Space::Unspecified => stream.space,
             s => s,
@@ -124,6 +133,7 @@ impl VideoFrame {
             planes,
             color: ColorSpace { matrix, full_range: full_range_fmt || range == color::Range::JPEG, chroma },
             proxy: false,
+            id: NEXT_FRAME_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
     }
 
@@ -144,6 +154,20 @@ impl Drop for VideoFrame {
             for (buf, _) in self.planes.drain(..) {
                 if pool.len() < POOL_MAX {
                     pool.push(buf);
+                }
+            }
+        }
+    }
+}
+
+/// Straight → premultiplied alpha, in place (rows of `width` RGBA pixels).
+fn premultiply(data: &mut [u8], width: usize, height: usize, stride: usize) {
+    for row in data.chunks_mut(stride).take(height) {
+        for px in row[..width * 4].as_chunks_mut::<4>().0 {
+            let a = px[3] as u32;
+            if a != 255 {
+                for c in &mut px[..3] {
+                    *c = ((*c as u32 * a + 127) / 255) as u8;
                 }
             }
         }

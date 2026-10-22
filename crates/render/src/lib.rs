@@ -1,18 +1,20 @@
 //! Void Editor GPU rendering.
 //!
-//! Phase 1 scope: upload decoded YUV frames and convert them to RGB into an
-//! offscreen texture that the UI displays. The multi-layer compositor (shared by
-//! preview and export) grows out of this in later phases.
+//! Decoded frames (YUV or RGBA) are converted to RGB on the GPU and composited
+//! in layers ([`Compositor`]) into an offscreen texture that the UI displays
+//! and export reads back. Preview and export share this code (WYSIWYG).
 
 mod color;
+mod compositor;
 mod headless;
 mod nv12;
 mod video;
 
 pub use color::ColorSpaceExt;
+pub use compositor::{Compositor, Layer};
 pub use headless::{displayed_rgb, headless_device};
 pub use nv12::Nv12Converter;
-pub use video::{FULL_FRAME, VideoRenderer, YuvImage, fit_rect, source_rect};
+pub use video::{FULL_FRAME, VideoRenderer, YuvImage, fit_rect, layer_rect, placed_rect, source_rect};
 pub use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 
 /// Format of the offscreen output texture.

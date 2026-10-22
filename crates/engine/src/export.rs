@@ -27,9 +27,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use void_core::{Project, Rational, SourceId, Time, TrackKind};
+use void_core::{Project, Rational, SourceId, Time, TrackId, TrackKind};
 use void_media::{HwAccel, VideoDecoder};
-use void_render::{Nv12Converter, VideoRenderer, YuvImage};
+use void_render::{Compositor, Layer, Nv12Converter, YuvImage};
 
 /// Audio sample rate of exports.
 pub const AUDIO_RATE: u32 = 48_000;
@@ -632,24 +632,25 @@ fn collect_stderr(child: &mut Child) -> Arc<Mutex<Vec<String>>> {
     lines
 }
 
-/// Decodes original source frames in timeline order.
+/// Decodes original source frames in timeline order, one decoder per
+/// (track, source) so layers showing the same recording at different times
+/// don't fight over one decoder.
 struct SourceFrames {
-    decoders: HashMap<SourceId, (VideoDecoder, Option<void_media::VideoFrame>)>,
+    decoders: HashMap<(TrackId, SourceId), (VideoDecoder, Option<void_media::VideoFrame>)>,
     /// Still images, decoded once.
     stills: HashMap<SourceId, void_media::VideoFrame>,
 }
 
 impl SourceFrames {
-    /// The source frame shown at `source_time` of `source`.
-    fn frame(&mut self, source: &void_core::Source, source_time: Time) -> Result<Option<&void_media::VideoFrame>> {
-        if source.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still) {
-            let frame = match self.stills.entry(source.id) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(crate::decode_still(&source.path)?),
-            };
-            return Ok(Some(frame));
+    /// Decode up to the frame shown at `source_time` (then read it with [`Self::get`]).
+    fn prepare(&mut self, track: TrackId, source: &void_core::Source, source_time: Time) -> Result<()> {
+        if is_still(source) {
+            if let std::collections::hash_map::Entry::Vacant(e) = self.stills.entry(source.id) {
+                e.insert(crate::decode_still(&source.path)?);
+            }
+            return Ok(());
         }
-        let (dec, last) = match self.decoders.entry(source.id) {
+        let (dec, last) = match self.decoders.entry((track, source.id)) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 // Software decode for H.264 (faster than VAAPI on this hardware at
@@ -662,7 +663,7 @@ impl SourceFrames {
             }
         };
         if dec.current_covers(source_time) && last.is_some() {
-            return Ok(last.as_ref());
+            return Ok(());
         }
         if !dec.can_decode_forward_to(source_time, Time::from_seconds(3.0)) {
             dec.seek_keyframe(source_time)?;
@@ -670,11 +671,23 @@ impl SourceFrames {
         while let Some(f) = dec.next_frame()? {
             if dec.current_covers(source_time) || f.time > source_time {
                 *last = Some(dec.take_frame(f)?);
-                return Ok(last.as_ref());
+                return Ok(());
             }
         }
-        Ok(last.as_ref())
+        Ok(())
     }
+
+    /// The frame [`Self::prepare`] decoded.
+    fn get(&self, track: TrackId, source: &void_core::Source) -> Option<&void_media::VideoFrame> {
+        if is_still(source) {
+            return self.stills.get(&source.id);
+        }
+        self.decoders.get(&(track, source.id)).and_then(|(_, f)| f.as_ref())
+    }
+}
+
+fn is_still(source: &void_core::Source) -> bool {
+    source.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -689,48 +702,54 @@ fn encode_video(
     notify: &dyn Fn(),
 ) -> Result<()> {
     let (device, queue) = void_render::headless_device().context("no GPU adapter for export")?;
-    let mut renderer = VideoRenderer::new(&device);
+    let mut renderer = Compositor::new();
     let mut conv = Nv12Converter::new(&device);
     let mut frames = SourceFrames { decoders: HashMap::new(), stills: HashMap::new() };
     let mut nv12 = Vec::new();
     let stdin = child.stdin.as_mut().context("encoder stdin")?;
     let fps = Rational::new(s.preset.fps, 1);
     let (w, h) = (s.preset.width, s.preset.height);
+    let canvas = [project.width, project.height];
+    let window = framing_rect(project.width, project.height, w, h, s.framing);
     let mut last_notify = Instant::now();
     for i in 0..total {
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
         }
         let t = start + Time::from_frame(i as i64, fps);
-        let hit = project.top_video_at(t);
-        match hit {
-            Some(hit) => {
-                let src = hit.source.clone();
-                match frames.frame(&src, hit.source_time)? {
-                    Some(vf) => {
-                        let img = YuvImage {
-                            width: vf.width,
-                            height: vf.height,
-                            layout: vf.layout,
-                            planes: vf.plane_refs(),
-                            color: vf.color,
-                        };
-                        // Source fitted into the project canvas, then the
-                        // canvas framed into the output (same as the preview).
-                        let window = framing_rect(project.width, project.height, w, h, s.framing);
-                        let crop =
-                            void_render::source_rect([vf.width, vf.height], [project.width, project.height], window);
-                        renderer.draw_cropped(&device, &queue, &img, w, h, crop);
-                    }
-                    None => {
-                        renderer.draw_black(&device, &queue, w, h);
-                    }
-                }
-            }
-            None => {
-                renderer.draw_black(&device, &queue, w, h);
-            }
+        // Every video track with a clip at `t`, bottom to top (same as the preview).
+        let hits: Vec<(TrackId, &void_core::Clip, &void_core::Source)> = project
+            .tracks_of(TrackKind::Video)
+            .filter_map(|tr| {
+                let c = tr.clip_at(t)?;
+                Some((tr.id, c, project.source(c.source)?))
+            })
+            .collect();
+        for &(track, clip, src) in &hits {
+            frames.prepare(track, src, clip.source_time(t))?;
         }
+        let layers: Vec<Layer> = hits
+            .iter()
+            .filter_map(|&(track, clip, src)| {
+                let vf = frames.get(track, src)?;
+                Some(Layer {
+                    slot: track as u64,
+                    frame_id: vf.id,
+                    image: YuvImage {
+                        width: vf.width,
+                        height: vf.height,
+                        layout: vf.layout,
+                        planes: vf.plane_refs(),
+                        color: vf.color,
+                    },
+                    // Fitted into the project canvas, transformed, then the
+                    // canvas framed into the output (same as the preview).
+                    rect: void_render::layer_rect([vf.width, vf.height], canvas, window, &clip.transform),
+                    opacity: clip.transform.opacity,
+                })
+            })
+            .collect();
+        renderer.draw(&device, &queue, &layers, w, h);
         conv.convert(&device, &queue, renderer.output_texture().context("render output")?, &mut nv12);
         stdin.write_all(&nv12).context("the encoder stopped accepting frames")?;
         progress.lock().frames_done = i + 1;

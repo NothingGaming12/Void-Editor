@@ -40,7 +40,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use void_core::{Project, Source, SourceId, Time};
+use void_core::{Project, Source, SourceId, Time, TrackId};
 use void_media::{HwAccel, VideoDecoder, VideoFrame};
 
 /// Decode forward instead of seeking when the target is at most this far ahead.
@@ -174,7 +174,13 @@ struct DecoderPolicy {
 }
 
 struct Worker {
+    /// The video track this worker produces frames for (one worker per
+    /// track; the player composites them).
+    track: TrackId,
     project: Arc<Project>,
+    /// The whole timeline's length (this worker's project only holds its own
+    /// track, but must play gaps to the end like every other layer).
+    duration: Time,
     accel: HwAccel,
     decoders: HashMap<DecKey, OpenDecoder>,
     policy: HashMap<DecKey, DecoderPolicy>,
@@ -198,6 +204,7 @@ struct Worker {
 }
 
 pub(crate) fn run(
+    track: TrackId,
     accel: HwAccel,
     cmds: Receiver<VideoCmd>,
     out: Sender<TaggedFrame>,
@@ -205,7 +212,9 @@ pub(crate) fn run(
     notify: impl Fn() + Send + 'static,
 ) {
     let mut w = Worker {
+        track,
         project: Arc::new(Project::default()),
+        duration: Time::ZERO,
         accel,
         decoders: HashMap::new(),
         policy: HashMap::new(),
@@ -271,7 +280,8 @@ impl Worker {
                 self.stills.retain(|id, (path, _)| p.source(*id).is_some_and(|s| s.path == *path));
                 // Clips may have moved; plan the next cut again.
                 self.preroll = None;
-                self.project = crate::without_offline(p);
+                self.duration = p.duration();
+                self.project = crate::only_track(crate::without_offline(p), self.track);
             }
             VideoCmd::Seek { time, generation } => {
                 self.generation = generation;
@@ -404,7 +414,7 @@ impl Worker {
     fn play_step(&mut self) -> Result<()> {
         let fps = self.project.frame_rate;
         let t = Time::from_frame(self.play_frame, fps);
-        if t >= self.project.duration() {
+        if t >= self.duration {
             self.playing = false;
             return Ok(());
         }

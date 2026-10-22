@@ -1,7 +1,7 @@
 //! Upload a YUV frame and convert it to an RGB output texture.
 
 use crate::{ColorSpaceExt, OUTPUT_FORMAT};
-use void_core::{ColorSpace, PixelLayout};
+use void_core::{ColorSpace, PixelLayout, Transform};
 use wgpu::util::DeviceExt;
 
 /// A borrowed 8-bit image in CPU memory (4:2:0 YUV, or RGBA).
@@ -32,9 +32,11 @@ pub struct VideoRenderer {
     rgba: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
-    params_key: Option<(ColorSpace, u32, u32, [u32; 4])>,
+    params_key: Option<(ColorSpace, u32, u32, [u32; 4], u32)>,
     /// Plane textures for recently seen frame sizes (proxy + original), newest first.
     planes: Vec<Planes>,
+    /// `frame_id` of the picture in `planes[0]` (0 = unknown, always upload).
+    uploaded: u64,
     output: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
@@ -97,7 +99,12 @@ impl VideoRenderer {
                     module: &shader,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    targets: &[Some(OUTPUT_FORMAT.into())],
+                    // Premultiplied alpha: layers composite over what's below.
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: OUTPUT_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -111,7 +118,7 @@ impl VideoRenderer {
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("yuv params"),
-            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1, FULL_FRAME)),
+            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1, FULL_FRAME, 1.0)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Self {
@@ -123,6 +130,7 @@ impl VideoRenderer {
             params,
             params_key: None,
             planes: Vec::new(),
+            uploaded: 0,
             output: None,
         }
     }
@@ -174,12 +182,37 @@ impl VideoRenderer {
         out_h: u32,
         crop: [f32; 4],
     ) -> bool {
-        let key = (img.color, img.width, img.height, crop.map(f32::to_bits));
+        let recreated = self.ensure_output(device, out_w, out_h);
+        let view = self.output.as_ref().map(|(_, v)| v.clone()).expect("output exists");
+        self.render(device, queue, img, 0, &view, crop, 1.0, true);
+        recreated
+    }
+
+    /// Upload `img` and draw it into `target` (any [`OUTPUT_FORMAT`] texture
+    /// view): `crop` maps the target to source coordinates (see
+    /// [`source_rect`]; outside the source is transparent), blended over what's
+    /// there with premultiplied alpha at `opacity`. `clear` first fills the
+    /// target with opaque black (the bottom layer). A non-zero `frame_id`
+    /// equal to the last one drawn skips the upload (the picture is already
+    /// on the GPU).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        img: &YuvImage,
+        frame_id: u64,
+        target: &wgpu::TextureView,
+        crop: [f32; 4],
+        opacity: f32,
+        clear: bool,
+    ) {
+        let key = (img.color, img.width, img.height, crop.map(f32::to_bits), opacity.to_bits());
         if self.params_key != Some(key) {
             queue.write_buffer(
                 &self.params,
                 0,
-                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop)),
+                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop, opacity)),
             );
             self.params_key = Some(key);
         }
@@ -189,43 +222,45 @@ impl VideoRenderer {
             Some(i) => {
                 let p = self.planes.remove(i);
                 self.planes.insert(0, p);
+                self.uploaded = 0;
             }
             None => {
                 let p = self.create_planes(device, img);
                 self.planes.insert(0, p);
                 self.planes.truncate(2);
+                self.uploaded = 0;
             }
         }
         let planes = &self.planes[0];
 
         let (cw, ch) = (img.width.div_ceil(2), img.height.div_ceil(2));
-        match img.layout {
-            PixelLayout::Nv12 => {
-                upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
-                upload(queue, &planes.u, img.planes[1], cw, ch, 2);
+        let fresh = frame_id == 0 || frame_id != self.uploaded;
+        self.uploaded = frame_id;
+        if fresh {
+            match img.layout {
+                PixelLayout::Nv12 => {
+                    upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
+                    upload(queue, &planes.u, img.planes[1], cw, ch, 2);
+                }
+                PixelLayout::Yuv420p => {
+                    upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
+                    upload(queue, &planes.u, img.planes[1], cw, ch, 1);
+                    upload(queue, &planes.v, img.planes[2], cw, ch, 1);
+                }
+                PixelLayout::Rgba => upload(queue, &planes.y, img.planes[0], img.width, img.height, 4),
             }
-            PixelLayout::Yuv420p => {
-                upload(queue, &planes.y, img.planes[0], img.width, img.height, 1);
-                upload(queue, &planes.u, img.planes[1], cw, ch, 1);
-                upload(queue, &planes.v, img.planes[2], cw, ch, 1);
-            }
-            PixelLayout::Rgba => upload(queue, &planes.y, img.planes[0], img.width, img.height, 4),
         }
 
-        let recreated = self.ensure_output(device, out_w, out_h);
-
-        let planes = &self.planes[0];
-        let (_, view) = self.output.as_ref().unwrap();
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("yuv") });
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("yuv"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -243,7 +278,6 @@ impl VideoRenderer {
             pass.draw(0..3, 0..1);
         }
         queue.submit([enc.finish()]);
-        recreated
     }
 
     /// Fill the output with black (video content in timeline gaps). Returns
@@ -361,16 +395,31 @@ pub fn fit_rect(src: [u32; 2], canvas: [u32; 2]) -> [f32; 4] {
 /// so a source with another aspect ratio (a square PNG, a vertical clip) is
 /// letterboxed identically in both.
 pub fn source_rect(src: [u32; 2], canvas: [u32; 2], window: [f32; 4]) -> [f32; 4] {
+    layer_rect(src, canvas, window, &Transform::IDENTITY)
+}
+
+/// Where a layer sits in the canvas: fitted ([`fit_rect`]), then scaled about
+/// its centre and moved by the clip's transform (normalised canvas rect).
+pub fn placed_rect(src: [u32; 2], canvas: [u32; 2], t: &Transform) -> [f32; 4] {
     let r = fit_rect(src, canvas);
+    let (w, h) = (r[2] * t.scale, r[3] * t.scale);
+    let (cx, cy) = (r[0] + r[2] / 2.0 + t.x, r[1] + r[3] / 2.0 + t.y);
+    [cx - w / 2.0, cy - h / 2.0, w, h]
+}
+
+/// [`source_rect`] for a transformed layer: the shader rectangle that draws
+/// the source at [`placed_rect`] when viewing the canvas through `window`.
+pub fn layer_rect(src: [u32; 2], canvas: [u32; 2], window: [f32; 4], t: &Transform) -> [f32; 4] {
+    let r = placed_rect(src, canvas, t);
     [(window[0] - r[0]) / r[2], (window[1] - r[1]) / r[3], window[2] / r[2], window[3] / r[3]]
 }
 
 /// Shader uniform: 3 matrix rows, chroma offset (normalised to texture
-/// coords) and the source crop rectangle.
-fn params_for(color: ColorSpace, width: u32, height: u32, crop: [f32; 4]) -> [[f32; 4]; 5] {
+/// coords) plus opacity, and the source crop rectangle.
+fn params_for(color: ColorSpace, width: u32, height: u32, crop: [f32; 4], opacity: f32) -> [[f32; 4]; 5] {
     let [r, g, b] = color.yuv_to_rgb_rows();
     let [ox, oy] = color.chroma_offset_px();
-    [r, g, b, [ox / width as f32, oy / height as f32, 0.0, 0.0], crop]
+    [r, g, b, [ox / width as f32, oy / height as f32, opacity.clamp(0.0, 1.0), 0.0], crop]
 }
 
 fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, (data, stride): (&[u8], usize), w: u32, h: u32, bpp: u32) {
@@ -392,36 +441,40 @@ impl VideoRenderer {
     /// Read the output texture back as tightly packed RGBA8 (the raw stored
     /// bytes). Slow; for tests, benchmarks and (later) export.
     pub fn read_output(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u8>> {
-        let (tex, _) = self.output.as_ref()?;
-        let (w, h) = (tex.width(), tex.height());
-        let row = w * 4;
-        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (padded * h) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            tex.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
-        queue.submit([enc.finish()]);
-        let slice = buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        let data = slice.get_mapped_range().ok()?;
-        let mut out = Vec::with_capacity((row * h) as usize);
-        for y in 0..h as usize {
-            out.extend_from_slice(&data[y * padded as usize..][..row as usize]);
-        }
-        Some(out)
+        read_texture(device, queue, &self.output.as_ref()?.0)
     }
+}
+
+/// Read an [`crate::OUTPUT_FORMAT`] texture back as tightly packed RGBA8.
+pub(crate) fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, tex: &wgpu::Texture) -> Option<Vec<u8>> {
+    let (w, h) = (tex.width(), tex.height());
+    let row = w * 4;
+    let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: (padded * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    queue.submit([enc.finish()]);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+    let data = slice.get_mapped_range().ok()?;
+    let mut out = Vec::with_capacity((row * h) as usize);
+    for y in 0..h as usize {
+        out.extend_from_slice(&data[y * padded as usize..][..row as usize]);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -443,5 +496,22 @@ mod tests {
         let fit = fit_rect([1000, 1000], [1920, 1080]);
         let s = source_rect([1000, 1000], [1920, 1080], fit);
         assert!(s.iter().zip(FULL_FRAME).all(|(a, b)| (a - b).abs() < 1e-5), "{s:?}");
+    }
+
+    #[test]
+    fn transformed_layers() {
+        let t = Transform { x: 0.25, y: -0.25, scale: 0.5, opacity: 1.0 };
+        // Same aspect: half size, centre moved to (0.75, 0.25).
+        let r = placed_rect([1920, 1080], [1920, 1080], &t);
+        let want = [0.5, 0.0, 0.5, 0.5];
+        assert!(r.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{r:?}");
+        // Shader rect: output uv (0.75, 0.25) samples the source centre.
+        let s = layer_rect([1920, 1080], [1920, 1080], FULL_FRAME, &t);
+        assert!((s[0] + 0.75 * s[2] - 0.5).abs() < 1e-6 && (s[1] + 0.25 * s[3] - 0.5).abs() < 1e-6, "{s:?}");
+        // Identity matches the untransformed placement.
+        assert_eq!(
+            layer_rect([800, 600], [1920, 1080], FULL_FRAME, &Transform::IDENTITY),
+            source_rect([800, 600], [1920, 1080], FULL_FRAME)
+        );
     }
 }

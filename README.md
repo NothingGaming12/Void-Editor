@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC), presets for YouTube and Shorts | done |
-| 7 | Overlays, text, zooms, transitions, blur, chroma key, crop, speed | planned |
+| 7 | Overlays and transforms (in review); text, zooms, speed, effects, transitions | in progress |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -55,7 +55,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Nothing is overwritten without asking. Cancelled or failed exports leave no partial file, and the output is decode-checked before it's accepted.
 - **Projects.**
   - **New project** (Ctrl+N, or the start screen): name, folder, resolution (1080p, 1440p, 4K, 720p, vertical 1080×1920 / 1440×2560, or custom) and frame rate. Create saves `<folder>/<name>/<name>.void` and opens it. The resolution and frame rate drive the preview, the timeline and export ("Match project" is the default export preset); change them later with **Project settings…** in the properties panel.
-  - Saved as human-readable `.void` files (RON) with Ctrl+S / Ctrl+Shift+S; Ctrl+O opens, Ctrl+W closes the project (back to the start screen), and `void-editor project.void` opens one from the command line. Dropping a `.void` file on the window opens it.
+  - Saved as human-readable `.void` files (RON) with Ctrl+S / Ctrl+Shift+S; Ctrl+O opens, the exit button at the top left of the media panel closes the project (back to the start screen; no default key, bind `close_project` in `keymap.toml` if you want one), and `void-editor project.void` opens one from the command line. Dropping a `.void` file on the window opens it.
   - Everything is restored: tracks, clips and links, in/out marks, track volume/mute/solo, clip volume and fades, export settings, playhead, timeline zoom and scroll, and the proxy resolution.
   - Media is stored relative to the project file (and absolute as a fallback) and checked by a content fingerprint, so a project folder can be moved together with its footage. Missing or replaced files open a relink window: locate one file and the others from the same folder are offered too. Clips are never dropped; offline clips show on the timeline until relinked. Proxies and waveforms are found again without being rebuilt, even after media moves.
   - **Autosave** writes in the background 2 s after an edit (and at least every 30 s while editing) to `~/.local/share/void-editor/autosave/`, never over your project file. After a crash, the next start offers to restore it.
@@ -63,7 +63,12 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 - **Media types.** Video (mp4, mkv, mov, avi, webm), audio (mp3, wav, opus, ogg, flac, m4a, aac; cover art is ignored) and images (png, jpg, jpeg, webp, gif, including animated GIFs).
   - Images keep their transparency and are letterboxed (never stretched) into the project frame, in the preview and in export; so is any source with a different aspect ratio.
   - A still image is placed with the **Image length** from the properties panel (5 s by default) and can be dragged to any length.
-  - Remove media with right-click → **Remove from project**, or select it and press Delete. If clips use it you're asked first, and the clips are removed with it (undoable).
+  - Remove media with the trash icon on its row, right-click → **Remove from project**, or select it and press Delete. If clips use it you're asked first, and the clips are removed with it (undoable).
+  - Each media row shows a thumbnail: a frame of the video, the image itself, or a speaker for audio files. Images show their resolution only ("1920×1080 · image").
+- **Overlays and layers.**
+  - Video and image clips on tracks above V1 are composited on top, bottom to top, with transparency respected (in the preview and in export).
+  - Drop media onto a track row to place it there (or on the next free track above). **+ Video** / **+ Audio** in the timeline's top-left corner add tracks; right-click a track header → **Delete track** (asks first if it has clips).
+  - **Move and resize on the preview:** click a picture to select its clip, drag inside to move it, drag a corner to scale it. The properties panel has X, Y, Scale and Opacity fields and **Reset** (fit the frame, centred).
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -117,7 +122,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |
 | Ctrl+S / Ctrl+Shift+S | Save / save as |
-| Ctrl+O / Ctrl+N / Ctrl+W | Open / new / close project |
+| Ctrl+O / Ctrl+N | Open / new project |
 | Ctrl+I | Import |
 | I / O / Alt+X | Mark in / mark out / clear marks |
 | Ctrl+M | Export |

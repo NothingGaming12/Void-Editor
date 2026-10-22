@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use void_core::{ClipId, Edge, Project, SourceId, Time};
 use void_engine::{Player, ProxyManager, ThumbnailWorker, WaveformCache};
-use void_media::{HwAccel, VideoFrame};
-use void_render::{VideoRenderer, YuvImage};
+use void_media::HwAccel;
+use void_render::{Compositor, Layer, YuvImage};
 
 pub struct EditorApp {
     pub theme: Theme,
@@ -31,7 +31,7 @@ pub struct EditorApp {
     /// Meter display state: smoothed level and peak hold per channel, clip light.
     pub meter: crate::panels::MeterState,
     pub export: crate::export_ui::ExportDialog,
-    renderer: VideoRenderer,
+    renderer: Compositor,
     texture: Option<egui::TextureId>,
     pub timeline: TimelineView,
     pub selection: BTreeSet<ClipId>,
@@ -61,6 +61,10 @@ pub struct EditorApp {
     pub media_selected: Option<SourceId>,
     /// Media waiting for "remove its clips too?" confirmation.
     pub pending_remove: Option<SourceId>,
+    /// A layer being moved / resized on the preview.
+    pub transform_drag: Option<crate::preview_handles::TransformDrag>,
+    /// Track waiting for "delete it and its clips?" confirmation.
+    pub pending_track_delete: Option<void_core::TrackId>,
     /// Frame rate of new untitled projects (`--fps`, default 60).
     pub default_fps: void_core::Rational,
     /// Sources whose file is missing (recomputed on every commit).
@@ -112,7 +116,7 @@ impl EditorApp {
             live_before: None,
             meter: Default::default(),
             export: Default::default(),
-            renderer: VideoRenderer::new(&rs.device),
+            renderer: Compositor::new(),
             texture: None,
             timeline: TimelineView::default(),
             selection: BTreeSet::new(),
@@ -138,6 +142,8 @@ impl EditorApp {
             new_project: Default::default(),
             media_selected: None,
             pending_remove: None,
+            pending_track_delete: None,
+            transform_drag: None,
             default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
             offline: vec![],
             egui_ctx: cc.egui_ctx.clone(),
@@ -209,6 +215,21 @@ impl EditorApp {
         } else {
             self.pending_remove = Some(id);
         }
+    }
+
+    /// Delete a track: at once if empty, otherwise after confirmation.
+    pub fn request_delete_track(&mut self, id: void_core::TrackId) {
+        match self.project.track(id) {
+            Some(t) if t.clips.is_empty() => self.delete_track(id),
+            Some(_) => self.pending_track_delete = Some(id),
+            None => {}
+        }
+    }
+
+    pub fn delete_track(&mut self, id: void_core::TrackId) {
+        let name = self.project.track(id).map(|t| t.name.clone()).unwrap_or_default();
+        self.edit("Delete track", |p| p.remove_track(id).is_some());
+        self.status = Some(format!("Deleted track {name}"));
     }
 
     pub fn remove_source(&mut self, id: SourceId) {
@@ -558,7 +579,7 @@ impl eframe::App for EditorApp {
         }
         if self.player.update() {
             let (w, h) = (self.project.width, self.project.height);
-            upload(&mut self.renderer, &mut self.texture, frame, self.player.current_frame().map(|f| &**f), w, h);
+            upload(&mut self.renderer, &mut self.texture, frame, &self.player.layers(), w, h);
             if let (Some(b), Some(t)) = (&mut self.bench, self.player.shown_time()) {
                 b.on_presented(&self.player, t);
             }
@@ -595,8 +616,13 @@ impl eframe::App for EditorApp {
             })
             .inner;
         match action {
-            Some(TimelineAction::PlaceSource(src, at)) => {
-                self.edit("Place clip", |p| !p.place_source(src, at).is_empty())
+            Some(TimelineAction::AddTrack(kind)) => self.edit("Add track", |p| {
+                p.add_track(kind);
+                true
+            }),
+            Some(TimelineAction::DeleteTrack(id)) => self.request_delete_track(id),
+            Some(TimelineAction::PlaceSource(src, at, video_min)) => {
+                self.edit("Place clip", |p| !p.place_source_at(src, at, video_min).is_empty())
             }
             Some(TimelineAction::Edit(label, edited)) => self.apply_edited(label, edited),
             Some(TimelineAction::Live { label, project, done }) => self.apply_live(label, project, done),
@@ -606,6 +632,7 @@ impl eframe::App for EditorApp {
         let prompts = self.bench.is_none();
         crate::new_project::show(self, &ctx);
         crate::panels::remove_media_prompt(self, &ctx);
+        crate::panels::delete_track_prompt(self, &ctx);
         crate::session::show(self, &ctx, prompts);
         if self.bench_autosave && self.bench.as_ref().is_some_and(|b| b.is_started()) {
             // Bench: an edit-equivalent change and an autosave every second.
@@ -639,6 +666,14 @@ impl EditorApp {
             crate::session::start_screen(self, ui);
             return;
         }
+        let canvas = self.preview_picture(ui);
+        if self.bench.is_none() {
+            crate::preview_handles::show(self, ui, canvas);
+        }
+    }
+
+    /// Draw the composited picture (and overlays); returns its screen rect.
+    fn preview_picture(&mut self, ui: &mut egui::Ui) -> Rect {
         let r = &self.theme.roles;
         let area = ui.max_rect().shrink(8.0);
         let painter = ui.painter_at(ui.max_rect());
@@ -664,7 +699,7 @@ impl EditorApp {
             }
         }
         // Not full quality? Say so (proxy frames: scrubbing, or heavy sources in playback).
-        if self.player.current_frame().is_some_and(|f| f.proxy) {
+        if self.player.showing_proxy() {
             let label = format!("proxy {}", self.proxies.resolution().label());
             let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), r.text);
             let pos = rect.right_top() + Vec2::new(-galley.size().x - 10.0, 8.0);
@@ -686,6 +721,7 @@ impl EditorApp {
             );
             painter.galley(pos, galley, r.text);
         }
+        rect
     }
 
     fn stats_text(&self) -> String {
@@ -727,30 +763,43 @@ impl EditorApp {
 }
 
 /// Upload the shown frame (or black for a gap) and (re)register it with egui.
+/// Composite the layers on screen into the preview texture (registered with
+/// egui on first use or when the output was recreated).
 fn upload(
-    renderer: &mut VideoRenderer,
+    renderer: &mut Compositor,
     texture: &mut Option<egui::TextureId>,
     frame: &mut eframe::Frame,
-    vf: Option<&VideoFrame>,
+    shown: &[void_engine::ShownLayer],
     width: u32,
     height: u32,
 ) {
     let Some(rs) = frame.wgpu_render_state() else { return };
-    let recreated = match vf {
-        Some(vf) => {
-            let img = YuvImage {
-                width: vf.width,
-                height: vf.height,
-                layout: vf.layout,
-                planes: vf.plane_refs(),
-                color: vf.color,
-            };
-            // Fitted (letterboxed) into the project canvas, as in export.
-            let crop = void_render::source_rect([vf.width, vf.height], [width, height], void_render::FULL_FRAME);
-            renderer.draw_cropped(&rs.device, &rs.queue, &img, width, height, crop)
-        }
-        None => renderer.draw_black(&rs.device, &rs.queue, width, height),
-    };
+    let layers: Vec<Layer> = shown
+        .iter()
+        .map(|l| {
+            let vf = &l.frame;
+            Layer {
+                slot: l.track as u64,
+                frame_id: vf.id,
+                image: YuvImage {
+                    width: vf.width,
+                    height: vf.height,
+                    layout: vf.layout,
+                    planes: vf.plane_refs(),
+                    color: vf.color,
+                },
+                // Fitted into the project canvas, then the clip's transform (as in export).
+                rect: void_render::layer_rect(
+                    [vf.width, vf.height],
+                    [width, height],
+                    void_render::FULL_FRAME,
+                    &l.transform,
+                ),
+                opacity: l.transform.opacity,
+            }
+        })
+        .collect();
+    let recreated = renderer.draw(&rs.device, &rs.queue, &layers, width, height);
     if recreated || texture.is_none() {
         let view = renderer.output_view().expect("drawn");
         let mut r = rs.renderer.write();

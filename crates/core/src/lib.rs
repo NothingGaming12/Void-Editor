@@ -13,6 +13,7 @@ pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
 pub use file::{Fingerprint, ProjectFile};
 pub use project::{
-    Clip, ClipId, Project, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Track, TrackId, TrackKind, VideoKind,
+    Clip, ClipId, Project, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Track, TrackId, TrackKind, Transform,
+    VideoKind,
 };
 pub use time::{Rational, Time};

@@ -538,6 +538,7 @@ mod v1 {
                             gain_db: 0.0,
                             fade_in: Time::ZERO,
                             fade_out: Time::ZERO,
+                            transform: cur::Transform::IDENTITY,
                         })
                         .collect(),
                     volume_db: 0.0,

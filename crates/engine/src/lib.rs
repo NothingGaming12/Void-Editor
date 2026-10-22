@@ -14,7 +14,7 @@ mod video_thread;
 mod waveform;
 
 pub use audio_render::{MixLevels, TimelineAudio};
-pub use player::{Player, PlayerStats};
+pub use player::{Player, PlayerStats, ShownLayer};
 pub use proxy::{ProxyManager, ProxyResolution, ProxyStatus, fingerprint, playback_risk, proxy_path};
 pub use thumbs::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail, ThumbnailWorker};
 pub use waveform::{Peaks, WaveformCache};
@@ -27,6 +27,24 @@ use void_core::{Project, Source, SourceAudio, SourceId, SourceVideo, Time, Video
 /// Sources whose file is missing (offline until relinked).
 pub fn offline_sources(project: &Project) -> Vec<SourceId> {
     project.sources.iter().filter(|s| !s.path.exists()).map(|s| s.id).collect()
+}
+
+/// The project as one video track's worker sees it: the other video tracks'
+/// clips removed, so `top_video_at` resolves only this layer (cuts, pre-roll
+/// and scrubbing all stay per layer).
+pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId) -> Arc<Project> {
+    let others =
+        project.tracks.iter().any(|t| t.kind == void_core::TrackKind::Video && t.id != track && !t.clips.is_empty());
+    if !others {
+        return project;
+    }
+    let mut p = (*project).clone();
+    for t in &mut p.tracks {
+        if t.kind == void_core::TrackKind::Video && t.id != track {
+            t.clips.clear();
+        }
+    }
+    Arc::new(p)
 }
 
 /// The project as the playback workers see it: clips of offline sources

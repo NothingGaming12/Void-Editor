@@ -53,7 +53,7 @@ License: GPL-3.0-or-later.
 - `engine` (`void-engine`): the timeline `Player`. Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice (measured, plus a bitrate look-ahead), next-cut pre-roll and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
 - `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, action dispatch, edits), `timeline` (widget and gestures, with headless gesture tests), `keymap` (action registry, `keymap.toml`, cheat sheet), `history` (undo/redo), `panels` (media list, properties, transport), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
-- Planned: proxy manager (engine), mixer and waveforms (audio), compositor layers (render). The preview currently shows the **topmost** video clip only; compositing arrives in Phase 7.
+- The preview and export composite every video track (`void_render::Compositor`, one video worker per track; see "Overlays and layers").
 
 ## Build / run
 Arch/Artix deps: `rust ffmpeg libva mesa clang` (bindgen needs clang).
@@ -76,7 +76,7 @@ Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 o
 - Playback: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · ↑/↓ previous/next edit point · Home/End.
 - Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping.
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
-- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+W close project · Ctrl+M export.
+- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: the exit icon at the top left of the media panel (no default key: Ctrl+W was too close to W).
 - Held keys repeat only playhead stepping, edit-point jumps and zoom (`Action::repeats`); edits fire once per press.
 
 Timeline mouse:
@@ -462,7 +462,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 
 ## Projects and media (feedback PR A1, fix-projects-media)
 - **New Project dialog** (`app::new_project`): name, folder (`file_dialog::pick_folder`, portal/zenity/kdialog), resolution presets + custom (even, 16–8192), frame rate presets + custom (1–240). Create → `Pending::Create(NewProjectSpec)` through the unsaved-changes prompt → `create_project`: `<folder>/<name>/<name>.void`, refuses an existing file (offers to open it), saves the empty project and opens it; remembers the folder (`settings.project_folder`). The same dialog in Settings mode edits the open project's size/rate as an undoable edit. Unit tests: `new_project::tests`.
-- **Close project** (Ctrl+W, `Pending::Close`) loads an empty untitled project, which shows the start screen.
+- **Close project** (exit icon top left, `Pending::Close`; the `close_project` action has no default key) loads an empty untitled project, which shows the start screen.
 - **Export follows the project:** `Preset::matching(w, h, fps)` ("Match project", the default) with bitrate scaled from 24/16 Mbit/s at 1080p60 by pixel count × (fps/60)^0.77. Saved as preset name "Match project".
 - **Remove media:** `Project::remove_source` / `clips_using`; media rows are selectable (click), Delete removes the selected media when no timeline clip is selected, right-click → Remove from project. Used media asks first ("Remove media and its N clips"). Ids are never reused, so undo restores both and caches need no reset.
 - **Media types:** import filters in `file_dialog::{VIDEO,AUDIO,IMAGE}_EXTS`. Probe skips `AV_DISPOSITION_ATTACHED_PIC` streams (MP3/M4A cover art would otherwise make audio files look like images). `SourceVideo.kind: Video | Still | Animated` (`#[serde(default)]` = Video, no schema bump): image codecs with ≤ 1 frame are stills, GIF/WebP/APNG with more are animated (`engine::video_kind`).
@@ -470,6 +470,28 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 - **Placement:** every source is fitted (letterboxed, centred) into the project canvas: `void_render::source_rect(src, canvas, window)`, used by the preview (`window = FULL_FRAME`) and export (`window = framing_rect(project → output)`). Before, the preview stretched sources with another aspect ratio while export letterboxed them. Same-aspect sources are unchanged.
 - **Stills:** decoded once (`engine::decode_still`, software) and cached per source in the video worker (keyed by path, so relinks re-decode) and in export's `SourceFrames`. No proxy, no bitrate check, no pre-roll decoder, one thumbnail. `Source.duration` of a still = `settings.image_seconds` at import; trims ignore source bounds and keep `source_in = 0` (`Project::is_still`, `UNLIMITED`). Animated GIFs decode like video (the VAAPI default falls back to software; RGBA frames).
 - **Results:** a 1080×1920 @ 30 project with JPEG, alpha PNG, animated GIF, MKV, FLAC and cover-art MP3: preview letterboxes each correctly; export 1080×1920 @ 30, 690/690 frames, alpha PNG centre (126, 0, 0) vs 128 expected, bars black. Benches unchanged: LATE 0 on all four test clips (decode max 15–21 ms), scrub 67 / 100–117 ms behind the playhead, cut-heavy short.void LATE 0 / 0 underruns, project round trip and export identity still exact. Tests: `crates/engine/tests/media_types.rs` (generated with the ffmpeg CLI; skipped without it), `files_without_kind_load_as_video`, `remove_source_takes_its_clips`, `held_keys_repeat_only_navigation`, `matching_preset_scales_bitrate`, `source_rects`.
+
+## Overlays and layers (feedback PR A2, phase-7-overlays)
+- **Engine: one video worker per video track** (`Player` lanes). A lane is spawned for each video track that has clips (`Player::sync_lanes` on every `set_project`; removed when the track empties or goes). The worker's project is `engine::only_track(..)`: the other video tracks' clips removed, so all of its logic (scrub, cache, refine, pre-roll, decoder policy, catch-up) runs unchanged per layer. It keeps the whole timeline's `duration` so it plays gaps to the end (otherwise a short overlay's last frame would stick). Every command (seek, play, pause, project, proxies) goes to every lane; play starts when every lane has its first frame and the audio is primed. Each UI frame every lane advances to its frame due now; `Player::layers()` returns them bottom to top with the clip's transform. `presented`/`late`/`skipped` count composite updates; `queue_min` is the emptiest lane. A new lane mid-playback restarts playback from the playhead.
+- **Compositor** (`void_render::Compositor`): layers draw into one project-size `Rgba8Unorm` output; the first clears to opaque black, each blends with `PREMULTIPLIED_ALPHA_BLENDING` at its opacity. One `VideoRenderer` per slot (track id) keeps plane textures; `VideoFrame::id` (unique per decoded picture) skips re-uploading unchanged layers (stills, paused layers). Shaders output premultiplied colour and transparent outside the layer (letterbox, moved/scaled layers). RGBA frames are premultiplied at decode (`frame.rs`), so GPU filtering of edges is right.
+- **Placement:** `placed_rect(src, canvas, transform)` = `fit_rect` scaled about its centre by `scale` and offset by (`x`, `y`) in canvas fractions; `layer_rect(src, canvas, window, transform)` is the shader rect. Preview: `window = FULL_FRAME`; export: `window = framing_rect(project → output)`. `Clip.transform: Transform { x, y, scale, opacity }`, `#[serde(default, skip_serializing_if = identity)]` (no schema bump; untransformed clips write nothing), clamped (`Transform::clamped`). Splits keep it.
+- **Tracks:** `Project::remove_track` (renumbers V1…/A1…), `place_source_at(source, at, video_min)` (a drop on a video row targets that track or above). Timeline corner: **+ Video / + Audio**; header right-click → Delete track (confirm if it has clips; the last track of a kind stays).
+- **Preview handles** (`app::preview_handles`): click selects the topmost visible layer under the pointer (with links); the selected layer at the playhead gets an outline + corner handles; drag inside = move, corner = scale about the centre; `apply_live` makes a drag one undo step. Drag maths is pure (`dragged`, `screen_rect`) and unit-tested. Properties panel: X / Y / Scale / Opacity (%) fields and Reset.
+- **Export** composites the same layers: decoders keyed by (track, source), `SourceFrames::prepare` then `get` per frame. `void-bench export-project file.void --out x.mp4` exports a saved project and reports speed; `void-bench layers <clips…> --count N --out DIR` writes `layers1..N.void` (V1 full frame, V2/V3 picture-in-picture).
+- **Media list:** painter-drawn icons (`app::icons`: trash, exit, audio; no icon font). Row = 64×36 thumbnail (video: a frame at duration/16; image: the picture; audio: speaker) + name + info (images: "W×H · image", no fps) + status + trash button. Thumbnails are letterboxed into 128×72 now (`decode::fit_size`), not stretched. Exit icon (top left) closes the project; the `close_project` action has no default key (Ctrl+W sat next to W).
+
+**Results** (120 Hz display; CBR 80 full frame + 60 fps HEVC + 120 fps H.264 picture-in-picture, `--bench-play 25 --bench-start 0`, two runs each):
+| Layers | Late | Decode slow / max | Queue min | Underruns | UI avg / max |
+|---|---|---|---|---|---|
+| 1 | **0** | 0–1 / 15–18 ms | 32–33 | 0 | 8.33 / 10–14 ms |
+| 2 | **0** | 7–10 / 20–23 ms | 33 | 0 | 8.33 / 13–17 ms |
+| 3 | **0** | 158–186 / 25–27 ms | 23–26 | 0 | 8.40–8.46 / 18–20 ms |
+
+- Scrub (`--bench-scrub 8`): 1 layer 50/100 ms forward, 67/100 ms backward behind the playhead; 3 layers identical; 0 UI frames over 20 ms.
+- Three original streams share the GPU's decoder, so per-frame decode passes the frame interval more often with 3 layers; the 32-frame queues absorb it (min 23). UI work p95 2.4–2.7 ms (uploading three 1080p layers per frame).
+- Export (`export-project`, 30 s): 1 layer 2.43× realtime, 2 layers 1.38×, 3 layers 1.03×; 1800/1800 frames, layout identical to the preview. Export decodes layers sequentially per frame; parallel per-layer decode would be the next speedup.
+- Exporting while playing 3 layers (6 decodes at once) drops playback to LATE 26 and export to 28 fps: don't benchmark that as normal use.
+- Tests: `compositor_blends_layers` (premultiplied overlay 192, 50% opacity 191, empty = black), `transformed_layers`, `tracks_add_remove_renumber`, `transforms_are_clamped_and_survive_splits`, round trip with a transformed overlay, `image_layer_screen_rect_and_drags`, `topmost_visible_layer_first`, `thumbnails_fit`.
 
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
@@ -479,7 +501,7 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 4. Background proxies, transparent switching ✅
 5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
 6. Export (VAAPI H.264/HEVC, presets, background job) ✅
-7. Overlays, text, zoom lane, transitions, blur, chroma key, crop, speed
+7. Overlays and transforms ✅ (A2); text, zoom lane, speed (PR B); blur, chroma key, crop, transitions (PR C)
 8. Project save/load, autosave, crash recovery, relink ✅
 9. Polish, theme, Windows port (D3D11VA, AMF)
 

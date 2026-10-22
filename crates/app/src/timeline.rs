@@ -9,7 +9,7 @@
 
 use crate::theme::{ClipKind, Theme};
 use crate::thumbs::ThumbCache;
-use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::BTreeSet;
 use void_core::{Clip, ClipId, Edge, Project, SourceId, StreamRef, Time, Track, TrackId, TrackKind};
 use void_engine::Player;
@@ -29,8 +29,14 @@ const SNAP_PX: f32 = 8.0;
 
 /// Something the timeline asks the app to do.
 pub enum TimelineAction {
-    /// A media-list item was dropped at this timeline time.
-    PlaceSource(SourceId, Time),
+    /// A media-list item was dropped at this timeline time; its video goes on
+    /// the first free video track at or above the given index (the row it
+    /// was dropped on).
+    PlaceSource(SourceId, Time, usize),
+    /// "+ Video" / "+ Audio" in the corner header.
+    AddTrack(TrackKind),
+    /// Right-click a track header → Delete track.
+    DeleteTrack(TrackId),
     /// A finished gesture produced this edited project (label for undo).
     Edit(&'static str, Project),
     /// A continuous edit (e.g. dragging a volume): apply live; `done` ends it
@@ -392,7 +398,8 @@ impl TimelineView {
             rows_painter.rect_filled(lane, 0.0, r.lanes);
             let track = row.track.and_then(|id| project.track(id));
             let (name, color) = match track {
-                None => ("Zoom".to_string(), r.text_hint),
+                // The corner row holds the add-track buttons (the zoom lane comes later).
+                None => (String::new(), r.text_hint),
                 Some(t) => (t.name.clone(), r.text_secondary),
             };
             let is_audio = track.is_some_and(|t| t.kind == TrackKind::Audio);
@@ -408,6 +415,39 @@ impl TimelineView {
                 FontId::proportional(if track.is_none() { 11.0 } else { 13.0 }),
                 color,
             );
+            // Right-click a header: delete the track (the last of a kind stays).
+            if let Some(t) = track
+                && body.contains_rect(header)
+            {
+                let resp = ui.interact(header, ui.scope_id().with(("track-header", t.id)), Sense::click());
+                let last = project.tracks_of(t.kind).count() <= 1;
+                resp.context_menu(|ui| {
+                    let label = format!("Delete track {}", t.name);
+                    let item = ui.add_enabled(!last, egui::Button::new(RichText::new(label).color(r.danger)));
+                    if item.clicked() {
+                        action = Some(TimelineAction::DeleteTrack(t.id));
+                        ui.close();
+                    }
+                    if last {
+                        item.on_disabled_hover_text("A project keeps at least one track of each kind");
+                    }
+                });
+            }
+            // The corner header (zoom lane row): add tracks.
+            if track.is_none() && body.contains_rect(header) {
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(header.shrink2(Vec2::new(4.0, 2.0)))
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                child.spacing_mut().button_padding = Vec2::new(4.0, 0.0);
+                if child.small_button("+ Audio").on_hover_text("Add an audio track").clicked() {
+                    action = Some(TimelineAction::AddTrack(TrackKind::Audio));
+                }
+                if child.small_button("+ Video").on_hover_text("Add a video track (overlays go above V1)").clicked() {
+                    action = Some(TimelineAction::AddTrack(TrackKind::Video));
+                }
+            }
             // Audio track controls (only when the row is fully visible).
             if let Some(t) = track.filter(|t| t.kind == TrackKind::Audio)
                 && body.contains_rect(header)
@@ -503,7 +543,14 @@ impl TimelineView {
             && let Some(p) = hover.filter(|p| lanes.contains(*p))
         {
             let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
-            action = Some(TimelineAction::PlaceSource(*src, t));
+            // Dropped on a video row: that track or one above (an overlay).
+            let video_min = layout
+                .iter()
+                .find(|row| row.rect.contains(p))
+                .and_then(|row| row.track)
+                .and_then(|id| base.tracks_of(TrackKind::Video).position(|t| t.id == id))
+                .unwrap_or(0);
+            action = Some(TimelineAction::PlaceSource(*src, t, video_min));
         }
 
         // Playhead on top of everything.
@@ -1099,6 +1146,8 @@ mod gesture_tests {
                     label
                 }
                 Some(TimelineAction::PlaceSource(..)) => "place",
+                Some(TimelineAction::AddTrack(..)) => "add track",
+                Some(TimelineAction::DeleteTrack(..)) => "delete track",
                 None => "none",
             }
         }

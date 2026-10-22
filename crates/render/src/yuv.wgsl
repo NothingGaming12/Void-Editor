@@ -8,6 +8,7 @@ struct Params {
     g: vec4<f32>,
     b: vec4<f32>,
     // xy: chroma texture coordinate offset (normalised), for chroma siting.
+    // z: layer opacity.
     chroma_offset: vec4<f32>,
     // Source rectangle to show (normalised x, y, w, h): crop for exports.
     crop: vec4<f32>,
@@ -34,13 +35,16 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
     return out;
 }
 
+// Output is premultiplied alpha (blended over the layers below).
 fn to_rgb(y: f32, u: f32, v: f32) -> vec4<f32> {
     let yuv = vec4<f32>(y, u, v, 1.0);
     let rgb = clamp(vec3<f32>(dot(params.r, yuv), dot(params.g, yuv), dot(params.b, yuv)), vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(rgb, 1.0);
+    let a = params.chroma_offset.z;
+    return vec4<f32>(rgb * a, a);
 }
 
-// Outside the source (letterboxed "fit" exports): black.
+// Outside the source (letterbox, or a moved/scaled layer): transparent, so
+// the layers below (or the black clear) show through.
 fn outside(suv: vec2<f32>) -> bool {
     return any(suv < vec2<f32>(0.0)) || any(suv > vec2<f32>(1.0));
 }
@@ -49,7 +53,7 @@ fn outside(suv: vec2<f32>) -> bool {
 fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
     if outside(suv) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return vec4<f32>(0.0);
     }
     let y = textureSample(y_tex, samp, suv).r;
     let uv = textureSample(u_tex, samp, suv + params.chroma_offset.xy).rg;
@@ -60,7 +64,7 @@ fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
     if outside(suv) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return vec4<f32>(0.0);
     }
     let y = textureSample(y_tex, samp, suv).r;
     let c = suv + params.chroma_offset.xy;
@@ -69,14 +73,12 @@ fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
     return to_rgb(y, u, v);
 }
 
-// RGBA images (straight alpha), composited over black. Outside the image
-// (letterbox) is black too.
+// RGBA images: premultiplied alpha (converted at decode), times the layer opacity.
 @fragment
 fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
     if outside(suv) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return vec4<f32>(0.0);
     }
-    let c = textureSample(y_tex, samp, suv);
-    return vec4<f32>(c.rgb * c.a, 1.0);
+    return textureSample(y_tex, samp, suv) * params.chroma_offset.z;
 }
