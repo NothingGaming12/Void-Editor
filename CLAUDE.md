@@ -489,7 +489,15 @@ A/V offset stayed within ±7 ms, play-start latency was 6–23 ms, and there wer
 
 - Scrub (`--bench-scrub 8`): 1 layer 50/100 ms forward, 67/100 ms backward behind the playhead; 3 layers identical; 0 UI frames over 20 ms.
 - Three original streams share the GPU's decoder, so per-frame decode passes the frame interval more often with 3 layers; the 32-frame queues absorb it (min 23). UI work p95 2.4–2.7 ms (uploading three 1080p layers per frame).
-- Export (`export-project`, 30 s): 1 layer 2.43× realtime, 2 layers 1.38×, 3 layers 1.03×; 1800/1800 frames, layout identical to the preview. Export decodes layers sequentially per frame; parallel per-layer decode would be the next speedup.
+- Export (`export-project`, 30 s): 1800/1800 frames, layout identical to the preview. **Each video track decodes on its own thread** (`export::decode_layer`, one decoder per source per track, 8 frames ahead in a bounded queue); the export thread composites in track order, converts to NV12 and pipes to ffmpeg. Output is byte-identical to the old sequential path (same per-track decode order; `ffmpeg -f framemd5` equal and `cmp` identical for 1–3 layers).
+
+  | Layers | Sequential (before) | Per-track threads |
+  |---|---|---|
+  | 1 | 2.36–2.43× | **2.44–2.53×** |
+  | 2 | 1.31–1.36× | **1.53–1.74×** |
+  | 3 | 1.01–1.02× | **1.23–1.26×** |
+
+  With 3 layers the machine is saturated, not one thread: two software H.264 1080p120 decodes (the 80 Mbit/s CBR clip alone costs ~2.4 CPU-seconds per second of video), VAAPI HEVC decode + download, readback and the encoder share 8 cores, the memory bus and the GPU. Measured and rejected: every mix of hardware/software decoders (all hardware: the export thread waits on the shared VAAPI decoder; all software: CPU contention), lower worker priority, fewer decoder threads, a separate pipe-writer thread, and staging uploads on the decode threads (export thread draw cost 7 → 1 ms/frame, but the readback and the decoders slow down by as much). Each landed at 1.2–1.3× with 3 layers.
 - Exporting while playing 3 layers (6 decodes at once) drops playback to LATE 26 and export to 28 fps: don't benchmark that as normal use.
 - Tests: `compositor_blends_layers` (premultiplied overlay 192, 50% opacity 191, empty = black), `transformed_layers`, `tracks_add_remove_renumber`, `transforms_are_clamped_and_survive_splits`, round trip with a transformed overlay, `image_layer_screen_rect_and_drags`, `topmost_visible_layer_first`, `thumbnails_fit`.
 

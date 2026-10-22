@@ -149,7 +149,7 @@ Developed and benchmarked on an AMD Ryzen 7 5800X with a Radeon RX 9070 XT (Mesa
 - **Decoding.** Hardware decoders have a fixed bitstream throughput, about 170–210 Mbit/s for H.264 on this GPU. Above that, Void Editor falls back to software decoding.
 - **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Such sources are flagged "heavy" in the media list, get their proxy first, and play from it (720p by default) with 0 late frames.
 - **OBS CBR 80 Mbit/s** (H.264, 1080p120, 1 s keyframes, no B-frames) plays from the original on the hardware decoder with about 2× headroom (232 fps decode against 120 needed).
-- **Export speed.** 2.2–2.6× realtime at 1080p60 with VAAPI (H.264 or HEVC), 1.5–1.9× at 1080p120; decoding high-bitrate originals is the limit.
+- **Export speed.** 2.2–2.6× realtime at 1080p60 with VAAPI (H.264 or HEVC), 1.5–1.9× at 1080p120; decoding high-bitrate originals is the limit. Overlay tracks decode in parallel: about 1.7× with two 1080p layers and 1.25× with three.
 - **Default export bitrates.** 24 Mbit/s H.264 / 16 Mbit/s HEVC at 1080p60 and Shorts, 40 / 28 Mbit/s at 1080p120. That's about 2× YouTube's upload recommendation, because YouTube re-encodes everything and fast game footage needs the headroom.
 - **Recording settings.** For editing originals directly, record at 50–100 Mbit/s (H.264) or 40–80 Mbit/s (HEVC).
 

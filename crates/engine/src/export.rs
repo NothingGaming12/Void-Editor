@@ -5,8 +5,9 @@
 //!    playback) to raw f32 files: one stereo mixdown, or one per audible
 //!    audio track with *separate tracks*.
 //! 2. **Video**: for each output frame, the source frame at that timeline time
-//!    (same mapping as the preview) is decoded from the original, drawn by the
-//!    preview's [`VideoRenderer`] (with crop/fit for other aspect ratios), and
+//!    (same mapping as the preview) is decoded from the original (one decode
+//!    thread per video track, a few frames ahead), the layers are composited by
+//!    the preview's [`Compositor`] (with crop/fit for other aspect ratios), and
 //!    converted to NV12 BT.709 limited range on the GPU ([`Nv12Converter`]).
 //! 3. Frames are piped to an `ffmpeg` child that encodes (VAAPI H.264/HEVC,
 //!    or x264/x265), adds the audio as AAC 48 kHz and muxes with
@@ -26,9 +27,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
-use void_core::{Project, Rational, SourceId, Time, TrackId, TrackKind};
-use void_media::{HwAccel, VideoDecoder};
+use void_core::{Project, Rational, SourceId, Time, TrackKind};
+use void_media::{HwAccel, VideoDecoder, VideoFrame};
 use void_render::{Compositor, Layer, Nv12Converter, YuvImage};
 
 /// Audio sample rate of exports.
@@ -632,25 +634,33 @@ fn collect_stderr(child: &mut Child) -> Arc<Mutex<Vec<String>>> {
     lines
 }
 
-/// Decodes original source frames in timeline order, one decoder per
-/// (track, source) so layers showing the same recording at different times
-/// don't fight over one decoder.
-struct SourceFrames {
-    decoders: HashMap<(TrackId, SourceId), (VideoDecoder, Option<void_media::VideoFrame>)>,
+/// Output frames each layer worker may decode ahead of the compositor.
+const LAYER_QUEUE: usize = 8;
+
+/// What a layer worker sends per output frame: the track's frame at that time,
+/// `None` in a gap.
+type LayerFrame = Result<Option<Arc<VideoFrame>>>;
+
+/// Decodes one video track's original source frames in timeline order, one
+/// decoder per source (so layers showing the same recording at different times
+/// don't fight over one decoder: every track has its own).
+#[derive(Default)]
+struct LayerFrames {
+    decoders: HashMap<SourceId, (VideoDecoder, Option<Arc<VideoFrame>>)>,
     /// Still images, decoded once.
-    stills: HashMap<SourceId, void_media::VideoFrame>,
+    stills: HashMap<SourceId, Arc<VideoFrame>>,
 }
 
-impl SourceFrames {
-    /// Decode up to the frame shown at `source_time` (then read it with [`Self::get`]).
-    fn prepare(&mut self, track: TrackId, source: &void_core::Source, source_time: Time) -> Result<()> {
+impl LayerFrames {
+    /// The frame shown at `source_time`, decoding forward (or seeking) to it.
+    fn frame(&mut self, source: &void_core::Source, source_time: Time) -> Result<Option<Arc<VideoFrame>>> {
         if is_still(source) {
             if let std::collections::hash_map::Entry::Vacant(e) = self.stills.entry(source.id) {
-                e.insert(crate::decode_still(&source.path)?);
+                e.insert(Arc::new(crate::decode_still(&source.path)?));
             }
-            return Ok(());
+            return Ok(self.stills.get(&source.id).cloned());
         }
-        let (dec, last) = match self.decoders.entry((track, source.id)) {
+        let (dec, last) = match self.decoders.entry(source.id) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 // Software decode for H.264 (faster than VAAPI on this hardware at
@@ -663,26 +673,18 @@ impl SourceFrames {
             }
         };
         if dec.current_covers(source_time) && last.is_some() {
-            return Ok(());
+            return Ok(last.clone());
         }
         if !dec.can_decode_forward_to(source_time, Time::from_seconds(3.0)) {
             dec.seek_keyframe(source_time)?;
         }
         while let Some(f) = dec.next_frame()? {
             if dec.current_covers(source_time) || f.time > source_time {
-                *last = Some(dec.take_frame(f)?);
-                return Ok(());
+                *last = Some(Arc::new(dec.take_frame(f)?));
+                break;
             }
         }
-        Ok(())
-    }
-
-    /// The frame [`Self::prepare`] decoded.
-    fn get(&self, track: TrackId, source: &void_core::Source) -> Option<&void_media::VideoFrame> {
-        if is_still(source) {
-            return self.stills.get(&source.id);
-        }
-        self.decoders.get(&(track, source.id)).and_then(|(_, f)| f.as_ref())
+        Ok(last.clone())
     }
 }
 
@@ -690,6 +692,40 @@ fn is_still(source: &void_core::Source) -> bool {
     source.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still)
 }
 
+/// Layer worker: sends `track`'s frame for each of the `total` output frames, in
+/// order, into a bounded queue. Stops after an error, on cancel, or when the
+/// compositor hangs up.
+fn decode_layer(
+    project: &Project,
+    track: &void_core::Track,
+    start: Time,
+    total: u64,
+    fps: Rational,
+    tx: SyncSender<LayerFrame>,
+    cancel: &AtomicBool,
+) {
+    let mut frames = LayerFrames::default();
+    for i in 0..total {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let t = start + Time::from_frame(i as i64, fps);
+        let item = match track.clip_at(t).and_then(|c| Some((c, project.source(c.source)?))) {
+            Some((clip, src)) => frames.frame(src, clip.source_time(t)),
+            None => Ok(None),
+        };
+        let failed = item.is_err();
+        if tx.send(item).is_err() || failed {
+            return;
+        }
+    }
+}
+
+/// Renders the video frames and pipes them to the encoder. Each video track
+/// decodes on its own worker thread ([`decode_layer`]) a few frames ahead; this
+/// thread composites the layers bottom to top (same as the preview), converts
+/// to NV12 and writes. Decoding is per track in timeline order either way, so
+/// the output is identical to decoding the layers one after another.
 #[allow(clippy::too_many_arguments)]
 fn encode_video(
     project: &Project,
@@ -704,36 +740,44 @@ fn encode_video(
     let (device, queue) = void_render::headless_device().context("no GPU adapter for export")?;
     let mut renderer = Compositor::new();
     let mut conv = Nv12Converter::new(&device);
-    let mut frames = SourceFrames { decoders: HashMap::new(), stills: HashMap::new() };
     let mut nv12 = Vec::new();
     let stdin = child.stdin.as_mut().context("encoder stdin")?;
     let fps = Rational::new(s.preset.fps, 1);
     let (w, h) = (s.preset.width, s.preset.height);
     let canvas = [project.width, project.height];
     let window = framing_rect(project.width, project.height, w, h, s.framing);
+    // Bottom to top; empty tracks never show anything.
+    let tracks: Vec<&void_core::Track> =
+        project.tracks_of(TrackKind::Video).filter(|tr| !tr.clips.is_empty()).collect();
     let mut last_notify = Instant::now();
-    for i in 0..total {
-        if cancel.load(Ordering::Relaxed) {
-            bail!("cancelled");
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for &track in &tracks {
+            let (tx, rx) = sync_channel(LAYER_QUEUE);
+            std::thread::Builder::new()
+                .name(format!("export-layer-{}", track.id))
+                .spawn_scoped(scope, move || decode_layer(project, track, start, total, fps, tx, cancel))
+                .context("starting a layer decoder")?;
+            workers.push(rx);
         }
-        let t = start + Time::from_frame(i as i64, fps);
-        // Every video track with a clip at `t`, bottom to top (same as the preview).
-        let hits: Vec<(TrackId, &void_core::Clip, &void_core::Source)> = project
-            .tracks_of(TrackKind::Video)
-            .filter_map(|tr| {
-                let c = tr.clip_at(t)?;
-                Some((tr.id, c, project.source(c.source)?))
-            })
-            .collect();
-        for &(track, clip, src) in &hits {
-            frames.prepare(track, src, clip.source_time(t))?;
-        }
-        let layers: Vec<Layer> = hits
-            .iter()
-            .filter_map(|&(track, clip, src)| {
-                let vf = frames.get(track, src)?;
-                Some(Layer {
-                    slot: track as u64,
+        // Returning (error or done) drops the receivers, which stops the workers
+        // at their next send; the scope then joins them.
+        for i in 0..total {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            let t = start + Time::from_frame(i as i64, fps);
+            let mut shown = Vec::with_capacity(tracks.len());
+            for (track, rx) in tracks.iter().zip(&workers) {
+                let frame = rx.recv().map_err(|_| anyhow::anyhow!("a layer decoder stopped"))??;
+                if let (Some(frame), Some(clip)) = (frame, track.clip_at(t)) {
+                    shown.push((track.id, clip, frame));
+                }
+            }
+            let layers: Vec<Layer> = shown
+                .iter()
+                .map(|(track, clip, vf)| Layer {
+                    slot: *track as u64,
                     frame_id: vf.id,
                     image: YuvImage {
                         width: vf.width,
@@ -747,18 +791,18 @@ fn encode_video(
                     rect: void_render::layer_rect([vf.width, vf.height], canvas, window, &clip.transform),
                     opacity: clip.transform.opacity,
                 })
-            })
-            .collect();
-        renderer.draw(&device, &queue, &layers, w, h);
-        conv.convert(&device, &queue, renderer.output_texture().context("render output")?, &mut nv12);
-        stdin.write_all(&nv12).context("the encoder stopped accepting frames")?;
-        progress.lock().frames_done = i + 1;
-        if last_notify.elapsed() >= Duration::from_millis(100) {
-            notify();
-            last_notify = Instant::now();
+                .collect();
+            renderer.draw(&device, &queue, &layers, w, h);
+            conv.convert(&device, &queue, renderer.output_texture().context("render output")?, &mut nv12);
+            stdin.write_all(&nv12).context("the encoder stopped accepting frames")?;
+            progress.lock().frames_done = i + 1;
+            if last_notify.elapsed() >= Duration::from_millis(100) {
+                notify();
+                last_notify = Instant::now();
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(test)]
