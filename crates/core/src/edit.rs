@@ -43,7 +43,7 @@ impl Project {
         set.into_iter().collect()
     }
 
-    fn clip_mut(&mut self, id: ClipId) -> Option<&mut Clip> {
+    pub(crate) fn clip_mut(&mut self, id: ClipId) -> Option<&mut Clip> {
         self.tracks.iter_mut().find_map(|t| t.clips.iter_mut().find(|c| c.id == id))
     }
 

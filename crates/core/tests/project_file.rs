@@ -53,6 +53,11 @@ fn complex_project() -> Project {
     let still = p.append_source(png)[0];
     let end = p.clip(still).unwrap().1.end();
     p.trim(still, Edge::End, end + secs(7.0), false);
+    // Overlaid on a second video track, scaled down in a corner, translucent.
+    let v1 = p.tracks_of(TrackKind::Video).next().unwrap().id;
+    let logo = p.place_source_at(png, secs(2.0), 1)[0];
+    assert_ne!(p.clip(logo).unwrap().0.id, v1, "an overlay, above V1");
+    p.set_transform(logo, void_core::Transform { x: 0.3, y: -0.3, scale: 0.25, opacity: 0.8 });
     let split = p.split_all_at(secs(100.0));
     p.split_all_at(secs(200.0));
     p.split_all_at(secs(250.0));
@@ -101,6 +106,8 @@ fn complex_project_round_trips_exactly() {
     assert!(text.contains("\"../../../mnt/other/music.mp4\""));
     assert!(text.contains("solo: true"));
     assert!(text.contains("kind: Still"));
+    assert!(text.contains("scale: 0.25"), "transform saved");
+    assert_eq!(text.matches("transform:").count(), 1, "identity transforms aren't written");
     // Ids keep counting from where they were: the next edit makes the same ids.
     let (mut x, mut y) = (project, loaded.project);
     assert_eq!(x.split_all_at(secs(20.0)), y.split_all_at(secs(20.0)));

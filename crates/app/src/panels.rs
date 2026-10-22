@@ -19,9 +19,60 @@ fn fmt_duration(t: Time) -> String {
     }
 }
 
+/// "1920×1080 · image", "0:02 · 320×240 · animated image", "6:08 · 1920×1080 · 120 fps · 2 audio tracks", "0:04 · audio".
+fn media_info(s: &void_core::Source) -> String {
+    use void_core::VideoKind;
+    let mut info = vec![];
+    match &s.video {
+        Some(v) if v.kind == VideoKind::Still => return format!("{}×{} · image", v.width, v.height),
+        Some(v) if v.kind == VideoKind::Animated => {
+            return format!("{} · {}×{} · animated image", fmt_duration(s.duration), v.width, v.height);
+        }
+        Some(v) => {
+            info.push(fmt_duration(s.duration));
+            info.push(format!("{}×{}", v.width, v.height));
+            info.push(format!("{} fps", v.frame_rate.as_f64().round()));
+        }
+        None => {
+            info.push(fmt_duration(s.duration));
+            info.push("audio".into());
+        }
+    }
+    match s.audio.len() {
+        0 => {}
+        1 if s.video.is_some() => info.push("1 audio".into()),
+        1 => {}
+        n => info.push(format!("{n} audio tracks")),
+    }
+    info.join(" · ")
+}
+
+/// A 64×36 thumbnail: a frame for video (early in the clip), the picture for
+/// images, a speaker for audio files.
+fn media_thumb(ui: &mut egui::Ui, app: &EditorApp, s: &void_core::Source) {
+    let r = &app.theme.roles;
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(64.0, 36.0), Sense::hover());
+    ui.painter().rect_filled(rect, 3.0, r.letterbox);
+    match &s.video {
+        Some(v) => {
+            let at = if v.kind == void_core::VideoKind::Video { Time(s.duration.0 / 16) } else { Time::ZERO };
+            if let Some(tex) = app.thumbs.nearest(s.id, at) {
+                let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+                ui.painter().image(tex, rect, uv, crate::theme::NO_TINT);
+            }
+        }
+        None => crate::icons::paint(ui.painter(), rect.shrink(8.0), crate::icons::Icon::Audio, r.clip_audio),
+    }
+}
+
 /// Imported files. Drag an item onto the timeline, or double-click to append.
 pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
+        let r = &app.theme.roles;
+        if crate::icons::button(ui, crate::icons::Icon::Exit, 22.0, r.text_hint, r.text, "Close project").clicked() {
+            let ctx = ui.ctx().clone();
+            app.request(crate::session::Pending::Close, &ctx);
+        }
         heading(ui, app, "Media");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Import").on_hover_text("Import media (Ctrl+I)").clicked() {
@@ -43,35 +94,53 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         for s in &app.project.sources {
             let id = ui.make_persistent_id(("media", s.id));
-            let resp = ui
-                .dnd_drag_source(id, s.id, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(&s.name).color(r.text));
-                    let mut info = vec![fmt_duration(s.duration)];
-                    if let Some(v) = &s.video {
-                        info.push(format!("{}×{}", v.width, v.height));
-                        info.push(format!("{} fps", v.frame_rate.as_f64().round()));
-                    }
-                    match s.audio.len() {
-                        0 => {}
-                        1 => info.push("1 audio".into()),
-                        n => info.push(format!("{n} audio tracks")),
-                    }
-                    ui.label(RichText::new(info.join(" · ")).size(11.0).color(r.text_hint));
-                    if app.offline.contains(&s.id) {
-                        ui.label(
-                            RichText::new("offline: file missing (right-click to relink)").size(11.0).color(r.danger),
-                        );
-                    } else if let Some(v) = s.video.as_ref().filter(|v| v.kind == void_core::VideoKind::Video) {
-                        proxy_line(
-                            ui,
-                            &r,
-                            app.proxies.status(s.id),
-                            void_engine::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()),
-                        );
-                    }
-                })
-                .response;
+            let row = ui.horizontal(|ui| {
+                let trash_w = 22.0;
+                let resp = ui
+                    .dnd_drag_source(id, s.id, |ui| {
+                        ui.set_width(ui.available_width() - trash_w - ui.spacing().item_spacing.x);
+                        ui.horizontal(|ui| {
+                            media_thumb(ui, app, s);
+                            ui.vertical(|ui| {
+                                ui.add(egui::Label::new(RichText::new(&s.name).color(r.text)).truncate());
+                                ui.add(
+                                    egui::Label::new(RichText::new(media_info(s)).size(11.0).color(r.text_hint))
+                                        .truncate(),
+                                );
+                                if app.offline.contains(&s.id) {
+                                    ui.label(
+                                        RichText::new("offline: file missing (right-click to relink)")
+                                            .size(11.0)
+                                            .color(r.danger),
+                                    );
+                                } else if let Some(v) =
+                                    s.video.as_ref().filter(|v| v.kind == void_core::VideoKind::Video)
+                                {
+                                    proxy_line(
+                                        ui,
+                                        &r,
+                                        app.proxies.status(s.id),
+                                        void_engine::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()),
+                                    );
+                                }
+                            });
+                        });
+                    })
+                    .response;
+                let trash = crate::icons::button(
+                    ui,
+                    crate::icons::Icon::Trash,
+                    trash_w,
+                    r.text_hint,
+                    r.danger,
+                    "Remove from project",
+                );
+                if trash.clicked() {
+                    remove = Some(s.id);
+                }
+                resp
+            });
+            let resp = row.inner;
             let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
             if app.media_selected == Some(s.id) {
                 ui.painter().rect_stroke(
@@ -238,6 +307,62 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             if clip.link.is_some() {
                 row(ui, "Linked", "yes".into());
             }
+            if clip.stream == StreamRef::Video {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Transform").color(r.text_hint));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let reset = ui.add_enabled(!clip.transform.is_identity(), egui::Button::new("Reset").small());
+                        if reset.on_hover_text("Fit the frame, centred, opaque").clicked() {
+                            let id = clip.id;
+                            app.edit("Reset transform", |p| p.set_transform(id, void_core::Transform::IDENTITY));
+                        }
+                    });
+                });
+                let t = clip.transform;
+                // Percent fields: position as % of the frame, scale and opacity as %.
+                let mut v = [t.x * 100.0, t.y * 100.0, t.scale * 100.0, t.opacity * 100.0];
+                let fields: [(&str, std::ops::RangeInclusive<f32>, f32); 4] = [
+                    ("X", -400.0..=400.0, 0.5),
+                    ("Y", -400.0..=400.0, 0.5),
+                    ("Scale", void_core::Transform::MIN_SCALE * 100.0..=void_core::Transform::MAX_SCALE * 100.0, 0.5),
+                    ("Opacity", 0.0..=100.0, 0.5),
+                ];
+                let mut live = None;
+                for (i, (label, range, speed)) in fields.into_iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).color(r.text_hint));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let resp = ui.add(
+                                egui::DragValue::new(&mut v[i])
+                                    .range(range)
+                                    .speed(speed)
+                                    .fixed_decimals(1)
+                                    .suffix(" %"),
+                            );
+                            if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
+                                live = Some(!resp.dragged() && !resp.has_focus());
+                            }
+                        });
+                    });
+                }
+                if let Some(done) = live {
+                    let mut p = (*project).clone();
+                    let nt = void_core::Transform {
+                        x: v[0] / 100.0,
+                        y: v[1] / 100.0,
+                        scale: v[2] / 100.0,
+                        opacity: v[3] / 100.0,
+                    };
+                    p.set_transform(clip.id, nt);
+                    app.apply_live("Transform", p, done);
+                }
+                ui.label(
+                    RichText::new("Drag on the preview to move; drag a corner to resize.")
+                        .size(10.5)
+                        .color(r.text_disabled),
+                );
+            }
             if matches!(clip.stream, StreamRef::Audio(_)) {
                 ui.add_space(10.0);
                 ui.label(RichText::new("Audio").color(r.text_hint));
@@ -313,7 +438,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
                 if ui.button("Project settings…").on_hover_text("Resolution and frame rate").clicked() {
                     app.new_project.open_settings(project.width, project.height, project.frame_rate);
                 }
-                if ui.button("Close project").on_hover_text("Ctrl+W").clicked() {
+                if ui.button("Close project").on_hover_text("Back to the start screen (asks to save first)").clicked() {
                     let ctx = ui.ctx().clone();
                     app.request(crate::session::Pending::Close, &ctx);
                 }
@@ -475,4 +600,48 @@ fn meter(ui: &mut egui::Ui, r: &crate::theme::Roles, m: &MeterState) {
         }
     }
     resp.on_hover_text(format!("Master  L {:.1} dB  R {:.1} dB  (red light: clipping)", m.level[0], m.level[1]));
+}
+
+/// "Delete track V2 and its N clips?" Shown while a track deletion waits.
+pub fn delete_track_prompt(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(id) = app.pending_track_delete else { return };
+    let Some(track) = app.project.track(id) else {
+        app.pending_track_delete = None;
+        return;
+    };
+    let (name, clips) = (track.name.clone(), track.clips.len());
+    let r = app.theme.roles.clone();
+    let mut choice = None;
+    egui::Modal::new(egui::Id::unique("delete-track")).show(ctx, |ui| {
+        ui.set_max_width(380.0);
+        ui.label(RichText::new(format!("Delete track {name}?")).strong());
+        ui.label(
+            RichText::new(format!(
+                "It has {clips} clip{}; they're deleted with it (Ctrl+Z undoes it).",
+                if clips == 1 { "" } else { "s" }
+            ))
+            .color(r.text_hint),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(RichText::new(format!("Delete {name} and its clips")).color(r.danger)).clicked() {
+                choice = Some(true);
+            }
+            let cancel = ui.button("Cancel");
+            if ui.memory(|m| m.focused().is_none()) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                choice = Some(false);
+            }
+        });
+    });
+    match choice {
+        Some(true) => {
+            app.pending_track_delete = None;
+            app.delete_track(id);
+        }
+        Some(false) => app.pending_track_delete = None,
+        None => {}
+    }
 }

@@ -282,15 +282,26 @@ impl VideoDecoder {
         let matrix = self.stream_color.matrix_for(self.height());
         let src = if self.frame.format() == format::Pixel::VAAPI { &self.sw_frame } else { &self.frame };
         let (fmt, w, h) = (src.format(), src.width(), src.height());
+        // Fit (letterbox) into width×height: a square image or a vertical clip
+        // isn't stretched; the bars stay transparent.
+        let (fw, fh) = fit_size(w, h, width, height);
         let scaler = match &mut self.thumb_scaler {
-            Some(s) if s.input().format == fmt && s.input().width == w && s.input().height == h => s,
+            Some(s)
+                if s.input().format == fmt
+                    && s.input().width == w
+                    && s.input().height == h
+                    && s.output().width == fw
+                    && s.output().height == fh =>
+            {
+                s
+            }
             _ => self.thumb_scaler.insert(scaling::Context::get(
                 fmt,
                 w,
                 h,
                 format::Pixel::RGBA,
-                width,
-                height,
+                fw,
+                fh,
                 scaling::Flags::AREA,
             )?),
         };
@@ -315,8 +326,13 @@ impl VideoDecoder {
         let mut out = frame::Video::empty();
         scaler.run(src, &mut out)?;
         let stride = out.stride(0);
-        let row = width as usize * 4;
-        Ok((0..height as usize).flat_map(|y| out.data(0)[y * stride..][..row].iter().copied()).collect())
+        let (x0, y0) = (((width - fw) / 2) as usize, ((height - fh) / 2) as usize);
+        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        for y in 0..fh as usize {
+            let dst = ((y0 + y) * width as usize + x0) * 4;
+            rgba[dst..dst + fw as usize * 4].copy_from_slice(&out.data(0)[y * stride..][..fw as usize * 4]);
+        }
+        Ok(rgba)
     }
 
     /// Seek and decode forward to the frame displayed at `time` (frame-accurate).
@@ -428,4 +444,24 @@ fn needs_rgba(fmt: format::Pixel) -> bool {
     // SAFETY: the descriptor pointer comes from av_pix_fmt_desc_get and is static.
     let flags = unsafe { (*desc.as_ptr()).flags };
     flags & (sys::AV_PIX_FMT_FLAG_ALPHA | sys::AV_PIX_FMT_FLAG_RGB | sys::AV_PIX_FMT_FLAG_PAL) as u64 != 0
+}
+
+/// The largest even-ish size with `w`×`h`'s aspect ratio inside `max_w`×`max_h`.
+fn fit_size(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let scale = (max_w as f64 / w.max(1) as f64).min(max_h as f64 / h.max(1) as f64);
+    let fw = ((w as f64 * scale).round() as u32).clamp(1, max_w);
+    let fh = ((h as f64 * scale).round() as u32).clamp(1, max_h);
+    (fw, fh)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn thumbnails_fit() {
+        use super::fit_size;
+        assert_eq!(fit_size(1920, 1080, 128, 72), (128, 72));
+        assert_eq!(fit_size(1000, 1000, 128, 72), (72, 72));
+        assert_eq!(fit_size(1080, 1920, 128, 72), (41, 72));
+        assert_eq!(fit_size(3000, 100, 128, 72), (128, 4));
+    }
 }

@@ -129,7 +129,7 @@ fn nv12_export_round_trip() {
     eprintln!("nv12 round trip worst error: {worst} levels");
 }
 
-/// Images: RGBA (straight alpha) reaches the screen unchanged where opaque,
+/// Images: RGBA (premultiplied alpha) reaches the screen unchanged where opaque,
 /// composited over black where transparent, and letterboxed when the image
 /// has another aspect ratio.
 #[test]
@@ -142,8 +142,9 @@ fn rgba_images_reach_the_screen() {
     let mut worst = 0u8;
     for (px, want) in [
         ([0xc1u8, 0x86, 0xf9, 255], [0xc1u8, 0x86, 0xf9]),
-        ([255, 0, 0, 128], [128, 0, 0]),
-        ([255, 255, 255, 0], [0, 0, 0]),
+        // Premultiplied input (as decoded): half-alpha red over black.
+        ([128, 0, 0, 128], [128, 0, 0]),
+        ([0, 0, 0, 0], [0, 0, 0]),
     ] {
         let data = px.repeat((W * H) as usize);
         let img = YuvImage {
@@ -179,4 +180,87 @@ fn rgba_images_reach_the_screen() {
     let at = |x: u32| shown[((H / 2 * W * 2 + x) * 3) as usize];
     assert_eq!((at(2), at(W), at(W * 2 - 3)), (0, 255, 0), "pillarboxed");
     eprintln!("rgba worst error: {worst} levels");
+}
+
+/// Compositor: layers blend bottom to top with premultiplied alpha, each at
+/// its transform and opacity; outside a moved/scaled layer the one below shows.
+#[test]
+fn compositor_blends_layers() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    use void_core::Transform;
+    use void_render::{Compositor, FULL_FRAME, Layer, layer_rect};
+    let color = ColorSpace { matrix: ColorMatrix::Bt709, full_range: true, chroma: ChromaLocation::Left };
+    let (cw, ch) = ((W / 2) as usize, (H / 2) as usize);
+    // Bottom: opaque mid grey (full-range YUV 128,128,128).
+    let y = vec![128u8; (W * H) as usize];
+    let uv = vec![128u8; cw * ch * 2];
+    let grey = || YuvImage {
+        width: W,
+        height: H,
+        layout: PixelLayout::Nv12,
+        planes: [(&y[..], W as usize), (&uv[..], cw * 2), (&[][..], 0)],
+        color,
+    };
+    // Top: white at 50% alpha (premultiplied 128,128,128,128), half size, right half.
+    let white = [128u8, 128, 128, 128].repeat((W * H) as usize);
+    let t = Transform { x: 0.25, y: 0.0, scale: 0.5, opacity: 1.0 };
+    let canvas = [W, H];
+    let layers = [
+        Layer {
+            slot: 1,
+            frame_id: 0,
+            image: grey(),
+            rect: layer_rect([W, H], canvas, FULL_FRAME, &Transform::IDENTITY),
+            opacity: 1.0,
+        },
+        Layer {
+            slot: 2,
+            frame_id: 0,
+            image: YuvImage {
+                width: W,
+                height: H,
+                layout: PixelLayout::Rgba,
+                planes: [(&white, (W * 4) as usize), (&[], 0), (&[], 0)],
+                color,
+            },
+            rect: layer_rect([W, H], canvas, FULL_FRAME, &t),
+            opacity: 1.0,
+        },
+    ];
+    let mut comp = Compositor::new();
+    comp.draw(&device, &queue, &layers, W, H);
+    let px = |data: &[u8], x: u32, y: u32| data[((y * W + x) * 3) as usize];
+    let shown = displayed_rgb(&comp.read_output(&device, &queue).unwrap());
+    // Grey 128 under half-transparent white: 128 + 128·(1 − 0.5) = 192.
+    assert!(px(&shown, W * 3 / 4, H / 2).abs_diff(192) <= 1, "overlay: {}", px(&shown, W * 3 / 4, H / 2));
+    assert!(px(&shown, W / 4, H / 2).abs_diff(128) <= 1, "left half shows the base");
+    assert!(px(&shown, W * 3 / 4, 2).abs_diff(128) <= 1, "above the half-size overlay: base");
+    // A YUV layer at 50% opacity: white over grey = 128 + (255 − 128)·0.5 ≈ 191.
+    let wy = vec![255u8; (W * H) as usize];
+    let layers = [
+        Layer { slot: 1, frame_id: 0, image: grey(), rect: FULL_FRAME, opacity: 1.0 },
+        Layer {
+            slot: 3,
+            frame_id: 0,
+            image: YuvImage {
+                width: W,
+                height: H,
+                layout: PixelLayout::Nv12,
+                planes: [(&wy, W as usize), (&uv, cw * 2), (&[], 0)],
+                color,
+            },
+            rect: FULL_FRAME,
+            opacity: 0.5,
+        },
+    ];
+    comp.draw(&device, &queue, &layers, W, H);
+    let shown = displayed_rgb(&comp.read_output(&device, &queue).unwrap());
+    assert!(px(&shown, W / 2, H / 2).abs_diff(191) <= 1, "50% opacity: {}", px(&shown, W / 2, H / 2));
+    // No layers: black.
+    comp.draw(&device, &queue, &[], W, H);
+    let shown = displayed_rgb(&comp.read_output(&device, &queue).unwrap());
+    assert_eq!(px(&shown, W / 2, H / 2), 0);
 }

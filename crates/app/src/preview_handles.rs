@@ -1,0 +1,226 @@
+//! Move and resize video/image layers on the preview.
+//!
+//! Click a picture to select the topmost layer under the pointer. The
+//! selected layer (at the playhead) gets an outline with corner handles:
+//! drag inside to move it, drag a corner to scale it about its centre. Each
+//! drag is applied live and becomes one undo step (`EditorApp::apply_live`).
+
+use crate::app::EditorApp;
+use egui::{CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use void_core::{ClipId, Project, StreamRef, Time, TrackKind, Transform};
+
+/// Corner handle size and grab distance (screen px).
+const HANDLE: f32 = 7.0;
+const GRAB: f32 = 10.0;
+
+#[derive(Copy, Clone, Debug)]
+pub enum DragMode {
+    Move,
+    /// Scale about the layer's centre (screen position).
+    Scale {
+        center: Pos2,
+    },
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct TransformDrag {
+    clip: ClipId,
+    mode: DragMode,
+    start: Transform,
+    start_pointer: Pos2,
+}
+
+/// The screen rectangle of a clip's picture in a preview drawn at `canvas`.
+pub fn screen_rect(project: &Project, clip: ClipId, canvas: Rect) -> Option<Rect> {
+    let (_, c) = project.clip(clip)?;
+    let v = project.source(c.source)?.video.as_ref()?;
+    let r = void_render::placed_rect([v.width, v.height], [project.width, project.height], &c.transform);
+    Some(Rect::from_min_size(
+        canvas.min + Vec2::new(r[0] * canvas.width(), r[1] * canvas.height()),
+        Vec2::new(r[2] * canvas.width(), r[3] * canvas.height()),
+    ))
+}
+
+/// Video/image clips visible at `t`, top layer first.
+fn visible_at(project: &Project, t: Time) -> Vec<ClipId> {
+    project.tracks_of(TrackKind::Video).rev().filter_map(|tr| tr.clip_at(t)).map(|c| c.id).collect()
+}
+
+/// The selected layer at the playhead (topmost if several are selected).
+fn selected_layer(app: &EditorApp, t: Time) -> Option<ClipId> {
+    visible_at(&app.project, t).into_iter().find(|id| app.selection.contains(id))
+}
+
+/// The transform after dragging to `p` (screen) on a preview drawn at `canvas`.
+fn dragged(d: &TransformDrag, p: Pos2, canvas: Rect) -> Transform {
+    let mut t = d.start;
+    match d.mode {
+        DragMode::Move => {
+            let delta = p - d.start_pointer;
+            t.x = d.start.x + delta.x / canvas.width();
+            t.y = d.start.y + delta.y / canvas.height();
+        }
+        DragMode::Scale { center } => {
+            let from = d.start_pointer.distance(center).max(1.0);
+            t.scale = d.start.scale * p.distance(center) / from;
+        }
+    }
+    t.clamped()
+}
+
+/// Handle interaction and draw handles over the preview picture `canvas`.
+pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
+    let t = app.player.position();
+    let project = app.player.project().clone();
+    let resp = ui.interact(canvas, ui.scope_id().with("preview-layers"), Sense::click_and_drag());
+    let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+    let selected = selected_layer(app, t);
+    let sel_rect = selected.and_then(|id| screen_rect(&project, id, canvas));
+    let corner_at = |p: Pos2| {
+        sel_rect.and_then(|r| {
+            [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()]
+                .into_iter()
+                .position(|c| c.distance(p) <= GRAB)
+        })
+    };
+
+    // Cursor feedback.
+    if app.transform_drag.is_none()
+        && let Some(p) = resp.hover_pos()
+    {
+        match corner_at(p) {
+            Some(0 | 3) => ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe),
+            Some(_) => ui.ctx().set_cursor_icon(CursorIcon::ResizeNeSw),
+            None if sel_rect.is_some_and(|r| r.contains(p)) => ui.ctx().set_cursor_icon(CursorIcon::Grab),
+            None => {}
+        }
+    }
+
+    // Pick the topmost layer under the pointer.
+    let pick = |p: Pos2| {
+        visible_at(&project, t).into_iter().find(|id| screen_rect(&project, *id, canvas).is_some_and(|r| r.contains(p)))
+    };
+
+    if resp.clicked()
+        && let Some(p) = pointer
+    {
+        match pick(p) {
+            Some(id) => app.selection = project.with_links(&[id]).into_iter().collect(),
+            None => app.selection.clear(),
+        }
+    }
+
+    if resp.drag_started()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let target = match (selected, corner_at(p)) {
+            (Some(id), Some(_)) => Some((id, DragMode::Scale { center: sel_rect.unwrap().center() })),
+            (Some(id), None) if sel_rect.is_some_and(|r| r.contains(p)) => Some((id, DragMode::Move)),
+            _ => pick(p).map(|id| {
+                app.selection = project.with_links(&[id]).into_iter().collect();
+                (id, DragMode::Move)
+            }),
+        };
+        if let Some((clip, mode)) = target
+            && let Some((_, c)) = project.clip(clip)
+            && c.stream == StreamRef::Video
+        {
+            app.transform_drag = Some(TransformDrag { clip, mode, start: c.transform, start_pointer: p });
+        }
+    }
+
+    if let Some(d) = app.transform_drag
+        && let Some(p) = resp.interact_pointer_pos().or(pointer)
+    {
+        let nt = dragged(&d, p, canvas);
+        if matches!(d.mode, DragMode::Move) {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        let done = resp.drag_stopped() || !ui.input(|i| i.pointer.any_down());
+        let mut edited = (*project).clone();
+        edited.set_transform(d.clip, nt);
+        let label = if matches!(d.mode, DragMode::Move) { "Move layer" } else { "Resize layer" };
+        app.apply_live(label, edited, done);
+        if done {
+            app.transform_drag = None;
+        }
+    }
+
+    // Outline and handles for the selected layer (after any change this frame).
+    let project = app.player.project().clone();
+    if let Some(r) = selected_layer(app, t).and_then(|id| screen_rect(&project, id, canvas)) {
+        let roles = &app.theme.roles;
+        let painter = ui.painter_at(canvas.expand(HANDLE));
+        painter.rect_stroke(r, 0.0, Stroke::new(1.5, roles.accent), StrokeKind::Middle);
+        for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
+            let h = Rect::from_center_size(c, Vec2::splat(HANDLE));
+            painter.rect_filled(h, 1.0, roles.accent);
+            painter.rect_stroke(h, 1.0, Stroke::new(1.0, roles.letterbox), StrokeKind::Outside);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project_with_image() -> (Project, ClipId) {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let src = p.add_source(void_core::Source {
+            id: 0,
+            path: "/x/logo.png".into(),
+            name: "logo.png".into(),
+            duration: Time::from_seconds(5.0),
+            video: Some(void_core::SourceVideo {
+                width: 1000,
+                height: 1000,
+                frame_rate: void_core::Rational::new(25, 1),
+                codec: "png".into(),
+                bit_rate: 0,
+                kind: void_core::VideoKind::Still,
+            }),
+            audio: vec![],
+            fingerprint: None,
+        });
+        let id = p.append_source(src)[0];
+        (p, id)
+    }
+
+    #[test]
+    fn image_layer_screen_rect_and_drags() {
+        let (mut p, id) = project_with_image();
+        // A 960×540 preview: the square image is 540 px, centred.
+        let canvas = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(960.0, 540.0));
+        let r = screen_rect(&p, id, canvas).unwrap();
+        assert!((r.width() - 540.0).abs() < 0.01 && (r.center().x - 580.0).abs() < 0.01, "{r:?}");
+        // Drag inside by (+96, −54) px: moves 10% right, 10% up.
+        let d = TransformDrag { clip: id, mode: DragMode::Move, start: Transform::IDENTITY, start_pointer: r.center() };
+        let t = dragged(&d, r.center() + Vec2::new(96.0, -54.0), canvas);
+        assert!((t.x - 0.1).abs() < 1e-5 && (t.y + 0.1).abs() < 1e-5 && t.scale == 1.0, "{t:?}");
+        // Drag a corner halfway to the centre: half size.
+        let d = TransformDrag {
+            clip: id,
+            mode: DragMode::Scale { center: r.center() },
+            start: t,
+            start_pointer: r.right_bottom(),
+        };
+        let t2 = dragged(&d, r.center() + (r.right_bottom() - r.center()) * 0.5, canvas);
+        assert!((t2.scale - 0.5).abs() < 1e-5 && t2.x == t.x, "{t2:?}");
+        // The new rect follows: half the size, still centred where it was moved.
+        p.set_transform(id, t2);
+        let r2 = screen_rect(&p, id, canvas).unwrap();
+        assert!((r2.width() - 270.0).abs() < 0.01 && (r2.center().x - (580.0 + 96.0)).abs() < 0.01, "{r2:?}");
+        // Extreme drags stay within limits.
+        let t3 = dragged(&d, r.center(), canvas);
+        assert_eq!(t3.scale, Transform::MIN_SCALE);
+    }
+
+    #[test]
+    fn topmost_visible_layer_first() {
+        let (mut p, id) = project_with_image();
+        let src = p.clip(id).unwrap().1.source;
+        p.add_track(TrackKind::Video);
+        let over = p.place_source_at(src, Time::ZERO, 1)[0];
+        assert_eq!(visible_at(&p, Time::from_seconds(1.0)), vec![over, id]);
+    }
+}

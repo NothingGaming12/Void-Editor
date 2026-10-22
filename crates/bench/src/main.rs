@@ -10,6 +10,7 @@
 //! void-bench export <clip> <clip> [...]   scripted edit → export → verify (see export.rs)
 //! void-bench project <clip> <clip> [--long]   save/load timing, round trip, export identity
 //! void-bench project-writeloop <file.void> / project-check <file.void>   (kill -9 tests)
+//! void-bench layers <clip> <clip> <clip> --count 3 --out DIR   write layers1..N.void (overlay benches)
 //! void-bench all    <files...>
 //! ```
 
@@ -77,6 +78,14 @@ fn main() -> Result<()> {
         "project" => return project::run(&opts.files, &opts.export),
         "project-writeloop" => return project::write_loop(&opts.files[0]),
         "project-check" => return project::check(&opts.files[0]),
+        "export-project" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-export-project.mp4"));
+            return project::export_project(&opts.files[0], &out);
+        }
+        "layers" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-layers"));
+            return project::layers(&opts.files, opts.count.min(4), &out);
+        }
         _ => {}
     }
     if cmd == "export" {

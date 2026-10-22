@@ -198,3 +198,82 @@ pub fn check(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+/// Write `layers1.void` … `layersN.void`: V1 = the first clip full frame;
+/// V2, V3, … = the next clips scaled down in different corners (picture in
+/// picture), all 30 s from 10 s into each source. For layer benchmarks:
+/// `void-editor layers3.void --bench-play 25`.
+pub fn layers(files: &[PathBuf], max: usize, out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    let corners = [(0.0, 0.0, 1.0), (0.27, -0.25, 0.42), (-0.3, 0.27, 0.36), (0.3, 0.3, 0.3)];
+    let sources: Vec<_> = files.iter().map(|f| void_engine::probe_source(f)).collect::<Result<_>>()?;
+    for n in 1..=max.min(corners.len()).min(sources.len()) {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        for (i, src) in sources.iter().take(n).enumerate() {
+            let id = p.add_source(src.clone());
+            if i > 0 {
+                p.add_track(void_core::TrackKind::Video);
+            }
+            let ids = p.place_source_at(id, Time::ZERO, i);
+            let (x, y, scale) = corners[i];
+            for t in &mut p.tracks {
+                for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                    c.source_in = Time::from_seconds(10.0);
+                    c.duration = Time::from_seconds(30.0);
+                }
+            }
+            p.set_transform(ids[0], void_core::Transform { x, y, scale, opacity: 1.0 });
+        }
+        let path = out.join(format!("layers{n}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!("wrote {} ({} video layers)", path.display(), n);
+    }
+    Ok(())
+}
+
+/// Export a saved project (whole timeline, project size and rate) and report
+/// the speed: `void-bench export-project file.void --out out.mp4`.
+pub fn export_project(path: &Path, out: &Path) -> Result<()> {
+    let mut f = file::load(path)?;
+    let (issues, _) = void_engine::media_link::resolve_media(&mut f, Some(path));
+    if !issues.is_empty() {
+        bail!("media missing: {issues:?}");
+    }
+    let p = f.project;
+    let fps = (p.frame_rate.num as f64 / p.frame_rate.den as f64).round() as i64;
+    let preset = Preset::matching(p.width, p.height, fps);
+    let _ = std::fs::remove_file(out);
+    let settings = ExportSettings {
+        path: out.to_path_buf(),
+        preset,
+        codec: Codec::H264,
+        bitrate_kbps: preset.default_kbps(Codec::H264),
+        range: None,
+        separate_audio: false,
+        framing: Framing::Fit,
+        software_fallback: true,
+        force_software: false,
+    };
+    let layers = p.tracks_of(void_core::TrackKind::Video).filter(|t| !t.clips.is_empty()).count();
+    let started = Instant::now();
+    let job = export::start_export(Arc::new(p.clone()), settings, || {});
+    while !job.finished() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pr = job.progress.lock().clone();
+    let secs = started.elapsed().as_secs_f64();
+    println!(
+        "  {} video layer(s): {:?} in {secs:.1} s = {:.2}x realtime, {} frames, encoder {}",
+        layers,
+        pr.phase,
+        p.duration().as_seconds() / secs,
+        pr.frames_done,
+        pr.encoder
+    );
+    if pr.phase != Phase::Done {
+        bail!("export failed");
+    }
+    Ok(())
+}

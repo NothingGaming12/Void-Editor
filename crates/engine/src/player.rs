@@ -1,4 +1,10 @@
-//! Timeline player: owns the decode threads and decides which frame is on screen.
+//! Timeline player: owns the decode threads and decides which frames are on screen.
+//!
+//! Layers: one video worker ("lane") per video track that has clips, each
+//! producing that track's frames (gaps included) into its own queue. Every
+//! UI frame, each lane advances to its frame due now; [`Player::layers`]
+//! returns them bottom to top for the compositor. Commands (seek, play,
+//! project, proxies) go to every lane.
 //!
 //! Clock: while playing, the position is `base + seconds heard` from the audio
 //! device (audio is always rendered, silence included), so video follows audio.
@@ -14,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use void_audio::AudioOutput;
-use void_core::{Project, Rational, Time};
+use void_core::{Project, Rational, Time, TrackId, TrackKind, Transform};
 use void_media::{HwAccel, VideoFrame};
 
 /// Minimum spacing of audio-scrub snippets (a new one replaces the old).
@@ -67,16 +73,39 @@ struct Audio {
     acked_gen: Arc<AtomicU64>,
 }
 
-/// What's on screen.
+/// What's on screen for one layer.
 struct Shown {
     time: Time,
     frame: Option<Arc<VideoFrame>>,
 }
 
+/// One video track's worker and frame queue.
+struct Lane {
+    track: TrackId,
+    cmds: Sender<VideoCmd>,
+    frames: Receiver<TaggedFrame>,
+    upcoming: VecDeque<TaggedFrame>,
+    current: Option<Shown>,
+    /// Generation of `current`. While paused, frames from this or any newer
+    /// generation are shown (scrub previews included).
+    current_generation: u64,
+}
+
+/// A layer on screen, for the compositor.
+pub struct ShownLayer {
+    pub track: TrackId,
+    pub frame: Arc<VideoFrame>,
+    pub transform: Transform,
+}
+
 pub struct Player {
     project: Arc<Project>,
-    video_cmds: Sender<VideoCmd>,
-    frames: Receiver<TaggedFrame>,
+    accel: HwAccel,
+    notify: Arc<dyn Fn() + Send + Sync>,
+    /// Bottom to top.
+    lanes: Vec<Lane>,
+    /// Last proxy state, for lanes started later.
+    proxies: (std::collections::HashMap<void_core::SourceId, std::path::PathBuf>, bool),
     audio: Option<Audio>,
     decode_stats: Arc<DecodeStats>,
     generation: u64,
@@ -89,11 +118,6 @@ pub struct Player {
     base: Time,
     /// Wall time when the clock last started.
     wall_start: Instant,
-    upcoming: VecDeque<TaggedFrame>,
-    current: Option<Shown>,
-    /// Generation of `current`. While paused, frames from this or any newer
-    /// generation are shown (scrub previews included).
-    current_generation: u64,
     fresh: bool,
     stats: PlayerStats,
     /// Clock start for measuring `clock_rate`.
@@ -105,14 +129,8 @@ pub struct Player {
 impl Player {
     /// Start the engine threads. `notify` is called from them whenever a new
     /// frame is ready (use it to request a UI repaint).
-    pub fn new(accel: HwAccel, notify: impl Fn() + Send + 'static) -> Result<Self> {
+    pub fn new(accel: HwAccel, notify: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let decode_stats = Arc::new(DecodeStats::default());
-        let (video_cmds, video_rx) = crossbeam_channel::unbounded();
-        let (frames_tx, frames) = crossbeam_channel::bounded(FRAME_QUEUE);
-        let stats = decode_stats.clone();
-        std::thread::Builder::new()
-            .name("video-decode".into())
-            .spawn(move || video_thread::run(accel, video_rx, frames_tx, stats, notify))?;
 
         let audio = match AudioOutput::open() {
             Ok(output) => {
@@ -134,8 +152,10 @@ impl Player {
 
         Ok(Self {
             project: Arc::new(Project::default()),
-            video_cmds,
-            frames,
+            accel,
+            notify: Arc::new(notify),
+            lanes: Vec::new(),
+            proxies: (Default::default(), true),
             audio,
             decode_stats,
             generation: 0,
@@ -143,9 +163,6 @@ impl Player {
             waiting_for_video: false,
             base: Time::ZERO,
             wall_start: Instant::now(),
-            upcoming: VecDeque::new(),
-            current: None,
-            current_generation: 0,
             fresh: false,
             stats: PlayerStats { queue_min: usize::MAX, ..Default::default() },
             base_for_rate: None,
@@ -161,7 +178,10 @@ impl Player {
         ready: std::collections::HashMap<void_core::SourceId, std::path::PathBuf>,
         enabled: bool,
     ) {
-        let _ = self.video_cmds.send(VideoCmd::Proxies { ready, enabled });
+        self.proxies = (ready.clone(), enabled);
+        for l in &self.lanes {
+            let _ = l.cmds.send(VideoCmd::Proxies { ready: ready.clone(), enabled });
+        }
         if !self.playing {
             let pos = self.position();
             self.seek(pos);
@@ -170,17 +190,63 @@ impl Player {
 
     /// Replace the project snapshot (after an import or edit) and refresh the picture.
     pub fn set_project(&mut self, project: Arc<Project>) {
+        let pos = self.position();
         self.project = project.clone();
-        let _ = self.video_cmds.send(VideoCmd::Project(project.clone()));
+        let lanes_changed = self.sync_lanes();
+        for l in &self.lanes {
+            let _ = l.cmds.send(VideoCmd::Project(project.clone()));
+        }
         if let Some(a) = &self.audio {
             let _ = a.cmds.send(AudioCmd::Project(project));
         }
         // While playing, keep playing: mixer changes are heard after the short
         // output queue, and video picks up the new project within its queue.
+        // A new layer has to catch up, so playback restarts from here then.
         // While paused, re-show the frame at the playhead.
-        if !self.playing {
-            let pos = self.position();
+        if !self.playing || lanes_changed {
             self.seek(pos);
+            self.fresh = true; // redraw even with no layers (black)
+        }
+    }
+
+    /// One lane per video track with clips, in stacking order. Returns
+    /// whether lanes were started or stopped.
+    fn sync_lanes(&mut self) -> bool {
+        let wanted: Vec<TrackId> =
+            self.project.tracks_of(TrackKind::Video).filter(|t| !t.clips.is_empty()).map(|t| t.id).collect();
+        if wanted == self.lanes.iter().map(|l| l.track).collect::<Vec<_>>() {
+            return false;
+        }
+        let mut old: Vec<Lane> = std::mem::take(&mut self.lanes);
+        for track in wanted {
+            match old.iter().position(|l| l.track == track) {
+                Some(i) => self.lanes.push(old.remove(i)),
+                None => match self.spawn_lane(track) {
+                    Ok(lane) => self.lanes.push(lane),
+                    Err(e) => log::error!("video worker for track {track}: {e:#}"),
+                },
+            }
+        }
+        // Lanes left in `old` are dropped: their workers exit when the
+        // command channel closes.
+        self.fresh = true;
+        true
+    }
+
+    fn spawn_lane(&self, track: TrackId) -> Result<Lane> {
+        let (cmds, rx) = crossbeam_channel::unbounded();
+        let (tx, frames) = crossbeam_channel::bounded(FRAME_QUEUE);
+        let (stats, notify, accel) = (self.decode_stats.clone(), self.notify.clone(), self.accel);
+        std::thread::Builder::new()
+            .name(format!("video-decode-{track}"))
+            .spawn(move || video_thread::run(track, accel, rx, tx, stats, move || notify()))?;
+        let _ = cmds.send(VideoCmd::Proxies { ready: self.proxies.0.clone(), enabled: self.proxies.1 });
+        Ok(Lane { track, cmds, frames, upcoming: VecDeque::new(), current: None, current_generation: 0 })
+    }
+
+    fn broadcast(&self, cmd: impl Fn() -> VideoCmd) {
+        for l in &self.lanes {
+            let _ = l.cmds.send(cmd());
         }
     }
 
@@ -244,9 +310,9 @@ impl Player {
         s
     }
 
-    /// Frames queued ahead of the screen right now.
+    /// Frames queued ahead of the screen right now (the emptiest layer).
     pub fn queue_depth(&self) -> usize {
-        self.frames.len() + self.upcoming.len()
+        self.lanes.iter().map(|l| l.frames.len() + l.upcoming.len()).min().unwrap_or(0)
     }
 
     /// Cumulative playback frames decoded, and the worst decode time (ms)
@@ -289,8 +355,11 @@ impl Player {
         self.waiting_for_video = true;
         self.decode_stats.clock.store(self.base.0, Ordering::Relaxed);
         self.generation += 1;
-        self.upcoming.clear();
-        let _ = self.video_cmds.send(VideoCmd::Play { time: self.base, generation: self.generation });
+        for l in &mut self.lanes {
+            l.upcoming.clear();
+        }
+        let (time, generation) = (self.base, self.generation);
+        self.broadcast(|| VideoCmd::Play { time, generation });
         if let Some(a) = &self.audio {
             a.output.set_playing(false);
             let _ = a.cmds.send(AudioCmd::Seek { time: self.base, generation: self.generation });
@@ -304,7 +373,7 @@ impl Player {
         let pos = self.position();
         self.playing = false;
         self.waiting_for_video = false;
-        let _ = self.video_cmds.send(VideoCmd::Pause);
+        self.broadcast(|| VideoCmd::Pause);
         if let Some(a) = &self.audio {
             a.output.set_playing(false);
         }
@@ -318,11 +387,16 @@ impl Player {
             _ => Time::from_frame(pos.to_frame(fps), fps),
         };
         self.generation += 1;
-        self.current_generation = self.generation;
-        self.upcoming.clear();
+        let generation = self.generation;
+        for l in &mut self.lanes {
+            l.current_generation = generation;
+            l.upcoming.clear();
+        }
         // A proxy frame (heavy sources play from the proxy): seek, so the usual
         // at-rest swap to the original happens.
-        if self.current.is_none() || self.current_frame().is_some_and(|f| f.proxy) {
+        let proxy_shown =
+            self.lanes.iter().any(|l| l.current.as_ref().and_then(|s| s.frame.as_ref()).is_some_and(|f| f.proxy));
+        if self.lanes.iter().any(|l| l.current.is_none()) || proxy_shown {
             self.seek(self.base);
         }
     }
@@ -344,8 +418,11 @@ impl Player {
         }
         self.base = time;
         self.generation += 1;
-        self.upcoming.clear();
-        let _ = self.video_cmds.send(VideoCmd::Seek { time, generation: self.generation });
+        for l in &mut self.lanes {
+            l.upcoming.clear();
+        }
+        let generation = self.generation;
+        self.broadcast(|| VideoCmd::Seek { time, generation });
         if let Some(a) = &self.audio {
             let _ = a.cmds.send(AudioCmd::Seek { time, generation: self.generation });
             // Audio scrub: a snippet per new position, at most every SCRUB_INTERVAL.
@@ -380,18 +457,21 @@ impl Player {
         }
 
         if self.waiting_for_video {
-            while self.upcoming.is_empty() {
-                match self.frames.try_recv() {
-                    Ok(t) if t.generation == self.generation => self.upcoming.push_back(t),
-                    Ok(_) => {}
-                    Err(_) => break,
+            let generation = self.generation;
+            for l in &mut self.lanes {
+                while l.upcoming.is_empty() {
+                    match l.frames.try_recv() {
+                        Ok(t) if t.generation == generation => l.upcoming.push_back(t),
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
                 }
             }
-            // Start once the first frame is decoded and the audio for this
-            // position is queued, so neither starts behind the other.
+            // Start once every layer's first frame is decoded and the audio
+            // for this position is queued, so nothing starts behind the rest.
             let audio_ready =
                 self.audio.as_ref().is_none_or(|a| a.acked_gen.load(Ordering::Acquire) == self.generation);
-            if self.upcoming.is_empty() || !audio_ready {
+            if self.lanes.iter().any(|l| l.upcoming.is_empty()) || !audio_ready {
                 return std::mem::take(&mut self.fresh);
             }
             self.waiting_for_video = false;
@@ -410,72 +490,119 @@ impl Player {
                 self.stats.clock_rate = (now - b).as_seconds() / wall;
             }
         }
-        self.stats.queue_min = self.stats.queue_min.min(self.frames.len() + self.upcoming.len());
+        if !self.lanes.is_empty() {
+            self.stats.queue_min = self.stats.queue_min.min(self.queue_depth());
+        }
 
         let frame_dur = Time::from_frame(1, self.frame_rate());
-        let mut changed = None;
-        loop {
-            if self.upcoming.back().is_none_or(|f| f.time <= now) {
-                match self.frames.try_recv() {
-                    Ok(t) if t.generation == self.generation => self.upcoming.push_back(t),
-                    Ok(_) => continue,
-                    Err(_) => {}
+        let generation = self.generation;
+        let (mut any_changed, mut late, mut offset) = (false, false, None);
+        for l in &mut self.lanes {
+            let mut changed = None;
+            loop {
+                if l.upcoming.back().is_none_or(|f| f.time <= now) {
+                    match l.frames.try_recv() {
+                        Ok(t) if t.generation == generation => l.upcoming.push_back(t),
+                        Ok(_) => continue,
+                        Err(_) => {}
+                    }
                 }
-            }
-            if !self.upcoming.front().is_some_and(|f| f.time <= now) {
-                break;
-            }
-            if changed.is_some() {
-                self.stats.skipped += 1;
-            }
-            changed = self.upcoming.pop_front();
-        }
-        if let Some(f) = changed {
-            self.stats.presented += 1;
-            self.stats.last_offset_ms = (f.time - now).as_seconds() * 1000.0;
-            if now - f.time > frame_dur + frame_dur {
-                self.stats.late += 1;
-            }
-            self.current = Some(Shown { time: f.time, frame: f.frame });
-            self.current_generation = self.generation;
-            self.fresh = true;
-        }
-        std::mem::take(&mut self.fresh)
-    }
-
-    /// Paused / scrubbing: show the newest frame from this or a newer generation.
-    fn update_paused(&mut self) -> bool {
-        self.upcoming.clear();
-        let mut newest = None;
-        while let Ok(t) = self.frames.try_recv() {
-            if t.generation >= self.current_generation || self.current.is_none() {
-                if newest.is_some() {
+                if !l.upcoming.front().is_some_and(|f| f.time <= now) {
+                    break;
+                }
+                if changed.is_some() {
                     self.stats.skipped += 1;
                 }
-                self.current_generation = t.generation;
-                newest = Some(t);
+                changed = l.upcoming.pop_front();
+            }
+            if let Some(f) = changed {
+                offset = Some((f.time - now).as_seconds() * 1000.0);
+                late |= now - f.time > frame_dur + frame_dur;
+                l.current = Some(Shown { time: f.time, frame: f.frame });
+                l.current_generation = generation;
+                any_changed = true;
             }
         }
-        if let Some(t) = newest {
+        if any_changed {
             self.stats.presented += 1;
-            self.current = Some(Shown { time: t.time, frame: t.frame });
+            if let Some(o) = offset {
+                self.stats.last_offset_ms = o;
+            }
+            if late {
+                self.stats.late += 1;
+            }
             self.fresh = true;
         }
         std::mem::take(&mut self.fresh)
     }
 
-    /// The frame on screen (`None` inside gaps = black).
+    /// Paused / scrubbing: show each layer's newest frame from this or a newer generation.
+    fn update_paused(&mut self) -> bool {
+        let mut any = false;
+        for l in &mut self.lanes {
+            l.upcoming.clear();
+            let mut newest = None;
+            while let Ok(t) = l.frames.try_recv() {
+                if t.generation >= l.current_generation || l.current.is_none() {
+                    if newest.is_some() {
+                        self.stats.skipped += 1;
+                    }
+                    l.current_generation = t.generation;
+                    newest = Some(t);
+                }
+            }
+            if let Some(t) = newest {
+                l.current = Some(Shown { time: t.time, frame: t.frame });
+                any = true;
+            }
+        }
+        if any {
+            self.stats.presented += 1;
+            self.fresh = true;
+        }
+        std::mem::take(&mut self.fresh)
+    }
+
+    /// The layers on screen, bottom to top (gaps left out), with each clip's
+    /// transform. An empty list means black.
+    pub fn layers(&self) -> Vec<ShownLayer> {
+        self.lanes
+            .iter()
+            .filter_map(|l| {
+                let shown = l.current.as_ref()?;
+                let frame = shown.frame.clone()?;
+                let transform = self
+                    .project
+                    .track(l.track)
+                    .and_then(|t| t.clip_at(shown.time))
+                    .map_or(Transform::IDENTITY, |c| c.transform);
+                Some(ShownLayer { track: l.track, frame, transform })
+            })
+            .collect()
+    }
+
+    /// The topmost frame on screen (`None` = black): stats and the proxy badge.
     pub fn current_frame(&self) -> Option<&Arc<VideoFrame>> {
-        self.current.as_ref().and_then(|s| s.frame.as_ref())
+        self.lanes.iter().rev().find_map(|l| l.current.as_ref().and_then(|s| s.frame.as_ref()))
     }
 
-    /// Timeline time of the frame on screen.
+    /// Whether any layer on screen is a proxy frame.
+    pub fn showing_proxy(&self) -> bool {
+        self.lanes.iter().any(|l| l.current.as_ref().and_then(|s| s.frame.as_ref()).is_some_and(|f| f.proxy))
+    }
+
+    /// Timeline time of the picture on screen (the top layer that has shown one).
     pub fn shown_time(&self) -> Option<Time> {
-        self.current.as_ref().map(|s| s.time)
+        self.lanes.iter().rev().find_map(|l| l.current.as_ref().map(|s| s.time))
     }
 
-    /// True once anything has been shown.
+    /// True once anything has been shown (always, with no video tracks: black).
     pub fn has_picture(&self) -> bool {
-        self.current.is_some()
+        self.lanes.is_empty() || self.lanes.iter().any(|l| l.current.is_some())
+    }
+
+    /// Number of video layers being decoded.
+    pub fn layer_count(&self) -> usize {
+        self.lanes.len()
     }
 }
