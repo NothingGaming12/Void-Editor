@@ -433,6 +433,17 @@ impl EditorApp {
         self.commit();
     }
 
+    /// Reverse `ids` on or off as one undo step, from the first one's state:
+    /// with their linked clips, or (`alone`) just them.
+    pub fn toggle_reverse(&mut self, ids: &[ClipId], alone: bool) {
+        let Some(rev) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| !c.reverse) else { return };
+        let before = self.project.clone();
+        self.edit("Reverse", |p| if alone { p.set_reverse_only(ids, rev) } else { p.set_reverse(ids, rev) });
+        if self.project != before {
+            self.status = Some(if rev { "Reversed".into() } else { "Reverse off".to_string() });
+        }
+    }
+
     /// Which reversed clips are still waiting for their render (the timeline
     /// says "preparing" on them).
     fn refresh_reverse_pending(&mut self) {
@@ -669,16 +680,16 @@ impl EditorApp {
                 self.edit("Keep pitch", |p| p.set_keep_pitch(&ids, keep));
                 self.status = Some(format!("Keep pitch {}", if keep { "on" } else { "off (pitch follows speed)" }));
             }
-            Action::ToggleReverse => {
-                let ids = self.speed_targets();
-                let Some(rev) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| !c.reverse) else {
-                    return;
+            Action::ToggleReverse | Action::ToggleReverseAlone => {
+                let alone = action == Action::ToggleReverseAlone;
+                // With links the picture and its audio turn together; alone,
+                // only the selected clips (else the video clip under the playhead).
+                let ids = if alone && self.selection.is_empty() {
+                    self.project.top_video_at(self.player.position()).map(|h| vec![h.clip.id]).unwrap_or_default()
+                } else {
+                    self.speed_targets()
                 };
-                let before = self.project.clone();
-                self.edit("Reverse", |p| p.set_reverse(&ids, rev));
-                if self.project != before {
-                    self.status = Some(if rev { "Reversed".into() } else { "Reverse off".to_string() });
-                }
+                self.toggle_reverse(&ids, alone);
             }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),

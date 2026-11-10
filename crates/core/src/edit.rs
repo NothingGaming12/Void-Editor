@@ -370,8 +370,15 @@ impl Project {
     /// stills have nothing to reverse and are skipped. Returns whether anything
     /// changed.
     pub fn set_reverse(&mut self, ids: &[ClipId], reverse: bool) -> bool {
+        let all = self.with_links(ids);
+        self.set_reverse_only(&all, reverse)
+    }
+
+    /// Like [`Self::set_reverse`] for exactly `ids`, without their links (a
+    /// picture reversed under forward audio, or the other way round).
+    pub fn set_reverse_only(&mut self, ids: &[ClipId], reverse: bool) -> bool {
         let mut changed = false;
-        for id in self.with_links(ids) {
+        for &id in ids {
             if self.clip(id).is_some_and(|(_, c)| self.is_still(c)) {
                 continue;
             }
@@ -808,6 +815,21 @@ mod tests {
         assert!(!p.set_reverse(&[v[0]], true), "unchanged");
         assert!(p.set_reverse(&[v[0]], false));
         assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| !c.reverse));
+    }
+
+    #[test]
+    fn reverse_follows_links_unless_asked_for_one_clip() {
+        let (mut p, v) = project(2);
+        let audio = |p: &Project, i: usize| p.tracks_of(TrackKind::Audio).next().unwrap().clips[i].reverse;
+        // The picture turns its linked audio with it (one call: one undo step).
+        assert!(p.set_reverse(&[v[0]], true));
+        assert!(p.clip(v[0]).unwrap().1.reverse && audio(&p, 0) && !audio(&p, 1));
+        // Alone: the audio can be flipped back without touching the picture.
+        let a0 = p.tracks_of(TrackKind::Audio).next().unwrap().clips[0].id;
+        assert!(p.set_reverse_only(&[a0], false));
+        assert!(p.clip(v[0]).unwrap().1.reverse && !audio(&p, 0));
+        assert!(p.set_reverse_only(&[v[1]], true));
+        assert!(p.clip(v[1]).unwrap().1.reverse && !audio(&p, 1), "video only");
     }
 
     #[test]

@@ -340,3 +340,60 @@ fn reversed_audio_plays_the_range_backwards_with_speed_and_trims() {
         assert!(silent.iter().all(|s| *s == 0.0), "no render yet means silence");
     }
 }
+
+/// Regression: reversing a clip whose audio has already been played used to
+/// leave it playing forwards, because the mixer kept the clip's open reader
+/// (keyed by clip id) on the original file after the clip was swapped to the
+/// reversed render. The reversed render must be the exact time-reverse of the
+/// forward render, through the same `TimelineAudio` that played the forward one.
+#[test]
+fn reversing_a_clip_that_already_played_reverses_its_audio() {
+    let d = dir("stale");
+    let wav = d.0.join("ramp.wav");
+    let ramp = |i: usize| i as f32 / (RATE as f32 * 4.0) * 0.9;
+    write_wav(&wav, 4.0, ramp);
+    if !ffmpeg(&["-i", wav.to_str().unwrap(), "-f", "null", "-"]) {
+        return;
+    }
+    let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+    let s = p.add_source(probe_source(&wav).unwrap());
+    let clip = p.place_source(s, Time::ZERO)[0];
+    let forward_project = Arc::new(p.clone());
+    let mut audio = TimelineAudio::new(forward_project, RATE);
+    let play = |audio: &mut TimelineAudio, chunk: usize| {
+        let mut out = vec![];
+        let mut buf = vec![0f32; chunk * 2];
+        let mut pos = Time::ZERO;
+        while pos < secs(4.0) {
+            audio.render(pos, &mut buf);
+            out.extend(buf.iter().step_by(2).copied());
+            pos += audio.frames_to_time(chunk);
+        }
+        out
+    };
+    let forward = play(&mut audio, 1024);
+    assert!(forward[RATE as usize] > 0.1, "the forward render is the ramp");
+
+    // Reverse it (as the editor does) and swap the rendered project into the
+    // same mixer.
+    assert!(p.set_reverse(&[clip], true));
+    let ready = reverse::render_all_in(&d.0.join("cache"), &p, &|| false, &|_| {}).unwrap();
+    let rewritten = reverse::rewrite(Arc::new(p.clone()), &ready);
+    audio.set_project(rewritten.clone());
+    let reversed = play(&mut audio, 1024);
+
+    // reversed[t] == forward[end - t], with `end` the clip's length in samples.
+    let len = (4.0 * RATE as f64) as usize;
+    let mut worst = 0.0f32;
+    for i in (0..len).step_by(97) {
+        worst = worst.max((reversed[i] - forward[len - 1 - i]).abs());
+    }
+    assert!(worst < 2e-3, "reversed audio is not the time-reverse of the forward render (worst {worst})");
+    assert!(reversed[RATE as usize / 100] > 0.8, "it starts at the end of the ramp");
+
+    // A fresh mixer (what export builds) agrees.
+    let mut fresh = TimelineAudio::new(rewritten, RATE);
+    let again = play(&mut fresh, 777);
+    let w2 = (0..len).step_by(89).map(|i| (again[i] - reversed[i]).abs()).fold(0.0f32, f32::max);
+    assert!(w2 < 1e-3, "fresh mixer differs by {w2}");
+}

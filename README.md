@@ -82,7 +82,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Clips faster than 200% play from their proxy (decoding the original costs speed × as much); when you stop, the full-quality frame replaces it as usual. Export always uses the originals.
   - The timeline shows the speed on the clip ("200%"; "· resampled" when keep pitch is off).
 - **Blur.** A blur lane under the zoom lane holds blur blocks. Each block blurs rectangles and ellipses you place on the preview (Gaussian or mosaic, adjustable strength), for its time range only. Blocks can overlap: they stack into sub-lanes and apply top lane first (drag a block up or down to reorder). Captions on top of the picture stay sharp unless the block's "Blur text too" is on. Shapes follow the picture under a zoom. Press `B` to add one.
-- **Reverse.** Play a clip backwards, with its linked audio: **Ctrl+R** (selected clips, else the clip under the playhead) or the **Reverse** checkbox in the properties panel.
+- **Reverse.** Play a clip backwards, with its linked audio: **Ctrl+R** (selected clips, else the clip under the playhead) or the **Reverse** checkbox in the properties panel. The linked audio turns with the picture, as one undo step; **Ctrl+Alt+R** (or Alt on the checkbox) reverses just that clip.
   - Long-GOP footage can't be decoded backwards in real time, so the part of the source the clip uses (plus the handles of its transitions) is rendered once in the background to an all-intra file with the frames reversed (the audio to a reversed FLAC), in `~/.cache/void-editor/reverse/`. The clip says "reversed · preparing" until it is ready; meanwhile it plays from its proxy and the sound is silent. After that it plays and scrubs like any clip, and the render survives restarts.
   - Trimming or splitting a reversed clip needs no new render. Trims move the source window the right way round (the end of a reversed clip is the *start* of its footage). Speed (with or without keep pitch), crop, transitions, fades and the rest all work.
   - Export uses the same render, so the file matches the preview frame for frame. Any render that is missing is made first ("Rendering reversed clips…"). The cache is limited to 40 GB (the least recently used renders go first); a 1080p60 render takes about 24 GB per hour of footage, 1080p120 40–80 GB.
@@ -151,7 +151,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Delete / Shift+Delete | Delete (leave gap) / ripple delete |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+] / Ctrl+[ | Clip speed faster / slower |
-| Ctrl+R | Reverse the clip on / off |
+| Ctrl+R / Ctrl+Alt+R | Reverse the clip on / off, with its linked audio / that clip only |
 | Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead) |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
 | B / Shift+K | Add blur block / chroma key on or off for the selected clips |

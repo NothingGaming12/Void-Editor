@@ -308,9 +308,12 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
     let mut rev = clip.reverse;
     let resp = ui
         .checkbox(&mut rev, RichText::new("Reverse").color(r.text))
-        .on_hover_text("Play the clip backwards, with its linked audio (Ctrl+R). Long-GOP footage can't be decoded backwards in real time, so the used range is rendered once in the background.");
+        .on_hover_text("Play the clip backwards, with its linked audio (Ctrl+R; hold Alt, or Ctrl+Alt+R, for this clip only). Long-GOP footage can't be decoded backwards in real time, so the used range is rendered once in the background.");
     if resp.changed() {
-        app.edit("Reverse", |p| p.set_reverse(&ids, rev));
+        // Alt: this clip only, not its linked audio / video.
+        let alone = ui.input(|i| i.modifiers.alt);
+        let ids = if alone { vec![clip.id] } else { ids.clone() };
+        app.edit("Reverse", |p| if alone { p.set_reverse_only(&ids, rev) } else { p.set_reverse(&ids, rev) });
     }
     if clip.reverse {
         reverse_status(app, ui, project, clip);
