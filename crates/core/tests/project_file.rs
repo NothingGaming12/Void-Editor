@@ -247,7 +247,7 @@ fn version_2_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 7"));
+    assert!(file::to_string(&f).contains(&format!("version: {}", file::VERSION)));
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn version_3_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 7"));
+    assert!(file::to_string(&f).contains(&format!("version: {}", file::VERSION)));
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn version_4_file_migrates() {
     assert!(f.project.zooms.is_empty());
     assert!(f.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text()));
     let text = file::to_string(&f);
-    assert!(text.contains("version: 7") && !text.contains("zooms"));
+    assert!(text.contains(&format!("version: {}", file::VERSION)) && !text.contains("zooms"));
     assert_eq!(file::from_str(&text).unwrap(), f);
 }
 
@@ -330,7 +330,11 @@ fn version_5_file_migrates() {
     assert!(!f.project.zooms.is_empty(), "the zoom lane survives");
     assert!(f.project.tracks.iter().flat_map(|t| &t.clips).all(|c| c.chroma_key.is_none()));
     let text = file::to_string(&f);
-    assert!(text.contains("version: 7") && !text.contains("blurs") && !text.contains("chroma_key"));
+    assert!(
+        text.contains(&format!("version: {}", file::VERSION))
+            && !text.contains("blurs")
+            && !text.contains("chroma_key")
+    );
     assert_eq!(file::from_str(&text).unwrap(), f);
 }
 
@@ -348,8 +352,44 @@ fn version_6_file_migrates() {
     assert_eq!((blurs[0].kind, blurs[0].strength, blurs[0].regions.len()), (BlurKind::Mosaic, 0.8, 2));
     assert!(f.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.chroma_key.is_some()));
     let text = file::to_string(&f);
-    assert!(text.contains("version: 7") && !text.contains("lane") && !text.contains("blur_text"));
+    assert!(
+        text.contains(&format!("version: {}", file::VERSION)) && !text.contains("lane") && !text.contains("blur_text")
+    );
     assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn version_7_file_migrates() {
+    // Saved by the v7 build (main at 3b3f23a: keyed, transformed overlay,
+    // zoom, two blur lanes): loads with nothing cropped, and no crop is
+    // written back for uncropped clips.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v7.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert!(clips.iter().all(|c| c.crop.is_none()));
+    assert!(clips.iter().any(|c| c.chroma_key.is_some() && !c.transform.is_identity()));
+    assert_eq!(f.project.blur_lanes(), 2);
+    assert_eq!(f.project.zooms.len(), 1);
+    let text = file::to_string(&f);
+    assert!(text.contains("version: 8") && !text.contains("crop:"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn crops_round_trip_and_repair() {
+    let mut p = complex_project();
+    let v1: Vec<_> = p.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+    let crop = void_core::Crop { left: 0.125, top: 0.25, right: 0.5, bottom: 0.0625 };
+    assert!(p.set_crop(&v1[..2], crop));
+    let text = file::to_string(&ProjectFile::new(p.clone()));
+    assert!(text.contains("crop: (") && text.contains("left: 0.125"));
+    assert_eq!(file::from_str(&text).unwrap().project, p);
+    // Hand-edited nonsense is clamped on load.
+    let wild = text.replace("left: 0.125", "left: 7.0").replace("top: 0.25", "top: -2.0");
+    let fixed = file::from_str(&wild).unwrap().project;
+    let c = fixed.clip(v1[0]).unwrap().1.crop;
+    assert!(c.left + c.right <= 1.0 - void_core::Crop::MIN_VISIBLE + 1e-6 && c.top == 0.0, "{c:?}");
 }
 
 #[test]

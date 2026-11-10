@@ -123,6 +123,10 @@ pub struct Clip {
     /// Makes pixels near a colour transparent (green screen); video clips only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chroma_key: Option<ChromaKey>,
+    /// Edges cut off the picture (video and image clips): the rest stays where
+    /// it was, the cut parts become transparent.
+    #[serde(default, skip_serializing_if = "Crop::is_none")]
+    pub crop: Crop,
 }
 
 fn yes() -> bool {
@@ -253,6 +257,61 @@ impl Transform {
 impl Default for Transform {
     fn default() -> Self {
         Self::IDENTITY
+    }
+}
+
+/// How much of each edge of a video or image clip's picture is cut off, as
+/// fractions of the source frame (0 = nothing, `left + right` < 1). The
+/// remaining picture keeps its place and size: cropping never moves or
+/// rescales it, the cut edges become transparent (layers below show through).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Crop {
+    pub const NONE: Crop = Crop { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
+    /// The smallest part of the frame that stays visible on each axis.
+    pub const MIN_VISIBLE: f32 = 0.01;
+
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
+
+    /// Clamped to sane values: every edge in 0…1 and at least
+    /// [`MIN_VISIBLE`](Self::MIN_VISIBLE) left on each axis (opposite edges
+    /// that cut too much both give way in proportion). Non-finite values are 0.
+    pub fn clamped(self) -> Crop {
+        let edge = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let pair = |a: f32, b: f32| {
+            let (a, b) = (edge(a), edge(b));
+            let max = 1.0 - Self::MIN_VISIBLE;
+            if a + b > max { (a * max / (a + b), b * max / (a + b)) } else { (a, b) }
+        };
+        let (left, right) = pair(self.left, self.right);
+        let (top, bottom) = pair(self.top, self.bottom);
+        Crop { left, top, right, bottom }
+    }
+
+    /// The visible part of a rectangle `r` (x, y, w, h) that shows the whole
+    /// frame: the same rectangle with the cut edges taken off.
+    pub fn of_rect(&self, r: [f32; 4]) -> [f32; 4] {
+        [
+            r[0] + self.left * r[2],
+            r[1] + self.top * r[3],
+            r[2] * (1.0 - self.left - self.right),
+            r[3] * (1.0 - self.top - self.bottom),
+        ]
+    }
+}
+
+impl Default for Crop {
+    fn default() -> Self {
+        Self::NONE
     }
 }
 
@@ -409,6 +468,7 @@ impl Project {
                 max = max.max(c.id).max(c.link.unwrap_or(0));
                 c.speed = c.speed.checked();
                 c.chroma_key = c.chroma_key.map(ChromaKey::clamped);
+                c.crop = c.crop.clamped();
                 if let Some(t) = &mut c.text {
                     t.style = std::mem::take(&mut t.style).clamped();
                 }
@@ -494,6 +554,20 @@ impl Project {
         let t = transform.clamped();
         let changed = c.transform != t;
         c.transform = t;
+        changed
+    }
+
+    /// Set the crop of the video/image clips among `ids` (clamped; text and
+    /// audio clips are skipped). Returns whether anything changed.
+    pub fn set_crop(&mut self, ids: &[ClipId], crop: Crop) -> bool {
+        let crop = crop.clamped();
+        let mut changed = false;
+        for t in &mut self.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && c.stream == StreamRef::Video) {
+                changed |= c.crop != crop;
+                c.crop = crop;
+            }
+        }
         changed
     }
 
@@ -633,6 +707,7 @@ impl Project {
             keep_pitch: true,
             text: None,
             chroma_key: None,
+            crop: Crop::NONE,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id
@@ -727,6 +802,32 @@ pub(crate) mod tests {
         p.set_transform(id, t);
         let right = p.split(&[id], Time::from_seconds(5.0));
         assert_eq!(p.clip(right[0]).unwrap().1.transform, t, "both halves keep the placement");
+    }
+
+    #[test]
+    fn crops_are_clamped_video_only_and_survive_splits() {
+        let mut p = Project::default();
+        let s = p.add_source(src(1, 10.0));
+        let ids = p.append_source(s);
+        let (video, audio) = (ids[0], ids[1]);
+        let text = p.add_text(TextClip::new("x"), Time::ZERO, Time::from_seconds(2.0), 1);
+        let c = Crop { left: 0.1, top: 0.2, right: 0.3, bottom: 0.0 };
+        assert!(p.set_crop(&[video, audio, text], c));
+        assert!(!p.set_crop(&[video], c), "unchanged");
+        assert_eq!(p.clip(video).unwrap().1.crop, c);
+        assert!(p.clip(audio).unwrap().1.crop.is_none() && p.clip(text).unwrap().1.crop.is_none(), "video only");
+        // Too much from both sides: both give way in proportion, 1% stays.
+        p.set_crop(&[video], Crop { left: 0.9, right: 0.9, top: -1.0, bottom: f32::NAN });
+        let k = p.clip(video).unwrap().1.crop;
+        assert!((k.left - 0.495).abs() < 1e-6 && (k.right - 0.495).abs() < 1e-6, "{k:?}");
+        assert_eq!((k.top, k.bottom), (0.0, 0.0));
+        // The visible part of a rectangle.
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        assert!(near(c.of_rect([0.0, 0.0, 1.0, 1.0]), [0.1, 0.2, 0.6, 0.8]));
+        assert!(near(c.of_rect([0.5, 0.5, 0.2, 0.4]), [0.52, 0.58, 0.12, 0.32]));
+        p.set_crop(&[video], c);
+        let right = p.split(&[video], Time::from_seconds(5.0));
+        assert_eq!(p.clip(right[0]).unwrap().1.crop, c, "both halves keep the crop");
     }
 
     #[test]

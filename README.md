@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
-| 7 | Overlays and transforms, clip speed, text, zoom lane (in review), blur and chroma key (in review); crop, transitions | in progress |
+| 7 | Overlays and transforms, clip speed, text, zoom lane (in review), blur and chroma key (in review), crop (in review); transitions | in progress |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -82,6 +82,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Clips faster than 200% play from their proxy (decoding the original costs speed × as much); when you stop, the full-quality frame replaces it as usual. Export always uses the originals.
   - The timeline shows the speed on the clip ("200%"; "· resampled" when keep pitch is off).
 - **Blur.** A blur lane under the zoom lane holds blur blocks. Each block blurs rectangles and ellipses you place on the preview (Gaussian or mosaic, adjustable strength), for its time range only. Blocks can overlap: they stack into sub-lanes and apply top lane first (drag a block up or down to reorder). Captions on top of the picture stay sharp unless the block's "Blur text too" is on. Shapes follow the picture under a zoom. Press `B` to add one.
+- **Crop.** Per video or image clip: cut any of the four edges off the picture (fractions of the source frame). Drag the bar handles in the middle of each edge of the selected picture on the preview (the uncropped frame is outlined while you drag), or type **Left / Right / Top / Bottom** percentages in the properties panel (**Reset** shows the whole frame). The rest of the picture stays where it was, the cut parts show the layers below, and it works with move/scale, zoom, blur, chroma key and Shorts framing. Each drag is one undo step.
 - **Chroma key.** Per clip, in the properties panel: pick the colour (eyedropper on the preview), tolerance, softness and spill reduction. `Shift+K` toggles a green-screen key on the selected clips.
 - **Zoom.** A zoom lane sits above V1 with zoom blocks. A block zooms the whole composited picture (footage, overlays and text) in the preview and in export, with no keyframes.
   - **Z** adds a block: over the in/out marks if set, else over the selected clips, else 3 s at the playhead. A block that would overlap another is cut short; with no room at all you get a message.

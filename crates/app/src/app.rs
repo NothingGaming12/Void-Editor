@@ -1038,6 +1038,7 @@ fn upload(
                 },
                 opacity: l.transform.opacity,
                 key: l.key.filter(|_| !unkeyed),
+                crop: l.crop,
                 text: l.native_size.is_some(),
             }
         })

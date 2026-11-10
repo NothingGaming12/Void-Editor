@@ -17,8 +17,8 @@ pub use compositor::{Compositor, Layer};
 pub use headless::{displayed_rgb, headless_device};
 pub use nv12::Nv12Converter;
 pub use video::{
-    FULL_FRAME, VideoRenderer, YuvImage, fit_rect, layer_rect, native_layer_rect, native_rect, placed_rect,
-    source_rect, zoom_window,
+    FULL_FRAME, VideoRenderer, YuvImage, crop_bounds, fit_rect, layer_rect, native_layer_rect, native_rect,
+    placed_rect, source_rect, zoom_window,
 };
 pub use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 

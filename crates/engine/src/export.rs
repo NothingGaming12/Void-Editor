@@ -1159,6 +1159,7 @@ fn encode_video(
                     },
                     opacity: *opacity,
                     key: if native.is_some() { None } else { clip.chroma_key },
+                    crop: if native.is_some() { void_core::Crop::NONE } else { clip.crop },
                     text: native.is_some(),
                 })
                 .collect();

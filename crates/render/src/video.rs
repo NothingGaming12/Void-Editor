@@ -1,7 +1,7 @@
 //! Upload a YUV frame and convert it to an RGB output texture.
 
 use crate::{ColorSpaceExt, OUTPUT_FORMAT};
-use void_core::{ChromaKey, ColorSpace, PixelLayout, Transform};
+use void_core::{ChromaKey, ColorSpace, Crop, PixelLayout, Transform};
 use wgpu::util::DeviceExt;
 
 /// A borrowed 8-bit image in CPU memory (4:2:0 YUV, or RGBA).
@@ -25,8 +25,9 @@ struct Planes {
 }
 
 /// What the uniform buffer was last written for: colour space, size, crop,
-/// opacity bits and the chroma key (colour, tolerance, softness, spill bits).
-type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>);
+/// opacity bits, the chroma key (colour, tolerance, softness, spill bits) and
+/// the clip's crop edges.
+type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>, [u32; 4]);
 
 /// Converts uploaded YUV frames into an sRGB output texture at the frame's size.
 pub struct VideoRenderer {
@@ -122,7 +123,15 @@ impl VideoRenderer {
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("yuv params"),
-            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1, FULL_FRAME, 1.0, None)),
+            contents: bytemuck::cast_slice(&params_for(
+                ColorSpace::default(),
+                1,
+                1,
+                FULL_FRAME,
+                1.0,
+                None,
+                &Crop::NONE,
+            )),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Self {
@@ -188,14 +197,16 @@ impl VideoRenderer {
     ) -> bool {
         let recreated = self.ensure_output(device, out_w, out_h);
         let view = self.output.as_ref().map(|(_, v)| v.clone()).expect("output exists");
-        self.render(device, queue, img, 0, &view, crop, 1.0, None, true);
+        self.render(device, queue, img, 0, &view, crop, 1.0, None, &Crop::NONE, true);
         recreated
     }
 
     /// Upload `img` and draw it into `target` (any [`OUTPUT_FORMAT`] texture
     /// view): `crop` maps the target to source coordinates (see
     /// [`source_rect`]; outside the source is transparent), blended over what's
-    /// there with premultiplied alpha at `opacity`. `clear` first fills the
+    /// there with premultiplied alpha at `opacity`, keyed by `key` and with
+    /// the clip's `edges` cut off (anti-aliased over one output pixel; an
+    /// uncut side keeps the frame's hard edge). `clear` first fills the
     /// target with opaque black (the bottom layer). A non-zero `frame_id`
     /// equal to the last one drawn skips the upload (the picture is already
     /// on the GPU).
@@ -210,6 +221,7 @@ impl VideoRenderer {
         crop: [f32; 4],
         opacity: f32,
         key: Option<&ChromaKey>,
+        edges: &Crop,
         clear: bool,
     ) {
         let key_bits = key.map(|k| {
@@ -221,12 +233,14 @@ impl VideoRenderer {
                 k.spill.to_bits(),
             ]
         });
-        let cache_key = (img.color, img.width, img.height, crop.map(f32::to_bits), opacity.to_bits(), key_bits);
+        let edge_bits = [edges.left, edges.top, edges.right, edges.bottom].map(f32::to_bits);
+        let cache_key =
+            (img.color, img.width, img.height, crop.map(f32::to_bits), opacity.to_bits(), key_bits, edge_bits);
         if self.params_key != Some(cache_key) {
             queue.write_buffer(
                 &self.params,
                 0,
-                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop, opacity, key)),
+                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop, opacity, key, edges)),
             );
             self.params_key = Some(cache_key);
         }
@@ -476,7 +490,8 @@ fn shader_rect(window: [f32; 4], r: [f32; 4]) -> [f32; 4] {
 }
 
 /// Shader uniform: 3 matrix rows, chroma offset (normalised to texture
-/// coords) plus opacity, and the source crop rectangle.
+/// coords) plus opacity, the source crop rectangle, the chroma key and the
+/// visible source bounds ([`crop_bounds`]).
 fn params_for(
     color: ColorSpace,
     width: u32,
@@ -484,7 +499,8 @@ fn params_for(
     crop: [f32; 4],
     opacity: f32,
     key: Option<&ChromaKey>,
-) -> [[f32; 4]; 7] {
+    edges: &Crop,
+) -> [[f32; 4]; 8] {
     let [r, g, b] = color.yuv_to_rgb_rows();
     let [ox, oy] = color.chroma_offset_px();
     let (key_color, key_params) = match key {
@@ -494,7 +510,27 @@ fn params_for(
         }
         None => ([0.0; 4], [0.0; 4]),
     };
-    [r, g, b, [ox / width as f32, oy / height as f32, opacity.clamp(0.0, 1.0), 0.0], crop, key_color, key_params]
+    [
+        r,
+        g,
+        b,
+        [ox / width as f32, oy / height as f32, opacity.clamp(0.0, 1.0), 0.0],
+        crop,
+        key_color,
+        key_params,
+        crop_bounds(edges),
+    ]
+}
+
+/// The part of the source a cropped clip shows, as source texture
+/// coordinates (min x, min y, max x, max y). A side that isn't cut gets a
+/// bound far outside the frame, so the shader's edge anti-aliasing leaves it
+/// alone and an uncropped clip renders exactly as before.
+pub fn crop_bounds(edges: &Crop) -> [f32; 4] {
+    let e = edges.clamped();
+    let lo = |cut: f32| if cut > 0.0 { cut } else { -1.0 };
+    let hi = |cut: f32| if cut > 0.0 { 1.0 - cut } else { 2.0 };
+    [lo(e.left), lo(e.top), hi(e.right), hi(e.bottom)]
 }
 
 fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, (data, stride): (&[u8], usize), w: u32, h: u32, bpp: u32) {

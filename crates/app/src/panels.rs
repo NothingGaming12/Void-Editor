@@ -427,6 +427,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 );
             }
             if clip.stream == StreamRef::Video {
+                crate::crop_props::show(app, ui, clip);
                 crate::key_props::show(app, ui, clip);
             }
             if matches!(clip.stream, StreamRef::Audio(_)) {
