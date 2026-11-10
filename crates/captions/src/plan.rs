@@ -1,0 +1,438 @@
+//! What to transcribe, and how words map back onto the timeline.
+//!
+//! Everything here is pure (no audio, no model), so it is unit-tested with
+//! invented words. The pieces:
+//!
+//! 1. [`pieces`]: the audio clips of one track that the request covers, each
+//!    as the stretch of its **source file** it plays (trim, split position,
+//!    the in/out range and reverse are all in that range).
+//! 2. [`spans`]: pieces from the same file and stream, close together in the
+//!    source (a jump-cut recording), merged into runs that are transcribed in
+//!    one go, so a word cut in two by a split isn't lost and whisper keeps its
+//!    context across cuts.
+//! 3. [`captions_for_piece`]: the words of a run that fall inside a piece,
+//!    grouped into phrases ([`crate::layout`]) *in source order*, then mapped
+//!    to the timeline through the clip: speed, position, and mirrored for a
+//!    reversed clip (its speech plays backwards, so each phrase's caption is
+//!    on screen over the stretch where that phrase is heard).
+
+use crate::layout::{Layout, Word, phrases};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use void_core::{CaptionItem, Clip, ClipId, Project, Rational, SourceId, StreamRef, Time, TrackId, TrackKind};
+
+/// Runs whose source gap is at most this are transcribed together, seconds.
+pub const MERGE_GAP: f64 = 8.0;
+
+/// Which audio to transcribe: one track, optionally only some of its clips,
+/// optionally only inside a timeline range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scope {
+    pub track: TrackId,
+    /// Only these clips of the track (`None` = every clip).
+    pub clips: Option<BTreeSet<ClipId>>,
+    /// Only this timeline range (`None` = whole clips).
+    pub range: Option<(Time, Time)>,
+}
+
+/// Why there is nothing to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanError {
+    NoTrack,
+    NoClips,
+    /// A clip's source file is missing from the project.
+    NoSource(ClipId),
+}
+
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PlanError::NoTrack => write!(f, "That audio track no longer exists"),
+            PlanError::NoClips => write!(f, "No audio to transcribe there (check the clips or the in/out range)"),
+            PlanError::NoSource(id) => write!(f, "Clip {id} has no source file"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// One audio clip's contribution: the stretch of its source it plays.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    /// The clip (its speed, position and direction map words to the timeline).
+    pub clip: Clip,
+    pub source: SourceId,
+    pub path: PathBuf,
+    /// The ffmpeg stream index inside the file.
+    pub stream: usize,
+    /// The part of the clip's timeline span that is covered.
+    pub timeline: (Time, Time),
+    /// The source range played over `timeline`, seconds (`lo < hi`).
+    pub source_range: (f64, f64),
+}
+
+/// The pieces a request covers, in timeline order.
+pub fn pieces(project: &Project, scope: &Scope) -> Result<Vec<Piece>, PlanError> {
+    let track = project.track(scope.track).filter(|t| t.kind == TrackKind::Audio).ok_or(PlanError::NoTrack)?;
+    let mut out = vec![];
+    for clip in &track.clips {
+        let StreamRef::Audio(stream) = clip.stream else { continue };
+        if scope.clips.as_ref().is_some_and(|set| !set.contains(&clip.id)) {
+            continue;
+        }
+        let (a, b) = match scope.range {
+            Some((lo, hi)) => (clip.start.max(lo), clip.end().min(hi)),
+            None => (clip.start, clip.end()),
+        };
+        if b <= a {
+            continue;
+        }
+        let source = project.source(clip.source).ok_or(PlanError::NoSource(clip.id))?;
+        let (sa, sb) = (clip.source_time(a).as_seconds(), clip.source_time(b).as_seconds());
+        let (lo, hi) = if sa <= sb { (sa, sb) } else { (sb, sa) };
+        out.push(Piece {
+            clip: clip.clone(),
+            source: clip.source,
+            path: source.path.clone(),
+            stream,
+            timeline: (a, b),
+            source_range: (lo.max(0.0), hi.max(lo.max(0.0) + 1e-3)),
+        });
+    }
+    if out.is_empty() { Err(PlanError::NoClips) } else { Ok(out) }
+}
+
+/// A run of one file's audio to transcribe in one go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    pub path: PathBuf,
+    pub stream: usize,
+    pub source: SourceId,
+    /// Source seconds.
+    pub lo: f64,
+    pub hi: f64,
+    /// Indices into the piece list.
+    pub pieces: Vec<usize>,
+}
+
+/// Merge pieces of the same file and stream whose source ranges are within
+/// [`MERGE_GAP`] of each other into runs.
+pub fn spans(pieces: &[Piece]) -> Vec<Span> {
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (pa, pb) = (&pieces[a], &pieces[b]);
+        (pa.source, pa.stream).cmp(&(pb.source, pb.stream)).then(pa.source_range.0.total_cmp(&pb.source_range.0))
+    });
+    let mut out: Vec<Span> = vec![];
+    for i in order {
+        let p = &pieces[i];
+        match out.last_mut() {
+            Some(s) if s.source == p.source && s.stream == p.stream && p.source_range.0 - s.hi <= MERGE_GAP => {
+                s.hi = s.hi.max(p.source_range.1);
+                s.pieces.push(i);
+            }
+            _ => out.push(Span {
+                path: p.path.clone(),
+                stream: p.stream,
+                source: p.source,
+                lo: p.source_range.0,
+                hi: p.source_range.1,
+                pieces: vec![i],
+            }),
+        }
+    }
+    out
+}
+
+/// The words (source seconds) whose middle falls inside the piece's range.
+pub fn words_in<'a>(piece: &Piece, words: &'a [Word]) -> Vec<&'a Word> {
+    words.iter().filter(|w| w.mid() >= piece.source_range.0 && w.mid() < piece.source_range.1).collect()
+}
+
+/// Snap a timeline interval to whole frames (start down, end up), at least
+/// one frame long.
+fn snap(start: Time, end: Time, fps: Rational) -> (Time, Time) {
+    let s = start.to_frame(fps);
+    let mut e = end.to_frame(fps);
+    if Time::from_frame(e, fps) < end {
+        e += 1;
+    }
+    (Time::from_frame(s, fps), Time::from_frame(e.max(s + 1), fps))
+}
+
+/// The captions for one piece. `words` are the span's words in source
+/// seconds. Phrases are laid out in source order (so a reversed clip's
+/// sentences stay whole), then each is placed over the timeline stretch where
+/// its words are heard, clamped to the piece and snapped to frames. The result
+/// is in timeline order and never overlaps itself.
+pub fn captions_for_piece(piece: &Piece, words: &[Word], layout: &Layout, fps: Rational) -> Vec<CaptionItem> {
+    let own: Vec<Word> = words_in(piece, words).into_iter().cloned().collect();
+    let (t0, t1) = piece.timeline;
+    let mut items: Vec<CaptionItem> = phrases(&own, layout)
+        .into_iter()
+        .filter_map(|ph| {
+            let a = piece.clip.timeline_time(Time::from_seconds(ph.start));
+            let b = piece.clip.timeline_time(Time::from_seconds(ph.end));
+            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            let (start, end) = (start.max(t0), end.min(t1));
+            (end > start).then(|| {
+                let (start, end) = snap(start, end, fps);
+                CaptionItem { start, duration: end - start, text: ph.text }
+            })
+        })
+        .collect();
+    items.sort_by_key(|i| i.start);
+    for i in 1..items.len() {
+        let next = items[i].start;
+        let prev = &mut items[i - 1];
+        if prev.start + prev.duration > next {
+            prev.duration = next - prev.start;
+        }
+    }
+    items.retain(|i| i.duration > Time::ZERO);
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use void_core::{Edge, Source, SourceAudio, SourceVideo, Speed};
+
+    const FPS: Rational = Rational::new(60, 1);
+
+    fn t(s: f64) -> Time {
+        Time::from_seconds(s)
+    }
+
+    /// A 60 s recording with two audio streams (game on 1, mic on 2), a
+    /// video and an unrelated music file; returns the project and the ids.
+    fn project() -> (Project, TrackIds) {
+        let mut p = Project::new(FPS, 1920, 1080);
+        let rec = p.add_source(Source {
+            id: 0,
+            path: "/rec.mkv".into(),
+            name: "rec.mkv".into(),
+            duration: t(60.0),
+            video: Some(SourceVideo {
+                width: 1920,
+                height: 1080,
+                frame_rate: FPS,
+                codec: "h264".into(),
+                bit_rate: 0,
+                kind: Default::default(),
+            }),
+            audio: vec![
+                SourceAudio { stream: 1, channels: 2, sample_rate: 48_000, title: Some("Game".into()) },
+                SourceAudio { stream: 2, channels: 1, sample_rate: 48_000, title: Some("Mic".into()) },
+            ],
+            fingerprint: None,
+        });
+        let music = p.add_source(Source {
+            id: 0,
+            path: "/music.mp3".into(),
+            name: "music.mp3".into(),
+            duration: t(30.0),
+            video: None,
+            audio: vec![SourceAudio { stream: 0, channels: 2, sample_rate: 44_100, title: None }],
+            fingerprint: None,
+        });
+        let ids = p.place_source_at(rec, Time::ZERO, 0); // V1, A1 (game), A2 (mic)
+        let m = p.place_source_at(music, Time::ZERO, 0);
+        let track = |p: &Project, id| p.clip(id).unwrap().0.id;
+        let ids =
+            TrackIds { game: track(&p, ids[1]), mic: track(&p, ids[2]), music: track(&p, m[0]), mic_clip: ids[2] };
+        (p, ids)
+    }
+
+    struct TrackIds {
+        game: TrackId,
+        mic: TrackId,
+        music: TrackId,
+        mic_clip: ClipId,
+    }
+
+    fn scope(track: TrackId) -> Scope {
+        Scope { track, clips: None, range: None }
+    }
+
+    #[test]
+    fn only_the_chosen_track_is_ever_used() {
+        let (p, ids) = project();
+        let mic = pieces(&p, &scope(ids.mic)).unwrap();
+        assert_eq!(mic.len(), 1);
+        assert_eq!((mic[0].stream, mic[0].path.to_str()), (2, Some("/rec.mkv")));
+        assert_eq!(mic[0].source_range, (0.0, 60.0));
+        // Neither the game stream of the same file nor the music appear.
+        let game = pieces(&p, &scope(ids.game)).unwrap();
+        assert_eq!(game[0].stream, 1);
+        let music = pieces(&p, &scope(ids.music)).unwrap();
+        assert_eq!(music[0].path.to_str(), Some("/music.mp3"));
+        // A video track is no audio track.
+        let video = p.tracks_of(TrackKind::Video).next().unwrap().id;
+        assert_eq!(pieces(&p, &scope(video)).unwrap_err(), PlanError::NoTrack);
+        assert_eq!(pieces(&p, &scope(9999)).unwrap_err(), PlanError::NoTrack);
+    }
+
+    #[test]
+    fn gain_mute_fades_and_track_volume_do_not_change_the_plan() {
+        let (mut p, ids) = project();
+        let before = pieces(&p, &scope(ids.mic)).unwrap();
+        p.set_clip_gain(&[ids.mic_clip], void_core::edit::MIN_GAIN_DB);
+        p.set_track_mute(ids.mic, true);
+        p.set_track_volume(ids.mic, -60.0);
+        p.set_fade(ids.mic_clip, Edge::Start, t(2.0));
+        let after = pieces(&p, &scope(ids.mic)).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!((before[0].source_range, before[0].stream), (after[0].source_range, after[0].stream));
+    }
+
+    #[test]
+    fn selection_and_range_narrow_the_pieces() {
+        let (mut p, ids) = project();
+        let right = p.split(&[ids.mic_clip], t(20.0)); // linked: video + 2 audio halves
+        let mic_right = right.iter().copied().find(|id| p.clip(*id).unwrap().0.id == ids.mic).unwrap();
+        let all = pieces(&p, &scope(ids.mic)).unwrap();
+        assert_eq!(all.len(), 2);
+        let sel = Scope { clips: Some([mic_right].into()), ..scope(ids.mic) };
+        let one = pieces(&p, &sel).unwrap();
+        assert_eq!((one.len(), one[0].source_range), (1, (20.0, 60.0)));
+        let ranged = Scope { range: Some((t(15.0), t(25.0))), ..scope(ids.mic) };
+        let r = pieces(&p, &ranged).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].source_range, r[1].source_range), ((15.0, 20.0), (20.0, 25.0)));
+        assert_eq!(r[0].timeline, (t(15.0), t(20.0)));
+        let outside = Scope { range: Some((t(70.0), t(80.0))), ..scope(ids.mic) };
+        assert_eq!(pieces(&p, &outside).unwrap_err(), PlanError::NoClips);
+    }
+
+    #[test]
+    fn trims_and_speed_choose_the_source_range() {
+        let (mut p, ids) = project();
+        // Trim 10 s off the head, then play at 2×: 50 s of source in 25 s.
+        p.trim(ids.mic_clip, Edge::Start, t(10.0), false);
+        let sp = Speed::from_f64(2.0);
+        p.set_speed(&[ids.mic_clip], sp);
+        let pc = pieces(&p, &scope(ids.mic)).unwrap();
+        assert_eq!(pc[0].source_range, (10.0, 60.0));
+        assert_eq!((pc[0].timeline.0, pc[0].timeline.1), (t(10.0), t(35.0)));
+    }
+
+    #[test]
+    fn close_runs_merge_and_distant_ones_do_not() {
+        let (mut p, ids) = project();
+        // Cut the middle out: 0-10 | 14-60 (4 s of source gap) and 0-10 | 30-60 after a longer cut.
+        let right = p.split(&[ids.mic_clip], t(10.0));
+        let r_mic = right.iter().copied().find(|id| p.clip(*id).unwrap().0.id == ids.mic).unwrap();
+        p.trim(r_mic, Edge::Start, t(14.0), false);
+        let sp = spans(&pieces(&p, &scope(ids.mic)).unwrap());
+        assert_eq!(sp.len(), 1, "a 4 s gap keeps the context");
+        assert_eq!((sp[0].lo, sp[0].hi, sp[0].pieces.len()), (0.0, 60.0, 2));
+        p.trim(r_mic, Edge::Start, t(30.0), false);
+        let sp = spans(&pieces(&p, &scope(ids.mic)).unwrap());
+        assert_eq!(sp.len(), 2, "a 20 s gap is not transcribed");
+        assert_eq!((sp[0].hi, sp[1].lo), (10.0, 30.0));
+        // Another stream of the same file is never merged in.
+        let both: Vec<Piece> = [ids.mic, ids.game].iter().flat_map(|t| pieces(&p, &scope(*t)).unwrap()).collect();
+        assert!(spans(&both).iter().all(|s| s.pieces.iter().all(|&i| both[i].stream == s.stream)));
+    }
+
+    fn speech(from: f64, n: usize) -> Vec<Word> {
+        (0..n).map(|i| Word::new(&format!("w{}", from as usize + i), from + i as f64, from + i as f64 + 0.8)).collect()
+    }
+
+    #[test]
+    fn captions_land_where_the_words_are_heard() {
+        let (mut p, ids) = project();
+        // The clip starts 5 s into the timeline after a trim of its head.
+        p.trim(ids.mic_clip, Edge::Start, t(10.0), false); // source 10.. at timeline 10
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        let words = speech(8.0, 12); // 8 .. 19.8: the first two are before the clip's range
+        let layout =
+            Layout { max_line_chars: 100, max_lines: 1, max_seconds: 100.0, gap_break: 5.0, ..Layout::landscape() };
+        let caps = captions_for_piece(&piece, &words, &layout, FPS);
+        assert_eq!(caps.len(), 1);
+        let text = &caps[0].text;
+        assert!(!text.contains("w8") && text.starts_with("w10") && text.ends_with("w19"), "{text}");
+        // First kept word w10 starts at source 10 s = timeline 10 s (an 8 s pause is cut by the break too).
+        assert_eq!(caps[0].start, t(10.0));
+    }
+
+    #[test]
+    fn speed_scales_caption_times_and_a_moved_clip_shifts_them() {
+        let (mut p, ids) = project();
+        let sp = Speed::from_f64(2.0);
+        p.set_speed(&[ids.mic_clip], sp); // 60 s of source in 30 s
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        let words = vec![Word::new("hello", 10.0, 10.8), Word::new("world", 11.0, 11.8)];
+        let layout = Layout { hold: 0.0, min_seconds: 0.0, ..Layout::landscape() };
+        let caps = captions_for_piece(&piece, &words, &layout, FPS);
+        assert_eq!(caps.len(), 1);
+        // Source 10 s -> timeline 5 s; 11.8 s -> 5.9 s.
+        assert_eq!(caps[0].start, t(5.0));
+        let end = (caps[0].start + caps[0].duration).as_seconds();
+        // "world" ends at 11.6 s after the word-length cap: 5.8 s on the timeline.
+        assert!((5.75..6.0).contains(&end), "{end}");
+        // Moving the clip later moves the caption with it.
+        let mut moved = piece.clone();
+        moved.clip.start = t(100.0);
+        moved.timeline = (t(100.0), t(130.0));
+        let caps = captions_for_piece(&moved, &words, &layout, FPS);
+        assert_eq!(caps[0].start, t(105.0));
+    }
+
+    #[test]
+    fn a_reversed_clip_keeps_phrases_whole_and_mirrors_their_time() {
+        let (mut p, ids) = project();
+        p.trim(ids.mic_clip, Edge::End, t(30.0), false); // source 0..30
+        p.set_reverse(&[ids.mic_clip], true);
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        // Two sentences: heard in reverse order, each as a whole.
+        let words = vec![
+            Word::new("First", 2.0, 2.4),
+            Word::new("sentence.", 2.5, 3.0),
+            Word::new("Second", 20.0, 20.4),
+            Word::new("one.", 20.5, 21.0),
+        ];
+        let layout = Layout { hold: 0.0, min_seconds: 0.0, ..Layout::landscape() };
+        let caps = captions_for_piece(&piece, &words, &layout, FPS);
+        assert_eq!(caps.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Second one.", "First sentence."]);
+        // The later source sentence plays first: timeline = 30 - source.
+        let (a, b) = (&caps[0], &caps[1]);
+        assert!((a.start.as_seconds() - 9.0).abs() < 0.05, "{:?}", a.start);
+        assert!((b.start.as_seconds() - 27.0).abs() < 0.05, "{:?}", b.start);
+        assert!(a.start + a.duration <= b.start);
+    }
+
+    #[test]
+    fn captions_stay_inside_a_ranged_piece_and_on_whole_frames() {
+        let (p, ids) = project();
+        let ranged = Scope { range: Some((t(10.0), t(12.0))), ..scope(ids.mic) };
+        let piece = pieces(&p, &ranged).unwrap().remove(0);
+        // One sentence running 11 s..15 s: it is cut at the range end.
+        let words = vec![Word::new("long", 11.0, 12.0), Word::new("sentence", 12.1, 15.0)];
+        let layout = Layout { hold: 0.0, min_seconds: 0.0, ..Layout::landscape() };
+        let caps = captions_for_piece(&piece, &words, &layout, FPS);
+        // Only "long" has its middle inside 10..12.
+        assert_eq!(caps.len(), 1);
+        assert_eq!(caps[0].text, "long");
+        assert!(caps[0].start + caps[0].duration <= t(12.0));
+        for c in &caps {
+            assert_eq!(c.start.to_frame(FPS) as f64, (c.start.as_seconds() * 60.0).round());
+        }
+    }
+
+    #[test]
+    fn split_pieces_share_a_span_so_a_word_on_the_cut_is_heard_once() {
+        let (mut p, ids) = project();
+        p.split(&[ids.mic_clip], t(10.0));
+        let pc = pieces(&p, &scope(ids.mic)).unwrap();
+        assert_eq!(pc.len(), 2);
+        let sp = spans(&pc);
+        assert_eq!(sp.len(), 1);
+        let words = vec![Word::new("straddling", 9.7, 10.4), Word::new("next", 12.0, 12.4)];
+        let layout = Layout::landscape();
+        let all: Vec<_> = pc.iter().flat_map(|piece| captions_for_piece(piece, &words, &layout, FPS)).collect();
+        let n = all.iter().filter(|c| c.text.contains("straddling")).count();
+        assert_eq!(n, 1, "{all:?}");
+    }
+}

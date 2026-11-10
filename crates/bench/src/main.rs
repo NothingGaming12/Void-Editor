@@ -15,6 +15,7 @@
 //! void-bench all    <files...>
 //! ```
 
+mod captions;
 mod color;
 mod export;
 mod project;
@@ -34,6 +35,10 @@ struct Opts {
     reference: Option<PathBuf>,
     files: Vec<PathBuf>,
     export: export::ExportOpts,
+    model: String,
+    language: String,
+    track: Option<String>,
+    cpu: bool,
 }
 
 fn main() -> Result<()> {
@@ -49,6 +54,10 @@ fn main() -> Result<()> {
         reference: None,
         files: vec![],
         export: Default::default(),
+        model: "small".into(),
+        language: "auto".into(),
+        track: None,
+        cpu: false,
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -73,6 +82,10 @@ fn main() -> Result<()> {
             "--size" => opts.export.size = args.next(),
             "--fps" => opts.export.fps = Some(args.next().context("--fps N")?.parse()?),
             "--out" => opts.export.out = Some(args.next().context("--out PATH")?.into()),
+            "--model" => opts.model = args.next().context("--model ID")?,
+            "--language" => opts.language = args.next().context("--language CODE")?,
+            "--track" => opts.track = args.next(),
+            "--cpu" => opts.cpu = true,
             "--frame" => opts.frame = args.next().context("--frame N")?.parse()?,
             _ => opts.files.push(a.into()),
         }
@@ -116,6 +129,21 @@ fn main() -> Result<()> {
         "reverse" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-reverse"));
             return project::reverse(&opts.files, &out);
+        }
+        "captions-model" => return captions::download(&opts.files[0].to_string_lossy()),
+        "captions" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-captions"));
+            return captions::project(&opts.files[0], &out);
+        }
+        "captions-run" => {
+            return captions::run(
+                &opts.files[0],
+                opts.track.as_deref(),
+                &opts.model,
+                &opts.language,
+                opts.cpu,
+                opts.export.out.as_deref(),
+            );
         }
         "reverse-prepare" => return project::reverse_prepare(&opts.files[0]),
         "reverse-build" => return project::reverse_build(&opts.files, opts.seconds.max(1.0)),

@@ -62,6 +62,7 @@ pub struct EditorApp {
     pub new_project: crate::new_project::NewProjectDialog,
     pub tts: crate::tts::TtsDialog,
     pub bleep: crate::bleep::BleepDialog,
+    pub captions: crate::captions_ui::CaptionsDialog,
     /// Media item selected in the media list (Delete removes it).
     pub media_selected: Option<SourceId>,
     /// Media waiting for "remove its clips too?" confirmation.
@@ -172,6 +173,7 @@ impl EditorApp {
             new_project: Default::default(),
             tts: Default::default(),
             bleep: Default::default(),
+            captions: Default::default(),
             media_selected: None,
             pending_remove: None,
             pending_track_delete: None,
@@ -681,6 +683,8 @@ impl EditorApp {
             }
             Action::AddText => self.add_text(),
             Action::TextToSpeech => self.tts.open(),
+            Action::GenerateCaptions => self.open_captions(),
+            Action::RemoveCaptions => self.remove_captions(),
             Action::AddBleep => self.bleep.open(),
             Action::BleepSelection => self.bleep_selection(),
             Action::AddZoom => self.add_zoom(),
@@ -967,6 +971,7 @@ impl eframe::App for EditorApp {
         crate::new_project::show(self, &ctx);
         crate::tts::show(self, &ctx);
         crate::bleep::show(self, &ctx);
+        crate::captions_ui::show(self, &ctx);
         crate::panels::remove_media_prompt(self, &ctx);
         crate::panels::delete_track_prompt(self, &ctx);
         crate::session::show(self, &ctx, prompts);

@@ -16,9 +16,11 @@ jobs:
         # rust: cargo, rustfmt, clippy · clang: bindgen · ffmpeg: linked libraries
         # rubberband: keep-pitch speed changes (linked directly)
         # vulkan-swrast: Mesa lavapipe, so the GPU colour test runs on the CPU
+        # cmake: builds whisper.cpp (auto captions). CI builds it without the Vulkan
+        # backend (--no-default-features): its shader build fails to link on this image.
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust clang pkgconf ffmpeg rubberband libva alsa-lib vulkan-icd-loader vulkan-swrast
+            git rust clang pkgconf ffmpeg rubberband libva alsa-lib vulkan-icd-loader vulkan-swrast cmake
 
       - uses: actions/checkout@v5
 
@@ -28,7 +30,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-default-features

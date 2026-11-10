@@ -23,6 +23,12 @@ pub struct Settings {
     pub image_seconds: f64,
     /// Length of a new transition, seconds.
     pub transition_seconds: f64,
+    /// Whisper model for auto captions (`void_captions::Model::id`).
+    pub caption_model: String,
+    /// Caption language: a code such as `en`, or `auto`.
+    pub caption_language: String,
+    /// Run whisper on the GPU (Vulkan) when it works.
+    pub caption_gpu: bool,
     /// Export dialog: last folder, file name and every option. Kept here so a
     /// new project starts from them instead of a default path.
     pub export: void_core::file::ExportPrefs,
@@ -35,6 +41,9 @@ impl Default for Settings {
             project_folder: None,
             image_seconds: 5.0,
             transition_seconds: void_core::DEFAULT_TRANSITION_SECONDS,
+            caption_model: void_captions::Model::DEFAULT.id().into(),
+            caption_language: "auto".into(),
+            caption_gpu: true,
             export: Default::default(),
         }
     }

@@ -1,0 +1,280 @@
+//! Grouping timed words into caption phrases: short, one or two lines,
+//! broken at pauses and sentence ends.
+
+/// One recognised word, in seconds of the **source file's** audio.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Word {
+    pub fn new(text: &str, start: f64, end: f64) -> Self {
+        Word { text: text.trim().to_string(), start, end }
+    }
+
+    pub fn mid(&self) -> f64 {
+        (self.start + self.end) / 2.0
+    }
+}
+
+/// How phrases are cut.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    /// Most characters on a line.
+    pub max_line_chars: usize,
+    /// Most lines in a caption (the character budget is `max_line_chars × max_lines`).
+    pub max_lines: usize,
+    /// Longest a caption stays on screen, seconds.
+    pub max_seconds: f64,
+    /// A silence longer than this starts a new caption.
+    pub gap_break: f64,
+    /// Shortest a caption is held, when the next one leaves room.
+    pub min_seconds: f64,
+    /// Held this long after the last word (when the next caption leaves room).
+    pub hold: f64,
+}
+
+impl Layout {
+    /// 16:9: wide lines, up to 5 s on screen.
+    pub fn landscape() -> Self {
+        Layout { max_line_chars: 42, max_lines: 2, max_seconds: 5.0, gap_break: 0.6, min_seconds: 0.6, hold: 0.15 }
+    }
+
+    /// 9:16 (Shorts): narrow lines, quicker captions.
+    pub fn vertical() -> Self {
+        Layout { max_line_chars: 20, max_lines: 2, max_seconds: 3.0, gap_break: 0.5, min_seconds: 0.5, hold: 0.1 }
+    }
+
+    /// The layout that suits a project frame.
+    pub fn for_canvas(width: u32, height: u32) -> Self {
+        if height > width { Self::vertical() } else { Self::landscape() }
+    }
+}
+
+/// A caption's words laid out, in source seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Phrase {
+    /// The text, with a line break where it wraps.
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Whisper's non-speech markers: `[BLANK_AUDIO]`, `(music)`, `♪`.
+pub fn is_non_speech(text: &str) -> bool {
+    let t = text.trim();
+    t.is_empty()
+        || (t.starts_with('[') && t.ends_with(']'))
+        || (t.starts_with('(') && t.ends_with(')'))
+        || t.chars().all(|c| !c.is_alphanumeric())
+            && t.chars().any(|c| matches!(c, '♪' | '♫' | '♬' | '*' | '_' | '-' | '–' | '—'))
+}
+
+fn ends_sentence(w: &str) -> bool {
+    w.trim_end_matches(['"', '\'', ')', '”']).ends_with(['.', '?', '!', '…'])
+}
+
+fn ends_clause(w: &str) -> bool {
+    w.trim_end_matches(['"', '\'', ')', '”']).ends_with([',', ';', ':', '—'])
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// The best way to show `words` on at most two lines: the longest line's
+/// length and the index where the second line starts (`words.len()` = one
+/// line). Two lines split where the longest is shortest; ties go to the
+/// shorter first line (a pyramid reads better).
+fn best_split(words: &[&str], max_line_chars: usize) -> (usize, usize) {
+    let total: usize = words.iter().map(|w| chars(w)).sum::<usize>() + words.len().saturating_sub(1);
+    if total <= max_line_chars || words.len() < 2 {
+        return (total, words.len());
+    }
+    let mut best = (usize::MAX, 1);
+    for i in 1..words.len() {
+        let a: usize = words[..i].iter().map(|w| chars(w)).sum::<usize>() + i - 1;
+        let b: usize = words[i..].iter().map(|w| chars(w)).sum::<usize>() + words.len() - i - 1;
+        let longest = a.max(b);
+        if longest < best.0 {
+            best = (longest, i);
+        }
+    }
+    best
+}
+
+/// Break `words` into at most two lines (see [`best_split`]), joined with
+/// `\n`; one line when it fits in `max_line_chars`.
+pub fn break_lines(words: &[&str], max_line_chars: usize) -> String {
+    match best_split(words, max_line_chars) {
+        (_, i) if i >= words.len() => words.join(" "),
+        (_, i) => format!("{}\n{}", words[..i].join(" "), words[i..].join(" ")),
+    }
+}
+
+/// Group `words` (in time order) into phrases. A new phrase starts at a
+/// pause, after a sentence end, after a comma once the phrase is a line
+/// long, and whenever the next word would overflow the character or time
+/// budget. Non-speech markers are dropped. Ends are stretched to the layout's
+/// hold and minimum, never past the next phrase.
+pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
+    let mut out: Vec<Vec<&Word>> = vec![];
+    let mut cur: Vec<&Word> = vec![];
+    let mut cur_chars = 0usize;
+    // Whether `cur` plus `w` no longer fits the lines allowed.
+    let overflows = |cur: &[&Word], w: &Word| {
+        let texts: Vec<&str> = cur.iter().map(|w| w.text.as_str()).chain([w.text.as_str()]).collect();
+        let longest = if layout.max_lines < 2 {
+            texts.iter().map(|t| chars(t)).sum::<usize>() + texts.len() - 1
+        } else {
+            best_split(&texts, layout.max_line_chars).0
+        };
+        longest > layout.max_line_chars
+    };
+    // A word's end is where whisper thinks the sound stops, which is
+    // unreliable around pauses and music: never hold a word longer than its
+    // length plausibly takes to say.
+    let words: Vec<Word> = words
+        .iter()
+        .map(|w| Word { end: w.end.min(w.start + (0.4f64).max(0.12 * chars(&w.text) as f64)), ..w.clone() })
+        .collect();
+    for w in words.iter().filter(|w| !is_non_speech(&w.text)) {
+        if let Some(last) = cur.last() {
+            let too_long = overflows(&cur, w);
+            let paused = w.start - last.end > layout.gap_break;
+            let too_slow = w.end - cur[0].start > layout.max_seconds;
+            let sentence = ends_sentence(&last.text);
+            let clause = ends_clause(&last.text) && cur_chars >= layout.max_line_chars;
+            if too_long || paused || too_slow || sentence || clause {
+                out.push(std::mem::take(&mut cur));
+                cur_chars = 0;
+            }
+        }
+        cur_chars += chars(&w.text) + usize::from(!cur.is_empty());
+        cur.push(w);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    let mut phrases: Vec<Phrase> = out
+        .iter()
+        .map(|ws| {
+            let texts: Vec<&str> = ws.iter().map(|w| w.text.as_str()).collect();
+            Phrase {
+                text: break_lines(&texts, layout.max_line_chars),
+                start: ws[0].start,
+                end: ws[ws.len() - 1].end.max(ws[0].start),
+            }
+        })
+        .collect();
+    for i in 0..phrases.len() {
+        let room = phrases.get(i + 1).map_or(f64::INFINITY, |n| n.start);
+        let p = &mut phrases[i];
+        p.end = (p.end + layout.hold).max(p.start + layout.min_seconds).min(room).max(p.start);
+    }
+    phrases
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Words spoken one per `step` seconds from `start`.
+    fn say(text: &str, start: f64, step: f64) -> Vec<Word> {
+        text.split_whitespace()
+            .enumerate()
+            .map(|(i, w)| Word::new(w, start + i as f64 * step, start + i as f64 * step + step * 0.8))
+            .collect()
+    }
+
+    #[test]
+    fn short_speech_is_one_caption() {
+        let p = phrases(&say("Hello there my friend", 1.0, 0.3), &Layout::landscape());
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].text, "Hello there my friend");
+        assert_eq!(p[0].start, 1.0);
+        assert!(p[0].end > 1.9, "held a moment after the last word");
+    }
+
+    #[test]
+    fn pauses_and_sentence_ends_start_new_captions() {
+        let mut w = say("First thing.", 0.0, 0.3);
+        w.extend(say("Second thing", 1.0, 0.3)); // sentence end
+        w.extend(say("after a pause", 4.0, 0.3)); // pause
+        let p = phrases(&w, &Layout::landscape());
+        let texts: Vec<_> = p.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["First thing.", "Second thing", "after a pause"]);
+        assert!(p.windows(2).all(|x| x[0].end <= x[1].start), "no overlap");
+    }
+
+    #[test]
+    fn long_speech_wraps_to_two_balanced_lines_within_budget() {
+        let text = "so today we are going to look at how to edit a video fast without losing quality and keep the picture sharp";
+        let l = Layout::landscape();
+        let p = phrases(&say(text, 0.0, 0.25), &l);
+        assert!(p.len() >= 2);
+        for ph in &p {
+            let lines: Vec<_> = ph.text.lines().collect();
+            assert!(lines.len() <= l.max_lines, "{ph:?}");
+            assert!(lines.iter().all(|x| x.chars().count() <= l.max_line_chars), "{ph:?}");
+            assert!(ph.end - ph.start <= l.max_seconds + l.hold + 1e-9);
+        }
+        let joined: Vec<_> = p.iter().flat_map(|p| p.text.split_whitespace()).collect();
+        assert_eq!(joined.join(" "), text, "every word, in order");
+        // Balanced: the two lines of a long caption differ by only a few characters.
+        let two = p.iter().find(|p| p.text.contains('\n')).expect("a two-line caption");
+        let (a, b) = two.text.split_once('\n').unwrap();
+        assert!(a.chars().count().abs_diff(b.chars().count()) <= 10, "{two:?}");
+    }
+
+    #[test]
+    fn vertical_video_gets_narrower_and_quicker_captions() {
+        let text = "this is a sentence that keeps going and going without any pause at all";
+        let w = say(text, 0.0, 0.25);
+        let wide = phrases(&w, &Layout::for_canvas(1920, 1080));
+        let tall = phrases(&w, &Layout::for_canvas(1080, 1920));
+        assert!(tall.len() > wide.len());
+        for ph in &tall {
+            assert!(ph.text.lines().all(|l| l.chars().count() <= 20), "{ph:?}");
+            assert!(ph.end - ph.start <= 3.1);
+        }
+    }
+
+    #[test]
+    fn a_word_whisper_stretches_over_silence_is_not_held_for_it() {
+        let p = phrases(&[Word::new("units.", 72.0, 80.0)], &Layout::landscape());
+        assert!(p[0].end - p[0].start < 1.5, "{p:?}");
+    }
+
+    #[test]
+    fn non_speech_markers_are_dropped() {
+        let mut w =
+            vec![Word::new("[BLANK_AUDIO]", 0.0, 2.0), Word::new("(music)", 2.0, 3.0), Word::new("♪", 3.0, 4.0)];
+        w.extend(say("hello", 4.5, 0.4));
+        let p = phrases(&w, &Layout::landscape());
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].text, "hello");
+        assert!(phrases(&[], &Layout::landscape()).is_empty());
+    }
+
+    #[test]
+    fn a_single_word_is_held_for_the_minimum_when_there_is_room() {
+        let l = Layout::landscape();
+        let p = phrases(&[Word::new("Yes.", 5.0, 5.1)], &l);
+        assert!((p[0].end - p[0].start - l.min_seconds).abs() < 1e-9);
+        // ...but never into the next caption.
+        let mut w = vec![Word::new("Yes.", 5.0, 5.1)];
+        w.extend(say("and then", 5.3, 0.2));
+        let p = phrases(&w, &l);
+        assert!(p[0].end <= p[1].start + 1e-9);
+    }
+
+    #[test]
+    fn lines_break_where_the_longest_is_shortest() {
+        assert_eq!(break_lines(&["a", "bb", "ccc"], 20), "a bb ccc");
+        assert_eq!(break_lines(&["aaaa", "bbbb", "cccc", "dddd"], 9), "aaaa bbbb\ncccc dddd");
+        assert_eq!(break_lines(&["supercalifragilistic"], 5), "supercalifragilistic");
+    }
+}

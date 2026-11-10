@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
-| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech, black box blur, bleep (in review) | done (text to speech, black box, bleep in review) |
+| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech, black box blur, bleep, auto captions (in review) | done (text to speech, black box, bleep, captions in review) |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -86,6 +86,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Long-GOP footage can't be decoded backwards in real time, so the part of the source the clip uses (plus the handles of its transitions) is rendered once in the background to an all-intra file with the frames reversed (the audio to a reversed FLAC), in `~/.cache/void-editor/reverse/`. The clip says "reversed · preparing" until it is ready; meanwhile it plays from its proxy and the sound is silent. After that it plays and scrubs like any clip, and the render survives restarts.
   - Trimming or splitting a reversed clip needs no new render. Trims move the source window the right way round (the end of a reversed clip is the *start* of its footage). Speed (with or without keep pitch), crop, transitions, fades and the rest all work.
   - Export uses the same render, so the file matches the preview frame for frame. Any render that is missing is made first ("Rendering reversed clips…"). The cache is limited to 40 GB (the least recently used renders go first); a 1080p60 render takes about 24 GB per hour of footage, 1080p120 40–80 GB.
+- **Auto captions.** **Ctrl+Shift+C** opens the captions dialog. Pick **one audio track** (your mic track, say; only that track is ever transcribed, never the mix or the other tracks), whether to take the whole track, its selected clips or the in/out range, a model and a language, then **Generate**. Whisper runs on this computer (the GPU through Vulkan when it works, else the processor) in the background with a progress bar and Cancel, reading the **original audio of the source file**: clip volume, fades and mute don't change what it hears, and speed changes, trims, splits, jump cuts and reversed clips are mapped back to the right timeline times. The result is ordinary text clips on one video track above V1, one per short phrase (at most two lines: about 42 characters per line in 16:9, 20 in a vertical frame, broken at pauses and sentence ends), in one default style (bold white with a black outline, in the lower third). Adding them is one undo step, and so is removing them (**Remove all** in the dialog or on a caption's properties). Select any caption and change its font, size, colours or effects: with **Edit style for all captions together** on (the default) the whole set follows, while each caption keeps its own words and you can still retime or reword single ones. **Models:** nothing is bundled. The first time you pick a model the dialog shows its size (Tiny 74 MB, Base 141 MB, Small 465 MB, Medium 1.4 GB, Large v3 turbo 547 MB) and asks before downloading it with `curl` from the whisper.cpp project on Hugging Face into `~/.local/share/void-editor/models/`. That download is the only time the program uses the network; **Small** is the default. A 100 s test clip transcribes in 2 s on the GPU (50x realtime) with the Tiny model.
 - **Bleep.** A generated sine tone (default 1 kHz, no files or programs needed). **Ctrl+Shift+B** (or the **Bleep** button in the media panel) asks for length, frequency and volume and adds it at the playhead on the first free audio track. **Shift+B** (*Bleep selection*) censors the in/out range, else the selected audio clips (with only video selected, its linked audio; Alt-click picks just one stream, e.g. the mic): it splits those clips at the range edges, mutes the middle part (clip volume at -60 dB) and puts a bleep of exactly that length over it, as one undo step. The tone is a WAV in the project's `media/` folder, so afterwards it trims, moves and fades like any clip.
 - **Text to speech.** **Shift+T** (or the **Speech** button in the media panel) opens a small dialog: type text, pick an [espeak-ng](https://github.com/espeak-ng/espeak-ng) voice, set speed and pitch, **Preview** it, then **Add**. Add renders a WAV into the project's `media/` folder (next to the `.void` file) and places it at the playhead on the first free audio track, as one undo step. From then on it is an ordinary audio file: volume, fades, trims, speed and export all work. It is offline and robotic by design (no models, no network). Without `espeak-ng` installed the dialog says so.
 - **Crop.** Per video or image clip: cut any of the four edges off the picture (fractions of the source frame). Drag the bar handles in the middle of each edge of the selected picture on the preview (the uncropped frame is outlined while you drag), or type **Left / Right / Top / Bottom** percentages in the properties panel (**Reset** shows the whole frame). The rest of the picture stays where it was, the cut parts show the layers below, and it works with move/scale, zoom, blur, chroma key and Shorts framing. Each drag is one undo step.
@@ -111,7 +112,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 System packages:
 
 ```sh
-sudo pacman -S --needed rust clang pkgconf ffmpeg rubberband libva mesa vulkan-radeon alsa-lib
+sudo pacman -S --needed rust clang pkgconf ffmpeg rubberband libva mesa vulkan-radeon alsa-lib cmake vulkan-headers shaderc spirv-headers glslang
 ```
 
 - `ffmpeg` provides the libraries Void Editor links against. FFmpeg 9 is tested, and the build uses the system FFmpeg.
@@ -119,6 +120,7 @@ sudo pacman -S --needed rust clang pkgconf ffmpeg rubberband libva mesa vulkan-r
 - `rubberband` does the pitch-preserving speed changes (Arch's `ffmpeg` already depends on it).
 - `libva` and `mesa` provide VAAPI decoding (AMD/Intel). Use `libva-mesa-driver` or your distro's equivalent if VAAPI isn't available.
 - `vulkan-radeon` is the Vulkan driver for AMD. Use `vulkan-intel` or the NVIDIA driver on other GPUs.
+- `cmake`, `vulkan-headers`, `shaderc` (for `glslc`), `spirv-headers` and `glslang` build whisper.cpp (auto captions) with its Vulkan backend, so transcription runs on the GPU. Without a usable Vulkan device it runs on the processor. `curl` downloads models when you ask for one.
 - `espeak-ng` is optional, for text to speech.
 - `alsa-lib` is for audio output. PipeWire users should also have `pipewire-alsa`.
 
@@ -158,6 +160,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Ctrl+R / Ctrl+Alt+R | Reverse the clip on / off, with its linked audio / that clip only |
 | Shift+T | Text to speech (espeak-ng) at the playhead |
 | Ctrl+Shift+B | Bleep dialog: a generated tone at the playhead |
+| Ctrl+Shift+C | Generate captions from an audio track (whisper, offline) |
 | Shift+B | Bleep selection: mute the in/out range (or the selected audio) and put a bleep over it |
 | Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead); with no cut, a fade from or to black at a free clip edge |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |

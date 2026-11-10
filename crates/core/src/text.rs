@@ -102,18 +102,29 @@ pub struct TextClip {
     pub text: String,
     #[serde(default)]
     pub style: TextStyle,
+    /// The generated-caption set this clip belongs to (0 = an ordinary text
+    /// clip): clips of one set are added, restyled and removed together
+    /// ([`crate::Project::add_caption_set`]). Not part of the picture.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub caption_set: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 impl TextClip {
     pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), style: TextStyle::default() }
+        Self { text: text.into(), style: TextStyle::default(), caption_set: 0 }
     }
 
     /// Stable identity of everything that affects the rasterized picture
     /// (not the clip's position, opacity or fades): the cache key.
     pub fn picture_key(&self) -> u64 {
         let mut h = Fnv64::new();
-        h.write(ron::to_string(self).unwrap_or_default().as_bytes());
+        // Clips of a caption set look like any other clip with this text and style.
+        let picture = TextClip { caption_set: 0, ..self.clone() };
+        h.write(ron::to_string(&picture).unwrap_or_default().as_bytes());
         h.finish()
     }
 }

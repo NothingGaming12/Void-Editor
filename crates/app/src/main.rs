@@ -12,6 +12,7 @@ mod app;
 mod bench;
 mod bleep;
 mod blur_ui;
+mod captions_ui;
 mod crop_props;
 mod export_ui;
 mod file_dialog;

@@ -6,12 +6,18 @@ edition.workspace = true
 license.workspace = true
 default-run = "void-editor"
 
+[features]
+default = ["vulkan"]
+# whisper.cpp on the GPU (Vulkan) for auto captions; CI builds without it.
+vulkan = ["void-captions/vulkan"]
+
 [dependencies]
 void-core.workspace = true
 void-media.workspace = true
 void-render.workspace = true
 void-text.workspace = true
 void-engine.workspace = true
+void-captions.workspace = true
 void-audio.workspace = true
 eframe.workspace = true
 egui.workspace = true
