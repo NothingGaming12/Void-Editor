@@ -574,6 +574,7 @@ impl EditorApp {
     /// Forget all per-source background state (ids are per project).
     fn reset_media(&mut self) {
         self.proxies.reset();
+        self.captions.cancel_job();
         self.proxy_changes = None;
         self.reverse.reset();
         self.reverse_changes = None;

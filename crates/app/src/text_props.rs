@@ -102,6 +102,10 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let mut tc: TextClip = original.clone();
     let mut change = Change::None;
 
+    let set = app.project.caption_set_of(clip.id);
+    if let Some(set) = set {
+        caption_set_controls(app, ui, clip, set);
+    }
     ui.add_space(8.0);
     let resp = ui.add(
         TextEdit::multiline(&mut tc.text).desired_rows(3).desired_width(f32::INFINITY).hint_text("Type some text"),
@@ -194,7 +198,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let mut edited: Option<Project> = None;
     if change != Change::None && tc != *original {
         let mut p = app.project.clone();
+        let style_changed = tc.style != original.style;
+        let style = tc.style.clone();
         p.set_text(clip.id, tc);
+        // A generated caption: the look is shared by the whole set (its
+        // words never are), so one gesture restyles every caption.
+        if let Some(set) = set.filter(|_| app.captions.edit_all && style_changed) {
+            p.set_caption_style(set, &style, None);
+        }
         edited = Some(p);
     }
     if let Some((edge, len)) = fade_edit {
@@ -222,5 +233,33 @@ fn row_toggle(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_enabled_ui(*on, controls);
         });
+    });
+}
+
+/// The "generated caption" block at the top of a caption's properties: its
+/// set, selecting and removing the whole set, and the switch that makes style
+/// edits apply to all of it.
+fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set: u64) {
+    let r = app.theme.roles.clone();
+    let members = app.project.caption_set_clips(set);
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Generated caption ({} in this set)", members.len())).color(r.text).strong());
+    ui.checkbox(&mut app.captions.edit_all, "Edit style for all captions together").on_hover_text(
+        "On: font, size, colours and effects apply to every caption of the set as you change them. Each caption keeps its own words",
+    );
+    ui.horizontal(|ui| {
+        if ui.button("Select all").clicked() {
+            app.selection = members.iter().copied().collect();
+        }
+        if ui.button("Position for all").on_hover_text("Put every caption of the set where this one is").clicked() {
+            let (style, transform) = (clip.text.as_ref().map(|t| t.style.clone()), clip.transform);
+            if let Some(style) = style {
+                app.edit("Caption position", |p| p.set_caption_style(set, &style, Some(transform)));
+            }
+        }
+        if ui.button("Remove all").on_hover_text("Delete every caption of the set (one undo step)").clicked() {
+            app.selection = [clip.id].into_iter().collect();
+            app.remove_captions();
+        }
     });
 }

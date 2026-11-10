@@ -1,0 +1,21 @@
+[package]
+name = "void-captions"
+description = "Void Editor auto captions: local whisper.cpp transcription, phrase layout and model management"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["vulkan"]
+# whisper.cpp on the GPU through Vulkan (falls back to the CPU when no device is usable).
+vulkan = ["whisper-rs/vulkan"]
+
+[dependencies]
+void-core.workspace = true
+void-media.workspace = true
+whisper-rs = "0.16"
+anyhow.workspace = true
+log.workspace = true
+dirs.workspace = true
+parking_lot.workspace = true
+libc.workspace = true

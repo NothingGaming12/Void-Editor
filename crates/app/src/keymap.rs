@@ -74,6 +74,8 @@ actions! {
     TextToSpeech,    "text_to_speech",    "Editing",  "Text to speech (espeak-ng) at the playhead", ["Shift+T"];
     AddBleep,        "add_bleep",         "Editing",  "Bleep sound (dialog) at the playhead", ["Ctrl+Shift+B"];
     BleepSelection,  "bleep_selection",   "Editing",  "Bleep selection (mute the in/out range or selected audio, put a bleep over it)", ["Shift+B"];
+    GenerateCaptions, "generate_captions", "Editing", "Generate captions from an audio track (whisper, offline)", ["Ctrl+Shift+C"];
+    RemoveCaptions,  "remove_captions",   "Editing",  "Remove generated captions (the selected caption's set, else all)", [];
     MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
     ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];

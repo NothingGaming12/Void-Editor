@@ -16,9 +16,12 @@ jobs:
         # rust: cargo, rustfmt, clippy · clang: bindgen · ffmpeg: linked libraries
         # rubberband: keep-pitch speed changes (linked directly)
         # vulkan-swrast: Mesa lavapipe, so the GPU colour test runs on the CPU
+        # cmake vulkan-headers shaderc spirv-headers glslang: build whisper.cpp with its
+        # Vulkan backend (auto captions; shaderc provides glslc)
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust clang pkgconf ffmpeg rubberband libva alsa-lib vulkan-icd-loader vulkan-swrast
+            git rust clang pkgconf ffmpeg rubberband libva alsa-lib vulkan-icd-loader vulkan-swrast \
+            cmake vulkan-headers shaderc spirv-headers glslang
 
       - uses: actions/checkout@v5
 

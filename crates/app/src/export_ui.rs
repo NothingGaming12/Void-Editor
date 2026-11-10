@@ -890,7 +890,7 @@ mod tests {
         let (bytes, secs) = ExportDialog::default().estimate(&p, None);
         assert_eq!((bytes, secs), (0, 0.0), "nothing on the timeline");
         p.add_text(
-            void_core::text::TextClip { text: "hi".into(), style: Default::default() },
+            void_core::text::TextClip { text: "hi".into(), style: Default::default(), caption_set: 0 },
             Time::ZERO,
             Time::from_seconds(60.0),
             1,

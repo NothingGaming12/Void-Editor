@@ -12,6 +12,7 @@ void-media.workspace = true
 void-render.workspace = true
 void-text.workspace = true
 void-engine.workspace = true
+void-captions.workspace = true
 void-audio.workspace = true
 eframe.workspace = true
 egui.workspace = true

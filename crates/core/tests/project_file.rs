@@ -545,3 +545,39 @@ fn version_10_file_migrates() {
     assert_eq!(g.project, p);
     assert_eq!(g.project.blur(id).unwrap().kind, BlurKind::BlackBox);
 }
+
+#[test]
+fn version_11_file_migrates() {
+    // Saved by the v11 build (phase-7-blackbox, `void-bench text` text-few:
+    // five styled captions with fades): the text clips load as ordinary text
+    // (no caption set) and nothing about sets is written back until one exists.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v11.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let texts: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| c.text.as_ref()).collect();
+    assert!(texts.len() >= 5 && texts.iter().all(|t| t.caption_set == 0));
+    let text = file::to_string(&f);
+    assert!(text.contains(&format!("version: {}", file::VERSION)) && !text.contains("caption_set"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn caption_sets_round_trip() {
+    use void_core::{CaptionItem, Transform};
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    let items = [
+        CaptionItem { start: secs(1.0), duration: secs(1.0), text: "one".into() },
+        CaptionItem { start: secs(2.5), duration: secs(1.0), text: "two\nlines".into() },
+    ];
+    let (set, clips) = p.add_caption_set(&items, &void_core::TextStyle::default(), Transform::IDENTITY).unwrap();
+    let f = ProjectFile::new(p.clone());
+    let text = file::to_string(&f);
+    assert!(text.contains("caption_set"));
+    let g = file::from_str(&text).unwrap();
+    assert_eq!(g.project, p);
+    assert_eq!(g.project.caption_set_clips(set), clips);
+    // Ids continue past the set's.
+    let mut q = g.project;
+    let next = q.add_text(void_core::TextClip::new("x"), secs(10.0), secs(1.0), 1);
+    assert!(next > set);
+}

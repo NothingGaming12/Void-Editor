@@ -32,7 +32,9 @@
 //! play hard cuts instead, so it refuses v9. v10 = reversed clips
 //! (`Clip::reverse`); a v9 build would play them forwards, so it refuses v10. v11 = the black box blur style
 //! (`BlurKind::BlackBox`); a v10 build cannot read the new variant, so it
-//! refuses v11.
+//! refuses v11. v12 = generated caption sets
+//! (`TextClip::caption_set`); a v11 build would drop the field on save and lose
+//! the grouping, so it refuses v12.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -41,7 +43,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -353,7 +355,8 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // `Clip::crop` (absent = nothing cut); v8 → v9 only added
         // `Clip::transition_in` (absent = a hard cut); v9 → v10 only added
         // `Clip::reverse` (absent = forwards); v10 → v11 only added the
-        // `BlurKind::BlackBox` variant. All parse with the current structs.
+        // `BlurKind::BlackBox` variant; v11 → v12 only added `TextClip::caption_set`
+        // (absent = an ordinary text clip). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;

@@ -3,6 +3,7 @@
 //! This crate is deliberately free of media, GPU and GUI dependencies so the
 //! editing logic can be unit-tested in isolation.
 
+pub mod captions;
 pub mod color;
 pub mod edit;
 pub mod effects;
@@ -13,6 +14,7 @@ pub mod time;
 pub mod transition;
 pub mod zoom;
 
+pub use captions::{CaptionItem, CaptionSetId};
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
 pub use effects::{

@@ -1,0 +1,150 @@
+//! whisper.cpp through `whisper-rs`: PCM in, timed words out.
+
+use crate::layout::Word;
+use anyhow::{Context as _, Result, anyhow};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
+
+/// The sample rate whisper expects.
+pub const SAMPLE_RATE: u32 = 16_000;
+
+/// Returned when the cancel flag stopped the run.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// A loaded model.
+pub struct Transcriber {
+    ctx: WhisperContext,
+    /// Whether the model runs on the GPU (Vulkan) rather than the CPU.
+    pub gpu: bool,
+}
+
+impl Transcriber {
+    /// Load `model`. With `prefer_gpu` (and a build with Vulkan) the GPU is
+    /// tried first and the CPU is the fallback if that fails.
+    pub fn load(model: &Path, prefer_gpu: bool) -> Result<Self> {
+        let path = model.to_str().context("the model path isn't valid UTF-8")?;
+        if prefer_gpu && cfg!(feature = "vulkan") {
+            let mut params = WhisperContextParameters::default();
+            params.use_gpu(true);
+            match WhisperContext::new_with_params(path, params) {
+                Ok(ctx) => return Ok(Self { ctx, gpu: true }),
+                Err(e) => log::warn!("whisper on the GPU failed ({e}); using the CPU"),
+            }
+        }
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(false);
+        let ctx = WhisperContext::new_with_params(path, params)
+            .map_err(|e| anyhow!("couldn't load the model {}: {e}", model.display()))?;
+        Ok(Self { ctx, gpu: false })
+    }
+
+    pub fn state(&self) -> Result<WhisperState> {
+        self.ctx.create_state().map_err(|e| anyhow!("whisper: {e}"))
+    }
+
+    /// Transcribe 16 kHz mono `pcm`; word times are seconds from its start.
+    /// `language` is a code (`en`) or `auto`. `progress` gets 0–100.
+    pub fn run(
+        &self,
+        state: &mut WhisperState,
+        pcm: &[f32],
+        language: &str,
+        progress: impl FnMut(i32) + 'static,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<Word>> {
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        let lang = (!language.is_empty() && language != "auto").then_some(language);
+        params.set_language(lang);
+        params.set_translate(false);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        params.set_n_threads(threads as i32);
+        params.set_print_special(false);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_timestamps(false);
+        // One segment per word, with its own timestamps.
+        params.set_token_timestamps(true);
+        params.set_split_on_word(true);
+        params.set_max_len(1);
+        // Silence and music must not turn into invented sentences.
+        params.set_suppress_blank(true);
+        params.set_suppress_nst(true);
+        params.set_no_speech_thold(0.6);
+        params.set_progress_callback_safe(progress);
+        // whisper-rs 0.16 boxes the abort closure twice but reads it back as the
+        // closure type itself, which is only sound when that type is already a
+        // `Box<dyn FnMut>`: hand it exactly that.
+        let flag = cancel.clone();
+        let abort: Box<dyn FnMut() -> bool> = Box::new(move || flag.load(Ordering::SeqCst));
+        params.set_abort_callback_safe(abort);
+        let result = state.full(params, pcm);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Cancelled.into());
+        }
+        result.map_err(|e| anyhow!("whisper failed: {e}"))?;
+        let mut words = vec![];
+        for seg in state.as_iter() {
+            let text = seg.to_str_lossy().map_err(|e| anyhow!("whisper: {e}"))?;
+            // Timestamps are in 10 ms units.
+            words.extend(split_segment(
+                &text,
+                seg.start_timestamp() as f64 / 100.0,
+                seg.end_timestamp() as f64 / 100.0,
+            ));
+        }
+        Ok(words)
+    }
+}
+
+/// A segment normally is one word; if whisper returned several, share the
+/// time between them by length.
+pub fn split_segment(text: &str, start: f64, end: f64) -> Vec<Word> {
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let end = end.max(start);
+    match parts.len() {
+        0 => vec![],
+        1 => vec![Word { text: parts[0].to_string(), start, end }],
+        _ => {
+            let total: usize = parts.iter().map(|p| p.chars().count()).sum::<usize>().max(1);
+            let mut at = start;
+            parts
+                .iter()
+                .map(|p| {
+                    let len = (end - start) * p.chars().count() as f64 / total as f64;
+                    let w = Word { text: p.to_string(), start: at, end: at + len };
+                    at += len;
+                    w
+                })
+                .collect()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segments_become_words() {
+        let w = split_segment(" Hello", 1.0, 1.4);
+        assert_eq!(w, vec![Word { text: "Hello".into(), start: 1.0, end: 1.4 }]);
+        let w = split_segment(" ab cdef", 2.0, 3.0);
+        assert_eq!(w.len(), 2);
+        assert!((w[0].end - 2.0 - 1.0 / 3.0).abs() < 1e-9 && (w[1].end - 3.0).abs() < 1e-9);
+        assert_eq!(w[0].end, w[1].start);
+        assert!(split_segment("  ", 0.0, 1.0).is_empty());
+        // A backwards timestamp doesn't produce a negative word.
+        assert_eq!(split_segment("x", 5.0, 4.0)[0].end, 5.0);
+    }
+}
