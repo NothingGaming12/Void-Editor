@@ -10,6 +10,7 @@
 
 mod app;
 mod bench;
+mod bleep;
 mod blur_ui;
 mod crop_props;
 mod export_ui;

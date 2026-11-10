@@ -72,6 +72,8 @@ actions! {
     ToggleReverseAlone, "toggle_reverse_alone", "Editing", "Reverse only the selected clip, not its linked audio / video", ["Ctrl+Alt+R"];
     AddTransition,   "add_transition",    "Editing",  "Add transition (cuts between selected clips, else the cut nearest the playhead)", ["Ctrl+D"];
     TextToSpeech,    "text_to_speech",    "Editing",  "Text to speech (espeak-ng) at the playhead", ["Shift+T"];
+    AddBleep,        "add_bleep",         "Editing",  "Bleep sound (dialog) at the playhead", ["Ctrl+Shift+B"];
+    BleepSelection,  "bleep_selection",   "Editing",  "Bleep selection (mute the in/out range or selected audio, put a bleep over it)", ["Shift+B"];
     MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
     ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];

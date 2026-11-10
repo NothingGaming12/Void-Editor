@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
-| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech, black box blur (in review) | done (text to speech, black box in review) |
+| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech, black box blur, bleep (in review) | done (text to speech, black box, bleep in review) |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -86,6 +86,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Long-GOP footage can't be decoded backwards in real time, so the part of the source the clip uses (plus the handles of its transitions) is rendered once in the background to an all-intra file with the frames reversed (the audio to a reversed FLAC), in `~/.cache/void-editor/reverse/`. The clip says "reversed · preparing" until it is ready; meanwhile it plays from its proxy and the sound is silent. After that it plays and scrubs like any clip, and the render survives restarts.
   - Trimming or splitting a reversed clip needs no new render. Trims move the source window the right way round (the end of a reversed clip is the *start* of its footage). Speed (with or without keep pitch), crop, transitions, fades and the rest all work.
   - Export uses the same render, so the file matches the preview frame for frame. Any render that is missing is made first ("Rendering reversed clips…"). The cache is limited to 40 GB (the least recently used renders go first); a 1080p60 render takes about 24 GB per hour of footage, 1080p120 40–80 GB.
+- **Bleep.** A generated sine tone (default 1 kHz, no files or programs needed). **Ctrl+Shift+B** (or the **Bleep** button in the media panel) asks for length, frequency and volume and adds it at the playhead on the first free audio track. **Shift+B** (*Bleep selection*) censors the in/out range, else the selected audio clips (with only video selected, its linked audio; Alt-click picks just one stream, e.g. the mic): it splits those clips at the range edges, mutes the middle part (clip volume at -60 dB) and puts a bleep of exactly that length over it, as one undo step. The tone is a WAV in the project's `media/` folder, so afterwards it trims, moves and fades like any clip.
 - **Text to speech.** **Shift+T** (or the **Speech** button in the media panel) opens a small dialog: type text, pick an [espeak-ng](https://github.com/espeak-ng/espeak-ng) voice, set speed and pitch, **Preview** it, then **Add**. Add renders a WAV into the project's `media/` folder (next to the `.void` file) and places it at the playhead on the first free audio track, as one undo step. From then on it is an ordinary audio file: volume, fades, trims, speed and export all work. It is offline and robotic by design (no models, no network). Without `espeak-ng` installed the dialog says so.
 - **Crop.** Per video or image clip: cut any of the four edges off the picture (fractions of the source frame). Drag the bar handles in the middle of each edge of the selected picture on the preview (the uncropped frame is outlined while you drag), or type **Left / Right / Top / Bottom** percentages in the properties panel (**Reset** shows the whole frame). The rest of the picture stays where it was, the cut parts show the layers below, and it works with move/scale, zoom, blur, chroma key and Shorts framing. Each drag is one undo step.
 - **Transitions.** Between two clips that touch on the same track: cross dissolve, dip to black, and wipes left / right / up / down (with a soft edge).
@@ -156,6 +157,8 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Ctrl+] / Ctrl+[ | Clip speed faster / slower |
 | Ctrl+R / Ctrl+Alt+R | Reverse the clip on / off, with its linked audio / that clip only |
 | Shift+T | Text to speech (espeak-ng) at the playhead |
+| Ctrl+Shift+B | Bleep dialog: a generated tone at the playhead |
+| Shift+B | Bleep selection: mute the in/out range (or the selected audio) and put a bleep over it |
 | Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead); with no cut, a fade from or to black at a free clip edge |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
 | B / Shift+K | Add blur block / chroma key on or off for the selected clips |
