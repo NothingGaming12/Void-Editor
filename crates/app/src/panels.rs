@@ -79,6 +79,13 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             if ui.button("Speech").on_hover_text("Text to speech at the playhead (Shift+T)").clicked() {
                 app.tts.open();
             }
+            if ui
+                .button("Bleep")
+                .on_hover_text("Add a bleep tone at the playhead (Ctrl+Shift+B); Shift+B bleeps the selection")
+                .clicked()
+            {
+                app.bleep.open();
+            }
         });
     });
     ui.separator();
