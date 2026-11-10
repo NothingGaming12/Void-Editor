@@ -104,6 +104,8 @@ pub struct ShownLayer {
     pub native_size: Option<[f32; 2]>,
     /// The clip's chroma key (never on text).
     pub key: Option<void_core::ChromaKey>,
+    /// The clip's crop (never on text).
+    pub crop: void_core::Crop,
 }
 
 /// How far ahead of the playhead text pictures are drawn.
@@ -639,6 +641,7 @@ impl Player {
                         transform,
                         native_size: Some(picture.size),
                         key: None,
+                        crop: void_core::Crop::NONE,
                     });
                 }
                 let l = self.lanes.iter().find(|l| l.track == track.id)?;
@@ -647,7 +650,16 @@ impl Player {
                 let clip = track.clip_at(shown.time);
                 let transform = clip.map_or(Transform::IDENTITY, |c| c.transform);
                 let key = clip.and_then(|c| c.chroma_key);
-                Some(ShownLayer { track: l.track, slot: l.track as u64, frame, transform, native_size: None, key })
+                let crop = clip.map_or(void_core::Crop::NONE, |c| c.crop);
+                Some(ShownLayer {
+                    track: l.track,
+                    slot: l.track as u64,
+                    frame,
+                    transform,
+                    native_size: None,
+                    key,
+                    crop,
+                })
             })
             .collect()
     }

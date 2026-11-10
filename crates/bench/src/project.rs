@@ -619,3 +619,80 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     println!("blur-stack: {} sub-lanes", p.blur_lanes());
     write(p, "blur-stack")
 }
+
+/// Crop benchmark projects from one clip (60 s from the 10 s mark, 60 fps
+/// timeline): `crop.void` (the clip with its top and bottom 12 % cut off,
+/// letterbox style), `crop-cam.void` (the clip full frame on V1 and a second
+/// copy on V2 cropped to its lower right corner and moved up as a facecam:
+/// two layers, like `key.void`) and `crop-all.void` (crop-cam plus zoom
+/// blocks, blur blocks and captions, so every part of the compositor that
+/// touches placement runs together). For `void-editor crop-cam.void
+/// --bench-play 25`, `--bench-scrub` and `export-project`.
+pub fn crop(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{BlurKind, BlurRegion, BlurShape, Crop, Transform};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let secs = |s: f64| Time::from_seconds(s);
+    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let place = |p: &mut Project, id, video_min| {
+        let ids = p.place_source_at(id, Time::ZERO, video_min);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                c.source_in = secs(10.0);
+                c.duration = secs(length);
+            }
+        }
+        ids.into_iter().find(|id| p.clip(*id).is_some_and(|(t, _)| t.kind == void_core::TrackKind::Video))
+    };
+    let base = || {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let id = p.add_source(src.clone());
+        let v1 = place(&mut p, id, 0);
+        (p, id, v1)
+    };
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        let cropped = f.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| !c.crop.is_none()).count();
+        println!("wrote {} ({:.1} s, {cropped} cropped clips)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+    let cam = |p: &mut Project, id| {
+        if let Some(cam) = place(p, id, 1) {
+            p.set_crop(&[cam], Crop { left: 0.65, top: 0.6, right: 0.05, bottom: 0.05 });
+            p.set_transform(cam, Transform { x: 0.05, y: -0.25, scale: 1.4, opacity: 1.0 });
+        }
+    };
+
+    let (mut p, _, v1) = base();
+    p.set_crop(&v1.into_iter().collect::<Vec<_>>(), Crop { top: 0.12, bottom: 0.12, ..Crop::NONE });
+    write(p, "crop")?;
+    let (mut p, id, _) = base();
+    cam(&mut p, id);
+    write(p, "crop-cam")?;
+    let (mut p, id, v1) = base();
+    cam(&mut p, id);
+    p.set_crop(&v1.into_iter().collect::<Vec<_>>(), Crop { left: 0.02, right: 0.02, ..Crop::NONE });
+    for i in 0..(length / 10.0) as usize {
+        let at = 10.0 * i as f64;
+        if let Some(z) = p.add_zoom(secs(at + 1.0), secs(5.0)) {
+            let mut b = p.zoom(z).expect("just added").clone();
+            b.amount = 1.5 + 0.5 * (i % 3) as f32;
+            b.focus = [0.3 + 0.1 * (i % 4) as f32, 0.4 + 0.05 * (i % 3) as f32];
+            p.set_zoom(z, &b);
+        }
+        if let Some(b) = p.add_blur(secs(at + 3.0), secs(4.0)) {
+            let mut bb = p.blur(b).expect("just added").clone();
+            bb.kind = if i % 2 == 0 { BlurKind::Gaussian } else { BlurKind::Mosaic };
+            bb.regions = vec![BlurRegion { shape: BlurShape::Ellipse, rect: [0.1, 0.1, 0.3, 0.3] }];
+            p.set_blur(b, &bb);
+        }
+        let mut t = void_core::TextClip::new(format!("Cropped facecam {}", i + 1));
+        t.style.size = 64.0;
+        let id = p.add_text(t, secs(at), secs(5.0), 2);
+        p.set_transform(id, Transform { x: 0.0, y: 0.35, ..Transform::IDENTITY });
+    }
+    write(p, "crop-all")
+}

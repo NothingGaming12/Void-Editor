@@ -28,6 +28,7 @@ fn layer(slot: u64, data: &[u8], key: Option<ChromaKey>) -> Layer<'_> {
         rect: FULL_FRAME,
         opacity: 1.0,
         key,
+        crop: Default::default(),
         text: false,
     }
 }
@@ -322,4 +323,55 @@ fn overlapping_blocks_all_apply_in_lane_order() {
     let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 2).count();
     assert_eq!(diff(&out, &same_order), 0, "without text, the text switch changes nothing");
     assert!(diff(&same_order, &swapped) > 50, "order matters: {}", diff(&same_order, &swapped));
+}
+
+#[test]
+fn crop_cuts_edges_without_moving_the_picture() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    use void_core::{Crop, Transform};
+    let under = picture(|_, _| [40, 40, 200]);
+    // A picture whose pixels say where they are: red = x, green = y.
+    let top = picture(|x, y| [(x * 4) as u8, (y * 4) as u8, 0]);
+    let mut comp = Compositor::new();
+    let run = |comp: &mut Compositor, l: Layer| {
+        comp.draw(&device, &queue, &[layer(1, &under, None), l], N, N);
+        comp.read_output(&device, &queue).unwrap()
+    };
+    // Uncropped: identical to a layer without the field set (no edge ramp).
+    let plain = run(&mut comp, layer(2, &top, None));
+    let none = run(&mut comp, Layer { crop: Crop::NONE, ..layer(2, &top, None) });
+    assert_eq!(plain, none);
+    // A quarter off the left, an eighth off the bottom, on pixel boundaries:
+    // the cut parts show the layer below, the rest is untouched in place.
+    let crop = Crop { left: 0.25, bottom: 0.125, ..Crop::NONE };
+    let out = run(&mut comp, Layer { crop, ..layer(2, &top, None) });
+    for (x, y) in [(0, 0), (15, 30), (40, 60), (63, 56)] {
+        assert_eq!(px(&out, x, y), [40, 40, 200], "cut at ({x}, {y})");
+    }
+    for (x, y) in [(16, 0), (30, 20), (63, 55)] {
+        assert_eq!(px(&out, x, y), px(&plain, x, y), "kept at ({x}, {y})");
+    }
+    // An edge between pixels is blended over one pixel (anti-aliased).
+    let half = Crop { left: 0.25 + 0.5 / N as f32, ..Crop::NONE };
+    let out = run(&mut comp, Layer { crop: half, ..layer(2, &top, None) });
+    let (cut, kept, edge) = (px(&out, 15, 10), px(&out, 17, 10), px(&out, 16, 10));
+    assert_eq!(cut, [40, 40, 200]);
+    assert_eq!(kept, px(&plain, 17, 10));
+    let mid = px(&plain, 16, 10);
+    assert!(edge[2].abs_diff(100) <= 3 && edge[0].abs_diff(mid[0] / 2 + 20) <= 3, "half covered: {edge:?}");
+    // Moved and scaled, then cropped: the crop follows the source, so the
+    // cut picture is the same part of the source, at the placed spot.
+    let t = Transform { x: 0.25, y: 0.25, scale: 0.5, opacity: 1.0 };
+    let rect = void_render::layer_rect([N, N], [N, N], FULL_FRAME, &t);
+    let crop = Crop { left: 0.5, top: 0.25, ..Crop::NONE };
+    let out = run(&mut comp, Layer { rect, crop, ..layer(2, &top, None) });
+    // Placed at 32..64 on both axes; the left half (32..48) and top quarter (32..40) are cut.
+    assert_eq!(px(&out, 40, 50), [40, 40, 200]);
+    assert_eq!(px(&out, 50, 36), [40, 40, 200]);
+    assert_eq!(px(&out, 20, 20), [40, 40, 200], "outside the placed layer");
+    let p = px(&out, 50, 50);
+    assert!(p[0].abs_diff(36 * 4) <= 4 && p[1].abs_diff(36 * 4) <= 4, "source pixel (36, 36) lands at (50, 50): {p:?}");
 }

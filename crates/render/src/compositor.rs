@@ -29,6 +29,8 @@ pub struct Layer<'a> {
     pub opacity: f32,
     /// Chroma key (green screen) applied to this layer.
     pub key: Option<void_core::ChromaKey>,
+    /// Edges of the clip's picture cut off ([`void_core::Crop::NONE`] for none).
+    pub crop: void_core::Crop,
     /// A text clip's picture: blur regions leave it sharp when it is on top
     /// of the picture (see [`Compositor::compose`]).
     pub text: bool,
@@ -122,6 +124,7 @@ impl Compositor {
                 layer.rect,
                 layer.opacity,
                 layer.key.as_ref(),
+                &layer.crop,
                 clear && i == 0,
             );
         }

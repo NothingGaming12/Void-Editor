@@ -11,6 +11,7 @@
 mod app;
 mod bench;
 mod blur_ui;
+mod crop_props;
 mod export_ui;
 mod file_dialog;
 mod history;

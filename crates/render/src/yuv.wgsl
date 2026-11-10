@@ -16,6 +16,9 @@ struct Params {
     key: vec4<f32>,
     // x: tolerance, y: softness, z: spill (all 0..1).
     key2: vec4<f32>,
+    // The clip's crop: the visible source area (min x, min y, max x, max y),
+    // far outside 0..1 on sides that aren't cut.
+    bounds: vec4<f32>,
 };
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>; // RGBA: the whole image
@@ -91,41 +94,54 @@ fn outside(suv: vec2<f32>) -> bool {
     return any(suv < vec2<f32>(0.0)) || any(suv > vec2<f32>(1.0));
 }
 
+// How much of the output pixel at `suv` lies inside the clip's crop: 1
+// inside, 0 outside, a linear ramp one output pixel wide across a cut edge
+// (`px` = source texture coordinates per output pixel, from `fwidth`).
+fn crop_coverage(suv: vec2<f32>, px: vec2<f32>) -> f32 {
+    let p = max(px, vec2<f32>(1e-6));
+    let lo = clamp((suv - params.bounds.xy) / p + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    let hi = clamp((params.bounds.zw - suv) / p + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    return lo.x * lo.y * hi.x * hi.y;
+}
+
 @fragment
 fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
-    if outside(suv) {
+    let cover = crop_coverage(suv, fwidth(suv));
+    if outside(suv) || cover <= 0.0 {
         return vec4<f32>(0.0);
     }
     let y = textureSample(y_tex, samp, suv).r;
     let uv = textureSample(u_tex, samp, suv + params.chroma_offset.xy).rg;
-    return to_rgb(y, uv.x, uv.y);
+    return to_rgb(y, uv.x, uv.y) * cover;
 }
 
 @fragment
 fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
-    if outside(suv) {
+    let cover = crop_coverage(suv, fwidth(suv));
+    if outside(suv) || cover <= 0.0 {
         return vec4<f32>(0.0);
     }
     let y = textureSample(y_tex, samp, suv).r;
     let c = suv + params.chroma_offset.xy;
     let u = textureSample(u_tex, samp, c).r;
     let v = textureSample(v_tex, samp, c).r;
-    return to_rgb(y, u, v);
+    return to_rgb(y, u, v) * cover;
 }
 
 // RGBA images: premultiplied alpha (converted at decode), times the layer opacity.
 @fragment
 fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
-    if outside(suv) {
+    let cover = crop_coverage(suv, fwidth(suv));
+    if outside(suv) || cover <= 0.0 {
         return vec4<f32>(0.0);
     }
     let c = textureSample(y_tex, samp, suv);
     if params.key.w < 0.5 {
-        return c * params.chroma_offset.z;
+        return c * params.chroma_offset.z * cover;
     }
     // Premultiplied in the texture: un-premultiply to key, then premultiply again.
-    return premultiply(c.rgb / max(c.a, 1e-4), c.a);
+    return premultiply(c.rgb / max(c.a, 1e-4), c.a) * cover;
 }

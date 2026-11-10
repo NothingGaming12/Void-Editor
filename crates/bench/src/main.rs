@@ -105,6 +105,10 @@ fn main() -> Result<()> {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-effects"));
             return project::effects(&opts.files[0], &out);
         }
+        "crop" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-crop"));
+            return project::crop(&opts.files[0], &out);
+        }
         "layers" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-layers"));
             return project::layers(&opts.files, opts.count.min(4), &out);
