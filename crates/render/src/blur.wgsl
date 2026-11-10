@@ -1,4 +1,4 @@
-// Blur and mosaic of a region (rectangle or ellipse) of the composited picture.
+// Blur, mosaic and black box of a region (rectangle or ellipse) of the composited picture.
 //
 // Gaussian: two passes. `fs_h` blurs the region (padded vertically) from the
 // output into a scratch texture; `fs_v` blurs that vertically and blends the
@@ -87,4 +87,11 @@ fn fs_mosaic(in: VsOut) -> @location(0) vec4<f32> {
     let q = (floor(p / params.cell.z) + 0.5) * params.cell.z;
     let suv = (q / canvas - params.window.xy) / params.window.zw;
     return vec4<f32>(textureSampleLevel(src, samp, suv, 0.0).rgb * m, m);
+}
+
+// Black box: a solid opaque fill through the shape's anti-aliased mask.
+@fragment
+fn fs_fill(in: VsOut) -> @location(0) vec4<f32> {
+    let m = mask(in.uv);
+    return vec4<f32>(0.0, 0.0, 0.0, m);
 }

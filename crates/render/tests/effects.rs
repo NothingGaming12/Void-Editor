@@ -114,7 +114,7 @@ fn edge() -> Vec<u8> {
 }
 
 fn rect_pass(rect: [f32; 4], strength: f32) -> BlurPass {
-    BlurPass { rect, ellipse: false, mosaic: false, strength, text: false }
+    BlurPass { rect, ellipse: false, mosaic: false, black: false, strength, text: false }
 }
 
 #[test]
@@ -152,7 +152,8 @@ fn ellipse_leaves_the_corners_alone() {
     let data = edge();
     let mut comp = Compositor::new();
     comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
-    let pass = BlurPass { rect: [0.1, 0.1, 0.8, 0.8], ellipse: true, mosaic: false, strength: 1.0, text: false };
+    let pass =
+        BlurPass { rect: [0.1, 0.1, 0.8, 0.8], ellipse: true, mosaic: false, black: false, strength: 1.0, text: false };
     comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[pass]);
     let out = comp.read_output(&device, &queue).unwrap();
     assert_ne!(px(&out, 32, 32)[0], 255, "centre is blurred");
@@ -172,7 +173,8 @@ fn mosaic_makes_flat_cells_on_a_canvas_grid() {
     let data = picture(|x, _| [(x * 4) as u8, 0, 0]);
     let mut comp = Compositor::new();
     comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
-    let pass = BlurPass { rect: [0.0, 0.0, 1.0, 1.0], ellipse: false, mosaic: true, strength: 1.0, text: false };
+    let pass =
+        BlurPass { rect: [0.0, 0.0, 1.0, 1.0], ellipse: false, mosaic: true, black: false, strength: 1.0, text: false };
     comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[pass]);
     let out = comp.read_output(&device, &queue).unwrap();
     // Strength 1: cells of (0.004 + 0.056) × 64 = 3.84 px. Neighbouring pixels
@@ -218,7 +220,14 @@ fn mosaic_cells_on_the_region_border_see_the_whole_cell() {
     let data = picture(|_, _| [200, 120, 40]);
     let mut comp = Compositor::new();
     comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
-    let pass = BlurPass { rect: [0.2953, 0.3, 0.4, 0.4], ellipse: false, mosaic: true, strength: 1.0, text: false };
+    let pass = BlurPass {
+        rect: [0.2953, 0.3, 0.4, 0.4],
+        ellipse: false,
+        mosaic: true,
+        black: false,
+        strength: 1.0,
+        text: false,
+    };
     comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[pass]);
     let out = comp.read_output(&device, &queue).unwrap();
     for y in 0..N {
@@ -375,4 +384,114 @@ fn crop_cuts_edges_without_moving_the_picture() {
     assert_eq!(px(&out, 20, 20), [40, 40, 200], "outside the placed layer");
     let p = px(&out, 50, 50);
     assert!(p[0].abs_diff(36 * 4) <= 4 && p[1].abs_diff(36 * 4) <= 4, "source pixel (36, 36) lands at (50, 50): {p:?}");
+}
+
+fn black_pass(rect: [f32; 4], ellipse: bool) -> BlurPass {
+    BlurPass { rect, ellipse, mosaic: false, black: true, strength: 0.3, text: false }
+}
+
+#[test]
+fn black_box_fills_the_region_with_black_and_leaves_the_rest() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let data = picture(|_, _| [200, 120, 40]);
+    let mut comp = Compositor::new();
+    comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
+    comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[black_pass([0.25, 0.25, 0.5, 0.5], false)]);
+    let out = comp.read_output(&device, &queue).unwrap();
+    // Exactly black inside, untouched outside, whole-pixel edges with no seam.
+    assert_eq!(px(&out, 32, 32), [0; 3]);
+    assert_eq!(px(&out, 16, 16), [0; 3], "first pixel of the region");
+    assert_eq!(px(&out, 47, 47), [0; 3], "last pixel of the region");
+    assert_eq!(px(&out, 15, 32), [200, 120, 40]);
+    assert_eq!(px(&out, 48, 32), [200, 120, 40]);
+    assert_eq!(px(&out, 2, 2), [200, 120, 40]);
+    assert_eq!(out[((32 * N + 32) * 4 + 3) as usize], 255, "stays opaque");
+}
+
+#[test]
+fn black_box_edges_are_antialiased_and_ellipses_leave_the_corners() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let data = picture(|_, _| [200, 200, 200]);
+    let mut comp = Compositor::new();
+    comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
+    // A left edge at x = 16.5 px: pixel 16 is half covered.
+    let edge = 16.5 / N as f32;
+    comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[black_pass([edge, 0.25, 0.5, 0.5], false)]);
+    let out = comp.read_output(&device, &queue).unwrap();
+    let half = px(&out, 16, 32)[0];
+    assert!((90..110).contains(&half), "half covered pixel is half black: {half}");
+    assert_eq!(px(&out, 15, 32)[0], 200);
+    assert_eq!(px(&out, 17, 32)[0], 0);
+
+    comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
+    comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[black_pass([0.1, 0.1, 0.8, 0.8], true)]);
+    let out = comp.read_output(&device, &queue).unwrap();
+    assert_eq!(px(&out, 32, 32), [0; 3]);
+    assert_eq!(px(&out, 12, 10), [200; 3], "corner outside the ellipse");
+    // The ellipse's left rim is at x = 6.4 px on the middle row: pixel 6 is 60 % covered.
+    let rim = px(&out, 6, 32)[0];
+    assert!((50..110).contains(&rim), "soft rim: {rim}");
+    assert_eq!((px(&out, 5, 32)[0], px(&out, 7, 32)[0]), (200, 0));
+}
+
+#[test]
+fn black_box_follows_the_zoom_window_and_ignores_strength() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let data = picture(|_, _| [255; 3]);
+    let window = [0.5, 0.5, 0.5, 0.5];
+    let mut comp = Compositor::new();
+    let rect = void_render::layer_rect([N, N], [N, N], window, &void_core::Transform::IDENTITY);
+    let mut outs = vec![];
+    for strength in [0.0, 1.0] {
+        let mut l = layer(1, &data, None);
+        l.rect = rect;
+        comp.draw(&device, &queue, &[l], N, N);
+        let pass = BlurPass { strength, ..black_pass([0.5, 0.5, 0.25, 0.25], false) };
+        comp.apply_blurs(&device, &queue, window, [N, N], &[pass]);
+        outs.push(comp.read_output(&device, &queue).unwrap());
+    }
+    // Canvas [0.5, 0.75] of the window [0.5, 1.0] is the output's top left half.
+    assert_eq!(px(&outs[0], 16, 16), [0; 3]);
+    assert_eq!(px(&outs[0], 40, 40), [255; 3]);
+    assert_eq!(outs[0], outs[1], "strength has no effect on a black box");
+}
+
+#[test]
+fn black_box_hides_the_picture_but_text_on_top_stays_unless_the_block_covers_text() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let data = picture(|_, _| [90, 90, 90]);
+    let line = red_line();
+    let region = [0.0, 0.0, 1.0, 1.0];
+    let mut results = vec![];
+    for text in [false, true] {
+        let mut comp = Compositor::new();
+        let video = layer(1, &data, None);
+        let caption = Layer { text: true, ..layer(2, &line, None) };
+        comp.compose(
+            &device,
+            &queue,
+            &[video, caption],
+            &[BlurPass { text, ..black_pass(region, false) }],
+            FULL_FRAME,
+            [N, N],
+            N,
+            N,
+        );
+        results.push(comp.read_output(&device, &queue).unwrap());
+    }
+    assert_eq!(px(&results[0], 2, 2), [0; 3], "the footage is covered");
+    assert!(results[0].chunks(4).any(|p| p[0] > 200 && p[1] < 60), "caption stays visible over the box");
+    assert!(!results[1].chunks(4).any(|p| p[0] > 200 && p[1] < 60), "blur_text covers the caption too");
 }

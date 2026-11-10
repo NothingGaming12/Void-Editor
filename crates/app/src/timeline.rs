@@ -1410,6 +1410,7 @@ impl TimelineView {
             let kind = match b.kind {
                 void_core::BlurKind::Gaussian => "Blur",
                 void_core::BlurKind::Mosaic => "Mosaic",
+                void_core::BlurKind::BlackBox => "Black box",
             };
             let label = if b.regions.len() > 1 { format!("{kind} x{}", b.regions.len()) } else { kind.to_string() };
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
