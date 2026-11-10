@@ -372,7 +372,7 @@ fn version_7_file_migrates() {
     assert_eq!(f.project.blur_lanes(), 2);
     assert_eq!(f.project.zooms.len(), 1);
     let text = file::to_string(&f);
-    assert!(text.contains("version: 9") && !text.contains("crop:"));
+    assert!(text.contains("version: 10") && !text.contains("crop:"));
     assert_eq!(file::from_str(&text).unwrap(), f);
 }
 
@@ -394,11 +394,46 @@ fn version_8_file_migrates() {
     let v1 = f.project.tracks_of(TrackKind::Video).next().unwrap();
     assert_eq!(v1.resolved_lanes(), [v1.clips.clone(), vec![]], "plays exactly as before");
     let text = file::to_string(&f);
-    assert!(text.contains("version: 9") && !text.contains("transition_in"));
+    assert!(text.contains("version: 10") && !text.contains("transition_in"));
     assert_eq!(file::from_str(&text).unwrap(), f);
     // The cuts are there to take transitions now.
     let mut p = f.project.clone();
     assert_eq!(p.add_transition(v1.clips[1].id, void_core::TransitionKind::CrossDissolve, secs(0.5), true).len(), 2);
+}
+
+#[test]
+fn version_9_file_migrates() {
+    // Saved by the v9 build (main at 5444f5f, `void-bench transitions`
+    // trans-all: shots from two recordings with a transition on each cut,
+    // crops, a scaled shot, zoom and blur blocks, captions): every clip loads
+    // playing forwards, and nothing about reverse is written back.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v9.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert!(clips.iter().all(|c| !c.reverse));
+    assert!(!f.project.transitions().is_empty(), "transitions survive the migration");
+    let text = file::to_string(&f);
+    assert!(text.contains("version: 10") && !text.contains("reverse"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+    // The clips can be reversed now, and the choice is saved and loaded.
+    let mut p = f.project.clone();
+    let v1 = p.tracks_of(TrackKind::Video).next().unwrap().clips[0].id;
+    assert!(p.set_reverse(&[v1], true));
+    let g = file::from_str(&file::to_string(&ProjectFile::new(p.clone()))).unwrap();
+    assert_eq!(g.project, p);
+    assert!(g.project.clip(v1).unwrap().1.reverse);
+}
+
+#[test]
+fn reversed_clips_round_trip_with_every_other_edit() {
+    let mut p = complex_project();
+    let ids: Vec<_> = p.tracks_of(TrackKind::Video).flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+    assert!(p.set_reverse(&ids[..2], true));
+    let f = ProjectFile::new(p.clone());
+    let text = file::to_string(&f);
+    assert!(text.contains("reverse: true"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
 }
 
 #[test]

@@ -1,0 +1,1026 @@
+//! Reversed clips: background pre-rendering of reversed source ranges.
+//!
+//! Long-GOP footage can't be decoded backwards in real time (a frame needs
+//! the keyframe and everything between), so a reversed clip is *rendered*
+//! once and then played forwards like any other file:
+//!
+//! - **Video**: the range the clip uses (plus the handles of its transitions),
+//!   frame-exact, as an **all-intra** H.264 file with the frames in reverse
+//!   order, at the source's frame rate and colour tags, at most 1920 px on the
+//!   long side. It is built from short segments (a `reverse` filter holds a
+//!   whole segment in memory) and concatenated losslessly.
+//! - **Audio**: the range of one stream as a FLAC file, reversed with
+//!   `areverse` (padded with silence at the end first, so the file is exactly
+//!   as long as the video range and time `r` in it is source time `hi - r`).
+//!
+//! The renders live in `~/.cache/void-editor/reverse/`, named
+//! `<stem>-<hash>-<lo>-<hi>.<ext>` (`lo` and `hi` in flicks, the hash covers
+//! the source's content, the stream and [`REVERSE_VERSION`]). Any render that
+//! *covers* a clip's range serves it, so trimming a reversed clip, or
+//! splitting it, needs no new render, and a render outlives the session.
+//!
+//! [`rewrite`] is how the rest of the engine sees them: for every reversed
+//! clip whose render is ready, the project snapshot given to the workers
+//! swaps in a synthetic source (the render) and a forward clip with the same
+//! speed, so speed, keep-pitch, crop, transitions, scrubbing and export are
+//! ordinary playback of an ordinary file. Clips still being prepared stay
+//! reversed in the snapshot; the video worker shows a proxy frame or holds
+//! the first picture, and the audio is silent, until the render is ready.
+
+use crate::proxy::{cache_key, die_with_parent, render_node};
+use anyhow::{Context, Result, bail};
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use void_core::{
+    Clip, ClipId, Project, Rational, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Time, VideoKind,
+};
+use void_media::HwAccel;
+
+/// Bump when the render format changes, so old renders are rebuilt.
+pub const REVERSE_VERSION: u32 = 1;
+/// Synthetic source ids start here (real ids count up from 1).
+const SYNTH_BASE: SourceId = 0x8000_0000;
+/// Longest side of a reversed render, px.
+const MAX_LONG_SIDE: u32 = 1920;
+/// Intra quantiser of the render (H.264 QP). 26 stays within ~1 level (mean
+/// absolute difference, 0-255) of the original on busy game footage, small
+/// enough under the export encoder's own loss, and keeps a 1080p120 render
+/// near 180 Mbit/s: every random access into it (a seek, a cut) decodes a
+/// whole intra frame, so size is decode time.
+const RENDER_QP: u32 = 26;
+/// Spare source before and after the handles of a transition, so changing the
+/// transition's length a little doesn't ask for a new render.
+const HANDLE_PAD: Time = Time(void_core::time::TICKS_PER_SECOND);
+/// Memory one segment may hold in the `reverse` filter, bytes.
+const SEGMENT_BYTES: u64 = 360 << 20;
+/// Segments encoded at once.
+const PARALLEL: usize = 2;
+/// Oldest renders are deleted at start-up beyond this much disk.
+const CACHE_CAP: u64 = 40 << 30;
+
+/// Which stream of a source a render holds.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Video,
+    /// Audio stream index in the file.
+    Audio(usize),
+}
+
+/// A range of one stream of a source that has to be rendered reversed. Video
+/// ranges are whole frames (`lo` and `hi` are frame boundaries).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Need {
+    pub source: SourceId,
+    pub part: Part,
+    pub lo: Time,
+    pub hi: Time,
+}
+
+impl Need {
+    /// Same stream and `other`'s range lies inside this one.
+    pub fn covers(&self, other: &Need) -> bool {
+        self.source == other.source && self.part == other.part && self.lo <= other.lo && other.hi <= self.hi
+    }
+}
+
+/// A finished render, ready to play.
+#[derive(Clone, Debug)]
+pub struct Ready {
+    pub need: Need,
+    pub path: PathBuf,
+    /// Id of the synthetic source the render plays as.
+    pub id: SourceId,
+    /// Render size (video), 0 for audio.
+    pub width: u32,
+    pub height: u32,
+    pub bit_rate: u64,
+}
+
+impl Ready {
+    fn new(need: Need, path: PathBuf) -> Self {
+        let mut h = void_core::file::Fnv64::new();
+        h.write(path.as_os_str().as_encoded_bytes());
+        let id = SYNTH_BASE | (h.finish() as u32 & 0x7fff_ffff);
+        let (mut width, mut height, mut bit_rate) = (0, 0, 0);
+        if need.part == Part::Video
+            && let Ok(info) = void_media::probe(&path)
+            && let Some(v) = info.video_streams().next()
+        {
+            (width, height) = (v.width, v.height);
+            let secs = (need.hi - need.lo).as_seconds().max(0.001);
+            bit_rate = (std::fs::metadata(&path).map_or(0, |m| m.len()) as f64 * 8.0 / secs) as u64;
+        }
+        Self { need, path, id, width, height, bit_rate }
+    }
+}
+
+/// Is `id` a synthetic source made by [`rewrite`]?
+pub fn is_synthetic(id: SourceId) -> bool {
+    id & SYNTH_BASE != 0
+}
+
+/// The range a reversed clip needs rendered. `extended` is the clip as the
+/// track plays it (extended over its transitions, see
+/// [`void_core::Track::resolved_lanes`]), `orig` the clip itself. `None` for
+/// clips that can't be reversed (text, stills, no such stream).
+fn need_of(project: &Project, orig: &Clip, extended: &Clip) -> Option<Need> {
+    if !orig.reverse || project.is_still(orig) {
+        return None;
+    }
+    let src = project.source(orig.source)?;
+    let part = match orig.stream {
+        StreamRef::Video => {
+            let v = src.video.as_ref().filter(|v| v.kind != VideoKind::Still)?;
+            let _ = v;
+            Part::Video
+        }
+        StreamRef::Audio(i) => {
+            src.audio.iter().find(|a| a.stream == i)?;
+            Part::Audio(i)
+        }
+        StreamRef::Text => return None,
+    };
+    let handles = extended.start != orig.start || extended.duration != orig.duration;
+    let pad = if handles { HANDLE_PAD } else { Time::ZERO };
+    let (lo, hi) = (extended.source_in - pad, extended.source_end() + pad);
+    aligned(src, part, lo, hi)
+}
+
+/// `lo..hi` clamped to the file and, for video, to whole frames.
+fn aligned(src: &Source, part: Part, lo: Time, hi: Time) -> Option<Need> {
+    let (mut lo, mut hi) = (lo.max(Time::ZERO), hi.min(src.duration));
+    if part == Part::Video {
+        let fps = src.video.as_ref()?.frame_rate;
+        // Whole frames inside the file: the last, partial one is left out.
+        let last = src.duration.to_frame(fps);
+        let first = lo.to_frame(fps);
+        let end = (hi.to_frame(fps) + i64::from(Time::from_frame(hi.to_frame(fps), fps) < hi)).min(last);
+        lo = Time::from_frame(first, fps);
+        hi = Time::from_frame(end, fps);
+    }
+    (hi > lo).then_some(Need { source: src.id, part, lo, hi })
+}
+
+/// Everything the project needs rendered, without duplicates.
+pub fn needs(project: &Project) -> Vec<Need> {
+    let mut out: Vec<Need> = vec![];
+    for track in &project.tracks {
+        if !track.clips.iter().any(|c| c.reverse) {
+            continue;
+        }
+        let [a, b] = track.resolved_lanes();
+        for e in a.iter().chain(&b) {
+            let Some(orig) = track.clips.iter().find(|c| c.id == e.id) else { continue };
+            if let Some(n) = need_of(project, orig, e)
+                && !out.contains(&n)
+            {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// The render one clip needs (for status display).
+pub fn clip_need(project: &Project, id: ClipId) -> Option<Need> {
+    let (track, orig) = project.clip(id)?;
+    let [a, b] = track.resolved_lanes();
+    let e = a.iter().chain(&b).find(|c| c.id == id)?;
+    need_of(project, orig, e)
+}
+
+/// The project as the playback workers and export see it: each reversed clip
+/// with a ready render becomes a forward clip of the render (same speed,
+/// keep-pitch, fades, crop, transitions...). Clips without one stay reversed.
+/// Unchanged (the same `Arc`) when nothing is reversed.
+pub fn rewrite(project: Arc<Project>, ready: &[Ready]) -> Arc<Project> {
+    if !project.tracks.iter().any(|t| t.clips.iter().any(|c| c.reverse)) {
+        return project;
+    }
+    let mut p = (*project).clone();
+    let mut added: Vec<Source> = vec![];
+    for track in &mut p.tracks {
+        if !track.clips.iter().any(|c| c.reverse) {
+            continue;
+        }
+        let [a, b] = project.track(track.id).map(|t| t.resolved_lanes()).unwrap_or_default();
+        for c in &mut track.clips {
+            let Some(e) = a.iter().chain(&b).find(|e| e.id == c.id) else { continue };
+            let Some(need) = need_of(&project, c, e) else { continue };
+            let Some(r) = ready.iter().filter(|r| r.need.covers(&need)).min_by_key(|r| r.need.hi - r.need.lo) else {
+                continue;
+            };
+            let Some(orig) = project.source(c.source) else { continue };
+            if !added.iter().any(|s| s.id == r.id) {
+                added.push(synthetic(orig, r));
+            }
+            // Time `r` in the render is source time `hi - r`; the clip's
+            // first picture is the one just under the top of its range.
+            c.source_in = r.need.hi - c.source_end();
+            c.source = r.id;
+            c.stream = if r.need.part == Part::Video { StreamRef::Video } else { StreamRef::Audio(0) };
+            c.reverse = false;
+        }
+    }
+    p.sources.extend(added);
+    Arc::new(p)
+}
+
+/// The synthetic source a render plays as.
+fn synthetic(orig: &Source, r: &Ready) -> Source {
+    let name = format!("{} (reversed)", orig.name);
+    let duration = r.need.hi - r.need.lo;
+    match r.need.part {
+        Part::Video => {
+            let v = orig.video.as_ref();
+            Source {
+                id: r.id,
+                path: r.path.clone(),
+                name,
+                duration,
+                video: Some(SourceVideo {
+                    width: r.width,
+                    height: r.height,
+                    frame_rate: v.map_or(Rational::new(60, 1), |v| v.frame_rate),
+                    codec: "h264".into(),
+                    bit_rate: r.bit_rate,
+                    kind: VideoKind::Video,
+                }),
+                audio: vec![],
+                fingerprint: None,
+            }
+        }
+        Part::Audio(i) => {
+            let a = orig.audio.iter().find(|a| a.stream == i);
+            Source {
+                id: r.id,
+                path: r.path.clone(),
+                name,
+                duration,
+                video: None,
+                audio: vec![SourceAudio {
+                    stream: 0,
+                    channels: a.map_or(2, |a| a.channels),
+                    sample_rate: a.map_or(48_000, |a| a.sample_rate),
+                    title: a.and_then(|a| a.title.clone()),
+                }],
+                fingerprint: None,
+            }
+        }
+    }
+}
+
+/// What the render of a range is doing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReverseStatus {
+    Queued,
+    /// Progress 0..=1.
+    Building(f32),
+    Ready,
+    Failed(String),
+}
+
+struct Job {
+    need: Need,
+    source: Source,
+}
+
+#[derive(Default)]
+struct Shared {
+    ready: Vec<Ready>,
+    queue: Vec<Job>,
+    building: Option<(Need, f32)>,
+    failed: HashMap<Need, String>,
+    /// What the last request asked for.
+    wanted: Vec<Need>,
+}
+
+/// Owns the render worker thread.
+pub struct ReverseManager {
+    shared: Arc<Mutex<Shared>>,
+    wake: crossbeam_channel::Sender<()>,
+    cancel: Arc<AtomicBool>,
+    abort_current: Arc<AtomicBool>,
+    changes: Arc<AtomicU64>,
+    cache_dir: PathBuf,
+}
+
+impl ReverseManager {
+    /// `notify` is called (from the worker) whenever a status changes.
+    pub fn new(notify: impl Fn() + Send + 'static) -> Self {
+        let cache_dir = cache_dir();
+        remove_partials(&cache_dir);
+        prune(&cache_dir, CACHE_CAP);
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (wake, rx) = crossbeam_channel::unbounded::<()>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let abort_current = Arc::new(AtomicBool::new(false));
+        let changes = Arc::new(AtomicU64::new(0));
+        let (s, c, a, ch, d) =
+            (shared.clone(), cancel.clone(), abort_current.clone(), changes.clone(), cache_dir.clone());
+        std::thread::Builder::new()
+            .name("reverse".into())
+            .spawn(move || worker(s, rx, c, a, ch, d, notify))
+            .expect("spawn reverse thread");
+        Self { shared, wake, cancel, abort_current, changes, cache_dir }
+    }
+
+    /// Make sure everything `project` needs gets rendered: reuse renders on
+    /// disk, queue the rest, forget requests nothing wants any more.
+    pub fn request(&self, project: &Project) {
+        let needs = needs(project);
+        let mut sh = self.shared.lock();
+        let mut changed = sh.wanted != needs;
+        sh.wanted = needs.clone();
+        for need in &needs {
+            if sh.ready.iter().any(|r| r.need.covers(need))
+                || sh.queue.iter().any(|j| j.need.covers(need))
+                || sh.building.as_ref().is_some_and(|(b, _)| b.covers(need))
+                || sh.failed.contains_key(need)
+            {
+                continue;
+            }
+            let Some(source) = project.source(need.source) else { continue };
+            match find_cached(&self.cache_dir, source, need) {
+                Some(r) => {
+                    sh.ready.push(r);
+                    changed = true;
+                }
+                None => {
+                    sh.queue.push(Job { need: need.clone(), source: source.clone() });
+                    changed = true;
+                }
+            }
+        }
+        let before = sh.queue.len();
+        sh.queue.retain(|j| needs.contains(&j.need));
+        changed |= sh.queue.len() != before;
+        if sh.building.as_ref().is_some_and(|(b, _)| !needs.iter().any(|n| b.covers(n))) {
+            self.abort_current.store(true, Ordering::Relaxed);
+        }
+        sh.failed.retain(|n, _| needs.contains(n));
+        drop(sh);
+        if changed {
+            self.changes.fetch_add(1, Ordering::Relaxed);
+            let _ = self.wake.send(());
+        }
+    }
+
+    /// Forget every request (a different project was opened). Renders stay on disk.
+    pub fn reset(&self) {
+        let mut sh = self.shared.lock();
+        sh.queue.clear();
+        sh.ready.clear();
+        sh.failed.clear();
+        sh.wanted.clear();
+        drop(sh);
+        self.abort_current.store(true, Ordering::Relaxed);
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Try the renders that failed again.
+    pub fn retry(&self) {
+        self.shared.lock().failed.clear();
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Finished renders, for the player.
+    pub fn ready(&self) -> Vec<Ready> {
+        self.shared.lock().ready.clone()
+    }
+
+    /// State of the render a range needs.
+    pub fn status(&self, need: &Need) -> ReverseStatus {
+        let sh = self.shared.lock();
+        if sh.ready.iter().any(|r| r.need.covers(need)) {
+            ReverseStatus::Ready
+        } else if let Some(e) = sh.failed.get(need) {
+            ReverseStatus::Failed(e.clone())
+        } else if let Some((b, p)) = &sh.building
+            && b.covers(need)
+        {
+            ReverseStatus::Building(*p)
+        } else {
+            ReverseStatus::Queued
+        }
+    }
+
+    /// Changes counter (compare with a previous value to detect updates).
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
+    }
+}
+
+impl Drop for ReverseManager {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.abort_current.store(true, Ordering::Relaxed);
+        let _ = self.wake.send(());
+    }
+}
+
+/// `~/.cache/void-editor/reverse`.
+pub fn cache_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("reverse")
+}
+
+/// Render everything `project` needs and doesn't have yet, on this thread
+/// (export waits for its renders). `progress` gets 0..=1 over the whole set.
+/// Returns every render the project can use.
+pub fn render_all(project: &Project, stop: &dyn Fn() -> bool, progress: &dyn Fn(f32)) -> Result<Vec<Ready>> {
+    render_all_in(&cache_dir(), project, stop, progress)
+}
+
+/// [`render_all`] with the renders kept in `dir`.
+pub fn render_all_in(
+    dir: &Path,
+    project: &Project,
+    stop: &dyn Fn() -> bool,
+    progress: &dyn Fn(f32),
+) -> Result<Vec<Ready>> {
+    let dir = dir.to_path_buf();
+    std::fs::create_dir_all(&dir)?;
+    let needs = needs(project);
+    let mut ready: Vec<Ready> = vec![];
+    let total = needs.len().max(1) as f32;
+    for (i, need) in needs.iter().enumerate() {
+        if ready.iter().any(|r| r.need.covers(need)) {
+            continue;
+        }
+        let source = project.source(need.source).context("source of a reversed clip is gone")?;
+        let r = match find_cached(&dir, source, need) {
+            Some(r) => r,
+            None => {
+                let path = build(source, need, &dir, stop, &|p| progress((i as f32 + p) / total))?;
+                Ready::new(need.clone(), path)
+            }
+        };
+        ready.push(r);
+        progress((i + 1) as f32 / total);
+    }
+    Ok(ready)
+}
+
+fn worker(
+    shared: Arc<Mutex<Shared>>,
+    wake: crossbeam_channel::Receiver<()>,
+    cancel: Arc<AtomicBool>,
+    abort_current: Arc<AtomicBool>,
+    changes: Arc<AtomicU64>,
+    dir: PathBuf,
+    notify: impl Fn(),
+) {
+    let bump = || {
+        changes.fetch_add(1, Ordering::Relaxed);
+        notify();
+    };
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let job = {
+            let mut sh = shared.lock();
+            // Whatever the playhead is likely to need first isn't known here;
+            // shortest first gets small clips playing soonest.
+            let best = sh.queue.iter().enumerate().min_by_key(|(_, j)| j.need.hi - j.need.lo).map(|(i, _)| i);
+            let job = best.map(|i| sh.queue.remove(i));
+            if let Some(j) = &job {
+                sh.building = Some((j.need.clone(), 0.0));
+            }
+            job
+        };
+        let Some(job) = job else {
+            if wake.recv().is_err() {
+                return;
+            }
+            continue;
+        };
+        bump();
+        abort_current.store(false, Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let stop = || cancel.load(Ordering::Relaxed) || abort_current.load(Ordering::Relaxed);
+        let result = build(&job.source, &job.need, &dir, &stop, &|p| {
+            if let Some((_, cur)) = shared.lock().building.as_mut() {
+                *cur = p;
+            }
+            bump();
+        });
+        let mut sh = shared.lock();
+        sh.building = None;
+        let wanted = sh.wanted.iter().any(|n| job.need.covers(n));
+        match result {
+            Ok(path) if wanted => {
+                log::info!(
+                    "reversed {:?} of {} ({:.1} s) ready in {:.1}s",
+                    job.need.part,
+                    job.source.name,
+                    (job.need.hi - job.need.lo).as_seconds(),
+                    started.elapsed().as_secs_f64()
+                );
+                sh.ready.push(Ready::new(job.need, path));
+            }
+            // No longer wanted: the file stays in the cache for later.
+            Ok(_) => {}
+            Err(e) if wanted && !stop() => {
+                log::error!("reverse render of {}: {e:#}", job.source.name);
+                sh.failed.insert(job.need, format!("{e:#}"));
+            }
+            Err(_) => {}
+        }
+        drop(sh);
+        bump();
+    }
+}
+
+// ---- cache --------------------------------------------------------------
+
+/// `<stem>-<hash>-` for a source's stream: the prefix of its renders.
+fn file_prefix(src: &Source, part: Part) -> Result<String> {
+    let tag: Vec<u8> = match part {
+        Part::Video => vec![0],
+        Part::Audio(i) => [&[1u8][..], &(i as u32).to_le_bytes()].concat(),
+    };
+    let extra: [&[u8]; 3] = [&REVERSE_VERSION.to_le_bytes(), &tag, &RENDER_QP.to_le_bytes()];
+    let (stem, hash) = cache_key(&src.path, &extra)?;
+    Ok(format!("{stem}-{hash:016x}-"))
+}
+
+fn extension(part: Part) -> &'static str {
+    match part {
+        Part::Video => "mp4",
+        Part::Audio(_) => "flac",
+    }
+}
+
+fn render_path(dir: &Path, src: &Source, need: &Need) -> Result<PathBuf> {
+    Ok(dir.join(format!("{}{}-{}.{}", file_prefix(src, need.part)?, need.lo.0, need.hi.0, extension(need.part))))
+}
+
+/// The smallest finished render on disk that covers `need`.
+fn find_cached(dir: &Path, src: &Source, need: &Need) -> Option<Ready> {
+    let prefix = file_prefix(src, need.part).ok()?;
+    let ext = format!(".{}", extension(need.part));
+    let best = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let range = name.strip_prefix(&prefix)?.strip_suffix(&ext)?;
+            let (lo, hi) = range.split_once('-')?;
+            let (lo, hi) = (Time(lo.parse().ok()?), Time(hi.parse().ok()?));
+            (lo <= need.lo && need.hi <= hi).then(|| (hi - lo, e.path(), Need { lo, hi, ..need.clone() }))
+        })
+        .min_by_key(|(len, ..)| *len)?;
+    let (_, path, found) = best;
+    // Recently used renders are the last to go when the cache is pruned.
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    Some(Ready::new(found, path))
+}
+
+fn remove_partials(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().contains(".partial") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Delete the least recently used renders until the cache fits `cap` bytes.
+fn prune(dir: &Path, cap: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    for (_, len, path) in files {
+        if total <= cap {
+            break;
+        }
+        log::info!("reverse cache over its cap: removing {}", path.display());
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
+// ---- building -------------------------------------------------------------
+
+/// Render `need` into the cache; returns the finished file.
+fn build(src: &Source, need: &Need, dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn(f32)) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let final_path = render_path(dir, src, need)?;
+    let partial = final_path.with_extension(format!("partial.{}", extension(need.part)));
+    let result = match need.part {
+        Part::Video => build_video(src, need, &partial, stop, progress),
+        Part::Audio(stream) => build_audio(src, need, stream, &partial, stop),
+    };
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    std::fs::rename(&partial, &final_path)?;
+    progress(1.0);
+    Ok(final_path)
+}
+
+/// Size of the render: the source's, shrunk to at most [`MAX_LONG_SIDE`].
+pub fn render_size(w: u32, h: u32) -> (u32, u32) {
+    let even = |x: f64| ((x / 2.0).round() as u32 * 2).max(2);
+    let long = w.max(h);
+    if long <= MAX_LONG_SIDE {
+        return (w & !1, h & !1);
+    }
+    let k = MAX_LONG_SIDE as f64 / long as f64;
+    (even(w as f64 * k), even(h as f64 * k))
+}
+
+fn base_command() -> Command {
+    // Low CPU and idle I/O priority: playback always wins.
+    let mut cmd = Command::new("nice");
+    cmd.args(["-n", "15", "ionice", "-c", "3", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+    cmd
+}
+
+fn build_audio(src: &Source, need: &Need, stream: usize, out: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
+    let len = (need.hi - need.lo).as_seconds();
+    let mut cmd = base_command();
+    cmd.args(["-ss", &format!("{:.6}", need.lo.as_seconds()), "-t", &format!("{len:.6}"), "-i"]).arg(&src.path);
+    // Padded to the exact length first: reversed, the padding is the start,
+    // so time r in the render is source time hi - r even when the stream ends early.
+    cmd.args(["-map", &format!("0:{stream}"), "-vn", "-sn", "-dn"]);
+    cmd.args(["-af", &format!("apad=whole_dur={len:.6},atrim=end={len:.6},areverse")]);
+    cmd.args(["-c:a", "flac", "-sample_fmt", "s32"]).arg(out);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    die_with_parent(&mut cmd);
+    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
+    let stderr = child.stderr.take().unwrap();
+    let log = std::thread::spawn(move || BufReader::new(stderr).lines().map_while(Result::ok).collect::<Vec<_>>());
+    let status = loop {
+        if stop() {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("cancelled");
+        }
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let lines = log.join().unwrap_or_default();
+    if !status.success() {
+        bail!("ffmpeg failed to reverse the audio: {}", lines.join(" | "));
+    }
+    Ok(())
+}
+
+/// One reversed piece of the video: frames `bottom..top` (frame indices).
+struct Segment {
+    bottom: i64,
+    top: i64,
+    out: PathBuf,
+}
+
+fn build_video(
+    src: &Source,
+    need: &Need,
+    partial: &Path,
+    stop: &dyn Fn() -> bool,
+    progress: &dyn Fn(f32),
+) -> Result<()> {
+    let v = src.video.as_ref().context("no video stream")?;
+    let fps = v.frame_rate;
+    let (lo, hi) = (need.lo.to_frame(fps), need.hi.to_frame(fps));
+    let frames = hi - lo;
+    let info = void_media::probe(&src.path)?;
+    let tags = info.video_streams().next().map(|s| s.color.clone()).unwrap_or_default();
+    let (w, h) = render_size(v.width, v.height);
+
+    // Segments from the top of the range down: their reversed pieces
+    // concatenated in this order are the whole range reversed.
+    let seg_frames = (SEGMENT_BYTES / (v.width as u64 * v.height as u64 * 3 / 2).max(1)).clamp(24, 240) as i64;
+    let mut segments = vec![];
+    let mut top = hi;
+    while top > lo {
+        let bottom = (top - seg_frames).max(lo);
+        segments.push(Segment { bottom, top, out: partial.with_extension(format!("seg{}.mp4", segments.len())) });
+        top = bottom;
+    }
+    let cleanup = |segments: &[Segment]| segments.iter().for_each(|s| drop(std::fs::remove_file(&s.out)));
+
+    let hw_decode = if v.codec == "h264" { HwAccel::Software } else { HwAccel::platform_default() };
+    let mut running: Vec<(usize, Child, bool)> = vec![];
+    let mut next = 0;
+    let mut done = 0;
+    let outcome: Result<()> = (|| {
+        while done < segments.len() {
+            if stop() {
+                bail!("cancelled");
+            }
+            while running.len() < PARALLEL && next < segments.len() {
+                let child = spawn_segment(src, &segments[next], fps, (w, h), &tags, hw_decode, true)?;
+                running.push((next, child, true));
+                next += 1;
+            }
+            let mut i = 0;
+            while i < running.len() {
+                match running[i].1.try_wait()? {
+                    None => i += 1,
+                    Some(status) if status.success() => {
+                        running.remove(i);
+                        done += 1;
+                    }
+                    Some(_) if running[i].2 => {
+                        // VAAPI encode failed: this piece again with libx264.
+                        let idx = running[i].0;
+                        log::warn!("reverse segment {idx} failed with VAAPI encode; retrying with libx264");
+                        running[i].1 = spawn_segment(src, &segments[idx], fps, (w, h), &tags, hw_decode, false)?;
+                        running[i].2 = false;
+                        i += 1;
+                    }
+                    Some(_) => bail!("ffmpeg failed to reverse {}", src.name),
+                }
+            }
+            progress(done as f32 / segments.len() as f32 * 0.95);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(())
+    })();
+    if let Err(e) = outcome {
+        for (_, c, _) in &mut running {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        cleanup(&segments);
+        return Err(e);
+    }
+
+    // Glue the pieces: all-intra, so a stream copy is exact.
+    let list = partial.with_extension("txt");
+    let body: String =
+        segments.iter().map(|s| format!("file '{}'\n", s.out.display().to_string().replace('\'', "'\\''"))).collect();
+    std::fs::write(&list, body)?;
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+        .arg(&list)
+        .args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
+        .arg(partial)
+        .status()
+        .context("running ffmpeg concat")?;
+    let _ = std::fs::remove_file(&list);
+    cleanup(&segments);
+    if !status.success() {
+        bail!("joining the reversed pieces failed");
+    }
+    let got = void_media::probe(partial)?.video_streams().next().map_or(0, |s| s.frame_count);
+    if got != frames {
+        bail!("reversed render has {got} frames, expected {frames}");
+    }
+    Ok(())
+}
+
+fn spawn_segment(
+    src: &Source,
+    seg: &Segment,
+    fps: Rational,
+    (w, h): (u32, u32),
+    tags: &void_media::ColorTags,
+    decode: HwAccel,
+    vaapi_encode: bool,
+) -> Result<Child> {
+    let hw_decode = decode != HwAccel::Software;
+    let v = src.video.as_ref().context("no video stream")?;
+    let d = Time::from_frame(1, fps);
+    // Seek a few frames early (that seek may be off by a frame at a tie: a
+    // stream's time base is often exactly one frame), then let `trim` pick
+    // exactly the frames bottom..top. `trim` rounds its limits to the nearest
+    // tick of the stream's time base, so they sit a quarter of a frame before
+    // the first wanted frame and the first unwanted one: far from a tie
+    // whatever the time base. It sees times relative to the seek point.
+    let coarse = (seg.bottom - 4).max(0);
+    let seek = (Time::from_frame(coarse, fps).as_seconds() * 1e6).round() / 1e6;
+    let margin = d.as_seconds() / 4.0;
+    let start = Time::from_frame(seg.bottom, fps).as_seconds() - margin - seek;
+    let end = Time::from_frame(seg.top, fps).as_seconds() - margin - seek;
+    let len = Time::from_frame(seg.top - coarse + 4, fps);
+    let mut cmd = base_command();
+    if vaapi_encode || hw_decode {
+        cmd.args(["-init_hw_device", &format!("vaapi=va:{}", render_node()), "-filter_hw_device", "va"]);
+    }
+    if hw_decode {
+        // Without an output format, frames are copied back for the filters.
+        cmd.args(["-hwaccel", "vaapi", "-hwaccel_device", "va"]);
+    } else {
+        cmd.args(["-threads", "8"]);
+    }
+    cmd.args(["-ss", &format!("{seek:.6}"), "-t", &format!("{:.6}", len.as_seconds()), "-i"]);
+    cmd.arg(&src.path);
+    cmd.args(["-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough"]);
+    let scale = if (w, h) != (v.width, v.height) { format!("scale={w}:{h}:flags=area,") } else { String::new() };
+    // Every piece starts at 0 and steps by exactly one frame.
+    let pts = format!("setpts=N*{}/({}*TB)", fps.den, fps.num);
+    let pick = format!("trim=start={start:.6}:end={end:.6},reverse");
+    let vf = if vaapi_encode {
+        format!("{pick},{pts},{scale}format=nv12,hwupload")
+    } else {
+        format!("{pick},{pts},{scale}format=yuv420p")
+    };
+    cmd.args(["-vf", &vf]);
+    if vaapi_encode {
+        cmd.args(["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", &RENDER_QP.to_string(), "-g", "1", "-bf", "0"]);
+    } else {
+        cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-g", "1", "-bf", "0"]);
+    }
+    for (flag, value) in [
+        ("-color_range", tags.range.as_str()),
+        ("-colorspace", tags.matrix.as_str()),
+        ("-color_primaries", tags.primaries.as_str()),
+        ("-color_trc", tags.transfer.as_str()),
+        ("-chroma_sample_location", tags.chroma_location.as_str()),
+    ] {
+        if value != "unknown" && !value.is_empty() {
+            cmd.args([flag, value]);
+        }
+    }
+    cmd.arg(&seg.out);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    die_with_parent(&mut cmd);
+    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            log::warn!("ffmpeg: {line}");
+        }
+    });
+    Ok(child)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use void_core::{TrackKind, TransitionKind};
+
+    fn secs(s: f64) -> Time {
+        Time::from_seconds(s)
+    }
+
+    fn clip_mut(p: &mut Project, id: void_core::ClipId) -> &mut Clip {
+        p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| c.id == id).unwrap()
+    }
+
+    fn project() -> (Project, Vec<void_core::ClipId>) {
+        let mut p = Project::default();
+        let s = p.add_source(Source {
+            id: 0,
+            path: "a.mp4".into(),
+            name: "a".into(),
+            duration: secs(30.0),
+            video: Some(SourceVideo {
+                width: 1920,
+                height: 1080,
+                frame_rate: Rational::new(60, 1),
+                codec: "h264".into(),
+                bit_rate: 0,
+                kind: VideoKind::Video,
+            }),
+            audio: vec![SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None }],
+            fingerprint: None,
+        });
+        let mut v = vec![];
+        for i in 0..2 {
+            let ids = p.place_source(s, secs(10.0 * i as f64));
+            for &id in &ids {
+                clip_mut(&mut p, id).duration = secs(10.0);
+            }
+            v.push(ids[0]);
+        }
+        (p, v)
+    }
+
+    fn fake_ready(need: &Need) -> Ready {
+        let path = PathBuf::from(format!("/render-{}-{}", need.lo.0, need.hi.0));
+        let mut r = Ready::new(need.clone(), path);
+        r.width = 1920;
+        r.height = 1080;
+        r
+    }
+
+    #[test]
+    fn needs_cover_the_used_range_only() {
+        let (mut p, v) = project();
+        assert!(needs(&p).is_empty(), "nothing is reversed");
+        p.trim(v[0], void_core::Edge::Start, secs(2.0), false);
+        p.set_reverse(&v[..1], true);
+        let n = needs(&p);
+        // One video and one audio range; the clip uses source 2..10 s.
+        assert_eq!(n.len(), 2);
+        let video = n.iter().find(|n| n.part == Part::Video).unwrap();
+        assert_eq!((video.lo, video.hi), (secs(2.0), secs(10.0)));
+        assert!(n.iter().any(|n| n.part == Part::Audio(1)));
+        // The range follows trims: a reversed clip's tail is the bottom of its range.
+        p.trim(v[0], void_core::Edge::End, secs(6.0), false);
+        let n = needs(&p);
+        let video = n.iter().find(|n| n.part == Part::Video).unwrap();
+        assert_eq!((video.lo, video.hi), (secs(6.0), secs(10.0)));
+    }
+
+    #[test]
+    fn video_ranges_are_whole_frames_inside_the_file() {
+        let (mut p, v) = project();
+        p.set_reverse(&v[1..], true);
+        let c = p.clip(v[1]).unwrap().1.clone();
+        clip_mut(&mut p, c.id).source_in = secs(20.0) + Time(1); // starts 1 flick into a frame
+        clip_mut(&mut p, c.id).duration = secs(10.0);
+        let n = needs(&p);
+        let video = n.iter().find(|n| n.part == Part::Video).unwrap();
+        let fps = Rational::new(60, 1);
+        assert_eq!(video.lo, Time::from_frame(video.lo.to_frame(fps), fps));
+        assert_eq!(video.hi, Time::from_frame(video.hi.to_frame(fps), fps));
+        assert!(video.lo <= secs(20.0) + Time(1) && video.hi <= secs(30.0));
+    }
+
+    #[test]
+    fn transitions_ask_for_handles() {
+        let (mut p, v) = project();
+        p.set_reverse(&v[..1], true);
+        let alone = needs(&p).into_iter().find(|n| n.part == Part::Video).unwrap();
+        assert_eq!((alone.lo, alone.hi), (secs(0.0), secs(10.0)));
+        p.add_transition(v[1], TransitionKind::CrossDissolve, secs(2.0), false);
+        let with = needs(&p).into_iter().find(|n| n.part == Part::Video).unwrap();
+        // The tail plays 1 s further down... which is the file's start here,
+        // and the head would play above, but this clip has no incoming transition.
+        assert_eq!(with.lo, Time::ZERO);
+        assert!(with.hi >= secs(10.0) && with.covers(&alone));
+    }
+
+    #[test]
+    fn rewrite_turns_ready_clips_into_forward_clips_of_the_render() {
+        let (mut p, v) = project();
+        p.set_reverse(&v[..1], true);
+        p.trim(v[0], void_core::Edge::Start, secs(2.0), false); // starts at 2 s, plays source 0..8 backwards
+        let mut want = needs(&p);
+        want.sort_by_key(|n| n.part == Part::Video);
+        // Render a bigger range than needed (as after a trim): it still serves.
+        let video = want.iter().find(|n| n.part == Part::Video).unwrap();
+        let big = Need { hi: secs(10.0), ..video.clone() };
+        let r = fake_ready(&big);
+        let q = rewrite(Arc::new(p.clone()), std::slice::from_ref(&r));
+        let c = q.clip(v[0]).unwrap().1;
+        assert!(!c.reverse && c.source == r.id && c.stream == StreamRef::Video);
+        // The clip's first picture is the top of its range (8 s): 2 s into a
+        // render that starts at the 10 s mark.
+        assert_eq!(c.source_in, secs(2.0));
+        assert_eq!(c.source_time(c.start), secs(2.0));
+        assert_eq!(q.source(r.id).unwrap().duration, secs(10.0));
+        // Its audio has no render yet: it stays reversed (silent for the mixer).
+        let a = q.tracks_of(TrackKind::Audio).next().unwrap().clips[0].clone();
+        assert!(a.reverse);
+        // Nothing reversed: the very same project comes back.
+        let (plain, _) = project();
+        let plain = Arc::new(plain);
+        assert!(Arc::ptr_eq(&rewrite(plain.clone(), &[r]), &plain));
+    }
+
+    #[test]
+    fn splits_and_trims_reuse_the_render() {
+        let (mut p, v) = project();
+        p.set_reverse(&v[..1], true);
+        let whole: Vec<Need> = needs(&p);
+        let ready: Vec<Ready> = whole.iter().map(fake_ready).collect();
+        let right = p.split(&v[..1], secs(4.0));
+        p.trim(v[0], void_core::Edge::End, secs(3.0), false);
+        let all = needs(&p);
+        assert!(!all.is_empty());
+        for n in &all {
+            assert!(ready.iter().any(|r| r.need.covers(n)), "{n:?} is inside the first render");
+        }
+        let q = rewrite(Arc::new(p), &ready);
+        for id in [v[0], right[0]] {
+            assert!(!q.clip(id).unwrap().1.reverse, "both halves play from the render");
+        }
+    }
+
+    #[test]
+    fn render_sizes() {
+        assert_eq!(render_size(1920, 1080), (1920, 1080));
+        assert_eq!(render_size(1080, 1920), (1080, 1920));
+        assert_eq!(render_size(3840, 2160), (1920, 1080));
+        assert_eq!(render_size(1281, 721), (1280, 720));
+    }
+}

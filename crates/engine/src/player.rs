@@ -138,6 +138,11 @@ fn layer_of(
 const TEXT_PREFETCH: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
 
 pub struct Player {
+    /// The project as edited (reversed clips still reversed); `project` is
+    /// what the workers see, with ready reversed renders swapped in.
+    edited: Arc<Project>,
+    /// Finished reversed renders ([`crate::reverse`]).
+    reversed: Vec<crate::reverse::Ready>,
     project: Arc<Project>,
     accel: HwAccel,
     notify: Arc<dyn Fn() + Send + Sync>,
@@ -201,6 +206,8 @@ impl Player {
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(notify);
         let text_notify = notify.clone();
         Ok(Self {
+            edited: Arc::new(Project::default()),
+            reversed: Vec::new(),
             project: Arc::new(Project::default()),
             accel,
             notify,
@@ -242,8 +249,18 @@ impl Player {
         }
     }
 
+    /// Reversed renders that finished (from the [`crate::ReverseManager`]):
+    /// the clips they cover start playing from them.
+    pub fn set_reversed(&mut self, ready: Vec<crate::reverse::Ready>) {
+        self.reversed = ready;
+        let project = self.edited.clone();
+        self.set_project(project);
+    }
+
     /// Replace the project snapshot (after an import or edit) and refresh the picture.
     pub fn set_project(&mut self, project: Arc<Project>) {
+        self.edited = project.clone();
+        let project = crate::reverse::rewrite(project, &self.reversed);
         let pos = self.position();
         self.project = project.clone();
         self.playable = crate::without_offline(project.clone());
@@ -251,7 +268,7 @@ impl Player {
         self.prefetch_text(pos);
         let lanes_changed = self.sync_lanes();
         for l in &self.lanes {
-            let _ = l.cmds.send(VideoCmd::Project(project.clone()));
+            let _ = l.cmds.send(VideoCmd::Project { play: project.clone(), edited: self.edited.clone() });
         }
         if let Some(a) = &self.audio {
             let _ = a.cmds.send(AudioCmd::Project(project));
@@ -336,8 +353,11 @@ impl Player {
         self.audio_scrub
     }
 
+    /// The project as edited. (The player itself plays a copy with the ready
+    /// reversed renders swapped in.)
+    #[allow(clippy::misnamed_getters)] // deliberately not `self.project`, the swapped-in copy
     pub fn project(&self) -> &Arc<Project> {
-        &self.project
+        &self.edited
     }
 
     pub fn duration(&self) -> Time {

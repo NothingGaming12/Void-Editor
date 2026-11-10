@@ -56,6 +56,9 @@ const FORWARD_WINDOW: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
 /// Interval between preview frames while decoding toward a scrub target.
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(30);
 const MAX_OPEN_DECODERS: usize = 6;
+/// Playback of an all-intra reversed render decodes forward instead of
+/// seeking when the next picture is at most this many frames ahead.
+const INTRA_STEP_FRAMES: i64 = 6;
 /// Show the original instead of the proxy once the playhead rests this long.
 const REFINE_DELAY: Duration = Duration::from_millis(120);
 /// Playback frames per decoder-performance measurement.
@@ -85,7 +88,12 @@ const PREROLL_AHEAD: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
 const PROXY_SPEED: f64 = 2.0;
 
 pub(crate) enum VideoCmd {
-    Project(Arc<Project>),
+    /// `play` has the ready reversed renders swapped in; `edited` still has
+    /// the clips reversed (scrubbing them through the proxy).
+    Project {
+        play: Arc<Project>,
+        edited: Arc<Project>,
+    },
     /// Show the frame at timeline `time`; frames sent afterwards carry `generation`.
     Seek {
         time: Time,
@@ -192,6 +200,10 @@ struct Worker {
     /// Which of the track's two sub-lanes (see [`crate::only_track`]).
     sub: usize,
     project: Arc<Project>,
+    /// The same layer with reversed clips still reversed: scrubbing them
+    /// goes through the proxy, whose exact seeks are cheap, not through the
+    /// render (see [`Worker::scrub_project_at`]).
+    scrub_project: Arc<Project>,
     /// The whole timeline's length (this worker's project only holds its own
     /// track, but must play gaps to the end like every other layer).
     duration: Time,
@@ -230,6 +242,7 @@ pub(crate) fn run(
         track,
         sub,
         project: Arc::new(Project::default()),
+        scrub_project: Arc::new(Project::default()),
         duration: Time::ZERO,
         accel,
         decoders: HashMap::new(),
@@ -290,13 +303,14 @@ impl Worker {
 
     fn apply(&mut self, cmd: VideoCmd) {
         match cmd {
-            VideoCmd::Project(p) => {
+            VideoCmd::Project { play: p, edited } => {
                 // Drop decoders for sources that no longer exist.
                 self.decoders.retain(|k, _| p.source(k.0).is_some());
                 self.stills.retain(|id, (path, _)| p.source(*id).is_some_and(|s| s.path == *path));
                 // Clips may have moved; plan the next cut again.
                 self.preroll = None;
                 self.duration = p.duration();
+                self.scrub_project = crate::only_track(crate::without_offline(edited), self.track, self.sub);
                 self.project = crate::only_track(crate::without_offline(p), self.track, self.sub);
             }
             VideoCmd::Seek { time, generation } => {
@@ -335,6 +349,21 @@ impl Worker {
         }
     }
 
+    /// The project to scrub `t` in. A reversed clip with a ready render is a
+    /// forward clip of the render in `project`, but a random access into the
+    /// render costs a full intra frame decode (~10-35 ms at 1080p120, and
+    /// scrubbing is all random access). With a proxy ready, the reversed clip
+    /// is scrubbed through the proxy instead, like any other clip (a ~2 ms
+    /// exact seek per frame, then the original at rest).
+    fn scrub_project_at(&self, t: Time) -> Arc<Project> {
+        match self.scrub_project.top_video_at(t) {
+            Some(h) if h.clip.reverse && self.use_proxies && self.proxies.contains_key(&h.source.id) => {
+                self.scrub_project.clone()
+            }
+            _ => self.project.clone(),
+        }
+    }
+
     /// The proxy (if ready and enabled, and `original` isn't forced) or the original.
     /// The decoded picture of a still-image source (decoded once).
     fn still(&mut self, source: &Source) -> Result<Arc<VideoFrame>> {
@@ -368,6 +397,22 @@ impl Worker {
         self.media(source, !(heavy || too_slow || fast))
     }
 
+    /// What playback decodes for `hit`, and the source time it wants.
+    ///
+    /// A clip still *reversed* here has no render yet ([`crate::reverse`]; a
+    /// ready one was swapped for a forward clip of its render). Decoding
+    /// backwards from a long-GOP original is hopeless, so meanwhile the clip
+    /// plays from the proxy when there is one (every frame a keyframe, an exact
+    /// seek per frame) and otherwise holds its first picture.
+    fn playback_target(&self, hit: &void_core::VideoHit<'_>) -> (Media, Time) {
+        if !hit.clip.reverse {
+            return (self.playback_media(hit.source, hit.clip.speed), hit.source_time);
+        }
+        let media = self.media(hit.source, false);
+        let st = if media.key.1 { hit.source_time } else { hit.source.held(hit.clip.source_time(hit.clip.start)) };
+        (media, st)
+    }
+
     /// Why playback uses what it uses (for the stats overlay).
     fn playback_reason(&self, source: &Source, speed: Speed, media: &Media) -> String {
         if media.key.1 {
@@ -385,6 +430,10 @@ impl Worker {
             return format!("proxy ({why})");
         }
         let accel = self.decoders.get(&media.key).map(|d| d.dec.accel()).unwrap_or(self.accel);
+        if crate::reverse::is_synthetic(source.id) {
+            let how = if accel == HwAccel::Software { "software" } else { "hardware" };
+            return format!("reversed render ({how} decode)");
+        }
         let note = if self.proxies.contains_key(&source.id) || !self.use_proxies { "" } else { ", no proxy yet" };
         format!("original ({}{note})", if accel == HwAccel::Software { "software decode" } else { "hardware decode" })
     }
@@ -409,13 +458,22 @@ impl Worker {
         }
     }
 
+    /// The decoder to open for `media`: the measured choice if there is one.
+    /// Reversed renders are all-intra, which software decodes several times
+    /// faster than the GPU's fixed-function decoder (~900 against ~120 fps at
+    /// 1080p), so they start there instead of waiting for the trial.
+    fn initial_accel(&self, media: &Media) -> HwAccel {
+        let default = if crate::reverse::is_synthetic(media.key.0) { HwAccel::Software } else { self.accel };
+        self.policy.get(&media.key).map_or(default, |p| p.accel)
+    }
+
     fn decoder(&mut self, media: &Media) -> Result<&mut OpenDecoder> {
         if !self.decoders.contains_key(&media.key) {
             if self.decoders.len() >= MAX_OPEN_DECODERS {
                 let oldest = *self.decoders.iter().min_by_key(|(_, d)| d.last_used).unwrap().0;
                 self.decoders.remove(&oldest);
             }
-            let accel = self.policy.get(&media.key).map_or(self.accel, |p| p.accel);
+            let accel = self.initial_accel(media);
             let dec = VideoDecoder::open(&media.path, accel)?;
             log::info!("opened {} ({:?})", media.name, dec.accel());
             self.decoders.insert(
@@ -453,7 +511,7 @@ impl Worker {
             // proxy is still building).
             let mut target = clock + CATCHUP_LEAD;
             let project = self.project.clone();
-            if let Some(hit) = project.top_video_at(target).filter(|h| !is_still(h.source)) {
+            if let Some(hit) = project.top_video_at(target).filter(|h| !is_still(h.source) && !h.clip.reverse) {
                 let media = self.media(hit.source, false);
                 if let Ok(d) = self.decoder(&media)
                     && let Some(k) = d.dec.keyframe_at_or_after(hit.source_time)
@@ -486,12 +544,13 @@ impl Worker {
             }
         }
         if let Some(hit) = &hit
+            && !hit.clip.reverse
             && (entering || self.play_frame % per_second == 0)
         {
             self.check_bitrate(hit.source, hit.clip.speed, hit.source_time, hit.clip.end() - t, true)?;
         }
         if entering {
-            if let Some(hit) = &hit {
+            if let Some(hit) = hit.as_ref().filter(|h| !h.clip.reverse) {
                 // Measure the new clip on its own (cuts can move between very
                 // different bitrates), minus its entry seek. Not on catch-up
                 // seeks: those must not keep restarting the measurement.
@@ -524,10 +583,15 @@ impl Worker {
             let speed = hit.clip.speed;
             let media = self.playback_media(hit.source, speed);
             // The policy describes the source at normal speed.
-            if speed.is_normal() {
+            if speed.is_normal() && !hit.clip.reverse {
                 self.adapt_decoder(&media, us, budget)?;
             }
-            let reason = self.playback_reason(hit.source, speed, &media);
+            let reason = if hit.clip.reverse {
+                let (m, _) = self.playback_target(&hit);
+                format!("reverse preparing ({})", if m.key.1 { "proxy" } else { "holding the first picture" })
+            } else {
+                self.playback_reason(hit.source, speed, &media)
+            };
             let mut cur = self.stats.source.lock();
             if *cur != reason {
                 *cur = reason;
@@ -644,6 +708,9 @@ impl Worker {
             self.still(next.source)?; // decode it ahead of the cut
             return Ok(false);
         }
+        if next.clip.reverse {
+            return Ok(false); // not rendered yet: nothing to position
+        }
         let current_key = project.top_video_at(t).map(|h| self.playback_media(h.source, h.clip.speed).key);
         if self.preroll.as_ref().is_none_or(|p| p.clip != clip_id) {
             let media = self.playback_media(next.source, next.clip.speed);
@@ -661,7 +728,7 @@ impl Worker {
             let same_media = Some(media.key) == current_key;
             self.check_bitrate(next.source, next.clip.speed, next.source_time, next.clip.end() - at, !same_media)?;
             if same_media {
-                let accel = self.policy.get(&media.key).map_or(self.accel, |p| p.accel);
+                let accel = self.initial_accel(&media);
                 let dec = VideoDecoder::open(&media.path, accel)?;
                 log::info!("opened {} ({:?}) to pre-roll a cut", media.name, dec.accel());
                 self.preroll.as_mut().unwrap().own = Some(OpenDecoder {
@@ -815,19 +882,21 @@ impl Worker {
         if is_still(hit.source) {
             return self.still(hit.source).map(Some);
         }
-        let media = self.playback_media(hit.source, hit.clip.speed);
-        let key = (media.key.0, media.key.1, hit.source_time.to_frame(media.fps));
+        let (media, st) = self.playback_target(&hit);
+        let key = (media.key.0, media.key.1, st.to_frame(media.fps));
         if let Some(f) = self.cache.get(key) {
             return Ok(Some(f));
         }
-        let st = hit.source_time;
         let d = self.decoder(&media)?;
         if d.dec.current_covers(st)
             && let Some(f) = &d.last_frame
         {
             return Ok(Some(f.clone()));
         }
-        if !d.dec.can_decode_forward_to(st, FORWARD_WINDOW) {
+        // A reversed render is all-intra: a seek never skips work, but a
+        // multi-threaded decoder only keeps up while it isn't flushed.
+        let intra_step = crate::reverse::is_synthetic(media.key.0) && d.dec.is_just_ahead(st, INTRA_STEP_FRAMES);
+        if !intra_step && !d.dec.can_decode_forward_to(st, FORWARD_WINDOW) {
             d.dec.seek_keyframe(st)?;
         }
         while let Some(f) = d.dec.next_frame()? {
@@ -843,7 +912,7 @@ impl Worker {
     /// Paused seek / scrub: see the module docs. Returns a [`Refine`] when the
     /// exact frame shown came from a proxy.
     fn scrub_to(&mut self, mut t: Time) -> Result<Option<Refine>> {
-        let project = self.project.clone();
+        let project = self.scrub_project_at(t);
         let Some(hit) = project.top_video_at(t) else {
             self.send(TaggedFrame { generation: self.generation, time: t, frame: None });
             return Ok(None);

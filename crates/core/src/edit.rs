@@ -57,8 +57,28 @@ impl Project {
         if self.is_still(clip) {
             return UNLIMITED;
         }
+        if clip.reverse {
+            // The tail grows towards the start of the file; `source_in` moves
+            // down with it, so the most it can play is everything below the
+            // top of its range.
+            return clip.speed.timeline_span(clip.source_end());
+        }
         let end = self.source(clip.source).map_or(clip.source_end(), |s| s.duration);
         clip.speed.timeline_span(end - clip.source_in)
+    }
+
+    /// How much the head of `clip` can grow earlier (timeline length): a
+    /// forward clip down to the start of its file, a reversed one up to the
+    /// end of it (its head plays the top of the range).
+    fn head_room(&self, clip: &Clip) -> Time {
+        if self.is_still(clip) {
+            return UNLIMITED;
+        }
+        if clip.reverse {
+            let end = self.source(clip.source).map_or(clip.source_end(), |s| s.duration);
+            return clip.speed.timeline_span((end - clip.source_end()).max(Time::ZERO));
+        }
+        clip.speed.timeline_span(clip.source_in)
     }
 
     /// A clip of a still image or a text clip: any length, no source position.
@@ -79,10 +99,13 @@ impl Project {
                 continue;
             }
             let right_link = clip.link.map(|l| *new_links.entry(l).or_insert_with(|| self.next_id()));
+            // A reversed clip plays its range top down: the right half keeps
+            // the bottom of the range, the left half the top.
+            let left_in = clip.source_end() - clip.speed.source_span(at - clip.start);
             let right = Clip {
                 id: self.next_id(),
                 start: at,
-                source_in: clip.source_time(at),
+                source_in: if clip.reverse { clip.source_in } else { clip.source_time(at) },
                 duration: clip.end() - at,
                 link: right_link,
                 // The cut point gets no fade; each half keeps its outer fade.
@@ -93,6 +116,9 @@ impl Project {
                 ..clip
             };
             let left = self.clip_mut(id).unwrap();
+            if clip.reverse {
+                left.source_in = left_in;
+            }
             left.duration = at - clip.start;
             left.fade_out = Time::ZERO;
             left.fade_in = left.fade_in.min(left.duration);
@@ -213,7 +239,7 @@ impl Project {
                     m
                 }
                 Edge::Start => {
-                    let mut m = if self.is_still(c) { UNLIMITED } else { c.speed.timeline_span(c.source_in) };
+                    let mut m = self.head_room(c);
                     if !ripple {
                         let prev = track
                             .clips
@@ -242,15 +268,26 @@ impl Project {
             let still = self.clip(gid).is_some_and(|(_, c)| self.is_still(c));
             let c = self.clip_mut(gid).unwrap();
             match (edge, ripple) {
-                (Edge::End, _) => c.duration += grow,
+                // A reversed clip's tail is the bottom of its range, so growing
+                // it lowers `source_in`; its head is the top, which just rises.
+                (Edge::End, _) => {
+                    c.duration += grow;
+                    if c.reverse {
+                        c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
+                    }
+                }
                 // Ripple start: content trimmed at the head, clip start stays.
                 (Edge::Start, true) => {
-                    c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
+                    if !c.reverse {
+                        c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
+                    }
                     c.duration += grow;
                 }
                 (Edge::Start, false) => {
                     c.start -= grow;
-                    c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
+                    if !c.reverse {
+                        c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
+                    }
                     c.duration += grow;
                 }
             }
@@ -326,6 +363,26 @@ impl Project {
         *self = next;
         self.fit_transitions();
         true
+    }
+
+    /// Play `ids` (and their links) backwards or forwards again. The source
+    /// range and the clip's place stay; only the direction changes. Text and
+    /// stills have nothing to reverse and are skipped. Returns whether anything
+    /// changed.
+    pub fn set_reverse(&mut self, ids: &[ClipId], reverse: bool) -> bool {
+        let mut changed = false;
+        for id in self.with_links(ids) {
+            if self.clip(id).is_some_and(|(_, c)| self.is_still(c)) {
+                continue;
+            }
+            if let Some(c) = self.clip_mut(id) {
+                changed |= std::mem::replace(&mut c.reverse, reverse) != reverse;
+            }
+        }
+        if changed {
+            self.fit_transitions();
+        }
+        changed
     }
 
     /// Choose time-stretching (keep pitch) or resampling for `ids` and their links.
@@ -728,6 +785,88 @@ mod tests {
         assert!(p.set_speed(&[v[0]], Speed::NORMAL));
         assert_eq!(v1(&p), vec![(0.0, 10.0, 0.0), (10.0, 10.0, 0.0), (20.0, 10.0, 0.0)]);
         assert_eq!(p.tracks_of(TrackKind::Video).nth(1).unwrap().clips[0].start, secs(25.0));
+    }
+
+    #[test]
+    fn reversed_clips_walk_their_range_downwards() {
+        let (mut p, v) = project(1);
+        p.trim(v[0], Edge::Start, secs(2.0), true); // source 2..10, timeline 0..8
+        assert!(p.set_reverse(&[v[0]], true));
+        let c = p.clip(v[0]).unwrap().1.clone();
+        assert_eq!((c.source_in, c.source_end()), (secs(2.0), secs(10.0)), "the range itself doesn't change");
+        // The first picture is the last one of the range, one flick under its end.
+        assert_eq!(c.source_time(Time::ZERO), secs(10.0) - Time(1));
+        assert_eq!(c.source_time(secs(3.0)), secs(7.0) - Time(1));
+        assert_eq!(c.timeline_time(secs(7.0)), secs(3.0));
+        // Speed: 2× plays the same range in half the time, still downwards.
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(2.0)));
+        let c = p.clip(v[0]).unwrap().1.clone();
+        assert_eq!((c.duration, c.source_in, c.source_end()), (secs(4.0), secs(2.0), secs(10.0)));
+        assert_eq!(c.source_time(secs(1.0)), secs(8.0) - Time(1));
+        // Linked audio turned with the picture; switching back restores everything.
+        assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.reverse));
+        assert!(!p.set_reverse(&[v[0]], true), "unchanged");
+        assert!(p.set_reverse(&[v[0]], false));
+        assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| !c.reverse));
+    }
+
+    #[test]
+    fn reversed_split_keeps_the_halves_in_playing_order() {
+        let (mut p, v) = project(1);
+        p.set_reverse(&[v[0]], true);
+        let right = p.split(&[v[0]], secs(4.0));
+        let l = p.clip(v[0]).unwrap().1.clone();
+        let r = p.clip(right[0]).unwrap().1.clone();
+        // Timeline 0..4 plays the top of the range (6..10), 4..10 the rest (0..6).
+        assert_eq!((l.source_in, l.source_end()), (secs(6.0), secs(10.0)));
+        assert_eq!((r.source_in, r.source_end()), (secs(0.0), secs(6.0)));
+        // No picture is lost or repeated at the cut.
+        assert_eq!(r.source_time(secs(4.0)), l.source_in - Time(1));
+        assert!(l.reverse && r.reverse);
+    }
+
+    #[test]
+    fn reversed_trims_move_the_window_the_right_way_round() {
+        let (mut p, v) = project(3);
+        let mid = v[1]; // timeline 10..20 plays source 0..10 backwards
+        p.set_reverse(&[mid], true);
+        // Trimming the end drops the *bottom* of the range.
+        p.trim(mid, Edge::End, secs(18.0), false);
+        let c = p.clip(mid).unwrap().1.clone();
+        assert_eq!((c.source_in, c.source_end(), c.duration), (secs(2.0), secs(10.0), secs(8.0)));
+        // Growing it back restores the bottom; it can't go below the file's start.
+        p.trim(mid, Edge::End, secs(20.0), false);
+        assert_eq!(p.clip(mid).unwrap().1.source_in, Time::ZERO);
+        // Trimming the start drops the *top* (source_in is untouched)...
+        p.trim(mid, Edge::Start, secs(13.0), false);
+        let c = p.clip(mid).unwrap().1.clone();
+        assert_eq!((c.start, c.source_in, c.source_end()), (secs(13.0), Time::ZERO, secs(7.0)));
+        // ...and growing the head reaches up into the file, up to its end (30 s).
+        p.trim(mid, Edge::Start, secs(10.0), false);
+        let c = p.clip(mid).unwrap().1.clone();
+        assert_eq!((c.start, c.source_in, c.source_end()), (secs(10.0), Time::ZERO, secs(10.0)));
+        p.trim(mid, Edge::End, secs(19.0), true); // ripple tail, 1 s shorter
+        let c = p.clip(mid).unwrap().1.clone();
+        assert_eq!((c.source_in, c.source_end()), (secs(1.0), secs(10.0)));
+        assert_eq!(p.clip(v[2]).unwrap().1.start, secs(19.0), "later clips follow a ripple");
+    }
+
+    #[test]
+    fn reversed_head_has_the_files_end_as_its_room() {
+        let (mut p, v) = project(1);
+        p.set_reverse(&[v[0]], true);
+        p.trim(v[0], Edge::End, secs(4.0), false); // plays source 6..10
+        let all = p.with_links(&[v[0]]);
+        p.move_clips(&all, secs(5.0), 0, 0);
+        let c = p.clip(v[0]).unwrap().1.clone();
+        assert_eq!(c.start, secs(5.0));
+        // Growing the head to the start of the timeline reaches 5 s further up.
+        p.trim(v[0], Edge::Start, secs(0.0), false);
+        let c = p.clip(v[0]).unwrap().1.clone();
+        assert_eq!((c.start, c.source_in, c.source_end()), (Time::ZERO, secs(6.0), secs(15.0)));
+        // The file ends at 30 s: the head can't play anything past it.
+        p.trim(v[0], Edge::Start, secs(0.0), true);
+        assert!(p.clip(v[0]).unwrap().1.source_end() <= secs(30.0));
     }
 
     #[test]

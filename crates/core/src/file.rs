@@ -29,7 +29,8 @@
 //! put every block back in one lane and blur text again, so it refuses v7.
 //! v8 = per-clip `crop`; a v7 build would show cropped clips whole, so it
 //! refuses v8. v9 = transitions (`Clip::transition_in`); a v8 build would
-//! play hard cuts instead, so it refuses v9.
+//! play hard cuts instead, so it refuses v9. v10 = reversed clips
+//! (`Clip::reverse`); a v9 build would play them forwards, so it refuses v10.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -38,7 +39,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -348,8 +349,9 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // `BlurBlock::lane` (default 0: v6 had one lane) and `blur_text`
         // (default off: text is no longer blurred); v7 → v8 only added
         // `Clip::crop` (absent = nothing cut); v8 → v9 only added
-        // `Clip::transition_in` (absent = a hard cut). All parse with the
-        // current structs.
+        // `Clip::transition_in` (absent = a hard cut); v9 → v10 only added
+        // `Clip::reverse` (absent = forwards). All parse with the current
+        // structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
@@ -598,6 +600,7 @@ mod v1 {
                             transform: cur::Transform::IDENTITY,
                             speed: cur::Speed::NORMAL,
                             keep_pitch: true,
+                            reverse: false,
                             text: None,
                             chroma_key: None,
                             crop: cur::Crop::NONE,

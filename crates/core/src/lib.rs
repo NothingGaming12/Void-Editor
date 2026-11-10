@@ -21,7 +21,7 @@ pub use effects::{
 pub use file::{Fingerprint, ProjectFile};
 pub use project::{
     Clip, ClipId, Crop, NO_SOURCE, Project, Source, SourceAudio, SourceId, SourceVideo, Speed, StreamRef, Track,
-    TrackId, TrackKind, Transform, VideoKind,
+    TrackId, TrackKind, Transform, VideoHit, VideoKind,
 };
 pub use text::{DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Rgba, TextAlign, TextClip, TextStyle};
 pub use time::{Rational, Time};

@@ -113,6 +113,12 @@ fn main() -> Result<()> {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-crop"));
             return project::crop(&opts.files[0], &out);
         }
+        "reverse" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-reverse"));
+            return project::reverse(&opts.files, &out);
+        }
+        "reverse-prepare" => return project::reverse_prepare(&opts.files[0]),
+        "reverse-build" => return project::reverse_build(&opts.files, opts.seconds.max(1.0)),
         "layers" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-layers"));
             return project::layers(&opts.files, opts.count.min(4), &out);

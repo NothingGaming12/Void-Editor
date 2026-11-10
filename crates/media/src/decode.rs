@@ -258,6 +258,15 @@ impl VideoDecoder {
         }
     }
 
+    /// True if `target` is at or just ahead of the last decoded frame, within
+    /// `frames` frames: reaching it by decoding forward costs at most that
+    /// many frames. For all-intra files (every frame a keyframe, so
+    /// [`Self::can_decode_forward_to`] never says yes), where decoding a few
+    /// frames beats a seek and keeps a multi-threaded decoder's pipeline full.
+    pub fn is_just_ahead(&self, target: Time, frames: i64) -> bool {
+        self.position.is_some_and(|pos| pos <= target && target - pos < Time(self.frame_duration().0 * frames))
+    }
+
     /// Time of the most recently decoded frame, if any since the last seek.
     pub fn position(&self) -> Option<Time> {
         self.position

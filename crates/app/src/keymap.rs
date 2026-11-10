@@ -68,6 +68,7 @@ actions! {
     SpeedDown,       "speed_down",        "Editing",  "Slower (clip speed down a step)",  ["Ctrl+OpenBracket"];
     SpeedReset,      "speed_reset",       "Editing",  "Normal speed (100%)",              [];
     ToggleKeepPitch, "toggle_keep_pitch", "Editing",  "Keep pitch on / off (sped-up audio)", [];
+    ToggleReverse,   "toggle_reverse",    "Editing",  "Reverse clip on / off (selection, else the clip under the playhead)", ["Ctrl+R"];
     AddTransition,   "add_transition",    "Editing",  "Add transition (cuts between selected clips, else the cut nearest the playhead)", ["Ctrl+D"];
     MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];

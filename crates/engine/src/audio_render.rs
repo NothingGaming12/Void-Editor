@@ -286,12 +286,19 @@ impl TimelineAudio {
 /// crossfades both sub-lanes of [`void_core::Track::resolved_lanes`] (which
 /// overlap during each crossfade and are summed by the mixer).
 fn playing_clips(track: &void_core::Track) -> std::borrow::Cow<'_, [Clip]> {
-    if !track.has_transitions() {
-        return std::borrow::Cow::Borrowed(&track.clips);
+    let mut clips = if track.has_transitions() {
+        let [mut a, b] = track.resolved_lanes();
+        a.extend(b);
+        std::borrow::Cow::Owned(a)
+    } else {
+        std::borrow::Cow::Borrowed(&track.clips[..])
+    };
+    // A clip still reversed here has no render yet (see `crate::reverse`):
+    // silent until it is ready.
+    if clips.iter().any(|c| c.reverse) {
+        clips = std::borrow::Cow::Owned(clips.iter().filter(|c| !c.reverse).cloned().collect());
     }
-    let [mut a, b] = track.resolved_lanes();
-    a.extend(b);
-    std::borrow::Cow::Owned(a)
+    clips
 }
 
 impl ClipReader {

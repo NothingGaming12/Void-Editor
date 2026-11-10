@@ -489,7 +489,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     }
                     phase => {
                         let text = match phase {
-                            Phase::Preparing => "Preparing…".to_string(),
+                            Phase::Preparing => match p.reversing {
+                                Some(f) => format!("Rendering reversed clips… {:.0}%", f * 100.0),
+                                None => "Preparing…".to_string(),
+                            },
                             Phase::Audio => "Mixing audio…".to_string(),
                             Phase::Finishing => "Finishing file…".to_string(),
                             _ => format!(

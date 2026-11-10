@@ -182,13 +182,20 @@ impl Track {
                 let half = tr.half();
                 r.start -= half;
                 r.duration += half;
-                r.source_in -= c.speed.source_span(half);
+                // A reversed clip's head is the top of its range: it extends
+                // upwards, which leaves `source_in` alone.
+                if !c.reverse {
+                    r.source_in -= c.speed.source_span(half);
+                }
                 if self.kind == TrackKind::Audio {
                     r.fade_in = tr.duration;
                 }
             }
             if let Some(tr) = after {
                 r.duration += tr.half();
+                if c.reverse {
+                    r.source_in -= c.speed.source_span(tr.half());
+                }
                 if self.kind == TrackKind::Audio {
                     r.fade_out = tr.duration;
                 }
@@ -497,6 +504,24 @@ mod tests {
         let (plain, ..) = cut_project();
         let t = plain.tracks_of(TrackKind::Video).next().unwrap();
         assert_eq!(t.resolved_lanes(), [t.clips.clone(), vec![]]);
+    }
+
+    #[test]
+    fn reversed_clips_extend_up_at_the_head_and_down_at_the_tail() {
+        let (mut p, v, _) = cut_project();
+        assert!(p.set_reverse(&[v[1]], true));
+        let orig = p.clip(v[1]).unwrap().1.clone();
+        p.add_transition(v[1], TransitionKind::CrossDissolve, secs(1.0), true); // into it
+        p.add_transition(v[2], TransitionKind::CrossDissolve, secs(2.0), true); // out of it
+        let [_, l1] = p.tracks_of(TrackKind::Video).next().unwrap().resolved_lanes();
+        let c = &l1[0];
+        assert_eq!((c.start, c.end()), (orig.start - secs(0.5), orig.end() + secs(1.0)));
+        // The head plays the part of the range *above* the clip's, the tail the part below it.
+        assert_eq!(c.source_end(), orig.source_end() + secs(0.5));
+        assert_eq!(c.source_in, orig.source_in - secs(1.0));
+        assert!(c.reverse);
+        assert_eq!(c.source_time(orig.start), orig.source_time(orig.start), "the cut shows the same frame");
+        assert_eq!(c.source_time(orig.end()), orig.source_time(orig.end()), "and so does the end");
     }
 
     #[test]

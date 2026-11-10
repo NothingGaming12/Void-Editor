@@ -128,6 +128,12 @@ pub struct Clip {
     /// resampling it (higher/lower pitch, like a tape).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub keep_pitch: bool,
+    /// Plays the clip's source range backwards: the first frame shown is the
+    /// last frame of the range. `source_in` is still the *lowest* source time
+    /// of the range, so trims and splits move it the other way round (see
+    /// [`Clip::source_time`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverse: bool,
     /// What a text clip says and how it looks (`stream == Text`). Its fades
     /// (`fade_in`, `fade_out`) fade the text's opacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +158,10 @@ fn yes() -> bool {
 
 fn is_true(b: &bool) -> bool {
     *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A clip's playback speed as an exact ratio (source seconds per timeline
@@ -355,19 +365,27 @@ impl Clip {
         t >= self.start && t < self.end()
     }
 
-    /// Source time shown/heard at timeline time `t`.
+    /// Source time shown/heard at timeline time `t`. A reversed clip walks
+    /// its range from the top down: the picture at the clip's start is the
+    /// one just below [`Self::source_end`] (one flick under it, so the frame
+    /// *containing* that instant is chosen, never the next one).
     pub fn source_time(&self, t: Time) -> Time {
-        self.source_in + self.speed.source_span(t - self.start)
+        let into = self.speed.source_span(t - self.start);
+        if self.reverse { self.source_end() - into - Time(1) } else { self.source_in + into }
     }
 
-    /// Timeline time at which source time `st` plays (inverse of [`Self::source_time`]).
+    /// Timeline time at which source time `st` plays (inverse of
+    /// [`Self::source_time`]; for a reversed clip, where the frame starting at
+    /// `st` stops being shown, within a frame).
     pub fn timeline_time(&self, st: Time) -> Time {
-        self.start + self.speed.timeline_span(st - self.source_in)
+        let into = if self.reverse { self.source_end() - st } else { st - self.source_in };
+        self.start + self.speed.timeline_span(into)
     }
 
-    /// End of the source range the clip plays.
+    /// The top of the source range the clip plays (exclusive). Independent of
+    /// the direction: the range is `source_in..source_end()`.
     pub fn source_end(&self) -> Time {
-        self.source_time(self.end())
+        self.source_in + self.speed.source_span(self.duration)
     }
 }
 
@@ -722,6 +740,7 @@ impl Project {
             transform: Transform::IDENTITY,
             speed: Speed::NORMAL,
             keep_pitch: true,
+            reverse: false,
             text: None,
             chroma_key: None,
             crop: Crop::NONE,
