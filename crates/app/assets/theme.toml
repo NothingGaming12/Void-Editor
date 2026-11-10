@@ -62,6 +62,7 @@ clip_video = "blue"
 clip_audio = "teal"
 clip_text = "peach"
 clip_zoom = "pink"
+clip_blur = "sapphire"
 # Status
 danger = "red"             # mute active, errors
 warning = "yellow"         # solo active, warnings, snap line

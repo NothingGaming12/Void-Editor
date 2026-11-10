@@ -328,6 +328,10 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
         crate::zoom_ui::properties(app, ui, &z);
         return;
     }
+    if let Some(b) = crate::blur_ui::selected(&project, &app.selection).cloned() {
+        crate::blur_ui::properties(app, ui, &b);
+        return;
+    }
     let first = app.selection.iter().next().copied();
     if app.selection.len() > 1 {
         let n = app.selection.len();
@@ -421,6 +425,9 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                         .size(10.5)
                         .color(r.text_disabled),
                 );
+            }
+            if clip.stream == StreamRef::Video {
+                crate::key_props::show(app, ui, clip);
             }
             if matches!(clip.stream, StreamRef::Audio(_)) {
                 ui.add_space(10.0);

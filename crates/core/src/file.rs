@@ -23,6 +23,10 @@
 //! would ignore them and play the clips at the wrong speed, so v2 builds
 //! refuse v3 files instead). v4 = text clips. v5 = the zoom lane
 //! (`Project::zooms`); a v4 build would drop the blocks, so it refuses v5.
+//! v6 = effects: the blur lane (`Project::blurs`) and per-clip `chroma_key`;
+//! a v5 build would drop both, so it refuses v6. v7 = blur sub-lanes and the
+//! per-block text switch (`BlurBlock::lane`, `blur_text`); a v6 build would
+//! put every block back in one lane and blur text again, so it refuses v7.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -31,7 +35,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 7;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -336,7 +340,10 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // v2 → v3 only added clip `speed` (default normal) and `keep_pitch`
         // (default on); v3 → v4 only added text clips (`Clip::text`, absent
         // by default); v4 → v5 only added the zoom lane (`Project::zooms`,
-        // absent when empty). All parse with the current structs.
+        // absent when empty); v5 → v6 only added the blur lane (`Project::blurs`)
+        // and `Clip::chroma_key` (absent by default); v6 → v7 only added
+        // `BlurBlock::lane` (default 0: v6 had one lane) and `blur_text`
+        // (default off: text is no longer blurred). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
@@ -586,6 +593,7 @@ mod v1 {
                             speed: cur::Speed::NORMAL,
                             keep_pitch: true,
                             text: None,
+                            chroma_key: None,
                         })
                         .collect(),
                     volume_db: 0.0,

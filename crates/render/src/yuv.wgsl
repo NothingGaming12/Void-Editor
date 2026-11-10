@@ -12,6 +12,10 @@ struct Params {
     chroma_offset: vec4<f32>,
     // Source rectangle to show (normalised x, y, w, h): crop for exports.
     crop: vec4<f32>,
+    // Chroma key: rgb = key colour, w = 1 when the layer is keyed.
+    key: vec4<f32>,
+    // x: tolerance, y: softness, z: spill (all 0..1).
+    key2: vec4<f32>,
 };
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>; // RGBA: the whole image
@@ -39,8 +43,46 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
 fn to_rgb(y: f32, u: f32, v: f32) -> vec4<f32> {
     let yuv = vec4<f32>(y, u, v, 1.0);
     let rgb = clamp(vec3<f32>(dot(params.r, yuv), dot(params.g, yuv), dot(params.b, yuv)), vec3<f32>(0.0), vec3<f32>(1.0));
-    let a = params.chroma_offset.z;
-    return vec4<f32>(rgb * a, a);
+    return premultiply(rgb, 1.0);
+}
+
+// Chroma (Cb, Cr) of an R'G'B' colour, BT.709 weights.
+fn cbcr(c: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(-0.1146 * c.r - 0.3854 * c.g + 0.5 * c.b, 0.5 * c.r - 0.4542 * c.g - 0.0458 * c.b);
+}
+
+// Keys `rgb` against the layer's key colour: pixels whose chroma is within
+// the tolerance of the key become transparent, with a soft edge `softness`
+// wide, and the key colour's cast is pulled out of what stays (spill: the
+// dominant key channel is limited towards the mean of the other two).
+// Returns the cleaned colour and the opacity it keeps.
+fn key_pixel(rgb: vec3<f32>) -> vec4<f32> {
+    if params.key.w < 0.5 {
+        return vec4<f32>(rgb, 1.0);
+    }
+    let k = params.key.rgb;
+    let d = distance(cbcr(rgb), cbcr(k));
+    let tol = params.key2.x * 0.5;
+    let soft = max(params.key2.y * 0.5, 1e-4);
+    let keep = smoothstep(tol, tol + soft, d);
+    var c = rgb;
+    let spill = params.key2.z;
+    if k.g >= k.r && k.g >= k.b {
+        c.g = c.g - spill * max(c.g - (c.r + c.b) * 0.5, 0.0);
+    } else if k.b >= k.r {
+        c.b = c.b - spill * max(c.b - (c.r + c.g) * 0.5, 0.0);
+    } else {
+        c.r = c.r - spill * max(c.r - (c.g + c.b) * 0.5, 0.0);
+    }
+    return vec4<f32>(c, keep);
+}
+
+// Premultiplied output: keyed, then times the layer opacity (`alpha` is the
+// pixel's own opacity, 1 for video).
+fn premultiply(rgb: vec3<f32>, alpha: f32) -> vec4<f32> {
+    let k = key_pixel(rgb);
+    let a = params.chroma_offset.z * alpha * k.a;
+    return vec4<f32>(k.rgb * a, a);
 }
 
 // Outside the source (letterbox, or a moved/scaled layer): transparent, so
@@ -80,5 +122,10 @@ fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
     if outside(suv) {
         return vec4<f32>(0.0);
     }
-    return textureSample(y_tex, samp, suv) * params.chroma_offset.z;
+    let c = textureSample(y_tex, samp, suv);
+    if params.key.w < 0.5 {
+        return c * params.chroma_offset.z;
+    }
+    // Premultiplied in the texture: un-premultiply to key, then premultiply again.
+    return premultiply(c.rgb / max(c.a, 1e-4), c.a);
 }

@@ -1,7 +1,7 @@
 //! Upload a YUV frame and convert it to an RGB output texture.
 
 use crate::{ColorSpaceExt, OUTPUT_FORMAT};
-use void_core::{ColorSpace, PixelLayout, Transform};
+use void_core::{ChromaKey, ColorSpace, PixelLayout, Transform};
 use wgpu::util::DeviceExt;
 
 /// A borrowed 8-bit image in CPU memory (4:2:0 YUV, or RGBA).
@@ -24,6 +24,10 @@ struct Planes {
     bind_group: wgpu::BindGroup,
 }
 
+/// What the uniform buffer was last written for: colour space, size, crop,
+/// opacity bits and the chroma key (colour, tolerance, softness, spill bits).
+type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>);
+
 /// Converts uploaded YUV frames into an sRGB output texture at the frame's size.
 pub struct VideoRenderer {
     layout: wgpu::BindGroupLayout,
@@ -32,7 +36,7 @@ pub struct VideoRenderer {
     rgba: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
-    params_key: Option<(ColorSpace, u32, u32, [u32; 4], u32)>,
+    params_key: Option<ParamsKey>,
     /// Plane textures for recently seen frame sizes (proxy + original), newest first.
     planes: Vec<Planes>,
     /// `frame_id` of the picture in `planes[0]` (0 = unknown, always upload).
@@ -118,7 +122,7 @@ impl VideoRenderer {
         });
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("yuv params"),
-            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1, FULL_FRAME, 1.0)),
+            contents: bytemuck::cast_slice(&params_for(ColorSpace::default(), 1, 1, FULL_FRAME, 1.0, None)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Self {
@@ -184,7 +188,7 @@ impl VideoRenderer {
     ) -> bool {
         let recreated = self.ensure_output(device, out_w, out_h);
         let view = self.output.as_ref().map(|(_, v)| v.clone()).expect("output exists");
-        self.render(device, queue, img, 0, &view, crop, 1.0, true);
+        self.render(device, queue, img, 0, &view, crop, 1.0, None, true);
         recreated
     }
 
@@ -205,16 +209,26 @@ impl VideoRenderer {
         target: &wgpu::TextureView,
         crop: [f32; 4],
         opacity: f32,
+        key: Option<&ChromaKey>,
         clear: bool,
     ) {
-        let key = (img.color, img.width, img.height, crop.map(f32::to_bits), opacity.to_bits());
-        if self.params_key != Some(key) {
+        let key_bits = key.map(|k| {
+            let [r, g, b] = k.color;
+            [
+                r as u32 | (g as u32) << 8 | (b as u32) << 16,
+                k.tolerance.to_bits(),
+                k.softness.to_bits(),
+                k.spill.to_bits(),
+            ]
+        });
+        let cache_key = (img.color, img.width, img.height, crop.map(f32::to_bits), opacity.to_bits(), key_bits);
+        if self.params_key != Some(cache_key) {
             queue.write_buffer(
                 &self.params,
                 0,
-                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop, opacity)),
+                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop, opacity, key)),
             );
-            self.params_key = Some(key);
+            self.params_key = Some(cache_key);
         }
         match self.planes.iter().position(|p| p.width == img.width && p.height == img.height && p.layout == img.layout)
         {
@@ -463,10 +477,24 @@ fn shader_rect(window: [f32; 4], r: [f32; 4]) -> [f32; 4] {
 
 /// Shader uniform: 3 matrix rows, chroma offset (normalised to texture
 /// coords) plus opacity, and the source crop rectangle.
-fn params_for(color: ColorSpace, width: u32, height: u32, crop: [f32; 4], opacity: f32) -> [[f32; 4]; 5] {
+fn params_for(
+    color: ColorSpace,
+    width: u32,
+    height: u32,
+    crop: [f32; 4],
+    opacity: f32,
+    key: Option<&ChromaKey>,
+) -> [[f32; 4]; 7] {
     let [r, g, b] = color.yuv_to_rgb_rows();
     let [ox, oy] = color.chroma_offset_px();
-    [r, g, b, [ox / width as f32, oy / height as f32, opacity.clamp(0.0, 1.0), 0.0], crop]
+    let (key_color, key_params) = match key {
+        Some(k) => {
+            let c = k.color.map(|v| v as f32 / 255.0);
+            ([c[0], c[1], c[2], 1.0], [k.tolerance, k.softness, k.spill, 0.0])
+        }
+        None => ([0.0; 4], [0.0; 4]),
+    };
+    [r, g, b, [ox / width as f32, oy / height as f32, opacity.clamp(0.0, 1.0), 0.0], crop, key_color, key_params]
 }
 
 fn upload(queue: &wgpu::Queue, tex: &wgpu::Texture, (data, stride): (&[u8], usize), w: u32, h: u32, bpp: u32) {

@@ -17,6 +17,7 @@ use void_engine::Player;
 const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 26.0;
 const ZOOM_LANE_H: f32 = 24.0;
+const BLUR_LANE_H: f32 = 22.0;
 const VIDEO_H: f32 = 62.0;
 const AUDIO_H: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -78,12 +79,42 @@ enum Drag {
         id: ClipId,
         edge: Edge,
     },
+    /// A blur block (ids share the clip id space): move it along the blur
+    /// lane, and up or down between its sub-lanes.
+    BlurMove {
+        id: ClipId,
+        grab: Time,
+    },
+    BlurTrim {
+        id: ClipId,
+        edge: Edge,
+    },
 }
 
 struct RowLayout {
-    /// `None` = zoom lane.
+    /// `None` = the zoom lane, or the blur lane when `blur` is set.
     track: Option<TrackId>,
+    /// The blur lane (under the zoom lane): one row holding every sub-lane,
+    /// [`BLUR_LANE_H`] each.
+    blur: bool,
     rect: Rect,
+}
+
+/// The rectangle of sub-lane `lane` within the blur row `row`.
+fn blur_lane_rect(row: Rect, lane: u32) -> Rect {
+    let top = row.top() + lane as f32 * BLUR_LANE_H;
+    Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(row.right(), top + BLUR_LANE_H))
+}
+
+/// The sub-lane a blur block dragged to height `y` goes to, with `count`
+/// sub-lanes in use: the one under the pointer, or a new one (`count`) once
+/// the pointer is clearly below the last.
+fn blur_lane_at(row: Rect, y: f32, count: u32) -> u32 {
+    let last = count.saturating_sub(1);
+    if count > 0 && y > row.top() + (count as f32 + 0.5) * BLUR_LANE_H {
+        return count.min(void_core::MAX_BLUR_LANES - 1);
+    }
+    (((y - row.top()) / BLUR_LANE_H).floor().max(0.0) as u32).min(last)
 }
 
 struct Hit {
@@ -221,7 +252,7 @@ impl TimelineView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         if let Some(p) = hover.filter(|_| matches!(self.drag, Drag::None))
-            && let Some((_, Some(_))) = self.zoom_hit(base, &base_layout, lanes, p)
+            && let Some((_, Some(_), _)) = self.lane_hit(base, &base_layout, lanes, p)
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -229,14 +260,17 @@ impl TimelineView {
         // Hit-test where the button went down, not where the drag was recognised.
         if primary_started && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
-            let zoom = if ruler.contains(p) { None } else { self.zoom_hit(base, &base_layout, lanes, p) };
+            let zoom = if ruler.contains(p) { None } else { self.lane_hit(base, &base_layout, lanes, p) };
             match hit {
                 _ if zoom.is_some() => {
-                    let (id, edge) = zoom.unwrap();
+                    let (id, edge, blur) = zoom.unwrap();
                     *selection = [id].into_iter().collect();
-                    self.drag = match edge {
-                        Some(edge) => Drag::ZoomTrim { id, edge },
-                        None => Drag::ZoomMove { id, grab: self.time_at(lanes, p.x) },
+                    let grab = self.time_at(lanes, p.x);
+                    self.drag = match (edge, blur) {
+                        (Some(edge), false) => Drag::ZoomTrim { id, edge },
+                        (None, false) => Drag::ZoomMove { id, grab },
+                        (Some(edge), true) => Drag::BlurTrim { id, edge },
+                        (None, true) => Drag::BlurMove { id, grab },
                     };
                 }
                 Some(Hit { clip, fade: Some(edge), .. }) => {
@@ -276,7 +310,7 @@ impl TimelineView {
             && let Some(p) = resp.interact_pointer_pos()
         {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
-            let zoom = if ruler.contains(p) { None } else { self.zoom_hit(base, &base_layout, lanes, p) };
+            let zoom = if ruler.contains(p) { None } else { self.lane_hit(base, &base_layout, lanes, p) };
             match hit {
                 _ if zoom.is_some() => {
                     let id = zoom.unwrap().0;
@@ -316,7 +350,8 @@ impl TimelineView {
         // Live preview of the gesture.
         let mut preview: Option<Project> = None;
         let mut invalid_ghost: Option<Vec<(usize, Time, Time)>> = None;
-        let mut invalid_zoom: Option<(Time, Time)> = None;
+        // (start, end, blur lane?, sub-lane) of a refused zoom or blur block move.
+        let mut invalid_zoom: Option<(Time, Time, bool, u32)> = None;
         let mut snap_line: Option<Time> = None;
         let released = !resp.dragged_by(egui::PointerButton::Primary) && !primary_started;
         match &self.drag {
@@ -362,36 +397,42 @@ impl TimelineView {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
-            Drag::ZoomMove { id, grab } => {
-                if let (Some(p), Some(z)) = (pointer, base.zoom(*id)) {
-                    let fps = base.frame_rate;
+            Drag::ZoomMove { id, grab } | Drag::BlurMove { id, grab } => {
+                let blur = matches!(self.drag, Drag::BlurMove { .. });
+                let span = if blur {
+                    base.blur(*id).map(|b| (b.start, b.end()))
+                } else {
+                    base.zoom(*id).map(|z| (z.start, z.end()))
+                };
+                if let (Some(p), Some((start, end))) = (pointer, span) {
                     let raw = self.time_at(lanes, p.x) - *grab;
-                    let mut delta = Time::from_frame(raw.to_frame(fps), fps);
-                    if snapping {
-                        let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
-                        let targets = self.snap_targets(base, &[*id], playhead);
-                        let mut best: Option<(Time, Time)> = None;
-                        for e in [z.start + delta, z.end() + delta] {
-                            for &t in &targets {
-                                let d = t - e;
-                                if d.0.abs() <= tol.0 && best.is_none_or(|(bd, _)| d.0.abs() < bd.0.abs()) {
-                                    best = Some((d, t));
-                                }
-                            }
-                        }
-                        if let Some((d, t)) = best {
-                            delta += d;
-                            snap_line = Some(t);
-                        }
-                    }
+                    let (delta, snapped) = self.snap_move(base, &[*id], (start, end), raw, playhead, snapping);
+                    snap_line = snapped;
                     let mut edited = base.clone();
-                    if edited.move_zoom(*id, delta) {
+                    // A blur block also follows the pointer between sub-lanes.
+                    let from = base.blur(*id).map_or(0, |b| b.lane);
+                    let lane = base_layout
+                        .iter()
+                        .find(|l| blur && l.blur)
+                        .map_or(from, |l| blur_lane_at(l.rect, p.y, base.blur_lanes()));
+                    let moved = if blur { edited.move_blur(*id, delta, lane) } else { edited.move_zoom(*id, delta) };
+                    if moved {
                         preview = Some(edited);
-                    } else if delta != Time::ZERO {
+                    } else if delta != Time::ZERO || (lane != from && lane < base.blur_lanes()) {
                         // Overlaps another block (or goes before zero): show it in the danger colour.
-                        invalid_zoom = Some((z.start + delta, z.end() + delta));
+                        invalid_zoom = Some((start + delta, end + delta, blur, lane));
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+            }
+            Drag::BlurTrim { id, edge } => {
+                if let Some(p) = pointer {
+                    let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
+                    snap_line = snapped;
+                    let mut edited = base.clone();
+                    edited.trim_blur(*id, *edge, t);
+                    preview = Some(edited);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
             Drag::Move { ids, grab, row, kind } => {
@@ -448,6 +489,8 @@ impl TimelineView {
                 Drag::Fade { .. } => Some("Fade"),
                 Drag::ZoomMove { .. } => Some("Move zoom"),
                 Drag::ZoomTrim { .. } => Some("Resize zoom"),
+                Drag::BlurMove { .. } => Some("Move blur"),
+                Drag::BlurTrim { .. } => Some("Resize blur"),
                 _ => None,
             };
             if let (Some(label), Some(edited)) = (label, preview.take()) {
@@ -490,6 +533,7 @@ impl TimelineView {
             let track = row.track.and_then(|id| project.track(id));
             let (name, color) = match track {
                 // The zoom lane's header holds the add-track buttons.
+                None if row.blur => ("Blur".to_string(), r.text_hint),
                 None => (String::new(), r.text_hint),
                 Some(t) => (t.name.clone(), r.text_secondary),
             };
@@ -525,7 +569,7 @@ impl TimelineView {
                 });
             }
             // The corner header (zoom lane row): add tracks.
-            if track.is_none() && body.contains_rect(header) {
+            if track.is_none() && !row.blur && body.contains_rect(header) {
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(header.shrink2(Vec2::new(4.0, 2.0)))
@@ -546,7 +590,30 @@ impl TimelineView {
             {
                 action = Some(a);
             }
-            if track.is_none() {
+            if track.is_none() && row.blur {
+                let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
+                if project.blurs.is_empty() {
+                    lane_painter.text(
+                        lane.left_center() + Vec2::new(8.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        "Blur lane · B adds a blur block",
+                        FontId::proportional(11.0),
+                        r.text_disabled,
+                    );
+                }
+                // Sub-lanes read like tracks: a gap line between them.
+                for i in 1..project.blur_lanes() {
+                    let y = blur_lane_rect(lane, i).top();
+                    lane_painter.line_segment(
+                        [Pos2::new(lane.left(), y), Pos2::new(lane.right(), y)],
+                        Stroke::new(1.0, r.letterbox),
+                    );
+                }
+                for b in &project.blurs {
+                    let sub = blur_lane_rect(lane, b.lane);
+                    self.draw_blur_block(&lane_painter, theme, lanes, sub, b, selection.contains(&b.id));
+                }
+            } else if track.is_none() {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 if project.zooms.is_empty() {
                     lane_painter.text(
@@ -590,10 +657,13 @@ impl TimelineView {
                 rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
             }
         }
-        if let (Some((s, e)), Some(l)) = (invalid_zoom, base_layout.iter().find(|l| l.track.is_none())) {
+        if let Some((s, e, blur, lane)) = invalid_zoom
+            && let Some(l) = base_layout.iter().find(|l| l.track.is_none() && l.blur == blur)
+        {
+            let row = if blur { blur_lane_rect(l.rect, lane) } else { l.rect };
             let rect = Rect::from_min_max(
-                Pos2::new(self.x(lanes, s), l.rect.top() + 1.0),
-                Pos2::new(self.x(lanes, e), l.rect.bottom() - 1.0),
+                Pos2::new(self.x(lanes, s), row.top() + 1.0),
+                Pos2::new(self.x(lanes, e), row.bottom() - 1.0),
             );
             rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
         }
@@ -677,17 +747,21 @@ impl TimelineView {
         action
     }
 
-    /// Row rectangles, top to bottom: zoom lane, Vn..V1, A1..An.
+    /// Row rectangles, top to bottom: zoom lane, blur lane (as tall as its
+    /// sub-lanes), Vn..V1, A1..An.
     fn layout(&mut self, project: &Project, body: Rect) -> Vec<RowLayout> {
-        let tracks = std::iter::once(None)
-            .chain(project.tracks_of(TrackKind::Video).rev().map(|t| Some((t.id, VIDEO_H))))
-            .chain(project.tracks_of(TrackKind::Audio).map(|t| Some((t.id, AUDIO_H))));
+        let blur_h = BLUR_LANE_H * project.blur_lanes().max(1) as f32;
+        // (track, blur lane, height)
+        let tracks = [(None, false, ZOOM_LANE_H), (None, true, blur_h)]
+            .into_iter()
+            .chain(project.tracks_of(TrackKind::Video).rev().map(|t| (Some(t.id), false, VIDEO_H)))
+            .chain(project.tracks_of(TrackKind::Audio).map(|t| (Some(t.id), false, AUDIO_H)));
         let mut rows = vec![];
         let mut y = body.top() - self.scroll_y;
-        for t in tracks {
-            let h = t.map_or(ZOOM_LANE_H, |(_, h)| h);
+        for (track, blur, h) in tracks {
             rows.push(RowLayout {
-                track: t.map(|(id, _)| id),
+                track,
+                blur,
                 rect: Rect::from_min_max(Pos2::new(body.left(), y), Pos2::new(body.right(), y + h)),
             });
             y += h + ROW_GAP;
@@ -740,33 +814,77 @@ impl TimelineView {
         track.clip_at(t).map(|c| Hit { clip: c.id, edge: None, fade: None, row })
     }
 
-    /// The zoom block (and edge, if within grabbing distance) under `p` on
-    /// the zoom lane (the row without a track).
-    fn zoom_hit(
+    /// The zoom or blur block (and edge, if within grabbing distance) under
+    /// `p` on its lane (the rows without a track); the flag is `true` for a
+    /// blur block.
+    fn lane_hit(
         &self,
         project: &Project,
         layout: &[RowLayout],
         lanes: Rect,
         p: Pos2,
-    ) -> Option<(ClipId, Option<Edge>)> {
-        if !lanes.contains(p) || !layout.iter().any(|l| l.track.is_none() && l.rect.contains(p)) {
+    ) -> Option<(ClipId, Option<Edge>, bool)> {
+        if !lanes.contains(p) {
             return None;
         }
-        for z in &project.zooms {
-            let (x0, x1) = (self.x(lanes, z.start), self.x(lanes, z.end()));
+        let row = layout.iter().find(|l| l.track.is_none() && l.rect.contains(p))?;
+        let spans: Vec<(ClipId, Time, Time)> = if row.blur {
+            // Only the sub-lane under the pointer.
+            let lane = ((p.y - row.rect.top()) / BLUR_LANE_H).floor().max(0.0) as u32;
+            project.blurs.iter().filter(|b| b.lane == lane).map(|b| (b.id, b.start, b.end())).collect()
+        } else {
+            project.zooms.iter().map(|z| (z.id, z.start, z.end())).collect()
+        };
+        for (id, start, end) in spans {
+            let (x0, x1) = (self.x(lanes, start), self.x(lanes, end));
             if x1 - x0 >= 3.0 * EDGE_PX {
                 if (p.x - x0).abs() <= EDGE_PX {
-                    return Some((z.id, Some(Edge::Start)));
+                    return Some((id, Some(Edge::Start), row.blur));
                 }
                 if (p.x - x1).abs() <= EDGE_PX {
-                    return Some((z.id, Some(Edge::End)));
+                    return Some((id, Some(Edge::End), row.blur));
                 }
             }
             if p.x >= x0 && p.x <= x1 {
-                return Some((z.id, None));
+                return Some((id, None, row.blur));
             }
         }
         None
+    }
+
+    /// A move of the span `(start, end)` by `raw`, quantised to frames and
+    /// snapped (if enabled) so whichever edge lands closest to a snap point
+    /// sits on it. Returns the delta and the snap point used.
+    fn snap_move(
+        &self,
+        project: &Project,
+        exclude: &[ClipId],
+        (start, end): (Time, Time),
+        raw: Time,
+        playhead: Time,
+        snapping: bool,
+    ) -> (Time, Option<Time>) {
+        let fps = project.frame_rate;
+        let mut delta = Time::from_frame(raw.to_frame(fps), fps);
+        let mut snapped = None;
+        if snapping {
+            let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
+            let targets = self.snap_targets(project, exclude, playhead);
+            let mut best: Option<(Time, Time)> = None;
+            for e in [start + delta, end + delta] {
+                for &t in &targets {
+                    let d = t - e;
+                    if d.0.abs() <= tol.0 && best.is_none_or(|(bd, _)| d.0.abs() < bd.0.abs()) {
+                        best = Some((d, t));
+                    }
+                }
+            }
+            if let Some((d, t)) = best {
+                delta += d;
+                snapped = Some(t);
+            }
+        }
+        (delta, snapped)
     }
 
     fn draw_zoom_block(
@@ -821,6 +939,47 @@ impl TimelineView {
         painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
     }
 
+    fn draw_blur_block(
+        &self,
+        painter: &egui::Painter,
+        theme: &Theme,
+        lanes: Rect,
+        lane: Rect,
+        b: &void_core::BlurBlock,
+        selected: bool,
+    ) {
+        let r = &theme.roles;
+        let (x0, x1) = (self.x(lanes, b.start), self.x(lanes, b.end()));
+        if x1 < lanes.left() || x0 > lanes.right() {
+            return;
+        }
+        let rect =
+            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
+        let radius = CornerRadius::same(3);
+        painter.rect_filled(rect, radius, theme.clip_fill(ClipKind::Blur));
+        painter.rect_filled(
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0)),
+            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
+            theme.clip_color(ClipKind::Blur),
+        );
+        if rect.width() > 36.0 {
+            let kind = match b.kind {
+                void_core::BlurKind::Gaussian => "Blur",
+                void_core::BlurKind::Mosaic => "Mosaic",
+            };
+            let label = if b.regions.len() > 1 { format!("{kind} x{}", b.regions.len()) } else { kind.to_string() };
+            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
+                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 4.0),
+                Align2::LEFT_TOP,
+                label,
+                FontId::proportional(11.0),
+                r.text,
+            );
+        }
+        let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
+        painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+    }
+
     /// Track offsets for a vertical move: `(video, audio)`, positive = away from V1/A1.
     fn track_deltas(
         &self,
@@ -858,6 +1017,7 @@ impl TimelineView {
             .flat_map(|c| [c.start, c.end()])
             .collect();
         v.extend(project.zooms.iter().filter(|z| !exclude.contains(&z.id)).flat_map(|z| [z.start, z.end()]));
+        v.extend(project.blurs.iter().filter(|b| !exclude.contains(&b.id)).flat_map(|b| [b.start, b.end()]));
         v.push(playhead);
         v.push(Time::ZERO);
         v
@@ -1217,9 +1377,10 @@ mod gesture_tests {
 
     const W: f32 = 1200.0;
     const H: f32 = 400.0;
-    // Layout: ruler 0..26, zoom lane 26..50, V1 52..114, A1 116..160; lanes from x=88.
-    const V1_Y: f32 = 77.0;
+    // Layout: ruler 0..26, zoom lane 26..50, blur lane 52..74, V1 76..138, A1 140..184; lanes from x=88.
+    const V1_Y: f32 = 101.0;
     const ZOOM_Y: f32 = 38.0;
+    const BLUR_Y: f32 = 63.0;
     const PX_PER_SEC: f32 = 50.0;
 
     fn x_at(secs: f32) -> f32 {
@@ -1362,6 +1523,11 @@ mod gesture_tests {
             }
         }
 
+        /// `(start, duration)` in seconds of the blur blocks.
+        fn blurs(&self) -> Vec<(f64, f64)> {
+            self.project.blurs.iter().map(|b| (b.start.as_seconds(), b.duration.as_seconds())).collect()
+        }
+
         /// `(start, duration)` in seconds of the zoom blocks.
         fn zooms(&self) -> Vec<(f64, f64)> {
             self.project.zooms.iter().map(|z| (z.start.as_seconds(), z.duration.as_seconds())).collect()
@@ -1431,7 +1597,7 @@ mod gesture_tests {
     }
 
     // A1 row: 110..154. Audio clip top = 111; fade handles sit ~4 px below it.
-    const A1_HANDLE_Y: f32 = 117.0;
+    const A1_HANDLE_Y: f32 = 141.0;
 
     #[test]
     fn drag_fade_handle_sets_fade_on_that_clip() {
@@ -1450,7 +1616,7 @@ mod gesture_tests {
     fn header_mute_toggle() {
         let mut h = Harness::new();
         // A1 header: M button at x 10..30, y 132..148.
-        h.click(Pos2::new(20.0, 140.0), egui::Modifiers::NONE);
+        h.click(Pos2::new(20.0, 164.0), egui::Modifiers::NONE);
         let a1 = h.project.tracks_of(TrackKind::Audio).next().unwrap().id;
         assert!(h.project.track(a1).unwrap().mute, "track muted");
     }
@@ -1465,7 +1631,7 @@ mod gesture_tests {
         h.click(pos(5.0, V1_Y), egui::Modifiers::ALT);
         assert_eq!(h.selection.len(), 1, "Alt-click selects just that clip");
         // Click on empty lane space (below the tracks): deselects and moves the playhead.
-        h.click(pos(4.0, 180.0), egui::Modifiers::NONE);
+        h.click(pos(4.0, 204.0), egui::Modifiers::NONE);
         assert!(h.selection.is_empty());
         assert!((h.player.position().as_seconds() - 4.0).abs() < 0.05, "playhead at {}", h.player.position());
     }
@@ -1505,5 +1671,82 @@ mod gesture_tests {
         h.selection = [id].into_iter().collect();
         h.click(pos(12.0, ZOOM_Y), egui::Modifiers::NONE);
         assert!(h.selection.is_empty());
+    }
+
+    #[test]
+    fn blur_blocks_select_move_and_resize() {
+        let mut h = Harness::new();
+        let id = h.project.add_blur(Time::from_seconds(4.0), Time::from_seconds(4.0)).unwrap();
+        h.project.add_blur(Time::from_seconds(14.0), Time::from_seconds(2.0)).unwrap();
+        // Click selects the block, not the clip under the lane.
+        h.click(pos(6.0, BLUR_Y), egui::Modifiers::NONE);
+        assert!(h.selection.contains(&id) && h.selection.len() == 1);
+        // Drag moves it by whole frames, snapped to nothing here.
+        let a = h.drag(pos(6.0, BLUR_Y), pos(8.0, BLUR_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Move blur");
+        assert_eq!(h.blurs(), vec![(6.0, 4.0), (14.0, 2.0)]);
+        // Into the neighbour: refused (nothing applied).
+        let a = h.drag(pos(8.0, BLUR_Y), pos(14.0, BLUR_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "none");
+        assert_eq!(h.blurs(), vec![(6.0, 4.0), (14.0, 2.0)]);
+        // End edge, then start edge.
+        let a = h.drag(pos(10.0, BLUR_Y) + Vec2::new(2.0, 0.0), pos(12.0, BLUR_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Resize blur");
+        assert_eq!(h.blurs(), vec![(6.0, 6.0), (14.0, 2.0)]);
+        let a = h.drag(pos(6.0, BLUR_Y) - Vec2::new(2.0, 0.0), pos(5.0, BLUR_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Resize blur");
+        assert_eq!(h.blurs(), vec![(5.0, 7.0), (14.0, 2.0)]);
+        // The zoom lane above it is untouched.
+        assert!(h.project.zooms.is_empty());
+    }
+
+    #[test]
+    fn clicking_empty_blur_lane_seeks_and_deselects() {
+        let mut h = Harness::new();
+        let id = h.project.add_blur(Time::from_seconds(4.0), Time::from_seconds(2.0)).unwrap();
+        h.selection.insert(id);
+        h.click(pos(12.0, BLUR_Y), egui::Modifiers::NONE);
+        assert!(h.selection.is_empty());
+    }
+    #[test]
+    fn overlapping_blur_blocks_stack_and_drag_between_lanes() {
+        // Two sub-lanes: blur row 52..96 (lane 0: 52..74, lane 1: 74..96), V1 below.
+        const LANE_1: f32 = 85.0;
+        let mut h = Harness::new();
+        let a = h.project.add_blur(Time::from_seconds(4.0), Time::from_seconds(4.0)).unwrap();
+        let b = h.project.add_blur(Time::from_seconds(6.0), Time::from_seconds(4.0)).unwrap();
+        let lanes = |h: &Harness| (h.project.blur(a).unwrap().lane, h.project.blur(b).unwrap().lane);
+        let spans = |h: &Harness| [a, b].map(|id| h.project.blur(id).map(|b| b.start.as_seconds()).unwrap());
+        assert_eq!(lanes(&h), (0, 1));
+        // Each block is picked in its own sub-lane.
+        h.click(pos(7.0, LANE_1), egui::Modifiers::NONE);
+        assert_eq!(h.selection.iter().copied().collect::<Vec<_>>(), vec![b]);
+        h.click(pos(7.0, BLUR_Y), egui::Modifiers::NONE);
+        assert_eq!(h.selection.iter().copied().collect::<Vec<_>>(), vec![a]);
+        h.click(pos(9.0, BLUR_Y), egui::Modifiers::NONE);
+        assert!(h.selection.is_empty(), "lane 0 is empty at 9 s");
+        // Up into free room in lane 0: the emptied lane closes.
+        let act = h.drag(pos(9.0, LANE_1), pos(13.0, BLUR_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(act), "Move blur");
+        assert_eq!((lanes(&h), spans(&h)), ((0, 0), [4.0, 10.0]));
+        // Along the lane onto the other block: refused.
+        let act = h.drag(pos(11.0, BLUR_Y), pos(7.0, BLUR_Y), egui::Modifiers::NONE);
+        assert!(act.is_none());
+        // Below the last sub-lane: a new one, so the blocks can overlap.
+        let act = h.drag(pos(11.0, BLUR_Y), pos(7.0, 100.0), egui::Modifiers::NONE);
+        assert_eq!(h.apply(act), "Move blur");
+        assert_eq!((lanes(&h), spans(&h)), ((0, 1), [4.0, 6.0]));
+        // Straight up onto the other block: refused.
+        let act = h.drag(pos(9.0, LANE_1), pos(9.0, BLUR_Y), egui::Modifiers::NONE);
+        assert!(act.is_none());
+        // The top block dragged below the other: the order swaps.
+        let act = h.drag(pos(5.0, BLUR_Y), pos(5.0, 115.0), egui::Modifiers::NONE);
+        assert_eq!(h.apply(act), "Move blur");
+        assert_eq!((lanes(&h), spans(&h)), ((1, 0), [4.0, 6.0]));
+        // Edges resize within the block's own lane, past the other block.
+        let act = h.drag(pos(8.0, LANE_1) - Vec2::new(2.0, 0.0), pos(12.0, LANE_1), egui::Modifiers::NONE);
+        assert_eq!(h.apply(act), "Resize blur");
+        assert_eq!(h.project.blur(a).unwrap().end(), Time::from_seconds(12.0));
+        assert_eq!(h.project.blur(b).unwrap().end(), Time::from_seconds(10.0));
     }
 }

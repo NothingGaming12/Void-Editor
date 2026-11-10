@@ -4,12 +4,14 @@
 //! in layers ([`Compositor`]) into an offscreen texture that the UI displays
 //! and export reads back. Preview and export share this code (WYSIWYG).
 
+mod blur;
 mod color;
 mod compositor;
 mod headless;
 mod nv12;
 mod video;
 
+pub use blur::{BlurPass, BlurRenderer};
 pub use color::ColorSpaceExt;
 pub use compositor::{Compositor, Layer};
 pub use headless::{displayed_rgb, headless_device};

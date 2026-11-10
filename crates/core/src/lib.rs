@@ -5,6 +5,7 @@
 
 pub mod color;
 pub mod edit;
+pub mod effects;
 pub mod file;
 pub mod project;
 pub mod text;
@@ -13,6 +14,9 @@ pub mod zoom;
 
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
+pub use effects::{
+    BlurBlock, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, MAX_BLUR_LANES, MIN_SHAPE_SIDE,
+};
 pub use file::{Fingerprint, ProjectFile};
 pub use project::{
     Clip, ClipId, NO_SOURCE, Project, Source, SourceAudio, SourceId, SourceVideo, Speed, StreamRef, Track, TrackId,

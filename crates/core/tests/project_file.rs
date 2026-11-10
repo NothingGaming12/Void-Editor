@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use void_core::file::{self, ExportPrefs, ViewState};
+use void_core::{BlurKind, BlurRegion, BlurShape, ChromaKey};
 use void_core::{
     Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
     TextClip, Time, TrackKind,
@@ -92,6 +93,21 @@ fn complex_project() -> Project {
     let id = p.add_text(caption, secs(40.0), secs(3.0), 1);
     p.set_transform(id, void_core::Transform { x: 0.0, y: 0.3, scale: 1.0, opacity: 1.0 });
     assert!(p.set_fade(id, Edge::Start, secs(0.5)));
+    // The effects: a chroma-keyed overlay and a blur block with two regions.
+    let v1: Vec<_> = p.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+    assert!(p.set_chroma_key(
+        &[v1[0]],
+        Some(ChromaKey { color: [12, 200, 40], tolerance: 0.42, softness: 0.15, spill: 0.75 })
+    ));
+    let blur = p.add_blur(secs(20.0), secs(5.0)).unwrap();
+    let mut b = p.blur(blur).unwrap().clone();
+    b.kind = BlurKind::Mosaic;
+    b.strength = 0.8;
+    b.regions = vec![
+        BlurRegion { shape: BlurShape::Ellipse, rect: [0.1, 0.2, 0.3, 0.25] },
+        BlurRegion { shape: BlurShape::Rectangle, rect: [0.6, 0.55, 0.2, 0.3] },
+    ];
+    assert!(p.set_blur(blur, &b));
     p
 }
 
@@ -231,7 +247,7 @@ fn version_2_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 5"));
+    assert!(file::to_string(&f).contains("version: 7"));
 }
 
 #[test]
@@ -249,7 +265,7 @@ fn version_3_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 5"));
+    assert!(file::to_string(&f).contains("version: 7"));
 }
 
 #[test]
@@ -266,14 +282,14 @@ fn bad_speeds_are_repaired() {
 #[test]
 fn version_4_file_migrates() {
     // Saved by the real v4 build (text clips, before the zoom lane): loads
-    // with an empty zoom lane and re-saves as v5, still without a `zooms` key.
+    // with an empty zoom lane and re-saves as v6, still without a `zooms` key.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v4.void");
     let f = file::load(&path).unwrap();
     assert_eq!(f.version, file::VERSION);
     assert!(f.project.zooms.is_empty());
     assert!(f.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text()));
     let text = file::to_string(&f);
-    assert!(text.contains("version: 5") && !text.contains("zooms"));
+    assert!(text.contains("version: 7") && !text.contains("zooms"));
     assert_eq!(file::from_str(&text).unwrap(), f);
 }
 
@@ -301,4 +317,77 @@ fn zoom_blocks_round_trip_and_repair() {
     let bad = text.replace("amount: 3.0", "amount: 40.0");
     let fixed = file::from_str(&bad).unwrap();
     assert_eq!(fixed.project.zooms[0].amount, void_core::MAX_ZOOM_AMOUNT);
+}
+
+#[test]
+fn version_5_file_migrates() {
+    // Saved with the zoom lane but before the effects: loads with an empty
+    // blur lane and no keys, and re-saves as the current version without either key in the file.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v5.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(f.project.blurs.is_empty());
+    assert!(!f.project.zooms.is_empty(), "the zoom lane survives");
+    assert!(f.project.tracks.iter().flat_map(|t| &t.clips).all(|c| c.chroma_key.is_none()));
+    let text = file::to_string(&f);
+    assert!(text.contains("version: 7") && !text.contains("blurs") && !text.contains("chroma_key"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn version_6_file_migrates() {
+    // Saved with one blur lane, where text was blurred with the picture: the
+    // blocks load in the first sub-lane with the text switch off, and nothing
+    // about them is written until a block uses a second lane or the switch.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v6.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let blurs = &f.project.blurs;
+    assert_eq!(blurs.len(), 2);
+    assert!(blurs.iter().all(|b| b.lane == 0 && !b.blur_text));
+    assert_eq!((blurs[0].kind, blurs[0].strength, blurs[0].regions.len()), (BlurKind::Mosaic, 0.8, 2));
+    assert!(f.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.chroma_key.is_some()));
+    let text = file::to_string(&f);
+    assert!(text.contains("version: 7") && !text.contains("lane") && !text.contains("blur_text"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn blur_lanes_round_trip_and_repair() {
+    let mut p = complex_project();
+    let first = p.blurs[0].clone();
+    // A second block over the first, which also blurs text.
+    let over = p.add_blur(first.start + secs(1.0), first.duration + secs(1.0)).unwrap();
+    let mut b = p.blur(over).unwrap().clone();
+    assert_eq!(b.lane, 1);
+    b.blur_text = true;
+    assert!(p.set_blur(over, &b));
+    let text = file::to_string(&ProjectFile::new(p.clone()));
+    assert!(text.contains("lane: 1") && text.contains("blur_text: true"));
+    assert_eq!(file::from_str(&text).unwrap().project, p);
+    // Hand-edited: both blocks in one lane (the later one loses its head), or
+    // a lane number with holes (closed up).
+    let same = file::from_str(&text.replace("lane: 1", "lane: 0")).unwrap().project;
+    assert_eq!(same.blur_lanes(), 1);
+    assert_eq!(same.blur(over).unwrap().start, first.end());
+    let holes = file::from_str(&text.replace("lane: 1", "lane: 700")).unwrap().project;
+    assert_eq!(holes.blur(over).unwrap().lane, 1);
+    assert_eq!(holes, p);
+}
+
+#[test]
+fn effects_round_trip_and_repair() {
+    let project = complex_project();
+    let f = ProjectFile::new(project.clone());
+    let text = file::to_string(&f);
+    assert!(text.contains("blurs") && text.contains("chroma_key"));
+    let back = file::from_str(&text).unwrap();
+    assert_eq!(back.project, project);
+    assert_eq!(back.project.blurs[0].regions.len(), 2);
+    // A hand-edited file with nonsense parameters is clamped, and ids go on.
+    let wild = text.replace("strength: 0.8", "strength: 9.0").replace("tolerance: 0.42", "tolerance: -3.0");
+    let fixed = file::from_str(&wild).unwrap().project;
+    assert_eq!(fixed.blurs[0].strength, 1.0);
+    let key = fixed.tracks.iter().flat_map(|t| &t.clips).find_map(|c| c.chroma_key).unwrap();
+    assert_eq!(key.tolerance, 0.0);
 }

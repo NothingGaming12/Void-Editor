@@ -5,6 +5,7 @@
 //! placed as one video clip plus one *linked* audio clip per stream, each on
 //! its own audio track.
 
+use crate::effects::{BlurBlock, ChromaKey};
 use crate::file::Fingerprint;
 use crate::text::TextClip;
 use crate::zoom::ZoomBlock;
@@ -119,6 +120,9 @@ pub struct Clip {
     /// (`fade_in`, `fade_out`) fade the text's opacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextClip>,
+    /// Makes pixels near a colour transparent (green screen); video clips only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma_key: Option<ChromaKey>,
 }
 
 fn yes() -> bool {
@@ -348,6 +352,10 @@ pub struct Project {
     /// The zoom lane: zoom blocks sorted by start, non-overlapping.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zooms: Vec<ZoomBlock>,
+    /// The blur lane: blur blocks sorted by sub-lane, then start; blocks of
+    /// one sub-lane never overlap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blurs: Vec<BlurBlock>,
     next_id: u64,
 }
 
@@ -368,6 +376,7 @@ impl Project {
             in_point: None,
             out_point: None,
             zooms: vec![],
+            blurs: vec![],
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -399,13 +408,16 @@ impl Project {
             for c in &mut t.clips {
                 max = max.max(c.id).max(c.link.unwrap_or(0));
                 c.speed = c.speed.checked();
+                c.chroma_key = c.chroma_key.map(ChromaKey::clamped);
                 if let Some(t) = &mut c.text {
                     t.style = std::mem::take(&mut t.style).clamped();
                 }
             }
         }
         max = self.zooms.iter().fold(max, |m, z| m.max(z.id));
+        max = self.blurs.iter().fold(max, |m, b| m.max(b.id));
         self.fit_zooms();
+        self.fit_blurs();
         self.next_id = self.next_id.max(max + 1);
     }
 
@@ -620,6 +632,7 @@ impl Project {
             speed: Speed::NORMAL,
             keep_pitch: true,
             text: None,
+            chroma_key: None,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id
@@ -627,10 +640,10 @@ impl Project {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn src(audio_streams: usize, secs: f64) -> Source {
+    pub(crate) fn src(audio_streams: usize, secs: f64) -> Source {
         Source {
             id: 0,
             path: "x.mp4".into(),

@@ -480,3 +480,142 @@ pub fn zoom(file: &Path, out: &Path) -> Result<()> {
     }
     write(p, "zoom-text")
 }
+
+/// Write effect benchmark projects into `out`: `blur-few.void` (one 60 s clip
+/// with five blur blocks: Gaussian and mosaic, rectangles and ellipses, one
+/// with two regions), `blur-heavy.void` (blocks back to back for the whole
+/// clip, each with six large regions at full strength, Gaussian and mosaic
+/// alternating, so the picture is blurred all the time), `key.void` (the
+/// clip with a second copy chroma-keyed over it, half size) and `key-blur.void`
+/// (both at once) and `blur-stack.void` (blur-heavy plus two more sub-lanes
+/// of overlapping blocks, so three blocks and nine regions are active at all
+/// times, with a caption on V2 throughout: the first two lanes leave the
+/// text sharp, the third blurs it too). For
+/// `void-editor blur-heavy.void --bench-play 25`, `--bench-scrub` and
+/// `export-project`.
+pub fn effects(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{BlurKind, BlurRegion, BlurShape, ChromaKey};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let secs = |s: f64| Time::from_seconds(s);
+    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let base = || {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let id = p.add_source(src.clone());
+        let ids = p.place_source(id, Time::ZERO);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                c.source_in = secs(10.0);
+                c.duration = secs(length);
+            }
+        }
+        (p, id)
+    };
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!(
+            "wrote {} ({:.1} s, {} blur blocks)",
+            path.display(),
+            f.project.duration().as_seconds(),
+            f.project.blurs.len()
+        );
+        Ok(())
+    };
+    let region = |shape, rect| BlurRegion { shape, rect };
+    let add = |p: &mut Project, at: f64, len: f64, kind: BlurKind, strength: f32, regions: Vec<BlurRegion>| {
+        if let Some(id) = p.add_blur(secs(at), secs(len)) {
+            let mut b = p.blur(id).expect("just added").clone();
+            b.kind = kind;
+            b.strength = strength;
+            b.regions = regions;
+            p.set_blur(id, &b);
+        }
+    };
+    let few = |p: &mut Project| {
+        use BlurShape::{Ellipse, Rectangle};
+        let blocks = [
+            (BlurKind::Gaussian, 0.5, vec![region(Rectangle, [0.1, 0.1, 0.3, 0.3])]),
+            (BlurKind::Mosaic, 0.5, vec![region(Ellipse, [0.5, 0.2, 0.3, 0.4])]),
+            (
+                BlurKind::Gaussian,
+                1.0,
+                vec![region(Ellipse, [0.3, 0.3, 0.4, 0.4]), region(Rectangle, [0.0, 0.8, 1.0, 0.2])],
+            ),
+            (BlurKind::Mosaic, 1.0, vec![region(Rectangle, [0.6, 0.6, 0.35, 0.35])]),
+            (BlurKind::Gaussian, 0.25, vec![region(Rectangle, [0.0, 0.0, 1.0, 1.0])]),
+        ];
+        for (i, (kind, strength, regions)) in blocks.into_iter().enumerate() {
+            add(p, 2.0 + 9.0 * i as f64, 5.0, kind, strength, regions);
+        }
+    };
+    let heavy = |p: &mut Project| {
+        use BlurShape::{Ellipse, Rectangle};
+        for i in 0..(length / 2.0) as usize {
+            let kind = if i % 2 == 0 { BlurKind::Gaussian } else { BlurKind::Mosaic };
+            let regions = (0..6)
+                .map(|j| {
+                    let (x, y) = (0.05 + 0.3 * (j % 3) as f32, 0.05 + 0.45 * (j / 3) as f32);
+                    region(if (i + j) % 2 == 0 { Rectangle } else { Ellipse }, [x, y, 0.3, 0.4])
+                })
+                .collect();
+            add(p, 2.0 * i as f64, 2.0, kind, 1.0, regions);
+        }
+    };
+    let keyed = |p: &mut Project, source| {
+        let ids = p.place_source_at(source, Time::ZERO, 1);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                c.source_in = secs(10.0);
+                c.duration = secs(length);
+            }
+        }
+        let video: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| p.clip(*id).is_some_and(|(t, _)| t.kind == void_core::TrackKind::Video))
+            .collect();
+        p.set_chroma_key(&video, Some(ChromaKey::default()));
+        for id in video {
+            p.set_transform(id, void_core::Transform { x: 0.2, y: 0.15, scale: 0.5, opacity: 1.0 });
+        }
+    };
+
+    let (mut p, _) = base();
+    few(&mut p);
+    write(p, "blur-few")?;
+    let (mut p, _) = base();
+    heavy(&mut p);
+    write(p, "blur-heavy")?;
+    let (mut p, id) = base();
+    keyed(&mut p, id);
+    write(p, "key")?;
+    let (mut p, id) = base();
+    keyed(&mut p, id);
+    few(&mut p);
+    write(p, "key-blur")?;
+    let (mut p, _) = base();
+    heavy(&mut p);
+    for i in 0..(length / 4.0) as usize {
+        use BlurShape::{Ellipse, Rectangle};
+        let at = 4.0 * i as f64;
+        // Lane 1 (offset by a second, so its cuts fall inside lane 0's blocks).
+        let two = vec![region(Ellipse, [0.2, 0.2, 0.6, 0.6]), region(Rectangle, [0.0, 0.0, 0.25, 1.0])];
+        add(&mut p, at + 1.0, 4.0, BlurKind::Mosaic, 0.6, two);
+        // Lane 2: over the caption, and set to blur it.
+        if let Some(id) = p.add_blur(secs(at + 0.5), secs(4.0)) {
+            let mut b = p.blur(id).expect("just added").clone();
+            b.regions = vec![region(Rectangle, [0.25, 0.7, 0.3, 0.25])];
+            b.blur_text = true;
+            p.set_blur(id, &b);
+        }
+        let mut t = void_core::TextClip::new(format!("Caption {} stays sharp left of here", i + 1));
+        t.style.size = 64.0;
+        let id = p.add_text(t, secs(at), secs(4.0), 1);
+        p.set_transform(id, void_core::Transform { x: 0.0, y: 0.32, ..void_core::Transform::IDENTITY });
+    }
+    println!("blur-stack: {} sub-lanes", p.blur_lanes());
+    write(p, "blur-stack")
+}

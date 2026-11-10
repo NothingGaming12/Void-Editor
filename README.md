@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
-| 7 | Overlays and transforms, clip speed, text, zoom lane (in review); effects, transitions | in progress |
+| 7 | Overlays and transforms, clip speed, text, zoom lane (in review), blur and chroma key (in review); crop, transitions | in progress |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -81,6 +81,8 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - **Keep pitch** (on by default, per clip and its linked audio) time-stretches the audio with [Rubber Band](https://breakfastquay.com/rubberband/) so voices sound normal. Turn it off for a resampled, tape-style speed change where the pitch follows the speed. Preview and export use the same audio code, so they sound the same.
   - Clips faster than 200% play from their proxy (decoding the original costs speed × as much); when you stop, the full-quality frame replaces it as usual. Export always uses the originals.
   - The timeline shows the speed on the clip ("200%"; "· resampled" when keep pitch is off).
+- **Blur.** A blur lane under the zoom lane holds blur blocks. Each block blurs rectangles and ellipses you place on the preview (Gaussian or mosaic, adjustable strength), for its time range only. Blocks can overlap: they stack into sub-lanes and apply top lane first (drag a block up or down to reorder). Captions on top of the picture stay sharp unless the block's "Blur text too" is on. Shapes follow the picture under a zoom. Press `B` to add one.
+- **Chroma key.** Per clip, in the properties panel: pick the colour (eyedropper on the preview), tolerance, softness and spill reduction. `Shift+K` toggles a green-screen key on the selected clips.
 - **Zoom.** A zoom lane sits above V1 with zoom blocks. A block zooms the whole composited picture (footage, overlays and text) in the preview and in export, with no keyframes.
   - **Z** adds a block: over the in/out marks if set, else over the selected clips, else 3 s at the playhead. A block that would overlap another is cut short; with no room at all you get a message.
   - Drag a block to move it, drag its edges to resize it (they snap), **Delete** removes it. Moves and resizes never overlap neighbours.
@@ -139,6 +141,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+] / Ctrl+[ | Clip speed faster / slower |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
+| B / Shift+K | Add blur block / chroma key on or off for the selected clips |
 | N | Toggle snapping |
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |

@@ -91,11 +91,52 @@ fn dragged(d: &TransformDrag, p: Pos2, canvas: Rect) -> Transform {
     t.clamped()
 }
 
+/// Colour picking: click the preview to key out the colour under the pointer
+/// (Esc cancels). The click is serviced by the app, which reads the picture.
+fn eyedropper(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
+    let resp = ui.interact(screen, ui.scope_id().with("preview-eyedropper"), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.eyedropper = None;
+        return;
+    }
+    if resp.clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        app.pick_request = Some([(p.x - screen.left()) / screen.width(), (p.y - screen.top()) / screen.height()]);
+    }
+    let painter = ui.painter_at(screen);
+    let roles = &app.theme.roles;
+    let galley = painter.layout_no_wrap(
+        "Click the colour to key out (Esc cancels)".to_string(),
+        egui::FontId::proportional(11.0),
+        roles.text,
+    );
+    let pos = screen.left_bottom() + Vec2::new(8.0, -galley.size().y - 8.0);
+    painter.rect_filled(
+        Rect::from_min_size(pos, galley.size()).expand(3.0),
+        3.0,
+        crate::theme::with_alpha(roles.letterbox, 0.7),
+    );
+    painter.galley(pos, galley, roles.text);
+}
+
 /// Handle interaction and draw handles over the preview picture `canvas`.
 pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     // A selected zoom block turns the paused preview into the focus editor.
     if crate::zoom_ui::editing(app) {
         crate::zoom_ui::focus_marker(app, ui, screen);
+        return;
+    }
+    if app.eyedropper.is_some() {
+        eyedropper(app, ui, screen);
+        return;
+    }
+    // A selected blur block turns the paused preview into the region editor.
+    if crate::blur_ui::editing(app) {
+        crate::blur_ui::show(app, ui, screen);
         return;
     }
     let t = app.player.position();

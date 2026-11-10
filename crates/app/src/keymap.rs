@@ -74,6 +74,8 @@ actions! {
     ToggleAudioScrub, "toggle_audio_scrub", "Playback", "Audio while scrubbing",         ["Shift+S"];
     AddZoom,         "add_zoom",          "Zoom",     "Add zoom block (marked range, else selected clips, else 3 s at playhead)", ["Z"];
     ToggleZoomEditView, "toggle_zoom_edit_view", "Zoom", "Edit focus on the unzoomed frame / review the zoom", ["Shift+Z"];
+    AddBlur,         "add_blur",          "Effects",  "Add blur block (marked range, else selected clips, else 3 s at playhead)", ["B"];
+    ToggleChromaKey, "toggle_chroma_key", "Effects",  "Chroma key on / off for the selected clips (green screen)", ["Shift+K"];
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
     ZoomOut,         "zoom_out",          "View",     "Zoom timeline out",                ["Minus"];
@@ -118,7 +120,13 @@ pub const MOUSE: &[(&str, &str)] = &[
     ("Drag clip edge", "Trim (Ctrl: ripple trim)"),
     ("Drag zoom block", "Move it along the zoom lane (top row)"),
     ("Drag zoom block edge", "Resize it"),
-    ("Drag on preview (block selected)", "Move the focus rectangle · corner: amount · elsewhere: draw a new one"),
+    ("Drag blur block", "Move it along the blur lane (under the zoom lane), or up/down between stacked lanes"),
+    ("Drag blur block edge", "Resize it"),
+    (
+        "Drag on preview (blur block selected)",
+        "Move a region · corner of the active region: resize · elsewhere: draw a new region",
+    ),
+    ("Drag on preview (zoom block selected)", "Move the focus rectangle · corner: amount · elsewhere: draw a new one"),
     ("Wheel", "Pan timeline"),
     ("Ctrl + wheel", "Zoom at cursor"),
     ("Shift + wheel", "Scroll tracks"),
