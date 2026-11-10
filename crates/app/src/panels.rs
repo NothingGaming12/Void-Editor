@@ -76,6 +76,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             if ui.button("Text").on_hover_text("Add a text clip at the playhead (T)").clicked() {
                 app.add_text();
             }
+            if ui.button("Speech").on_hover_text("Text to speech at the playhead (Shift+T)").clicked() {
+                app.tts.open();
+            }
         });
     });
     ui.separator();

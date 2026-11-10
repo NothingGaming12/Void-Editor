@@ -28,6 +28,7 @@ mod theme;
 mod thumbs;
 mod timeline;
 mod transition_ui;
+mod tts;
 mod zoom_ui;
 
 use anyhow::Result;

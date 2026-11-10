@@ -57,7 +57,7 @@ License: GPL-3.0-or-later.
 - The preview and export composite every video track (`void_render::Compositor`, one video worker per track; see "Overlays and layers").
 
 ## Build / run
-Arch/Artix deps: `rust ffmpeg rubberband libva mesa clang` (bindgen needs clang; rubberband is linked directly for keep-pitch speed).
+Arch/Artix deps: `rust ffmpeg rubberband libva mesa clang` (bindgen needs clang; rubberband is linked directly for keep-pitch speed). Optional: `espeak-ng` for text to speech.
 ```
 cargo build --release
 cargo test
@@ -78,7 +78,7 @@ Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 o
 - Playback: Space play/pause · ←/→ one frame · Shift+←/→ 1 s · ↑/↓ previous/next edit point · Home/End.
 - Zoom: **Z** add a zoom block (marked range, else selected clips, else 3 s at the playhead) · **Shift+Z** edit the focus on the unzoomed frame / review the zoomed result · Delete removes the selected block.
 - Transitions: **Ctrl+D** add a cross dissolve (cuts between the selected clips, else the cut nearest the playhead; right-click a cut for the other types) · Delete removes the selected transition.
-- Editing: **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping · **Ctrl+] / Ctrl+[** clip speed faster/slower (selection, else the clip under the playhead; `speed_reset` and `toggle_keep_pitch` have no default key) · **Ctrl+R** reverse the selection / the clip under the playhead on or off, with its linked audio (**Ctrl+Alt+R**, or Alt on the properties checkbox: that clip only).
+- Editing: **Shift+T** text to speech · **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping · **Ctrl+] / Ctrl+[** clip speed faster/slower (selection, else the clip under the playhead; `speed_reset` and `toggle_keep_pitch` have no default key) · **Ctrl+R** reverse the selection / the clip under the playhead on or off, with its linked audio (**Ctrl+Alt+R**, or Alt on the properties checkbox: that clip only).
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
 - File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: File menu (no default key: Ctrl+W was too close to W). The top bar has a **File** menu (New, Open, Save, Save as, Import, Export, Close project) and an **Export** button at the right.
 - Held keys repeat only playhead stepping, edit-point jumps and zoom (`Action::repeats`); edits fire once per press.
@@ -688,6 +688,13 @@ The encode/composite/verify pipeline is unchanged; this is the dialog, the setti
 - Tests: core `reversed_clips_walk_their_range_downwards`, `reversed_split_keeps_the_halves_in_playing_order`, `reversed_trims_move_the_window_the_right_way_round`, `reversed_head_has_the_files_end_as_its_room`, `reversed_clips_extend_up_at_the_head_and_down_at_the_tail`, `version_9_file_migrates`, `reversed_clips_round_trip_with_every_other_edit`; `reverse::tests` (needs follow the used range, whole frames inside the file, transitions ask for handles, rewrite maps a covering render and leaves unready audio reversed, splits and trims reuse a render, sizes); `crates/engine/tests/reverse.rs` (the render holds exactly the used frames in reverse and the native and rewritten clips show the same frames at every timeline frame; ranges across segments at a time-base tie; transition handles inside the render for every sub-lane; reversed audio at 1× and at 2× resampled equals the source ramp played backwards, chunk-size independent, silent until ready). Skipped without `ffmpeg`.
 - **Not done:** reverse for text clips (nothing to reverse) and stills (skipped); a reversed render for a range being edited while it builds is thrown away and rebuilt (a 20 s range takes ~15 s); renders are per clip range, not merged when ranges overlap; keeping the render's decoder on hardware for scrubbing without a proxy (scrubbing a reversed clip whose source has no proxy yet decodes the render at 10–35 ms per frame).
 
+## Text to speech (phase-7-tts)
+- **Contained in `app::tts`** (engine, compositor and file format untouched; old projects load as before). Runs the `espeak-ng` CLI only: offline, no models, no SSML. Optional dependency: if `espeak-ng --version` fails the dialog says so with the install hint (`pacman -S espeak-ng` / `apt install espeak-ng`).
+- **UI:** `Action::TextToSpeech` (`text_to_speech`, "Editing", default **Shift+T**, remappable, in the F1 cheat sheet) and a **Speech** button in the media panel open a modal: text, voice dropdown (parsed from `espeak-ng --voices`, `-v` takes the language code), speed (`-s`, 80–450 wpm), pitch (`-p`, 0–99), **Preview** (espeak-ng plays it itself; Stop / closing kills it) and **Add**.
+- **Add:** text goes through stdin (`--stdin`, so it can't be read as an option), `-w` writes `<project folder>/media/speech-<first words>[-N].wav` (`media_dir`, `unique_name`; an unsaved project uses `~/.local/share/void-editor/tts/`). Rendering is on a thread; the result goes through `EditorApp::add_speech`: `probe_source` → one `edit("Text to speech")` that adds the source and calls `place_source_at(.., playhead, 0)` (first free audio track), then `register_media` (waveform). After that it is an ordinary file, so volume, fades, trims, speed, relink and export need nothing special. Undo removes clip and media entry (the WAV stays on disk).
+- **Tests** (`tts::tests`): voice table parsing, argument clamping and stdin use, media folder, unique safe names, text validation, a real render probed back as one mono audio stream with slower speech longer (skipped without espeak-ng), placement on an audio track only and the next free track for overlap.
+- **Not done:** SSML, Piper or other engines, saving the dialog's voice/speed/pitch, editing an existing speech clip's text.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
@@ -696,7 +703,7 @@ The encode/composite/verify pipeline is unchanged; this is the dialog, the setti
 4. Background proxies, transparent switching ✅
 5. Audio: multi-stream import, mixer, waveforms, meter, audio scrubbing ✅
 6. Export (VAAPI H.264/HEVC, background job) ✅; redesign (Simple/Advanced dialog, audio-only, size estimate, File menu; PR D, in review)
-7. Overlays and transforms ✅ (A2); speed ✅ (B1); text ✅ (B2); zoom lane ✅ (B3); blur and chroma key ✅ (C part 1); crop ✅; transitions ✅; reverse (phase-7-reverse, in review)
+7. Overlays and transforms ✅ (A2); speed ✅ (B1); text ✅ (B2); zoom lane ✅ (B3); blur and chroma key ✅ (C part 1); crop ✅; transitions ✅; reverse (phase-7-reverse, in review); text to speech (phase-7-tts, in review)
 8. Project save/load, autosave, crash recovery, relink ✅
 9. Polish, theme, Windows port (D3D11VA, AMF)
 
