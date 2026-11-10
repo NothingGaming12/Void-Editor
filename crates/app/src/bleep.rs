@@ -178,6 +178,56 @@ pub fn apply(p: &mut Project, plan: &Plan, source: SourceId) -> Option<ClipId> {
     Some(bleep)
 }
 
+/// The settings of a generated bleep, read back from its file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Params {
+    pub seconds: f32,
+    pub frequency: f32,
+    pub db: f32,
+}
+
+/// Read a bleep's settings from its WAV (`bleep-<hz>hz-<ms>ms[-N].wav`, mono
+/// 16-bit as [`write_wav`] writes it): frequency from the name, length and
+/// peak level from the samples. `None` for any other file.
+pub fn read_params(path: &Path) -> Option<Params> {
+    let name = path.file_name()?.to_str()?;
+    let frequency: f32 = name.strip_prefix("bleep-")?.split("hz").next()?.parse().ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[..4] != b"RIFF" || &bytes[36..40] != b"data" {
+        return None;
+    }
+    let samples: Vec<i16> = bytes[44..].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+    let peak = samples.iter().map(|s| s.unsigned_abs()).max()? as f32;
+    let db = (20.0 * (peak / i16::MAX as f32).max(1e-6).log10() * 10.0).round() / 10.0;
+    Some(Params { seconds: samples.len() as f32 / SAMPLE_RATE as f32, frequency, db })
+}
+
+/// Point `clip` at the freshly generated `source` (a tone of `seconds`): the
+/// clip plays the whole new tone from its start, clamped to the room before
+/// the next clip on its track. The old source goes if nothing else uses it.
+/// Returns false if there is no such clip.
+pub fn retone(p: &mut Project, clip: ClipId, source: void_core::Source, seconds: Time) -> bool {
+    let Some((track, c)) = p.clip(clip) else { return false };
+    let (start, speed, old) = (c.start, c.speed, c.source);
+    let room = track.clips.iter().filter(|o| o.id != clip && o.start > start).map(|o| o.start - start).min();
+    let mut duration = speed.timeline_span(seconds);
+    if let Some(room) = room {
+        duration = duration.min(room);
+    }
+    let id = p.add_source(source);
+    for c in p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).filter(|c| c.id == clip) {
+        c.source = id;
+        c.source_in = Time::ZERO;
+        c.duration = duration;
+        c.fade_in = c.fade_in.min(duration);
+        c.fade_out = c.fade_out.min(duration - c.fade_in);
+    }
+    if p.clips_using(old) == 0 {
+        p.remove_source(old);
+    }
+    true
+}
+
 /// The dialog's state (its frequency and volume also serve "Bleep selection").
 pub struct BleepDialog {
     open: bool,
@@ -185,11 +235,20 @@ pub struct BleepDialog {
     pub frequency: f32,
     pub db: f32,
     error: Option<String>,
+    /// Bleep settings read from each audio file (`None` = not a bleep).
+    pub params: std::collections::HashMap<PathBuf, Option<Params>>,
 }
 
 impl Default for BleepDialog {
     fn default() -> Self {
-        Self { open: false, seconds: DEFAULT_SECONDS, frequency: DEFAULT_FREQUENCY, db: DEFAULT_DB, error: None }
+        Self {
+            open: false,
+            seconds: DEFAULT_SECONDS,
+            frequency: DEFAULT_FREQUENCY,
+            db: DEFAULT_DB,
+            error: None,
+            params: Default::default(),
+        }
     }
 }
 
@@ -226,6 +285,36 @@ impl EditorApp {
         }
     }
 
+    /// Play the dialog's tone through the audio device (the preview).
+    pub fn preview_bleep(&mut self) {
+        let d = &self.bleep;
+        let mono: Vec<f32> = tone(d.frequency, d.seconds, d.db).iter().map(|&s| s as f32 / i16::MAX as f32).collect();
+        self.player.play_preview(&mono, SAMPLE_RATE);
+    }
+
+    /// Change a bleep clip's length, frequency or volume: a new WAV is
+    /// generated and the clip points at it, as one undo step.
+    pub fn retone_bleep(&mut self, clip: ClipId, params: Params) {
+        let path = match make_file(self.session.path.as_deref(), params.frequency, params.seconds, params.db) {
+            Ok(p) => p,
+            Err(e) => return self.status = Some(e),
+        };
+        let src = match void_engine::probe_source(&path) {
+            Ok(s) => s,
+            Err(e) => return self.status = Some(format!("{}: {e:#}", path.display())),
+        };
+        let mut new_id = None;
+        let seconds = Time::from_seconds(params.seconds as f64);
+        self.edit("Edit bleep", |p| {
+            let ok = retone(p, clip, src, seconds);
+            new_id = p.clip(clip).map(|(_, c)| c.source);
+            ok
+        });
+        if let Some(id) = new_id {
+            self.register_media(id);
+        }
+    }
+
     /// "Bleep selection": censor the in/out range or the selected audio.
     pub fn bleep_selection(&mut self) {
         let plan = match plan(&self.project, &self.selection) {
@@ -255,13 +344,73 @@ impl EditorApp {
     }
 }
 
+/// The settings of the bleep `clip` plays, if it is one (cached per file).
+pub fn clip_params(app: &mut EditorApp, clip: &void_core::Clip) -> Option<Params> {
+    if !matches!(clip.stream, StreamRef::Audio(_)) {
+        return None;
+    }
+    let path = app.project.source(clip.source)?.path.clone();
+    *app.bleep.params.entry(path.clone()).or_insert_with(|| read_params(&path))
+}
+
+/// Properties of a bleep clip: length, frequency and volume. Edits apply
+/// when a field is released or confirmed (each one writes a new WAV).
+pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, clip: &void_core::Clip, current: Params) {
+    let r = app.theme.roles.clone();
+    ui.add_space(10.0);
+    ui.label(RichText::new("Bleep").color(r.text_hint));
+    let key = ui.scope_id().with(("bleep-edit", clip.id));
+    let mut p: Params = ui
+        .data_mut(|d| d.get_temp::<(Params, Params)>(key))
+        .filter(|(base, _)| *base == current)
+        .map_or(current, |(_, p)| p);
+    let mut commit = false;
+    let mut field = |ui: &mut egui::Ui, label: &str, dv: egui::DragValue| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).color(r.text_hint));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let resp = ui.add(dv);
+                if resp.drag_stopped() || resp.lost_focus() {
+                    commit = true;
+                }
+            });
+        });
+    };
+    field(
+        ui,
+        "Length",
+        egui::DragValue::new(&mut p.seconds).range(SECONDS_RANGE).speed(0.01).fixed_decimals(2).suffix(" s"),
+    );
+    field(
+        ui,
+        "Frequency",
+        egui::DragValue::new(&mut p.frequency).range(FREQUENCY_RANGE).speed(5.0).fixed_decimals(0).suffix(" Hz"),
+    );
+    field(
+        ui,
+        "Tone volume",
+        egui::DragValue::new(&mut p.db).range(DB_RANGE).speed(0.1).fixed_decimals(1).suffix(" dB"),
+    );
+    ui.label(
+        RichText::new("Changing these writes a new tone file. The clip volume above still applies.")
+            .size(10.5)
+            .color(r.text_disabled),
+    );
+    if commit && p != current {
+        ui.data_mut(|d| d.remove::<(Params, Params)>(key));
+        app.retone_bleep(clip.id, p);
+    } else {
+        ui.data_mut(|d| d.insert_temp(key, (current, p)));
+    }
+}
+
 /// Show the dialog.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.bleep.open {
         return;
     }
     let r = app.theme.roles.clone();
-    let (mut add, mut close) = (false, false);
+    let (mut add, mut close, mut preview) = (false, false, false);
     let d = &mut app.bleep;
     let modal = egui::Modal::new(egui::Id::unique("bleep")).show(ctx, |ui| {
         ui.set_width(380.0);
@@ -288,6 +437,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
+            preview = ui.button("Preview").on_hover_text("Hear the tone at this length, pitch and volume").clicked();
             add = ui.button("Add").on_hover_text("Place the tone at the playhead").clicked();
             close = ui.button("Close").clicked();
         });
@@ -295,7 +445,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if modal.should_close() {
         close = true;
     }
+    if preview {
+        app.preview_bleep();
+    }
     if add {
+        app.player.stop_preview();
         let seconds = app.bleep.seconds;
         app.bleep.error = None;
         app.add_bleep(seconds);
@@ -304,6 +458,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         }
     }
     if close {
+        app.player.stop_preview();
         app.bleep.open = false;
     }
 }
@@ -513,5 +668,45 @@ mod tests {
         // 0.2 s of 300 Hz = 120 crossings; of 2 kHz = 800. The speech is gone.
         assert!(before_x < 140 && (700..900).contains(&inside_x), "{before_x} {inside_x}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn settings_are_read_back_from_the_file() {
+        let dir = std::env::temp_dir().join(format!("void-bleep-params-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = unique_name(&dir, 1500.0, 0.8);
+        write_wav(&path, &tone(1500.0, 0.8, -9.0)).unwrap();
+        let got = read_params(&path).unwrap();
+        assert_eq!((got.frequency, got.seconds), (1500.0, 0.8));
+        assert!((got.db + 9.0).abs() < 0.2, "{}", got.db);
+        // Not a bleep: other names and other files.
+        let other = dir.join("speech-hello.wav");
+        write_wav(&other, &tone(1500.0, 0.1, -9.0)).unwrap();
+        assert_eq!(read_params(&other), None);
+        assert_eq!(read_params(&dir.join("bleep-1000hz-1ms.wav")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retone_repoints_the_clip_in_one_edit_and_respects_neighbours() {
+        let mut p = Project::default();
+        let a = p.add_source(wav_source(0.5));
+        let b = p.add_source(wav_source(0.5));
+        let first = p.place_source_at(a, Time::ZERO, 0)[0];
+        let next = p.place_source_at(b, t(1.0), 0)[0];
+        // Longer: plays the whole new tone from its start.
+        let before = p.clone();
+        assert!(retone(&mut p, first, wav_source(0.8), t(0.8)));
+        let c = p.clip(first).unwrap().1;
+        assert_eq!((c.duration, c.source_in), (t(0.8), Time::ZERO));
+        assert_ne!(c.source, a);
+        assert!(p.source(a).is_none(), "the old tone file is no longer media of the project");
+        assert!(p.source(b).is_some() && p.clip(next).is_some());
+        // Longer than the gap to the next clip: clamped, never overlapping.
+        assert!(retone(&mut p, first, wav_source(3.0), t(3.0)));
+        assert_eq!(p.clip(first).unwrap().1.duration, t(1.0));
+        // Undo is just the snapshot taken before.
+        assert_eq!(before.clip(first).unwrap().1.source, a);
+        assert!(!retone(&mut p, 9999, wav_source(1.0), t(1.0)));
     }
 }

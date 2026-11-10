@@ -73,6 +73,27 @@ struct Audio {
     acked_gen: Arc<AtomicU64>,
 }
 
+/// Linear-interpolating resample of a mono clip from `from` Hz to `to` Hz,
+/// as interleaved stereo.
+pub fn mono_to_stereo(mono: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if mono.is_empty() || from == 0 || to == 0 {
+        return Vec::new();
+    }
+    let n = (mono.len() as u64 * to as u64 / from as u64) as usize;
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let pos = i as f64 * from as f64 / to as f64;
+        let k = pos.floor() as usize;
+        let t = (pos - k as f64) as f32;
+        let a = mono[k.min(mono.len() - 1)];
+        let b = mono[(k + 1).min(mono.len() - 1)];
+        let v = a + (b - a) * t;
+        out.push(v);
+        out.push(v);
+    }
+    out
+}
+
 /// What's on screen for one layer.
 struct Shown {
     time: Time,
@@ -538,6 +559,23 @@ impl Player {
         }
     }
 
+    /// Play a mono clip recorded at `rate` Hz through the audio device now
+    /// (a preview of a generated tone, not part of the timeline). Pauses
+    /// playback first, since snippets are only audible while paused.
+    pub fn play_preview(&mut self, mono: &[f32], rate: u32) {
+        self.pause();
+        if let Some(a) = &self.audio {
+            a.output.play_snippet(&mono_to_stereo(mono, rate, a.output.sample_rate()));
+        }
+    }
+
+    /// Stop a preview started with [`Player::play_preview`].
+    pub fn stop_preview(&self) {
+        if let Some(a) = &self.audio {
+            a.output.play_snippet(&[]);
+        }
+    }
+
     /// Step by `frames` timeline frames (negative = backwards). Pauses playback.
     pub fn step(&mut self, frames: i64) {
         self.pause();
@@ -802,5 +840,22 @@ impl Player {
     /// Number of video layers being decoded.
     pub fn layer_count(&self) -> usize {
         self.lanes.len()
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::mono_to_stereo;
+
+    #[test]
+    fn preview_resampling_keeps_the_length_and_duplicates_channels() {
+        let mono: Vec<f32> = (0..480).map(|i| (i as f32 / 480.0).sin()).collect();
+        for to in [44_100u32, 48_000, 96_000] {
+            let st = mono_to_stereo(&mono, 48_000, to);
+            let frames = st.len() / 2;
+            assert_eq!(frames, (480u64 * to as u64 / 48_000) as usize);
+            assert!(st.chunks(2).all(|f| f[0] == f[1]));
+        }
+        assert!(mono_to_stereo(&[], 48_000, 44_100).is_empty());
     }
 }
