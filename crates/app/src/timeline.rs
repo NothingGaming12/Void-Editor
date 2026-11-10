@@ -95,6 +95,12 @@ enum Drag {
         ids: Vec<void_core::TransitionId>,
         cut: Time,
     },
+    /// The inner end of a fade box at a video clip's free edge: its length
+    /// (the linked audio's fade follows).
+    EdgeFade {
+        clip: ClipId,
+        edge: Edge,
+    },
 }
 
 /// Height of a transition's box, a band along the bottom of its track row
@@ -113,6 +119,8 @@ enum CutMenu {
     /// A cut that can take a transition (its incoming clip).
     Cut(ClipId),
     Transition(void_core::TransitionId),
+    /// A free edge of a video clip: fade from or to black.
+    Edge(ClipId, Edge),
 }
 
 struct RowLayout {
@@ -291,7 +299,8 @@ impl TimelineView {
         }
 
         if let Some(p) = hover.filter(|_| matches!(self.drag, Drag::None))
-            && let Some((_, Some(_))) = self.transition_hit(base, &base_layout, lanes, p)
+            && (matches!(self.transition_hit(base, &base_layout, lanes, p), Some((_, Some(_))))
+                || self.edge_fade_hit(base, &base_layout, lanes, p, true).is_some())
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -302,8 +311,15 @@ impl TimelineView {
         {
             self.menu = match self.transition_hit(base, &base_layout, lanes, p) {
                 Some((t, _)) => Some(CutMenu::Transition(t.transition.id)),
+                None if self.edge_fade_hit(base, &base_layout, lanes, p, false).is_some() => self
+                    .edge_fade_hit(base, &base_layout, lanes, p, false)
+                    .map(|(clip, edge)| CutMenu::Edge(clip, edge)),
                 None => self.hit(base, &base_layout, lanes, p).and_then(|h| {
-                    let cut = match h.edge? {
+                    let edge = h.edge?;
+                    if base.edge_is_free(h.clip, edge) {
+                        return Some(CutMenu::Edge(h.clip, edge));
+                    }
+                    let cut = match edge {
                         Edge::Start => h.clip,
                         // The clip starting where this one ends.
                         Edge::End => {
@@ -318,8 +334,36 @@ impl TimelineView {
         if let Some(target) = self.menu {
             let length = self.transition_length;
             resp.context_menu(|ui| {
+                if let CutMenu::Edge(clip, edge) = target {
+                    // A free edge: fade from black at the start, to black at the end.
+                    let (label, current) = match (edge, base.clip(clip)) {
+                        (Edge::Start, Some((_, c))) => ("Fade in from black", c.fade_in),
+                        (Edge::End, Some((_, c))) => ("Fade out to black", c.fade_out),
+                        _ => return,
+                    };
+                    let on = current > Time::ZERO;
+                    if ui.selectable_label(on, label).clicked() {
+                        let mut edited = base.clone();
+                        if edited.set_edge_fade(clip, edge, length, true) {
+                            *selection = base.with_links(&[clip]).into_iter().collect();
+                            action = Some(TimelineAction::Edit("Add fade", edited));
+                        }
+                        ui.close();
+                    }
+                    if on {
+                        ui.separator();
+                        if ui.button(RichText::new("Remove").color(r.danger)).clicked() {
+                            let mut edited = base.clone();
+                            if edited.set_edge_fade(clip, edge, Time::ZERO, true) {
+                                action = Some(TimelineAction::Edit("Remove fade", edited));
+                            }
+                            ui.close();
+                        }
+                    }
+                    return;
+                }
                 let (ids, current) = match target {
-                    CutMenu::Cut(_) => (vec![], None),
+                    CutMenu::Cut(_) | CutMenu::Edge(..) => (vec![], None),
                     CutMenu::Transition(id) => {
                         (base.with_linked_transitions(&[id]), base.transition(id).map(|t| t.transition))
                     }
@@ -332,6 +376,7 @@ impl TimelineView {
                     if ui.selectable_label(on, kind.label()).clicked() {
                         let mut edited = base.clone();
                         let changed = match (target, current) {
+                            (CutMenu::Edge(..), _) => false,
                             (CutMenu::Cut(clip), _) => {
                                 let added = edited.add_transition(clip, kind, length, true);
                                 *selection = added.iter().copied().collect();
@@ -365,6 +410,11 @@ impl TimelineView {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
             let zoom = if ruler.contains(p) { None } else { self.lane_hit(base, &base_layout, lanes, p) };
             let transition = if ruler.contains(p) { None } else { self.transition_hit(base, &base_layout, lanes, p) };
+            let fade = if ruler.contains(p) || transition.is_some() {
+                None
+            } else {
+                self.edge_fade_hit(base, &base_layout, lanes, p, true)
+            };
             match hit {
                 _ if transition.is_some() => {
                     // Its box: select it (with the linked audio's crossfade);
@@ -376,6 +426,11 @@ impl TimelineView {
                     if edge.is_some() {
                         self.drag = Drag::Transition { ids, cut: t.cut };
                     }
+                }
+                _ if fade.is_some() => {
+                    let (clip, edge) = fade.unwrap();
+                    *selection = base.with_links(&[clip]).into_iter().collect();
+                    self.drag = Drag::EdgeFade { clip, edge };
                 }
                 _ if zoom.is_some() => {
                     let (id, edge, blur) = zoom.unwrap();
@@ -519,13 +574,47 @@ impl TimelineView {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
+            Drag::EdgeFade { clip, edge } => {
+                if let (Some(p), Some((_, c))) = (pointer, base.clip(*clip)) {
+                    let fps = base.frame_rate;
+                    let group = base.with_links(&[*clip]);
+                    let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &group, playhead, snapping);
+                    snap_line = snapped;
+                    let len = match edge {
+                        Edge::Start => t - c.start,
+                        Edge::End => c.end() - t,
+                    };
+                    let len = Time::from_frame(len.to_frame(fps).max(1), fps);
+                    let mut edited = base.clone();
+                    edited.set_edge_fade(*clip, *edge, len, true);
+                    preview = Some(edited);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
             Drag::Transition { ids, cut } => {
                 if let Some(p) = pointer
                     && let Some(t) = ids.first().and_then(|id| base.transition(*id))
                 {
-                    // The pointer's distance from the cut is half the length.
+                    // The pointer's distance from the cut is half the length;
+                    // both ends sit that far from it, so snapping the half to
+                    // the distance of any edit point (clip edges, the playhead,
+                    // other transitions' ends) aligns whichever end is nearest.
                     let fps = base.frame_rate;
-                    let half = Time((self.time_at(lanes, p.x) - *cut).0.abs());
+                    let mut half = Time((self.time_at(lanes, p.x) - *cut).0.abs());
+                    if snapping {
+                        let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
+                        let frame = Time::from_frame(1, fps);
+                        let best = self
+                            .snap_targets(base, ids, playhead)
+                            .into_iter()
+                            .map(|e| (e, Time((e - *cut).0.abs())))
+                            .filter(|(_, d)| *d >= frame && (*d - half).0.abs() <= tol.0)
+                            .min_by_key(|(_, d)| (*d - half).0.abs());
+                        if let Some((e, d)) = best {
+                            half = d;
+                            snap_line = Some(e);
+                        }
+                    }
                     let half = Time::from_frame(half.to_frame(fps).max(1), fps);
                     let mut edited = base.clone();
                     edited.set_transition(ids, t.transition.kind, Time(half.0 * 2));
@@ -638,6 +727,7 @@ impl TimelineView {
                 Drag::BlurMove { .. } => Some("Move blur"),
                 Drag::BlurTrim { .. } => Some("Resize blur"),
                 Drag::Transition { .. } => Some("Transition length"),
+                Drag::EdgeFade { .. } => Some("Fade length"),
                 _ => None,
             };
             if let (Some(label), Some(edited)) = (label, preview.take()) {
@@ -795,6 +885,22 @@ impl TimelineView {
                 for t in project.transitions().iter().filter(|t| t.track == track.id) {
                     let selected = selection.contains(&t.transition.id);
                     self.draw_transition(&lane_painter, theme, lanes, lane, t, track.kind, selected);
+                }
+                if track.kind == TrackKind::Video {
+                    for clip in track.clips.iter().filter(|c| !c.is_text()) {
+                        for edge in [Edge::Start, Edge::End] {
+                            if let Some(rect) = self.edge_fade_rect(lanes, lane, clip, edge) {
+                                self.draw_edge_fade(
+                                    &lane_painter,
+                                    theme,
+                                    lanes,
+                                    rect,
+                                    edge,
+                                    selection.contains(&clip.id),
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -963,6 +1069,106 @@ impl TimelineView {
         }
         let _ = tol;
         track.clip_at(t).map(|c| Hit { clip: c.id, edge: None, fade: None, row })
+    }
+
+    /// The box of a fade from or to black at `edge` of video clip `clip`, in
+    /// the band along the bottom of its row (`None` without a fade).
+    fn edge_fade_rect(&self, lanes: Rect, row: Rect, clip: &void_core::Clip, edge: Edge) -> Option<Rect> {
+        let len = match edge {
+            Edge::Start => clip.fade_in,
+            Edge::End => clip.fade_out,
+        };
+        if len <= Time::ZERO {
+            return None;
+        }
+        let band = transition_band(row);
+        let (mut x0, mut x1) = match edge {
+            Edge::Start => (self.x(lanes, clip.start), self.x(lanes, clip.start + len)),
+            Edge::End => (self.x(lanes, clip.end() - len), self.x(lanes, clip.end())),
+        };
+        if x1 - x0 < TRANSITION_MIN_PX {
+            match edge {
+                Edge::Start => x1 = x0 + TRANSITION_MIN_PX,
+                Edge::End => x0 = x1 - TRANSITION_MIN_PX,
+            }
+        }
+        Some(Rect::from_min_max(Pos2::new(x0, band.top()), Pos2::new(x1, band.bottom())))
+    }
+
+    /// The fade box under `p`: its clip and edge. With `inner_only` just the
+    /// end away from the clip's edge (the handle that sets the length; all of
+    /// a narrow box), else anywhere on the box.
+    fn edge_fade_hit(
+        &self,
+        project: &Project,
+        layout: &[RowLayout],
+        lanes: Rect,
+        p: Pos2,
+        inner_only: bool,
+    ) -> Option<(ClipId, Edge)> {
+        if !lanes.contains(p) {
+            return None;
+        }
+        let row = layout.iter().find(|l| l.track.is_some() && l.rect.contains(p))?;
+        let track = project.track(row.track?)?;
+        if track.kind != TrackKind::Video {
+            return None;
+        }
+        track.clips.iter().filter(|c| !c.is_text()).find_map(|c| {
+            [Edge::Start, Edge::End].into_iter().find_map(|edge| {
+                let rect = self.edge_fade_rect(lanes, row.rect, c, edge)?.expand2(Vec2::new(EDGE_PX / 2.0, 0.0));
+                if !rect.contains(p) {
+                    return None;
+                }
+                let inner = match edge {
+                    Edge::Start => rect.right() - p.x <= EDGE_PX * 1.5,
+                    Edge::End => p.x - rect.left() <= EDGE_PX * 1.5,
+                };
+                (!inner_only || inner || rect.width() < 4.0 * EDGE_PX).then_some((c.id, edge))
+            })
+        })
+    }
+
+    /// A fade box: the picture's opacity ramp drawn as a diagonal, and its
+    /// name when there's room.
+    fn draw_edge_fade(
+        &self,
+        painter: &egui::Painter,
+        theme: &Theme,
+        lanes: Rect,
+        rect: Rect,
+        edge: Edge,
+        selected: bool,
+    ) {
+        let r = &theme.roles;
+        if rect.right() < lanes.left() || rect.left() > lanes.right() {
+            return;
+        }
+        let radius = CornerRadius::same(3);
+        let color = theme.clip_color(ClipKind::Transition);
+        painter.rect_filled(rect, radius, crate::theme::mix(r.lanes, color, 0.55));
+        // Opacity rises from the left at a fade in, falls to the right at a fade out.
+        let (from, to, corner) = match edge {
+            Edge::Start => (rect.left_bottom(), rect.right_top(), rect.right_bottom()),
+            Edge::End => (rect.left_top(), rect.right_bottom(), rect.left_bottom()),
+        };
+        painter.add(egui::Shape::convex_polygon(
+            vec![from, to, corner],
+            crate::theme::with_alpha(color, 0.55),
+            Stroke::NONE,
+        ));
+        painter.line_segment([from, to], Stroke::new(1.0, color));
+        if rect.width() > 84.0 {
+            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
+                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0),
+                Align2::LEFT_TOP,
+                if edge == Edge::Start { "Fade in" } else { "Fade out" },
+                FontId::proportional(10.5),
+                r.text,
+            );
+        }
+        let (width, stroke) = if selected { (2.0, r.accent) } else { (1.0, color) };
+        painter.rect_stroke(rect, radius, Stroke::new(width, stroke), StrokeKind::Inside);
     }
 
     /// A transition's box on screen: across its cut, at least
@@ -1254,6 +1460,27 @@ impl TimelineView {
             .filter(|c| !exclude.contains(&c.id))
             .flat_map(|c| [c.start, c.end()])
             .collect();
+        // Transition boxes' ends, and the inner ends of video fades.
+        v.extend(
+            project
+                .transitions()
+                .iter()
+                .filter(|t| !exclude.contains(&t.transition.id))
+                .flat_map(|t| [t.start(), t.end()]),
+        );
+        v.extend(
+            project
+                .tracks_of(TrackKind::Video)
+                .flat_map(|t| &t.clips)
+                .filter(|c| !c.is_text() && !exclude.contains(&c.id))
+                .flat_map(|c| {
+                    [
+                        (c.fade_in > Time::ZERO).then(|| c.start + c.fade_in),
+                        (c.fade_out > Time::ZERO).then(|| c.end() - c.fade_out),
+                    ]
+                })
+                .flatten(),
+        );
         v.extend(project.zooms.iter().filter(|z| !exclude.contains(&z.id)).flat_map(|z| [z.start, z.end()]));
         v.extend(project.blurs.iter().filter(|b| !exclude.contains(&b.id)).flat_map(|b| [b.start, b.end()]));
         v.push(playhead);
@@ -1839,6 +2066,66 @@ mod gesture_tests {
         assert_eq!(h.apply(a), "Trim");
         assert_eq!(h.v1(), vec![(0.0, 8.0), (10.0, 10.0)]);
         assert!(h.project.transitions().is_empty());
+    }
+
+    #[test]
+    fn fades_from_black_resize_with_snapping_and_the_cut_stays_trimmable() {
+        const BAND_Y: f32 = 125.0;
+        let secs = Time::from_seconds;
+        let mut h = Harness::new();
+        let v1: Vec<ClipId> =
+            h.project.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+        let audio = h.project.with_links(&[v1[0]]).into_iter().find(|&id| id != v1[0]).unwrap();
+        // The cut between the clips has no free edge; the outer ones do.
+        assert!(!h.project.set_edge_fade(v1[1], Edge::Start, secs(1.0), true));
+        assert!(h.project.set_edge_fade(v1[0], Edge::Start, secs(1.0), true));
+        assert!(h.project.set_edge_fade(v1[1], Edge::End, secs(1.0), true));
+        h.player.set_project(std::sync::Arc::new(h.project.clone()));
+        let fade_in = |h: &Harness| h.project.clip(v1[0]).unwrap().1.fade_in.as_seconds();
+
+        // Drag the inner end of the fade-in box from 1 s to 3.5 s (nothing to snap to there).
+        let a = h.drag(pos(1.0, BAND_Y) - Vec2::new(2.0, 0.0), pos(3.5, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Fade length");
+        assert!((fade_in(&h) - 3.5).abs() < 0.02, "{}", fade_in(&h));
+        assert_eq!(h.project.clip(audio).unwrap().1.fade_in, h.project.clip(v1[0]).unwrap().1.fade_in, "audio follows");
+        assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)], "the clips don't move");
+        // The playhead is a snap point: the fade-out's inner end dragged to 15.1 s lands on 15 s.
+        h.player.seek(secs(15.0));
+        let a = h.drag(pos(19.0, BAND_Y) + Vec2::new(2.0, 0.0), pos(15.1, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Fade length");
+        let out = h.project.clip(v1[1]).unwrap().1.fade_out.as_seconds();
+        assert!((out - 5.0).abs() < 0.02, "snapped to the playhead: {out}");
+        // Past the clip's length it stops at what the clip has room for.
+        let a = h.drag(pos(15.0, BAND_Y) - Vec2::new(2.0, 0.0), pos(5.0, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Fade length");
+        assert!((h.project.clip(v1[1]).unwrap().1.fade_out.as_seconds() - 10.0).abs() < 0.02);
+        // Above the band the clip's start still trims, and the box doesn't block the clip body.
+        h.click(pos(5.0, V1_Y), egui::Modifiers::NONE);
+        assert!(h.selection.contains(&v1[0]));
+        // Resizing never touches the transitions or the clips of other tracks.
+        assert!(h.project.transitions().is_empty());
+    }
+
+    #[test]
+    fn transition_ends_snap_to_edit_points() {
+        const BAND_Y: f32 = 125.0;
+        let secs = Time::from_seconds;
+        let mut h = Harness::new();
+        let v1: Vec<ClipId> =
+            h.project.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+        let ids = h.project.add_transition(v1[1], void_core::TransitionKind::CrossDissolve, secs(1.0), true);
+        h.player.set_project(std::sync::Arc::new(h.project.clone()));
+        let length = |h: &Harness| h.project.transition(ids[0]).unwrap().transition.duration.as_seconds();
+        // The playhead at 7 s is 3 s from the cut: the right end dragged to 13.04 s snaps
+        // the half to exactly 3 s (6 s in all).
+        h.player.seek(secs(7.0));
+        let a = h.drag(pos(10.5, BAND_Y) - Vec2::new(2.0, 0.0), pos(13.04, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Transition length");
+        assert!((length(&h) - 6.0).abs() < 0.001, "{}", length(&h));
+        // Away from any edit point the length follows the pointer to the frame.
+        let a = h.drag(pos(13.0, BAND_Y) - Vec2::new(2.0, 0.0), pos(14.3, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Transition length");
+        assert!((length(&h) - 8.6).abs() < 0.001, "{}", length(&h));
     }
 
     #[test]

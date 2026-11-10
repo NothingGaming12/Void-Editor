@@ -18,6 +18,7 @@
 //! blended by kind ([`TransitionKind`]); on audio tracks a transition is an
 //! equal-power crossfade.
 
+use crate::edit::Edge;
 use crate::project::{Clip, ClipId, Project, Track, TrackId, TrackKind};
 use crate::{Rational, Time};
 use serde::{Deserialize, Serialize};
@@ -255,6 +256,54 @@ impl Project {
         track.joined(i).map(|p| track.clips[p].id)
     }
 
+    /// Whether `edge` of footage clip `id` is a free edge that can take a
+    /// fade from or to black: a video clip (not text, which has its own
+    /// fades) with no clip on its track touching that edge.
+    pub fn edge_is_free(&self, id: ClipId, edge: Edge) -> bool {
+        let Some((track, clip)) = self.clip(id) else { return false };
+        if track.kind != TrackKind::Video || clip.is_text() {
+            return false;
+        }
+        match edge {
+            Edge::Start => !track.clips.iter().any(|c| c.id != id && c.end() == clip.start),
+            Edge::End => !track.clips.iter().any(|c| c.id != id && c.start == clip.end()),
+        }
+    }
+
+    /// Longest fade `edge` of clip `id` can have: the clip's length less the
+    /// fade on its other edge.
+    pub fn edge_fade_limit(&self, id: ClipId, edge: Edge) -> Time {
+        self.clip(id).map_or(Time::ZERO, |(_, c)| {
+            c.duration
+                - match edge {
+                    Edge::Start => c.fade_out,
+                    Edge::End => c.fade_in,
+                }
+        })
+    }
+
+    /// Set the fade from black (`Edge::Start`) or to black (`Edge::End`) of
+    /// footage clip `id` to `len` (whole frames, clamped to
+    /// [`Project::edge_fade_limit`]; zero removes it). The picture's opacity
+    /// ramps linearly (the same path as text fades, in preview and export).
+    /// With `links` the linked audio clips get a fade of the same length, so
+    /// the sound fades with the picture. Refused (false) on an edge that
+    /// isn't free ([`Project::edge_is_free`]) unless `len` is zero.
+    pub fn set_edge_fade(&mut self, id: ClipId, edge: Edge, len: Time, links: bool) -> bool {
+        let fps = self.frame_rate;
+        let len = Time::from_frame(len.max(Time::ZERO).to_frame(fps), fps);
+        if len > Time::ZERO && !self.edge_is_free(id, edge) {
+            return false;
+        }
+        let len = len.min(self.edge_fade_limit(id, edge));
+        let ids = if links { self.with_links(&[id]) } else { vec![id] };
+        let mut changed = false;
+        for c in ids {
+            changed |= self.set_fade(c, edge, len);
+        }
+        changed
+    }
+
     /// Longest transition the cut into clip `id` has room for: each half
     /// must fit in its clip next to that clip's other transition.
     pub fn transition_limit(&self, id: ClipId) -> Time {
@@ -451,6 +500,38 @@ mod tests {
         assert_eq!(again, only);
         assert_eq!(p.transition(only[0]).unwrap().transition.duration, secs(2.0));
         assert_eq!(p.transition(only[0]).unwrap().cut, secs(20.0));
+    }
+
+    #[test]
+    fn edge_fades_need_a_free_video_edge_and_link_to_the_audio() {
+        let (mut p, v, a) = cut_project();
+        // Only the timeline's outer edges are free; audio and cuts are not.
+        assert!(p.edge_is_free(v[0], Edge::Start) && p.edge_is_free(v[2], Edge::End));
+        assert!(!p.edge_is_free(v[0], Edge::End) && !p.edge_is_free(v[1], Edge::Start));
+        assert!(!p.edge_is_free(a[0], Edge::Start), "audio has its own fades");
+        assert!(!p.set_edge_fade(v[1], Edge::Start, secs(1.0), true), "refused on a cut");
+        // Whole frames, on the picture and the linked audio.
+        assert!(p.set_edge_fade(v[0], Edge::Start, secs(1.004), true));
+        assert_eq!(p.clip(v[0]).unwrap().1.fade_in, secs(1.0));
+        assert_eq!(p.clip(a[0]).unwrap().1.fade_in, secs(1.0));
+        assert!(!p.set_edge_fade(v[0], Edge::Start, secs(1.0), true), "no change");
+        // Picture opacity ramps from black.
+        let c = p.clip(v[0]).unwrap().1;
+        assert_eq!(c.fade_opacity(secs(0.0)), 0.0);
+        assert!((c.fade_opacity(secs(0.5)) - 0.5).abs() < 1e-3);
+        assert_eq!(c.fade_opacity(secs(5.0)), 1.0);
+        // The two fades of a clip share its length; picture alone with `links` off.
+        assert!(!p.set_edge_fade(v[0], Edge::End, secs(100.0), false), "the end is a cut");
+        assert!(p.set_edge_fade(v[2], Edge::End, secs(100.0), false));
+        assert_eq!(p.clip(v[2]).unwrap().1.fade_out, secs(40.0), "clamped to the clip");
+        assert_eq!(p.clip(a[2]).unwrap().1.fade_out, Time::ZERO);
+        assert_eq!(p.edge_fade_limit(v[2], Edge::Start), Time::ZERO);
+        // Zero removes (also on an edge that stopped being free).
+        assert!(p.set_edge_fade(v[2], Edge::End, Time::ZERO, false));
+        assert_eq!(p.clip(v[2]).unwrap().1.fade_out, Time::ZERO);
+        // Text clips keep their own fades.
+        let t = p.add_text(crate::TextClip::default(), secs(1.0), secs(2.0), 1);
+        assert!(!p.edge_is_free(t, Edge::Start));
     }
 
     #[test]

@@ -10,7 +10,7 @@
 use crate::app::EditorApp;
 use egui::RichText;
 use std::collections::BTreeSet;
-use void_core::{ClipId, PlacedTransition, Project, Time, TrackKind, TransitionId, TransitionKind};
+use void_core::{ClipId, Edge, PlacedTransition, Project, Time, TrackKind, TransitionId, TransitionKind};
 
 /// Undo label of a live edit from the panel.
 const LABEL: &str = "Transition";
@@ -52,6 +52,38 @@ pub fn targets(project: &Project, selection: &BTreeSet<ClipId>, playhead: Time) 
     nearest(TrackKind::Video).or_else(|| nearest(TrackKind::Audio)).into_iter().collect()
 }
 
+/// The free clip edges "add transition" falls back to when there is no cut
+/// to use: a fade from black (start) or to black (end). For each selected
+/// footage clip, else the video clip under the playhead (topmost track
+/// first), the free edge nearer the playhead.
+pub fn edge_targets(project: &Project, selection: &BTreeSet<ClipId>, playhead: Time) -> Vec<(ClipId, Edge)> {
+    let mut clips: Vec<ClipId> = selection
+        .iter()
+        .copied()
+        .filter(|&id| project.clip(id).is_some_and(|(t, c)| t.kind == TrackKind::Video && !c.is_text()))
+        .collect();
+    if clips.is_empty() {
+        let under = project
+            .tracks_of(TrackKind::Video)
+            .rev()
+            .find_map(|t| t.clip_at(playhead).filter(|c| !c.is_text()).map(|c| c.id));
+        clips.extend(under);
+    }
+    clips
+        .into_iter()
+        .filter_map(|id| {
+            let (_, c) = project.clip(id)?;
+            let mut edges = [Edge::Start, Edge::End]
+                .into_iter()
+                .filter(|&e| project.edge_is_free(id, e))
+                .map(|e| (e, (playhead - if e == Edge::Start { c.start } else { c.end() }).0.abs()))
+                .collect::<Vec<_>>();
+            edges.sort_by_key(|(_, d)| *d);
+            edges.first().map(|(e, _)| (id, *e))
+        })
+        .collect()
+}
+
 impl EditorApp {
     /// The default length of a new transition (the setting, in whole seconds
     /// of timeline time).
@@ -64,8 +96,7 @@ impl EditorApp {
     pub fn add_transition(&mut self) {
         let cuts = targets(&self.project, &self.selection, self.player.position());
         if cuts.is_empty() {
-            self.status = Some("No cut to put a transition on: it goes between two clips that touch".into());
-            return;
+            return self.add_edge_fades();
         }
         let length = self.transition_length();
         let mut added: Vec<TransitionId> = vec![];
@@ -85,6 +116,32 @@ impl EditorApp {
             self.selection = added.into_iter().collect();
             self.status =
                 Some("Transition added: drag its ends on the timeline, pick the type in the properties panel".into());
+        }
+    }
+}
+
+impl EditorApp {
+    /// Fall back from **Ctrl+D** with no cut around: a fade from or to black
+    /// of the default length at the [`edge_targets`] (the linked audio fades
+    /// with it), selecting the clips.
+    fn add_edge_fades(&mut self) {
+        let edges = edge_targets(&self.project, &self.selection, self.player.position());
+        if edges.is_empty() {
+            self.status = Some("No cut or free clip edge to put a transition on".into());
+            return;
+        }
+        let length = self.transition_length();
+        let mut done = false;
+        self.edit("Add fade", |p| {
+            for &(id, edge) in &edges {
+                done |= p.set_edge_fade(id, edge, length, true);
+            }
+            done
+        });
+        if done {
+            let ids: Vec<ClipId> = edges.iter().map(|(id, _)| *id).collect();
+            self.selection = self.project.with_links(&ids).into_iter().collect();
+            self.status = Some("Fade added: drag its inner end on the timeline to change the length".into());
         }
     }
 }
@@ -221,6 +278,20 @@ mod tests {
         let s = empty.add_source(p.sources[0].clone());
         empty.append_source(s);
         assert!(targets(&empty, &sel(&[]), secs(1.0)).is_empty());
+    }
+
+    #[test]
+    fn edge_fades_fall_back_to_the_free_edge_nearest_the_playhead() {
+        let (p, v1, v2, _) = project();
+        let sel = |ids: &[ClipId]| ids.iter().copied().collect::<BTreeSet<_>>();
+        // V1's outer edges are free (0 s and 30 s): the clip under the playhead's
+        // nearer free edge, or nothing in the middle of the track.
+        assert_eq!(edge_targets(&p, &sel(&[]), secs(1.0)), vec![(v1[0], Edge::Start)]);
+        // Under V2's second clip (14 s to 38 s) the top track wins; its start is a cut, so the end.
+        assert_eq!(edge_targets(&p, &sel(&[]), secs(15.0)), vec![(v2[1], Edge::End)]);
+        assert_eq!(edge_targets(&p, &sel(&[v1[2]]), secs(0.0)), vec![(v1[2], Edge::End)]);
+        // The overlay on V2 (8 to 14 s, then 14 to 30) is the top track.
+        assert_eq!(edge_targets(&p, &sel(&[]), secs(9.0)), vec![(v2[0], Edge::Start)]);
     }
 
     #[test]

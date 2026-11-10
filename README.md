@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
-| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions; reverse, text to speech (in review) | done (text to speech in review) |
+| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech (in review) | done (text to speech in review) |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -94,6 +94,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - The clips don't move and the timeline keeps its length: during the transition each clip plays a little of its footage from beyond the cut. Where a clip has none (it runs to the very start or end of its file) its edge frame is held and its audio is silent there.
   - Each side keeps its own speed, crop, position, scale and chroma key; zoom and blur apply to the blended picture. Ripple edits keep transitions; an edit that opens a gap at the cut, or removes either clip, removes the transition, and shortening a clip shortens it.
   - The default length is in the properties panel with nothing selected (**Transition length**). Text clips have fades instead.
+  - **Fade in from black / fade out to black** on a video clip's free edge (no clip touching it): **Ctrl+D** with no cut around (the selected clips, else the clip under the playhead, at the edge nearer the playhead) or right-click near the edge. It is a box at the clip's edge; **drag its inner end** to change the length. The linked audio fades with it. The ends of transition and fade boxes snap to clip edges, the playhead and each other's ends (N toggles snapping).
 - **Chroma key.** Per clip, in the properties panel: pick the colour (eyedropper on the preview), tolerance, softness and spill reduction. `Shift+K` toggles a green-screen key on the selected clips.
 - **Zoom.** A zoom lane sits above V1 with zoom blocks. A block zooms the whole composited picture (footage, overlays and text) in the preview and in export, with no keyframes.
   - **Z** adds a block: over the in/out marks if set, else over the selected clips, else 3 s at the playhead. A block that would overlap another is cut short; with no room at all you get a message.
@@ -155,7 +156,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Ctrl+] / Ctrl+[ | Clip speed faster / slower |
 | Ctrl+R / Ctrl+Alt+R | Reverse the clip on / off, with its linked audio / that clip only |
 | Shift+T | Text to speech (espeak-ng) at the playhead |
-| Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead) |
+| Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead); with no cut, a fade from or to black at a free clip edge |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
 | B / Shift+K | Add blur block / chroma key on or off for the selected clips |
 | N | Toggle snapping |

@@ -121,12 +121,17 @@ fn layer_of(
     frame: Arc<VideoFrame>,
     clip: Option<&void_core::Clip>,
     mix: Option<(u64, void_render::Mix)>,
+    at: Time,
 ) -> ShownLayer {
+    // Fades from and to black at a clip's free edges (`Project::set_edge_fade`)
+    // are linear opacity ramps, as on text; export applies the same factor.
+    let mut transform = clip.map_or(Transform::IDENTITY, |c| c.transform);
+    transform.opacity *= clip.map_or(1.0, |c| c.fade_opacity(at));
     ShownLayer {
         track,
         slot: crate::transitions::slot(track, sub),
         frame,
-        transform: clip.map_or(Transform::IDENTITY, |c| c.transform),
+        transform,
         native_size: None,
         key: clip.and_then(|c| c.chroma_key),
         crop: clip.map_or(void_core::Crop::NONE, |c| c.crop),
@@ -177,6 +182,9 @@ pub struct Player {
     /// Whether the project has any text clips (they change the picture
     /// without any decoded frame arriving).
     has_text: bool,
+    /// Some video clip fades from or to black: the opacity changes with the
+    /// clock even when no new picture arrives (stills, held frames).
+    has_fades: bool,
 }
 
 impl Player {
@@ -229,6 +237,7 @@ impl Player {
             last_scrub: None,
             texts: crate::TextPictures::new(move || text_notify()),
             has_text: false,
+            has_fades: false,
         })
     }
 
@@ -265,6 +274,10 @@ impl Player {
         self.project = project.clone();
         self.playable = crate::without_offline(project.clone());
         self.has_text = project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text());
+        self.has_fades = project
+            .tracks_of(TrackKind::Video)
+            .flat_map(|t| &t.clips)
+            .any(|c| !c.is_text() && (c.fade_in > Time::ZERO || c.fade_out > Time::ZERO));
         self.prefetch_text(pos);
         let lanes_changed = self.sync_lanes();
         for l in &self.lanes {
@@ -512,7 +525,7 @@ impl Player {
         }
         self.prefetch_text(time);
         // Text changes with the playhead without any frame arriving.
-        self.fresh |= self.has_text;
+        self.fresh |= self.has_text || self.has_fades;
         let generation = self.generation;
         self.broadcast(|| VideoCmd::Seek { time, generation });
         if let Some(a) = &self.audio {
@@ -546,7 +559,8 @@ impl Player {
         }
         // A text picture finished drawing, or text may be fading / starting /
         // ending as the clock moves: redraw.
-        self.fresh |= self.texts.take_arrived() || (self.has_text && self.playing && !self.waiting_for_video);
+        self.fresh |=
+            self.texts.take_arrived() || ((self.has_text || self.has_fades) && self.playing && !self.waiting_for_video);
         if self.has_text && self.playing {
             self.prefetch_text(self.position());
         }
@@ -687,6 +701,9 @@ impl Player {
     /// transform. An empty list means black.
     pub fn layers(&self) -> Vec<ShownLayer> {
         let t = self.position();
+        // Fades are evaluated at the timeline frame under the playhead, as export does.
+        let fps = self.project.frame_rate;
+        let frame_time = Time::from_frame(t.to_frame(fps), fps);
         let canvas = [self.project.width, self.project.height];
         self.project
             .tracks_of(TrackKind::Video)
@@ -713,7 +730,8 @@ impl Player {
                 let shown = l.current.as_ref()?;
                 let frame = shown.frame.clone()?;
                 let clip = track.clip_at(shown.time);
-                Some(vec![layer_of(track.id, 0, frame, clip, None)])
+                let at = if clip.is_some_and(|c| c.contains(frame_time)) { frame_time } else { shown.time };
+                Some(vec![layer_of(track.id, 0, frame, clip, None, at)])
             })
             .flatten()
             .collect()
@@ -743,7 +761,7 @@ impl Player {
         let canvas = [self.project.width, self.project.height];
         let layers: Vec<ShownLayer> = crate::transitions::parts(playable, lanes, at, canvas)
             .into_iter()
-            .filter_map(|p| Some(layer_of(track, p.sub, frame_of(p.sub)?.1, Some(p.clip), p.mix)))
+            .filter_map(|p| Some(layer_of(track, p.sub, frame_of(p.sub)?.1, Some(p.clip), p.mix, at)))
             .collect();
         if !layers.is_empty() {
             return layers;
@@ -755,7 +773,7 @@ impl Player {
             .max_by_key(|(_, (time, _))| *time)
             .map(|(sub, (time, frame))| {
                 let clip = crate::transitions::clip_at(&lanes[sub], time);
-                layer_of(track, sub, frame, clip.and_then(|c| playable.clips.iter().find(|o| o.id == c.id)), None)
+                layer_of(track, sub, frame, clip.and_then(|c| playable.clips.iter().find(|o| o.id == c.id)), None, at)
             })
             .into_iter()
             .collect()
