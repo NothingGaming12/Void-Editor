@@ -19,6 +19,13 @@ struct Params {
     // The clip's crop: the visible source area (min x, min y, max x, max y),
     // far outside 0..1 on sides that aren't cut.
     bounds: vec4<f32>,
+    // A layer's share of a transition (neutral: 1, 1, 0, 0).
+    // x: weight, y: colour multiplier (dip to black; alpha is kept),
+    // z: 1 when a wipe mask applies.
+    mix: vec4<f32>,
+    // Wipe mask: weight = smoothstep(0, 1, dot(uv, xy) + z), `uv` across the
+    // output (the canvas-space edge and its feather are folded in on the CPU).
+    wipe: vec4<f32>,
 };
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>; // RGBA: the whole image
@@ -104,6 +111,16 @@ fn crop_coverage(suv: vec2<f32>, px: vec2<f32>) -> f32 {
     return lo.x * lo.y * hi.x * hi.y;
 }
 
+// The layer's share of a transition (see `Params::mix`): its premultiplied
+// colour times the weight at this output pixel. Neutral values change nothing.
+fn mixed(c: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+    var w = params.mix.x;
+    if params.mix.z > 0.5 {
+        w = w * smoothstep(0.0, 1.0, dot(uv, params.wipe.xy) + params.wipe.z);
+    }
+    return vec4<f32>(c.rgb * params.mix.y, c.a) * w;
+}
+
 @fragment
 fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
@@ -113,7 +130,7 @@ fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
     }
     let y = textureSample(y_tex, samp, suv).r;
     let uv = textureSample(u_tex, samp, suv + params.chroma_offset.xy).rg;
-    return to_rgb(y, uv.x, uv.y) * cover;
+    return mixed(to_rgb(y, uv.x, uv.y) * cover, in.uv);
 }
 
 @fragment
@@ -127,7 +144,7 @@ fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
     let c = suv + params.chroma_offset.xy;
     let u = textureSample(u_tex, samp, c).r;
     let v = textureSample(v_tex, samp, c).r;
-    return to_rgb(y, u, v) * cover;
+    return mixed(to_rgb(y, u, v) * cover, in.uv);
 }
 
 // RGBA images: premultiplied alpha (converted at decode), times the layer opacity.
@@ -140,8 +157,8 @@ fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
     }
     let c = textureSample(y_tex, samp, suv);
     if params.key.w < 0.5 {
-        return c * params.chroma_offset.z * cover;
+        return mixed(c * params.chroma_offset.z * cover, in.uv);
     }
     // Premultiplied in the texture: un-premultiply to key, then premultiply again.
-    return premultiply(c.rgb / max(c.a, 1e-4), c.a) * cover;
+    return mixed(premultiply(c.rgb / max(c.a, 1e-4), c.a) * cover, in.uv);
 }

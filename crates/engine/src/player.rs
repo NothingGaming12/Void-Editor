@@ -82,6 +82,9 @@ struct Shown {
 /// One video track's worker and frame queue.
 struct Lane {
     track: TrackId,
+    /// Sub-lane of the track: 1 is the second worker of a track with
+    /// transitions (see [`crate::only_track`]).
+    sub: usize,
     cmds: Sender<VideoCmd>,
     frames: Receiver<TaggedFrame>,
     upcoming: VecDeque<TaggedFrame>,
@@ -106,6 +109,29 @@ pub struct ShownLayer {
     pub key: Option<void_core::ChromaKey>,
     /// The clip's crop (never on text).
     pub crop: void_core::Crop,
+    /// One side of a transition: the group and weight for
+    /// `void_render::Layer::mix`.
+    pub mix: Option<(u64, void_render::Mix)>,
+}
+
+/// A footage layer of `track`'s sub-lane `sub`, placed as `clip`.
+fn layer_of(
+    track: TrackId,
+    sub: usize,
+    frame: Arc<VideoFrame>,
+    clip: Option<&void_core::Clip>,
+    mix: Option<(u64, void_render::Mix)>,
+) -> ShownLayer {
+    ShownLayer {
+        track,
+        slot: crate::transitions::slot(track, sub),
+        frame,
+        transform: clip.map_or(Transform::IDENTITY, |c| c.transform),
+        native_size: None,
+        key: clip.and_then(|c| c.chroma_key),
+        crop: clip.map_or(void_core::Crop::NONE, |c| c.crop),
+        mix,
+    }
 }
 
 /// How far ahead of the playhead text pictures are drawn.
@@ -115,6 +141,10 @@ pub struct Player {
     project: Arc<Project>,
     accel: HwAccel,
     notify: Arc<dyn Fn() + Send + Sync>,
+    /// The project as the workers play it (offline sources' clips removed).
+    playable: Arc<Project>,
+    /// Sub-lanes of the tracks that have transitions, as the workers see them.
+    resolved: std::collections::HashMap<TrackId, [Vec<void_core::Clip>; 2]>,
     /// Bottom to top.
     lanes: Vec<Lane>,
     /// Last proxy state, for lanes started later.
@@ -174,6 +204,8 @@ impl Player {
             project: Arc::new(Project::default()),
             accel,
             notify,
+            playable: Arc::new(Project::default()),
+            resolved: Default::default(),
             lanes: Vec::new(),
             proxies: (Default::default(), true),
             audio,
@@ -214,6 +246,7 @@ impl Player {
     pub fn set_project(&mut self, project: Arc<Project>) {
         let pos = self.position();
         self.project = project.clone();
+        self.playable = crate::without_offline(project.clone());
         self.has_text = project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text());
         self.prefetch_text(pos);
         let lanes_changed = self.sync_lanes();
@@ -236,20 +269,28 @@ impl Player {
     /// One lane per video track with footage (text clips need no decoding),
     /// in stacking order. Returns whether lanes were started or stopped.
     fn sync_lanes(&mut self) -> bool {
-        let wanted: Vec<TrackId> = self
-            .project
+        // A track with transitions gets a second worker for the other side
+        // of each transition.
+        self.resolved = self
+            .playable
+            .tracks_of(TrackKind::Video)
+            .filter(|t| t.has_transitions())
+            .map(|t| (t.id, t.resolved_lanes()))
+            .collect();
+        let wanted: Vec<(TrackId, usize)> = self
+            .playable
             .tracks_of(TrackKind::Video)
             .filter(|t| t.clips.iter().any(|c| !c.is_text()))
-            .map(|t| t.id)
+            .flat_map(|t| (0..1 + t.has_transitions() as usize).map(|sub| (t.id, sub)))
             .collect();
-        if wanted == self.lanes.iter().map(|l| l.track).collect::<Vec<_>>() {
+        if wanted == self.lanes.iter().map(|l| (l.track, l.sub)).collect::<Vec<_>>() {
             return false;
         }
         let mut old: Vec<Lane> = std::mem::take(&mut self.lanes);
-        for track in wanted {
-            match old.iter().position(|l| l.track == track) {
+        for (track, sub) in wanted {
+            match old.iter().position(|l| (l.track, l.sub) == (track, sub)) {
                 Some(i) => self.lanes.push(old.remove(i)),
-                None => match self.spawn_lane(track) {
+                None => match self.spawn_lane(track, sub) {
                     Ok(lane) => self.lanes.push(lane),
                     Err(e) => log::error!("video worker for track {track}: {e:#}"),
                 },
@@ -261,15 +302,15 @@ impl Player {
         true
     }
 
-    fn spawn_lane(&self, track: TrackId) -> Result<Lane> {
+    fn spawn_lane(&self, track: TrackId, sub: usize) -> Result<Lane> {
         let (cmds, rx) = crossbeam_channel::unbounded();
         let (tx, frames) = crossbeam_channel::bounded(FRAME_QUEUE);
         let (stats, notify, accel) = (self.decode_stats.clone(), self.notify.clone(), self.accel);
         std::thread::Builder::new()
-            .name(format!("video-decode-{track}"))
-            .spawn(move || video_thread::run(track, accel, rx, tx, stats, move || notify()))?;
+            .name(format!("video-decode-{track}{}", if sub == 0 { "" } else { "b" }))
+            .spawn(move || video_thread::run(track, sub, accel, rx, tx, stats, move || notify()))?;
         let _ = cmds.send(VideoCmd::Proxies { ready: self.proxies.0.clone(), enabled: self.proxies.1 });
-        Ok(Lane { track, cmds, frames, upcoming: VecDeque::new(), current: None, current_generation: 0 })
+        Ok(Lane { track, sub, cmds, frames, upcoming: VecDeque::new(), current: None, current_generation: 0 })
     }
 
     fn broadcast(&self, cmd: impl Fn() -> VideoCmd) {
@@ -634,7 +675,7 @@ impl Player {
                     let picture = self.texts.get(clip.id, crate::text_of(clip)?, canvas)?;
                     let mut transform = clip.transform;
                     transform.opacity *= clip.fade_opacity(t);
-                    return Some(ShownLayer {
+                    return Some(vec![ShownLayer {
                         track: track.id,
                         slot: crate::text_layers::TEXT_SLOT_BASE + track.id as u64,
                         frame: picture.frame.clone(),
@@ -642,25 +683,61 @@ impl Player {
                         native_size: Some(picture.size),
                         key: None,
                         crop: void_core::Crop::NONE,
-                    });
+                        mix: None,
+                    }]);
                 }
-                let l = self.lanes.iter().find(|l| l.track == track.id)?;
+                if let Some(lanes) = self.resolved.get(&track.id) {
+                    return Some(self.transition_layers(track.id, lanes, t));
+                }
+                let l = self.lanes.iter().find(|l| l.track == track.id && l.sub == 0)?;
                 let shown = l.current.as_ref()?;
                 let frame = shown.frame.clone()?;
                 let clip = track.clip_at(shown.time);
-                let transform = clip.map_or(Transform::IDENTITY, |c| c.transform);
-                let key = clip.and_then(|c| c.chroma_key);
-                let crop = clip.map_or(void_core::Crop::NONE, |c| c.crop);
-                Some(ShownLayer {
-                    track: l.track,
-                    slot: l.track as u64,
-                    frame,
-                    transform,
-                    native_size: None,
-                    key,
-                    crop,
-                })
+                Some(vec![layer_of(track.id, 0, frame, clip, None)])
             })
+            .flatten()
+            .collect()
+    }
+
+    /// Compositor slots of the tracks that have transitions (both sub-lanes
+    /// of each), so the app can set up their blending ahead of playback
+    /// (`void_render::Compositor::prepare_pairs`).
+    pub fn transition_slots(&self) -> Vec<u64> {
+        let mut tracks: Vec<TrackId> = self.resolved.keys().copied().collect();
+        tracks.sort();
+        tracks.into_iter().flat_map(|t| (0..2).map(move |sub| crate::transitions::slot(t, sub))).collect()
+    }
+
+    /// The layers of a track with transitions at `t`: the pictures its two
+    /// workers have on screen, paired and weighted while a transition runs
+    /// (the same [`crate::transitions::parts`] as export).
+    fn transition_layers(&self, track: TrackId, lanes: &[Vec<void_core::Clip>; 2], t: Time) -> Vec<ShownLayer> {
+        let Some(playable) = self.playable.track(track) else { return vec![] };
+        let frame_of = |sub: usize| {
+            let shown = self.lanes.iter().find(|l| l.track == track && l.sub == sub)?.current.as_ref()?;
+            Some((shown.time, shown.frame.clone()?))
+        };
+        // Progress is taken at the timeline frame under the playhead, as export does.
+        let fps = self.project.frame_rate;
+        let at = Time::from_frame(t.to_frame(fps), fps);
+        let canvas = [self.project.width, self.project.height];
+        let layers: Vec<ShownLayer> = crate::transitions::parts(playable, lanes, at, canvas)
+            .into_iter()
+            .filter_map(|p| Some(layer_of(track, p.sub, frame_of(p.sub)?.1, Some(p.clip), p.mix)))
+            .collect();
+        if !layers.is_empty() {
+            return layers;
+        }
+        // Nothing for the playhead's clip yet (scrubbing shows nearby frames
+        // first): the newest picture either worker has, placed as its own clip.
+        (0..2)
+            .filter_map(|sub| Some((sub, frame_of(sub)?)))
+            .max_by_key(|(_, (time, _))| *time)
+            .map(|(sub, (time, frame))| {
+                let clip = crate::transitions::clip_at(&lanes[sub], time);
+                layer_of(track, sub, frame, clip.and_then(|c| playable.clips.iter().find(|o| o.id == c.id)), None)
+            })
+            .into_iter()
             .collect()
     }
 

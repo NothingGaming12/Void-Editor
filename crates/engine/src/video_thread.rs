@@ -189,6 +189,8 @@ struct Worker {
     /// The video track this worker produces frames for (one worker per
     /// track; the player composites them).
     track: TrackId,
+    /// Which of the track's two sub-lanes (see [`crate::only_track`]).
+    sub: usize,
     project: Arc<Project>,
     /// The whole timeline's length (this worker's project only holds its own
     /// track, but must play gaps to the end like every other layer).
@@ -217,6 +219,7 @@ struct Worker {
 
 pub(crate) fn run(
     track: TrackId,
+    sub: usize,
     accel: HwAccel,
     cmds: Receiver<VideoCmd>,
     out: Sender<TaggedFrame>,
@@ -225,6 +228,7 @@ pub(crate) fn run(
 ) {
     let mut w = Worker {
         track,
+        sub,
         project: Arc::new(Project::default()),
         duration: Time::ZERO,
         accel,
@@ -293,7 +297,7 @@ impl Worker {
                 // Clips may have moved; plan the next cut again.
                 self.preroll = None;
                 self.duration = p.duration();
-                self.project = crate::only_track(crate::without_offline(p), self.track);
+                self.project = crate::only_track(crate::without_offline(p), self.track, self.sub);
             }
             VideoCmd::Seek { time, generation } => {
                 self.generation = generation;

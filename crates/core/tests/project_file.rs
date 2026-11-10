@@ -372,8 +372,64 @@ fn version_7_file_migrates() {
     assert_eq!(f.project.blur_lanes(), 2);
     assert_eq!(f.project.zooms.len(), 1);
     let text = file::to_string(&f);
-    assert!(text.contains("version: 8") && !text.contains("crop:"));
+    assert!(text.contains("version: 9") && !text.contains("crop:"));
     assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn version_8_file_migrates() {
+    // Saved by the v8 build (main at f373591: three clips cut from one
+    // recording with their linked audio, a sped-up clip, crops, a keyed and
+    // transformed overlay, a zoom, two blur lanes): every cut loads as a hard
+    // cut, and no transition is written back.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v8.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert!(clips.iter().all(|c| c.transition_in.is_none()));
+    assert!(f.project.transitions().is_empty());
+    assert!(clips.iter().any(|c| !c.crop.is_none() && c.chroma_key.is_some() && !c.transform.is_identity()));
+    assert!(clips.iter().any(|c| !c.speed.is_normal()));
+    assert_eq!((f.project.blur_lanes(), f.project.zooms.len()), (2, 1));
+    let v1 = f.project.tracks_of(TrackKind::Video).next().unwrap();
+    assert_eq!(v1.resolved_lanes(), [v1.clips.clone(), vec![]], "plays exactly as before");
+    let text = file::to_string(&f);
+    assert!(text.contains("version: 9") && !text.contains("transition_in"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+    // The cuts are there to take transitions now.
+    let mut p = f.project.clone();
+    assert_eq!(p.add_transition(v1.clips[1].id, void_core::TransitionKind::CrossDissolve, secs(0.5), true).len(), 2);
+}
+
+#[test]
+fn transitions_round_trip_and_repair() {
+    let mut p = complex_project();
+    let v1: Vec<_> = p.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+    let cut = v1.iter().copied().find(|&c| p.cut_before(c).is_some()).expect("a cut on V1");
+    let ids = p.add_transition(cut, void_core::TransitionKind::WipeDown, secs(0.5), true);
+    assert!(!ids.is_empty());
+    let text = file::to_string(&ProjectFile::new(p.clone()));
+    assert!(text.contains("transition_in: Some((") && text.contains("kind: WipeDown"));
+    let back = file::from_str(&text).unwrap().project;
+    assert_eq!(back, p);
+    // Ids continue past transition ids after a load.
+    let mut back = back;
+    let fresh = back.add_text(TextClip::new("x"), secs(0.0), secs(1.0), 3);
+    assert!(fresh > *ids.iter().max().unwrap());
+    // Hand-edited nonsense: an absurd length is cut down to what fits, and a
+    // transition on a clip with no cut before it is dropped.
+    let d = p.transition(ids[0]).unwrap().transition.duration;
+    let wild =
+        text.replacen(&format!("duration: {},\n            )),", d.0), "duration: 99999999999999,\n            )),", 1);
+    assert_ne!(wild, text);
+    let fixed = file::from_str(&wild).unwrap().project;
+    let t = fixed.transition(ids[0]).unwrap();
+    assert!(t.transition.duration <= fixed.transition_limit(t.incoming), "{t:?}");
+    let mut gap = p.clone();
+    let (_, c) = gap.clip(cut).unwrap();
+    let (id, end) = (c.id, c.end());
+    gap.trim(id, Edge::Start, end - Time::from_frame(1, gap.frame_rate), false);
+    assert!(gap.clip(cut).unwrap().1.transition_in.is_none());
 }
 
 #[test]

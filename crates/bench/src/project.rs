@@ -696,3 +696,117 @@ pub fn crop(file: &Path, out: &Path) -> Result<()> {
     }
     write(p, "crop-all")
 }
+
+/// Write transition projects for one or two clips (cuts alternate between
+/// them): `trans-few.void` (a 6 s shot each, five cuts with one transition of
+/// every kind, crossfades on the linked audio), `trans-many.void` (3 s shots
+/// for a minute, a transition on every cut, 0.5–1.5 s long, with sped-up and
+/// slowed shots among them: two decodes for a third of the time) and
+/// `trans-all.void` (trans-few with crops, zoom blocks, blur blocks and
+/// captions). `trans-cuts.void` is trans-many without the transitions, the
+/// baseline to compare against. For `void-editor trans-many.void
+/// --bench-play 25`, `--bench-scrub` and `export-project`.
+pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
+    use void_core::{BlurKind, BlurRegion, BlurShape, Crop, Speed, TrackKind, Transform, TransitionKind};
+    std::fs::create_dir_all(out)?;
+    let sources: Vec<void_core::Source> = files.iter().map(|f| void_engine::probe_source(f)).collect::<Result<_>>()?;
+    anyhow::ensure!(!sources.is_empty(), "transitions needs a clip");
+    let secs = |s: f64| Time::from_seconds(s);
+    // `count` shots of `len` seconds, back to back, each from another part
+    // of its recording (so every cut is a real change of picture).
+    let shots = |len: f64, count: usize| {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let ids: Vec<_> = sources.iter().map(|s| p.add_source(s.clone())).collect();
+        for i in 0..count {
+            let src = &sources[i % sources.len()];
+            let room = (src.duration.as_seconds() - len - 12.0).max(1.0);
+            let from = 10.0 + (i as f64 * 7.3) % room;
+            let at = p.duration();
+            let placed = p.place_source_at(ids[i % ids.len()], at, 0);
+            for t in &mut p.tracks {
+                for c in t.clips.iter_mut().filter(|c| placed.contains(&c.id)) {
+                    c.source_in = secs(from);
+                    c.duration = secs(len);
+                }
+            }
+        }
+        p
+    };
+    let v1 = |p: &Project| -> Vec<void_core::ClipId> {
+        p.tracks_of(TrackKind::Video).next().map(|t| t.clips.iter().map(|c| c.id).collect()).unwrap_or_default()
+    };
+    let add = |p: &mut Project, lengths: &[f64]| {
+        for (i, id) in v1(p).into_iter().enumerate().skip(1) {
+            let kind = TransitionKind::ALL[(i - 1) % TransitionKind::ALL.len()];
+            p.add_transition(id, kind, secs(lengths[(i - 1) % lengths.len()]), true);
+        }
+    };
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        let all = f.project.transitions();
+        let on_video = all.iter().filter(|t| f.project.track(t.track).is_some_and(|t| t.kind == TrackKind::Video));
+        let blended: f64 = on_video.clone().map(|t| t.transition.duration.as_seconds()).sum();
+        let video = on_video.count();
+        println!(
+            "wrote {} ({:.1} s, {} transitions on video, {} audio crossfades, {:.1} s blending)",
+            path.display(),
+            f.project.duration().as_seconds(),
+            video,
+            all.len() - video,
+            blended.max(0.0),
+        );
+        Ok(())
+    };
+
+    let mut few = shots(6.0, 6);
+    add(&mut few, &[1.0, 1.0, 0.75, 0.75, 0.5]);
+    write(few.clone(), "trans-few")?;
+
+    let mut many = shots(3.0, 20);
+    let ids = v1(&many);
+    for (i, id) in ids.iter().enumerate() {
+        if i % 5 == 3 {
+            many.set_speed(&[*id], Speed::from_f64(2.0));
+        } else if i % 7 == 5 {
+            many.set_speed(&[*id], Speed::from_f64(0.5));
+        }
+    }
+    write(many.clone(), "trans-cuts")?;
+    add(&mut many, &[0.5, 1.0, 1.5]);
+    write(many, "trans-many")?;
+
+    let mut all = few;
+    let ids = v1(&all);
+    for (i, id) in ids.iter().enumerate() {
+        // Every other shot letterboxed, one scaled down: both sides of a
+        // transition then have different crops and placements.
+        if i % 2 == 0 {
+            all.set_crop(&[*id], Crop { top: 0.1, bottom: 0.1, ..Crop::NONE });
+        }
+        if i == 3 {
+            all.set_transform(*id, Transform { x: 0.1, y: 0.05, scale: 0.8, opacity: 1.0 });
+        }
+        let at = 6.0 * i as f64;
+        if let Some(z) = all.add_zoom(secs(at + 3.5), secs(5.0)) {
+            // Across the cut: the zoom eases while the transition runs.
+            let mut b = all.zoom(z).expect("just added").clone();
+            b.amount = 1.5 + 0.5 * (i % 3) as f32;
+            b.focus = [0.3 + 0.1 * (i % 4) as f32, 0.45];
+            all.set_zoom(z, &b);
+        }
+        if let Some(b) = all.add_blur(secs(at + 4.5), secs(3.0)) {
+            let mut bb = all.blur(b).expect("just added").clone();
+            bb.kind = if i % 2 == 0 { BlurKind::Gaussian } else { BlurKind::Mosaic };
+            bb.regions = vec![BlurRegion { shape: BlurShape::Ellipse, rect: [0.35, 0.3, 0.3, 0.35] }];
+            all.set_blur(b, &bb);
+        }
+        let mut t = void_core::TextClip::new(format!("Shot {}", i + 1));
+        t.style.size = 64.0;
+        let text = all.add_text(t, secs(at + 1.0), secs(4.0), 1);
+        all.set_transform(text, Transform { x: 0.0, y: 0.35, ..Transform::IDENTITY });
+    }
+    write(all, "trans-all")
+}

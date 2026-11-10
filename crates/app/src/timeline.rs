@@ -89,6 +89,30 @@ enum Drag {
         id: ClipId,
         edge: Edge,
     },
+    /// An end of a transition's box: its length, symmetric about the cut
+    /// (`ids` = the transition and those of linked clips on the same cut).
+    Transition {
+        ids: Vec<void_core::TransitionId>,
+        cut: Time,
+    },
+}
+
+/// Height of a transition's box, a band along the bottom of its track row
+/// (the cut above it still trims as usual).
+fn transition_band(row: Rect) -> Rect {
+    let h = (row.height() * 0.4).clamp(14.0, 24.0);
+    Rect::from_min_max(Pos2::new(row.left(), row.bottom() - 1.0 - h), Pos2::new(row.right(), row.bottom() - 1.0))
+}
+
+/// Narrowest a transition's box is drawn (and grabbed), however short it is.
+const TRANSITION_MIN_PX: f32 = 14.0;
+
+/// What a right-click on the timeline was on.
+#[derive(Copy, Clone)]
+enum CutMenu {
+    /// A cut that can take a transition (its incoming clip).
+    Cut(ClipId),
+    Transition(void_core::TransitionId),
 }
 
 struct RowLayout {
@@ -138,6 +162,10 @@ pub struct TimelineView {
     fit_request: Option<Time>,
     /// Sources whose media is missing: their clips are drawn as offline.
     pub offline: Vec<void_core::SourceId>,
+    /// Length of a transition added from the right-click menu (the app's setting).
+    pub transition_length: Time,
+    /// Target of the open right-click menu.
+    menu: Option<CutMenu>,
 }
 
 impl Default for TimelineView {
@@ -147,6 +175,8 @@ impl Default for TimelineView {
             scroll: 0.0,
             scroll_y: 0.0,
             drag: Drag::None,
+            transition_length: Time::from_seconds(void_core::DEFAULT_TRANSITION_SECONDS),
+            menu: None,
             lanes_width: 800.0,
             fit_request: None,
             offline: vec![],
@@ -257,11 +287,93 @@ impl TimelineView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
+        if let Some(p) = hover.filter(|_| matches!(self.drag, Drag::None))
+            && let Some((_, Some(_))) = self.transition_hit(base, &base_layout, lanes, p)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+
+        // Right-click a cut or a transition: add, change or remove one.
+        if resp.secondary_clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            self.menu = match self.transition_hit(base, &base_layout, lanes, p) {
+                Some((t, _)) => Some(CutMenu::Transition(t.transition.id)),
+                None => self.hit(base, &base_layout, lanes, p).and_then(|h| {
+                    let cut = match h.edge? {
+                        Edge::Start => h.clip,
+                        // The clip starting where this one ends.
+                        Edge::End => {
+                            let (track, c) = base.clip(h.clip)?;
+                            track.clips.iter().find(|n| n.start == c.end())?.id
+                        }
+                    };
+                    base.cut_before(cut).map(|_| CutMenu::Cut(cut))
+                }),
+            };
+        }
+        if let Some(target) = self.menu {
+            let length = self.transition_length;
+            resp.context_menu(|ui| {
+                let (ids, current) = match target {
+                    CutMenu::Cut(_) => (vec![], None),
+                    CutMenu::Transition(id) => {
+                        (base.with_linked_transitions(&[id]), base.transition(id).map(|t| t.transition))
+                    }
+                };
+                ui.label(
+                    RichText::new(if current.is_some() { "Transition" } else { "Add transition" }).color(r.text_hint),
+                );
+                for kind in void_core::TransitionKind::ALL {
+                    let on = current.is_some_and(|t| t.kind == kind);
+                    if ui.selectable_label(on, kind.label()).clicked() {
+                        let mut edited = base.clone();
+                        let changed = match (target, current) {
+                            (CutMenu::Cut(clip), _) => {
+                                let added = edited.add_transition(clip, kind, length, true);
+                                *selection = added.iter().copied().collect();
+                                !added.is_empty()
+                            }
+                            (_, Some(t)) => edited.set_transition(&ids, kind, t.duration),
+                            _ => false,
+                        };
+                        if changed {
+                            let label = if current.is_some() { "Transition type" } else { "Add transition" };
+                            action = Some(TimelineAction::Edit(label, edited));
+                        }
+                        ui.close();
+                    }
+                }
+                if current.is_some() {
+                    ui.separator();
+                    if ui.button(RichText::new("Remove").color(r.danger)).clicked() {
+                        let mut edited = base.clone();
+                        if edited.remove_transitions(&ids) {
+                            action = Some(TimelineAction::Edit("Remove transition", edited));
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        }
+
         // Hit-test where the button went down, not where the drag was recognised.
         if primary_started && let Some(p) = ui.input(|i| i.pointer.press_origin()) {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
             let zoom = if ruler.contains(p) { None } else { self.lane_hit(base, &base_layout, lanes, p) };
+            let transition = if ruler.contains(p) { None } else { self.transition_hit(base, &base_layout, lanes, p) };
             match hit {
+                _ if transition.is_some() => {
+                    // Its box: select it (with the linked audio's crossfade);
+                    // an end drags the length.
+                    let (t, edge) = transition.unwrap();
+                    let id = t.transition.id;
+                    let ids = if modifiers.alt { vec![id] } else { base.with_linked_transitions(&[id]) };
+                    *selection = ids.iter().copied().collect();
+                    if edge.is_some() {
+                        self.drag = Drag::Transition { ids, cut: t.cut };
+                    }
+                }
                 _ if zoom.is_some() => {
                     let (id, edge, blur) = zoom.unwrap();
                     *selection = [id].into_iter().collect();
@@ -311,7 +423,24 @@ impl TimelineView {
         {
             let hit = if ruler.contains(p) { None } else { self.hit(base, &base_layout, lanes, p) };
             let zoom = if ruler.contains(p) { None } else { self.lane_hit(base, &base_layout, lanes, p) };
+            let transition = if ruler.contains(p) { None } else { self.transition_hit(base, &base_layout, lanes, p) };
             match hit {
+                _ if transition.is_some() => {
+                    let id = transition.unwrap().0.transition.id;
+                    let ids = if modifiers.alt { vec![id] } else { base.with_linked_transitions(&[id]) };
+                    if modifiers.shift || modifiers.command {
+                        let had = selection.contains(&id);
+                        for id in ids {
+                            if had {
+                                selection.remove(&id);
+                            } else {
+                                selection.insert(id);
+                            }
+                        }
+                    } else {
+                        *selection = ids.into_iter().collect();
+                    }
+                }
                 _ if zoom.is_some() => {
                     let id = zoom.unwrap().0;
                     if modifiers.shift || modifiers.command {
@@ -383,6 +512,20 @@ impl TimelineView {
                     let len = Time::from_frame(len.to_frame(fps).max(0), fps);
                     let mut edited = base.clone();
                     edited.set_fade(*clip, *edge, len);
+                    preview = Some(edited);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
+            Drag::Transition { ids, cut } => {
+                if let Some(p) = pointer
+                    && let Some(t) = ids.first().and_then(|id| base.transition(*id))
+                {
+                    // The pointer's distance from the cut is half the length.
+                    let fps = base.frame_rate;
+                    let half = Time((self.time_at(lanes, p.x) - *cut).0.abs());
+                    let half = Time::from_frame(half.to_frame(fps).max(1), fps);
+                    let mut edited = base.clone();
+                    edited.set_transition(ids, t.transition.kind, Time(half.0 * 2));
                     preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
@@ -491,6 +634,7 @@ impl TimelineView {
                 Drag::ZoomTrim { .. } => Some("Resize zoom"),
                 Drag::BlurMove { .. } => Some("Move blur"),
                 Drag::BlurTrim { .. } => Some("Resize blur"),
+                Drag::Transition { .. } => Some("Transition length"),
                 _ => None,
             };
             if let (Some(label), Some(edited)) = (label, preview.take()) {
@@ -644,6 +788,10 @@ impl TimelineView {
                         waveforms,
                         audible.contains(&track.id),
                     );
+                }
+                for t in project.transitions().iter().filter(|t| t.track == track.id) {
+                    let selected = selection.contains(&t.transition.id);
+                    self.draw_transition(&lane_painter, theme, lanes, lane, t, track.kind, selected);
                 }
             }
         }
@@ -812,6 +960,93 @@ impl TimelineView {
         }
         let _ = tol;
         track.clip_at(t).map(|c| Hit { clip: c.id, edge: None, fade: None, row })
+    }
+
+    /// A transition's box on screen: across its cut, at least
+    /// [`TRANSITION_MIN_PX`] wide, in the band at the bottom of its row.
+    fn transition_rect(&self, lanes: Rect, row: Rect, t: &void_core::PlacedTransition) -> Rect {
+        let band = transition_band(row);
+        let (mut x0, mut x1) = (self.x(lanes, t.start()), self.x(lanes, t.end()));
+        if x1 - x0 < TRANSITION_MIN_PX {
+            let mid = self.x(lanes, t.cut);
+            (x0, x1) = (mid - TRANSITION_MIN_PX / 2.0, mid + TRANSITION_MIN_PX / 2.0);
+        }
+        Rect::from_min_max(Pos2::new(x0, band.top()), Pos2::new(x1, band.bottom()))
+    }
+
+    /// The transition whose box is under `p`, and the end of the box if `p`
+    /// is within grabbing distance of one (a narrow box is all ends: the
+    /// half the pointer is in).
+    fn transition_hit(
+        &self,
+        project: &Project,
+        layout: &[RowLayout],
+        lanes: Rect,
+        p: Pos2,
+    ) -> Option<(void_core::PlacedTransition, Option<Edge>)> {
+        if !lanes.contains(p) {
+            return None;
+        }
+        let row = layout.iter().find(|l| l.track.is_some() && l.rect.contains(p))?;
+        let track = row.track?;
+        project.transitions().into_iter().filter(|t| t.track == track).find_map(|t| {
+            let rect = self.transition_rect(lanes, row.rect, &t).expand2(Vec2::new(EDGE_PX / 2.0, 0.0));
+            if !rect.contains(p) {
+                return None;
+            }
+            let edge = if rect.width() < 4.0 * EDGE_PX {
+                Some(if p.x < rect.center().x { Edge::Start } else { Edge::End })
+            } else if p.x - rect.left() <= EDGE_PX * 1.5 {
+                Some(Edge::Start)
+            } else if rect.right() - p.x <= EDGE_PX * 1.5 {
+                Some(Edge::End)
+            } else {
+                None
+            };
+            Some((t, edge))
+        })
+    }
+
+    /// A transition: a box across its cut with the blend drawn as a diagonal
+    /// (outgoing above it, incoming below), and its name when there's room.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_transition(
+        &self,
+        painter: &egui::Painter,
+        theme: &Theme,
+        lanes: Rect,
+        row: Rect,
+        t: &void_core::PlacedTransition,
+        kind: TrackKind,
+        selected: bool,
+    ) {
+        let r = &theme.roles;
+        let rect = self.transition_rect(lanes, row, t);
+        if rect.right() < lanes.left() || rect.left() > lanes.right() {
+            return;
+        }
+        let radius = CornerRadius::same(3);
+        let color = theme.clip_color(ClipKind::Transition);
+        painter.rect_filled(rect, radius, crate::theme::mix(r.lanes, color, 0.55));
+        // The incoming clip's share grows from nothing to everything.
+        painter.add(egui::Shape::convex_polygon(
+            vec![rect.left_bottom(), rect.right_top(), rect.right_bottom()],
+            crate::theme::with_alpha(color, 0.55),
+            Stroke::NONE,
+        ));
+        painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0, color));
+        if rect.width() > 84.0 {
+            let label = if kind == TrackKind::Audio { "Crossfade" } else { t.transition.kind.label() };
+            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
+                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0),
+                Align2::LEFT_TOP,
+                label,
+                FontId::proportional(10.5),
+                r.text,
+            );
+        }
+        let (width, stroke) = if selected { (2.0, r.accent) } else { (1.0, color) };
+        painter.rect_stroke(rect, radius, Stroke::new(width, stroke), StrokeKind::Inside);
     }
 
     /// The zoom or blur block (and edge, if within grabbing distance) under
@@ -1377,7 +1612,7 @@ mod gesture_tests {
 
     const W: f32 = 1200.0;
     const H: f32 = 400.0;
-    // Layout: ruler 0..26, zoom lane 26..50, blur lane 52..74, V1 76..138, A1 140..184; lanes from x=88.
+    // Layout: ruler 0..26, zoom lane 26..50, blur lane 52..74, V1 76..138, A1 140..184; lanes from x = HEADER_W.
     const V1_Y: f32 = 101.0;
     const ZOOM_Y: f32 = 38.0;
     const BLUR_Y: f32 = 63.0;
@@ -1547,6 +1782,52 @@ mod gesture_tests {
 
     fn pos(secs: f32, y: f32) -> Pos2 {
         Pos2::new(x_at(secs), y)
+    }
+
+    #[test]
+    fn transitions_select_resize_and_leave_the_cut_trimmable() {
+        // The box is a band along the bottom of the row (V1: y 113..137).
+        const BAND_Y: f32 = 125.0;
+        let secs = Time::from_seconds;
+        let mut h = Harness::new();
+        let v1: Vec<ClipId> =
+            h.project.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+        let ids = h.project.add_transition(v1[1], void_core::TransitionKind::CrossDissolve, secs(1.0), true);
+        assert_eq!(ids.len(), 2, "the picture's transition and the linked audio's crossfade");
+        h.player.set_project(std::sync::Arc::new(h.project.clone()));
+        let lengths = |h: &Harness| {
+            h.project.transitions().iter().map(|t| t.transition.duration.as_seconds()).collect::<Vec<_>>()
+        };
+
+        // A click in the box selects it with its linked crossfade; Alt, it alone.
+        h.click(pos(10.0, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.selection, ids.iter().copied().collect());
+        h.click(pos(10.0, BAND_Y), egui::Modifiers::ALT);
+        assert_eq!(h.selection, [ids[0]].into_iter().collect());
+        // Outside the band the click is on the clip as before.
+        h.click(pos(10.2, V1_Y), egui::Modifiers::NONE);
+        assert!(h.selection.contains(&v1[1]) && !h.selection.contains(&ids[0]));
+
+        // Drag the right end out to 12 s: 2 s each side of the cut, on both.
+        let a = h.drag(pos(10.5, BAND_Y) - Vec2::new(2.0, 0.0), pos(12.0, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Transition length");
+        assert_eq!(lengths(&h), vec![4.0, 4.0]);
+        assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)], "the clips don't move");
+        // Drag the left end in to a quarter second before the cut.
+        let a = h.drag(pos(8.0, BAND_Y) + Vec2::new(2.0, 0.0), pos(9.75, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Transition length");
+        assert_eq!(lengths(&h), vec![0.5, 0.5]);
+        // Past what the clips have room for: stops at the limit (10 s clips).
+        let a = h.drag(pos(10.25, BAND_Y) - Vec2::new(2.0, 0.0), pos(22.0, BAND_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Transition length");
+        assert_eq!(lengths(&h), vec![void_core::MAX_TRANSITION_SECONDS; 2]);
+        h.project.set_transition(&ids, void_core::TransitionKind::CrossDissolve, secs(1.0));
+
+        // Above the band the cut still trims; opening a gap drops the transition.
+        let a = h.drag(pos(10.0, V1_Y) - Vec2::new(3.0, 0.0), pos(8.0, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Trim");
+        assert_eq!(h.v1(), vec![(0.0, 8.0), (10.0, 10.0)]);
+        assert!(h.project.transitions().is_empty());
     }
 
     #[test]
