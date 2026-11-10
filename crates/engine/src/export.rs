@@ -1183,7 +1183,14 @@ fn encode_video(
                 for part in crate::transitions::parts(track, lanes, t, canvas) {
                     if let Some(frame) = frames[part.sub].clone() {
                         let slot = crate::transitions::slot(track.id, part.sub);
-                        shown.push((slot, part.clip, frame, None, part.clip.transform.opacity, part.mix));
+                        shown.push((
+                            slot,
+                            part.clip,
+                            frame,
+                            None,
+                            part.clip.transform.opacity * part.clip.fade_opacity(t),
+                            part.mix,
+                        ));
                     }
                 }
             }
