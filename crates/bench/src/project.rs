@@ -487,8 +487,12 @@ pub fn zoom(file: &Path, out: &Path) -> Result<()> {
 /// clip, each with six large regions at full strength, Gaussian and mosaic
 /// alternating, so the picture is blurred all the time), `key.void` (the
 /// clip with a second copy chroma-keyed over it, half size) and `key-blur.void`
-/// (both at once). For `void-editor blur-heavy.void --bench-play 25`,
-/// `--bench-scrub` and `export-project`.
+/// (both at once) and `blur-stack.void` (blur-heavy plus two more sub-lanes
+/// of overlapping blocks, so three blocks and nine regions are active at all
+/// times, with a caption on V2 throughout: the first two lanes leave the
+/// text sharp, the third blurs it too). For
+/// `void-editor blur-heavy.void --bench-play 25`, `--bench-scrub` and
+/// `export-project`.
 pub fn effects(file: &Path, out: &Path) -> Result<()> {
     use void_core::{BlurKind, BlurRegion, BlurShape, ChromaKey};
     std::fs::create_dir_all(out)?;
@@ -591,5 +595,27 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     let (mut p, id) = base();
     keyed(&mut p, id);
     few(&mut p);
-    write(p, "key-blur")
+    write(p, "key-blur")?;
+    let (mut p, _) = base();
+    heavy(&mut p);
+    for i in 0..(length / 4.0) as usize {
+        use BlurShape::{Ellipse, Rectangle};
+        let at = 4.0 * i as f64;
+        // Lane 1 (offset by a second, so its cuts fall inside lane 0's blocks).
+        let two = vec![region(Ellipse, [0.2, 0.2, 0.6, 0.6]), region(Rectangle, [0.0, 0.0, 0.25, 1.0])];
+        add(&mut p, at + 1.0, 4.0, BlurKind::Mosaic, 0.6, two);
+        // Lane 2: over the caption, and set to blur it.
+        if let Some(id) = p.add_blur(secs(at + 0.5), secs(4.0)) {
+            let mut b = p.blur(id).expect("just added").clone();
+            b.regions = vec![region(Rectangle, [0.25, 0.7, 0.3, 0.25])];
+            b.blur_text = true;
+            p.set_blur(id, &b);
+        }
+        let mut t = void_core::TextClip::new(format!("Caption {} stays sharp left of here", i + 1));
+        t.style.size = 64.0;
+        let id = p.add_text(t, secs(at), secs(4.0), 1);
+        p.set_transform(id, void_core::Transform { x: 0.0, y: 0.32, ..void_core::Transform::IDENTITY });
+    }
+    println!("blur-stack: {} sub-lanes", p.blur_lanes());
+    write(p, "blur-stack")
 }

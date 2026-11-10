@@ -120,7 +120,7 @@ pub const MOUSE: &[(&str, &str)] = &[
     ("Drag clip edge", "Trim (Ctrl: ripple trim)"),
     ("Drag zoom block", "Move it along the zoom lane (top row)"),
     ("Drag zoom block edge", "Resize it"),
-    ("Drag blur block", "Move it along the blur lane (under the zoom lane)"),
+    ("Drag blur block", "Move it along the blur lane (under the zoom lane), or up/down between stacked lanes"),
     ("Drag blur block edge", "Resize it"),
     (
         "Drag on preview (blur block selected)",

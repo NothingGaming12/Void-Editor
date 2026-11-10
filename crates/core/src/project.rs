@@ -352,7 +352,8 @@ pub struct Project {
     /// The zoom lane: zoom blocks sorted by start, non-overlapping.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zooms: Vec<ZoomBlock>,
-    /// The blur lane: blur blocks sorted by start, non-overlapping.
+    /// The blur lane: blur blocks sorted by sub-lane, then start; blocks of
+    /// one sub-lane never overlap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<BlurBlock>,
     next_id: u64,

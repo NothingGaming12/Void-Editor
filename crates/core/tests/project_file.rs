@@ -247,7 +247,7 @@ fn version_2_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 6"));
+    assert!(file::to_string(&f).contains("version: 7"));
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn version_3_file_migrates() {
     assert_eq!(f.view.playhead, secs(1.5));
     let again = file::from_str(&file::to_string(&f)).unwrap();
     assert_eq!(again, f);
-    assert!(file::to_string(&f).contains("version: 6"));
+    assert!(file::to_string(&f).contains("version: 7"));
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn version_4_file_migrates() {
     assert!(f.project.zooms.is_empty());
     assert!(f.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text()));
     let text = file::to_string(&f);
-    assert!(text.contains("version: 6") && !text.contains("zooms"));
+    assert!(text.contains("version: 7") && !text.contains("zooms"));
     assert_eq!(file::from_str(&text).unwrap(), f);
 }
 
@@ -322,7 +322,7 @@ fn zoom_blocks_round_trip_and_repair() {
 #[test]
 fn version_5_file_migrates() {
     // Saved with the zoom lane but before the effects: loads with an empty
-    // blur lane and no keys, and re-saves as v6 without either key in the file.
+    // blur lane and no keys, and re-saves as the current version without either key in the file.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v5.void");
     let f = file::load(&path).unwrap();
     assert_eq!(f.version, file::VERSION);
@@ -330,8 +330,49 @@ fn version_5_file_migrates() {
     assert!(!f.project.zooms.is_empty(), "the zoom lane survives");
     assert!(f.project.tracks.iter().flat_map(|t| &t.clips).all(|c| c.chroma_key.is_none()));
     let text = file::to_string(&f);
-    assert!(text.contains("version: 6") && !text.contains("blurs") && !text.contains("chroma_key"));
+    assert!(text.contains("version: 7") && !text.contains("blurs") && !text.contains("chroma_key"));
     assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn version_6_file_migrates() {
+    // Saved with one blur lane, where text was blurred with the picture: the
+    // blocks load in the first sub-lane with the text switch off, and nothing
+    // about them is written until a block uses a second lane or the switch.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v6.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let blurs = &f.project.blurs;
+    assert_eq!(blurs.len(), 2);
+    assert!(blurs.iter().all(|b| b.lane == 0 && !b.blur_text));
+    assert_eq!((blurs[0].kind, blurs[0].strength, blurs[0].regions.len()), (BlurKind::Mosaic, 0.8, 2));
+    assert!(f.project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.chroma_key.is_some()));
+    let text = file::to_string(&f);
+    assert!(text.contains("version: 7") && !text.contains("lane") && !text.contains("blur_text"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+}
+
+#[test]
+fn blur_lanes_round_trip_and_repair() {
+    let mut p = complex_project();
+    let first = p.blurs[0].clone();
+    // A second block over the first, which also blurs text.
+    let over = p.add_blur(first.start + secs(1.0), first.duration + secs(1.0)).unwrap();
+    let mut b = p.blur(over).unwrap().clone();
+    assert_eq!(b.lane, 1);
+    b.blur_text = true;
+    assert!(p.set_blur(over, &b));
+    let text = file::to_string(&ProjectFile::new(p.clone()));
+    assert!(text.contains("lane: 1") && text.contains("blur_text: true"));
+    assert_eq!(file::from_str(&text).unwrap().project, p);
+    // Hand-edited: both blocks in one lane (the later one loses its head), or
+    // a lane number with holes (closed up).
+    let same = file::from_str(&text.replace("lane: 1", "lane: 0")).unwrap().project;
+    assert_eq!(same.blur_lanes(), 1);
+    assert_eq!(same.blur(over).unwrap().start, first.end());
+    let holes = file::from_str(&text.replace("lane: 1", "lane: 700")).unwrap().project;
+    assert_eq!(holes.blur(over).unwrap().lane, 1);
+    assert_eq!(holes, p);
 }
 
 #[test]

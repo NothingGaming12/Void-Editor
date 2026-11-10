@@ -1,8 +1,9 @@
 //! Blur and mosaic regions over the composited picture.
 //!
-//! [`BlurRenderer::apply`] runs after the layers are composited
-//! ([`crate::Compositor::apply_blurs`]), in the same project-size output the
-//! layers drew into, so preview and export share it. Each region costs two
+//! [`BlurRenderer::apply`] runs on the composited layers
+//! ([`crate::Compositor::compose`] decides when: before the text on top of
+//! the picture, or after it for passes that blur text too), in the same
+//! project-size output the layers drew into, so preview and export share it. Each region costs two
 //! scissored passes (Gaussian) or a copy and one pass (mosaic), only over the
 //! region's own pixels (padded by the blur radius).
 
@@ -18,19 +19,30 @@ pub struct BlurPass {
     pub mosaic: bool,
     /// 0…1: blur radius or mosaic cell size.
     pub strength: f32,
+    /// Also blur text drawn on top of the picture (the block's `blur_text`):
+    /// the pass runs after the text is composited rather than before.
+    pub text: bool,
 }
 
 impl BlurPass {
     /// The passes of one blur block, one per region.
     pub fn of_block(block: &void_core::BlurBlock) -> Vec<BlurPass> {
-        block
-            .regions
-            .iter()
-            .map(|r| BlurPass {
-                rect: r.rect,
-                ellipse: r.shape == void_core::BlurShape::Ellipse,
-                mosaic: block.kind == void_core::BlurKind::Mosaic,
-                strength: block.strength,
+        Self::of_blocks([block])
+    }
+
+    /// The passes of blur blocks, in the order given (lane order:
+    /// `Project::blurs_at`), one per region.
+    pub fn of_blocks<'a>(blocks: impl IntoIterator<Item = &'a void_core::BlurBlock>) -> Vec<BlurPass> {
+        blocks
+            .into_iter()
+            .flat_map(|block| {
+                block.regions.iter().map(move |r| BlurPass {
+                    rect: r.rect,
+                    ellipse: r.shape == void_core::BlurShape::Ellipse,
+                    mosaic: block.kind == void_core::BlurKind::Mosaic,
+                    strength: block.strength,
+                    text: block.blur_text,
+                })
             })
             .collect()
     }

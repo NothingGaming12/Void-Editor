@@ -5,6 +5,11 @@
 //! over the result with premultiplied alpha at its opacity, placed by its
 //! shader rectangle ([`crate::layer_rect`]). Each layer slot (a track) keeps
 //! its own [`VideoRenderer`], so its plane textures persist between frames.
+//!
+//! [`Compositor::compose`] is the one place that orders layers and blur
+//! regions (preview and export both call it): footage and overlays, then the
+//! blur passes, then the text on top of the picture, then the passes that
+//! blur text too.
 
 use crate::video::read_texture;
 use crate::{BlurPass, BlurRenderer, OUTPUT_FORMAT, VideoRenderer, YuvImage};
@@ -24,6 +29,15 @@ pub struct Layer<'a> {
     pub opacity: f32,
     /// Chroma key (green screen) applied to this layer.
     pub key: Option<void_core::ChromaKey>,
+    /// A text clip's picture: blur regions leave it sharp when it is on top
+    /// of the picture (see [`Compositor::compose`]).
+    pub text: bool,
+}
+
+/// Index of the first of the text layers on top of the picture (no footage
+/// above them): those are drawn after the blur.
+fn text_on_top(layers: &[Layer]) -> usize {
+    layers.iter().rposition(|l| !l.text).map_or(0, |i| i + 1)
 }
 
 #[derive(Default)]
@@ -38,9 +52,44 @@ impl Compositor {
         Self::default()
     }
 
-    /// Composite `layers` (bottom first) into a `width`×`height` output.
-    /// Returns `true` if the output texture was (re)created and must be
-    /// re-registered with the UI.
+    /// Composite `layers` (bottom first) and the blur regions `blurs` (in
+    /// lane order) into a `width`×`height` output:
+    ///
+    /// 1. the layers up to the topmost footage or overlay layer,
+    /// 2. the blur passes that leave text alone (the default),
+    /// 3. the text layers above all footage, which therefore stay sharp,
+    /// 4. the passes of blocks set to blur text too.
+    ///
+    /// Text *under* an overlay is part of the picture the overlay covers and
+    /// is blurred with it (stacking order is never changed). `window` and
+    /// `canvas` are as for [`BlurRenderer::apply`]. Returns `true` if the
+    /// output texture was (re)created and must be re-registered with the UI.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layers: &[Layer],
+        blurs: &[BlurPass],
+        window: [f32; 4],
+        canvas: [u32; 2],
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let recreated = self.ensure_output(device, width, height);
+        let (under, over): (Vec<BlurPass>, Vec<BlurPass>) = blurs.iter().copied().partition(|b| !b.text);
+        let split = text_on_top(layers);
+        self.draw_layers(device, queue, &layers[..split], true);
+        self.apply_blurs(device, queue, window, canvas, &under);
+        self.draw_layers(device, queue, &layers[split..], false);
+        self.apply_blurs(device, queue, window, canvas, &over);
+        self.forget_unused(layers);
+        recreated
+    }
+
+    /// Composite `layers` (bottom first) into a `width`×`height` output, with
+    /// no blur. Returns `true` if the output texture was (re)created and must
+    /// be re-registered with the UI.
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -50,9 +99,17 @@ impl Compositor {
         height: u32,
     ) -> bool {
         let recreated = self.ensure_output(device, width, height);
+        self.draw_layers(device, queue, layers, true);
+        self.forget_unused(layers);
+        recreated
+    }
+
+    /// Draw `layers` into the output, over what is there or (`clear`) over
+    /// opaque black.
+    fn draw_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, layers: &[Layer], clear: bool) {
         let view = self.output.as_ref().map(|(_, v)| v.clone()).expect("output exists");
-        if layers.is_empty() {
-            clear(device, queue, &view);
+        if layers.is_empty() && clear {
+            clear_black(device, queue, &view);
         }
         for (i, layer) in layers.iter().enumerate() {
             let r = self.renderers.entry(layer.slot).or_insert_with(|| VideoRenderer::new(device));
@@ -65,18 +122,20 @@ impl Compositor {
                 layer.rect,
                 layer.opacity,
                 layer.key.as_ref(),
-                i == 0,
+                clear && i == 0,
             );
         }
-        // Drop renderers of layers that are gone (tracks removed); keep a few spare.
+    }
+
+    /// Drop renderers of layers that are gone (tracks removed); keep a few spare.
+    fn forget_unused(&mut self, layers: &[Layer]) {
         if self.renderers.len() > layers.len() + 4 {
             let live: Vec<u64> = layers.iter().map(|l| l.slot).collect();
             self.renderers.retain(|slot, _| live.contains(slot));
         }
-        recreated
     }
 
-    /// Blur regions of the composited picture (after [`Self::draw`]): see
+    /// Blur regions of the picture composited so far, in order: see
     /// [`BlurRenderer::apply`] for `window` and `canvas`.
     pub fn apply_blurs(
         &mut self,
@@ -132,7 +191,7 @@ impl Compositor {
     }
 }
 
-fn clear(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
+fn clear_black(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("black") });
     enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("black"),

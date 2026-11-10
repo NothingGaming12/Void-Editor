@@ -300,6 +300,23 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
         app.finish_live(LABEL);
     }
 
+    let mut blur_text = block.blur_text;
+    ui.checkbox(&mut blur_text, "Blur text too").on_hover_text(
+        "Off: captions on top of the picture stay sharp, drawn over the blur. On: this block blurs them as well",
+    );
+    if blur_text != block.blur_text {
+        let mut params = block.clone();
+        params.blur_text = blur_text;
+        app.edit("Blur text", |p| p.set_blur(id, &params));
+    }
+    let lanes = app.project.blur_lanes();
+    if lanes > 1 {
+        row(ui, "Lane", r.text_hint, |ui| {
+            ui.label(RichText::new(format!("{} of {lanes}", block.lane + 1)).color(r.text))
+                .on_hover_text("Overlapping blur blocks are applied top lane first; drag a block up or down to reorder")
+        });
+    }
+
     ui.add_space(8.0);
     ui.label(RichText::new("Regions").color(r.text_hint));
     let active = app.blur_region.min(block.regions.len() - 1);

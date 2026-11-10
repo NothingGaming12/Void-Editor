@@ -1159,14 +1159,15 @@ fn encode_video(
                     },
                     opacity: *opacity,
                     key: if native.is_some() { None } else { clip.chroma_key },
+                    text: native.is_some(),
                 })
                 .collect();
-            renderer.draw(&device, &queue, &layers, w, h);
-            // The blur lane: regions of the composited picture, through the same
-            // window as the layers (they follow the content under a zoom).
-            if let Some(block) = project.blur_at(t) {
-                renderer.apply_blurs(&device, &queue, window, canvas, &void_render::BlurPass::of_block(block));
-            }
+            // The blur lane: every block under this frame, in lane order,
+            // through the same window as the layers (regions follow the
+            // content under a zoom). `compose` orders layers, blur and text
+            // exactly as the preview does.
+            let blurs = void_render::BlurPass::of_blocks(project.blurs_at(t));
+            renderer.compose(&device, &queue, &layers, &blurs, window, canvas, w, h);
             conv.convert(&device, &queue, renderer.output_texture().context("render output")?, &mut nv12);
             stdin.write_all(&nv12).context("the encoder stopped accepting frames")?;
             progress.lock().frames_done = i + 1;

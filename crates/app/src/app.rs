@@ -359,7 +359,10 @@ impl EditorApp {
                     "Blur added at {what}: drag its shape on the preview, set the type and strength in the properties panel"
                 ));
             }
-            None => self.status = Some("No room for a blur block there (it would overlap another)".into()),
+            None => {
+                self.status =
+                    Some(format!("No room for a blur block there ({} already overlap)", void_core::MAX_BLUR_LANES))
+            }
         }
     }
 
@@ -372,9 +375,10 @@ impl EditorApp {
         self.edit("Chroma key", |p| p.set_chroma_key(&ids, key));
     }
 
-    /// The blur regions on screen now (the blur block under the playhead).
+    /// The blur regions on screen now: every blur block under the playhead,
+    /// in lane order.
     pub(crate) fn blur_passes(&self) -> Vec<void_render::BlurPass> {
-        self.project.blur_at(self.zoom_time()).map(void_render::BlurPass::of_block).unwrap_or_default()
+        void_render::BlurPass::of_blocks(self.project.blurs_at(self.zoom_time()))
     }
 
     pub fn append(&mut self, source: SourceId) {
@@ -1034,11 +1038,12 @@ fn upload(
                 },
                 opacity: l.transform.opacity,
                 key: l.key.filter(|_| !unkeyed),
+                text: l.native_size.is_some(),
             }
         })
         .collect();
-    let recreated = renderer.draw(&rs.device, &rs.queue, &layers, width, height);
-    renderer.apply_blurs(&rs.device, &rs.queue, window, [width, height], blurs);
+    // Layers, blur and text in the one order the export uses too.
+    let recreated = renderer.compose(&rs.device, &rs.queue, &layers, blurs, window, [width, height], width, height);
     if recreated || texture.is_none() {
         let view = renderer.output_view().expect("drawn");
         let mut r = rs.renderer.write();

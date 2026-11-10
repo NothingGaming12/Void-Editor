@@ -58,6 +58,7 @@ fn draw_quadrants(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Que
         rect: layer_rect([W, H], canvas, window, &void_core::Transform::IDENTITY),
         opacity: 1.0,
         key: None,
+        text: false,
     };
     let mut comp = Compositor::new();
     comp.draw(device, queue, &[layer], W, H);
@@ -149,6 +150,7 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue,
         rect: native_layer_rect(pic.size, canvas, window, canvas, &clip.transform),
         opacity: 1.0,
         key: None,
+        text: true,
     };
     let mut comp = Compositor::new();
     comp.draw(device, queue, &[layer], W, H);

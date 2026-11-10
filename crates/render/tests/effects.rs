@@ -28,6 +28,7 @@ fn layer(slot: u64, data: &[u8], key: Option<ChromaKey>) -> Layer<'_> {
         rect: FULL_FRAME,
         opacity: 1.0,
         key,
+        text: false,
     }
 }
 
@@ -111,7 +112,7 @@ fn edge() -> Vec<u8> {
 }
 
 fn rect_pass(rect: [f32; 4], strength: f32) -> BlurPass {
-    BlurPass { rect, ellipse: false, mosaic: false, strength }
+    BlurPass { rect, ellipse: false, mosaic: false, strength, text: false }
 }
 
 #[test]
@@ -149,7 +150,7 @@ fn ellipse_leaves_the_corners_alone() {
     let data = edge();
     let mut comp = Compositor::new();
     comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
-    let pass = BlurPass { rect: [0.1, 0.1, 0.8, 0.8], ellipse: true, mosaic: false, strength: 1.0 };
+    let pass = BlurPass { rect: [0.1, 0.1, 0.8, 0.8], ellipse: true, mosaic: false, strength: 1.0, text: false };
     comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[pass]);
     let out = comp.read_output(&device, &queue).unwrap();
     assert_ne!(px(&out, 32, 32)[0], 255, "centre is blurred");
@@ -169,7 +170,7 @@ fn mosaic_makes_flat_cells_on_a_canvas_grid() {
     let data = picture(|x, _| [(x * 4) as u8, 0, 0]);
     let mut comp = Compositor::new();
     comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
-    let pass = BlurPass { rect: [0.0, 0.0, 1.0, 1.0], ellipse: false, mosaic: true, strength: 1.0 };
+    let pass = BlurPass { rect: [0.0, 0.0, 1.0, 1.0], ellipse: false, mosaic: true, strength: 1.0, text: false };
     comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[pass]);
     let out = comp.read_output(&device, &queue).unwrap();
     // Strength 1: cells of (0.004 + 0.056) × 64 = 3.84 px. Neighbouring pixels
@@ -215,7 +216,7 @@ fn mosaic_cells_on_the_region_border_see_the_whole_cell() {
     let data = picture(|_, _| [200, 120, 40]);
     let mut comp = Compositor::new();
     comp.draw(&device, &queue, &[layer(1, &data, None)], N, N);
-    let pass = BlurPass { rect: [0.2953, 0.3, 0.4, 0.4], ellipse: false, mosaic: true, strength: 1.0 };
+    let pass = BlurPass { rect: [0.2953, 0.3, 0.4, 0.4], ellipse: false, mosaic: true, strength: 1.0, text: false };
     comp.apply_blurs(&device, &queue, FULL_FRAME, [N, N], &[pass]);
     let out = comp.read_output(&device, &queue).unwrap();
     for y in 0..N {
@@ -223,4 +224,102 @@ fn mosaic_cells_on_the_region_border_see_the_whole_cell() {
             assert!(near(px(&out, x, y), [200, 120, 40], 2), "({x}, {y}) = {:?}", px(&out, x, y));
         }
     }
+}
+
+/// A text-like picture: transparent but for an opaque red line at x = 40.
+fn red_line() -> Vec<u8> {
+    (0..N * N).flat_map(|i| if i % N == 40 { [255, 0, 0, 255] } else { [0; 4] }).collect()
+}
+
+#[test]
+fn text_on_top_is_drawn_over_the_blur_unless_the_block_blurs_text() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let footage = edge();
+    let line = red_line();
+    let text = Layer { text: true, ..layer(9, &line, None) };
+    let region = [0.25, 0.25, 0.5, 0.5];
+    let mut comp = Compositor::new();
+    let mut run = |layers: &[Layer], passes: &[BlurPass]| {
+        comp.compose(&device, &queue, layers, passes, FULL_FRAME, [N, N], N, N);
+        comp.read_output(&device, &queue).unwrap()
+    };
+
+    // Default: the footage is blurred, the text over it is untouched.
+    let out = run(&[layer(1, &footage, None), text], &[rect_pass(region, 1.0)]);
+    let mid = px(&out, 32, 32)[0];
+    assert!((100..160).contains(&mid), "the footage edge is blurred: {mid}");
+    assert_eq!(px(&out, 40, 32), [255, 0, 0], "the line is as sharp as outside the region");
+    let beside = px(&out, 42, 32);
+    assert!(beside[0] == beside[1] && beside[1] == beside[2], "no red bled into the footage: {beside:?}");
+    assert_eq!(px(&out, 40, 4), [255, 0, 0]);
+
+    // "Blur text too": the line is smeared with the footage.
+    let both = BlurPass { text: true, ..rect_pass(region, 1.0) };
+    let text = Layer { text: true, ..layer(9, &line, None) };
+    let out = run(&[layer(1, &footage, None), text], &[both]);
+    let (on, beside) = (px(&out, 40, 32), px(&out, 42, 32));
+    assert!(on[0] < 200 && beside[0] > beside[1] + 20, "the line is blurred: {on:?} {beside:?}");
+    assert_eq!(px(&out, 40, 4), [255, 0, 0], "outside the region it stays");
+
+    // Text under an overlay belongs to the picture the overlay covers: the
+    // stacking order is kept and it is blurred with the rest.
+    let clear_overlay = vec![0u8; (N * N * 4) as usize];
+    let text = Layer { text: true, ..layer(9, &line, None) };
+    let out = run(&[layer(1, &footage, None), text, layer(2, &clear_overlay, None)], &[rect_pass(region, 1.0)]);
+    assert!(px(&out, 40, 32)[0] < 200, "{:?}", px(&out, 40, 32));
+
+    // Text alone (no footage under it) over black, with and without a block.
+    let text = Layer { text: true, ..layer(9, &line, None) };
+    let out = run(&[text], &[rect_pass(region, 1.0)]);
+    assert_eq!((px(&out, 40, 32), px(&out, 42, 32)), ([255, 0, 0], [0; 3]));
+    let out = run(&[], &[]);
+    assert_eq!(px(&out, 40, 32), [0; 3], "nothing on screen is black, not the last picture");
+}
+
+#[test]
+fn overlapping_blocks_all_apply_in_lane_order() {
+    use void_core::{BlurBlock, BlurKind, BlurRegion, BlurShape, Time};
+    let block = |lane, kind, rect, blur_text| BlurBlock {
+        lane,
+        kind,
+        blur_text,
+        strength: 1.0,
+        regions: vec![BlurRegion { shape: BlurShape::Rectangle, rect }],
+        ..BlurBlock::new(1, Time::ZERO, Time::from_seconds(1.0))
+    };
+    let top = block(0, BlurKind::Mosaic, [0.0, 0.0, 1.0, 0.5], false);
+    let bottom = block(1, BlurKind::Gaussian, [0.0, 0.25, 1.0, 0.5], true);
+    let passes = BlurPass::of_blocks([&top, &bottom]);
+    assert_eq!(passes.iter().map(|p| (p.mosaic, p.text)).collect::<Vec<_>>(), vec![(true, false), (false, true)]);
+
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    // Fine vertical stripes: any blur flattens them.
+    let data = picture(|x, _| if x % 2 == 0 { [255; 3] } else { [0; 3] });
+    let detail =
+        |out: &[u8], y: u32| (8..56).map(|x| px(out, x, y)[0].abs_diff(px(out, x + 1, y)[0]) as u32).sum::<u32>();
+    let mut comp = Compositor::new();
+    let mut run = |passes: &[BlurPass]| {
+        comp.compose(&device, &queue, &[layer(1, &data, None)], passes, FULL_FRAME, [N, N], N, N);
+        comp.read_output(&device, &queue).unwrap()
+    };
+    let plain = run(&[]);
+    let out = run(&passes);
+    assert_eq!(detail(&plain, 8), 48 * 255);
+    assert!(detail(&out, 8) < 48 * 40, "only the top block: {}", detail(&out, 8));
+    assert!(detail(&out, 24) < 48 * 40, "both blocks: {}", detail(&out, 24));
+    assert!(detail(&out, 40) < 48 * 40, "only the bottom block: {}", detail(&out, 40));
+    assert_eq!(detail(&out, 60), 48 * 255, "neither");
+    // Where they overlap, each block sees the result of the ones above it:
+    // the other order gives another picture.
+    let swapped = run(&BlurPass::of_blocks([&BlurBlock { blur_text: false, ..bottom.clone() }, &top]));
+    let same_order = run(&BlurPass::of_blocks([&top, &BlurBlock { blur_text: false, ..bottom.clone() }]));
+    let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    assert_eq!(diff(&out, &same_order), 0, "without text, the text switch changes nothing");
+    assert!(diff(&same_order, &swapped) > 50, "order matters: {}", diff(&same_order, &swapped));
 }
