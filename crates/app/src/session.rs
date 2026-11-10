@@ -575,6 +575,8 @@ impl EditorApp {
     fn reset_media(&mut self) {
         self.proxies.reset();
         self.proxy_changes = None;
+        self.reverse.reset();
+        self.reverse_changes = None;
         let ctx = self.egui_ctx.clone();
         self.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
         self.thumbs = Default::default();

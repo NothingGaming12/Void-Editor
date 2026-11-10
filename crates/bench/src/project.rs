@@ -810,3 +810,192 @@ pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
     }
     write(all, "trans-all")
 }
+
+/// Reverse benches: `reverse.void` (one 20 s clip of `files[0]` from its 10 s
+/// mark, reversed, with its audio), `reverse-cuts.void` (6 s shots, every
+/// other one reversed, from each file in turn) and `reverse-mixed.void`
+/// (reversed shots at 50 %, 200 % and 150 % with the pitch following, a crop,
+/// a transition between two reversed shots, a split and a trimmed shot). For
+/// `void-editor reverse.void --bench-play 20`, `--bench-scrub` and
+/// `export-project`; the renders are made in the background on first open.
+pub fn reverse(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
+    use void_core::{Crop, Edge, Speed, TransitionKind};
+    std::fs::create_dir_all(out)?;
+    let sources: Vec<void_core::Source> = files.iter().map(|f| void_engine::probe_source(f)).collect::<Result<_>>()?;
+    anyhow::ensure!(!sources.is_empty(), "reverse needs a clip");
+    let secs = |s: f64| Time::from_seconds(s);
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        let reversed = f.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.reverse).count();
+        println!("wrote {} ({:.1} s, {reversed} reversed clips)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+    // One shot of `len` s from `from` s into source `i` (all its streams).
+    let shot = |p: &mut Project, ids: &[u32], i: usize, from: f64, len: f64| {
+        let at = p.duration();
+        let placed = p.place_source_at(ids[i % ids.len()], at, 0);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| placed.contains(&c.id)) {
+                c.source_in = secs(from);
+                c.duration = secs(len);
+            }
+        }
+        placed
+    };
+    let new = || Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    let room = |s: &void_core::Source, len: f64| (s.duration.as_seconds() - len - 12.0).max(1.0);
+
+    let mut p = new();
+    let ids: Vec<u32> = sources.iter().map(|s| p.add_source(s.clone())).collect();
+    let placed = shot(&mut p, &ids, 0, 10.0, 20.0_f64.min(room(&sources[0], 0.0)));
+    p.set_reverse(&placed, true);
+    write(p, "reverse")?;
+
+    let mut p = new();
+    let ids: Vec<u32> = sources.iter().map(|s| p.add_source(s.clone())).collect();
+    for i in 0..10 {
+        let from = 10.0 + (i as f64 * 7.3) % room(&sources[i % sources.len()], 6.0);
+        let placed = shot(&mut p, &ids, i, from, 6.0);
+        p.set_reverse(&placed, i % 2 == 1);
+    }
+    write(p, "reverse-cuts")?;
+
+    let mut p = new();
+    let ids: Vec<u32> = sources.iter().map(|s| p.add_source(s.clone())).collect();
+    let r = |i: usize| room(&sources[i % sources.len()], 6.0);
+    let mut shots = vec![];
+    for (i, (speed, keep)) in
+        [(0.5, true), (2.0, true), (1.5, false), (1.0, true), (1.0, true), (1.0, true)].iter().enumerate()
+    {
+        let placed = shot(&mut p, &ids, i, 10.0 + (i as f64 * 9.1) % r(i), 6.0);
+        if *speed != 1.0 {
+            p.set_speed(&placed, Speed::from_f64(*speed));
+            p.set_keep_pitch(&placed, *keep);
+        }
+        shots.push(placed);
+    }
+    // Reverse all but the fourth; crop the first; dissolve between the
+    // second and third; trim the fifth's tail and split the sixth.
+    for (i, placed) in shots.iter().enumerate() {
+        if i != 3 {
+            p.set_reverse(placed, true);
+        }
+    }
+    p.set_crop(&shots[0][..1], Crop { top: 0.1, bottom: 0.1, ..Crop::NONE });
+    p.add_transition(shots[2][0], TransitionKind::CrossDissolve, secs(1.0), true);
+    let end = p.clip(shots[4][0]).map(|(_, c)| c.end()).unwrap_or(Time::ZERO);
+    p.trim(shots[4][0], Edge::End, end - secs(1.5), false);
+    if let Some((_, c)) = p.clip(shots[5][0]) {
+        let mid = c.start + Time(c.duration.0 / 2);
+        p.split(&shots[5], mid);
+    }
+    write(p, "reverse-mixed")
+}
+
+/// `void-bench reverse-build <clips…>`: render a 30 s reversed span of each
+/// clip the way the app does, and report the time, size, frame count and
+/// decode speed of the result, plus how well its first and last frames match
+/// the original (mean absolute luma difference).
+pub fn reverse_build(files: &[std::path::PathBuf], seconds: f64) -> Result<()> {
+    use void_media::{HwAccel, VideoDecoder};
+    let dir = std::env::temp_dir().join(format!("void-reverse-bench-{}", std::process::id()));
+    for file in files {
+        let src = void_engine::probe_source(file)?;
+        let fps = src.video.as_ref().map(|v| v.frame_rate).context("no video")?;
+        let mut p = Project::new(fps, 1920, 1080);
+        let id = p.add_source(src.clone());
+        let placed = p.place_source_at(id, Time::ZERO, 0);
+        let from = 10.0_f64.min((src.duration.as_seconds() - seconds - 1.0).max(0.0));
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| placed.contains(&c.id)) {
+                c.source_in = Time::from_seconds(from);
+                c.duration = Time::from_seconds(seconds.min(src.duration.as_seconds() - from - 0.5));
+            }
+        }
+        p.set_reverse(&placed, true);
+        let started = std::time::Instant::now();
+        let ready = void_engine::reverse::render_all_in(&dir, &p, &|| false, &|_| {})?;
+        let took = started.elapsed().as_secs_f64();
+        println!("{}: {} render(s) in {took:.1} s ({:.1}× realtime)", src.name, ready.len(), seconds / took);
+        for r in &ready {
+            let bytes = std::fs::metadata(&r.path)?.len();
+            let len = (r.need.hi - r.need.lo).as_seconds();
+            println!(
+                "  {:?} {}×{}  {:.1} MB ({:.1} Mbit/s, {:.1} GB/hour)  {:.2} s",
+                r.need.part,
+                r.width,
+                r.height,
+                bytes as f64 / 1e6,
+                bytes as f64 * 8.0 / len / 1e6,
+                bytes as f64 / len * 3600.0 / 1e9,
+                len
+            );
+            if r.need.part != void_engine::reverse::Part::Video {
+                continue;
+            }
+            let info = void_media::probe(&r.path)?;
+            let v = info.video_streams().next().context("no video in the render")?;
+            let frames = (r.need.hi - r.need.lo).to_frame(fps);
+            println!("  frames {} (expected {frames}), fps {:.3}", v.frame_count, v.frame_rate.as_f64());
+            for (name, accel) in [("hardware", HwAccel::platform_default()), ("software", HwAccel::Software)] {
+                let mut dec = VideoDecoder::open(&r.path, accel)?;
+                let t0 = std::time::Instant::now();
+                let mut n = 0;
+                while let Some(f) = dec.next_frame()? {
+                    let _ = dec.take_frame(f)?;
+                    n += 1;
+                }
+                println!("  decode {name}: {:.0} fps", n as f64 / t0.elapsed().as_secs_f64());
+            }
+            // First and last frame of the render against the original's.
+            let luma = |path: &Path, accel, at: Time| -> Result<Vec<u8>> {
+                let mut dec = VideoDecoder::open(path, accel)?;
+                dec.seek_keyframe(at)?;
+                while let Some(f) = dec.next_frame()? {
+                    if dec.current_covers(at) || f.time > at {
+                        return Ok(dec.take_frame(f)?.planes[0].0.clone());
+                    }
+                }
+                anyhow::bail!("no frame at {at}")
+            };
+            let d = Time::from_frame(1, fps);
+            let n = frames;
+            for (label, ri, si) in [("first", 0, n - 1), ("last", n - 1, 0)] {
+                let a = luma(&r.path, HwAccel::Software, Time::from_frame(ri, fps) + Time(d.0 / 4))?;
+                let b = luma(&src.path, HwAccel::Software, r.need.lo + Time::from_frame(si, fps) + Time(d.0 / 4))?;
+                let len = a.len().min(b.len());
+                let mad = (0..len).map(|i| (a[i] as i32 - b[i] as i32).abs() as f64).sum::<f64>() / len as f64;
+                println!("  {label} render frame vs original frame {si}: mean abs luma diff {mad:.2}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// `void-bench reverse-prepare project.void`: render everything the saved
+/// project's reversed clips need into the app's cache (as the app would in
+/// the background), so a following `--bench-play` starts with them ready.
+pub fn reverse_prepare(path: &Path) -> Result<()> {
+    let mut f = file::load(path)?;
+    let (issues, _) = void_engine::media_link::resolve_media(&mut f, Some(path));
+    if !issues.is_empty() {
+        bail!("media missing: {issues:?}");
+    }
+    let needs = void_engine::reverse::needs(&f.project);
+    let secs: f64 = needs.iter().map(|n| (n.hi - n.lo).as_seconds()).sum();
+    let started = std::time::Instant::now();
+    let ready = void_engine::reverse::render_all(&f.project, &|| false, &|_| {})?;
+    let took = started.elapsed().as_secs_f64();
+    let bytes: u64 = ready.iter().map(|r| std::fs::metadata(&r.path).map_or(0, |m| m.len())).sum();
+    println!(
+        "{} render(s), {secs:.1} s of source, in {took:.1} s ({:.1}× realtime), {:.1} MB",
+        ready.len(),
+        secs / took,
+        bytes as f64 / 1e6
+    );
+    Ok(())
+}

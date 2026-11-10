@@ -305,6 +305,53 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
     if resp.changed() {
         app.edit("Keep pitch", |p| p.set_keep_pitch(&ids, keep));
     }
+    let mut rev = clip.reverse;
+    let resp = ui
+        .checkbox(&mut rev, RichText::new("Reverse").color(r.text))
+        .on_hover_text("Play the clip backwards, with its linked audio (Ctrl+R; hold Alt, or Ctrl+Alt+R, for this clip only). Long-GOP footage can't be decoded backwards in real time, so the used range is rendered once in the background.");
+    if resp.changed() {
+        // Alt: this clip only, not its linked audio / video.
+        let alone = ui.input(|i| i.modifiers.alt);
+        let ids = if alone { vec![clip.id] } else { ids.clone() };
+        app.edit("Reverse", |p| if alone { p.set_reverse_only(&ids, rev) } else { p.set_reverse(&ids, rev) });
+    }
+    if clip.reverse {
+        reverse_status(app, ui, project, clip);
+    }
+}
+
+/// One line on the render a reversed clip plays from.
+fn reverse_status(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Project, clip: &void_core::Clip) {
+    let r = app.theme.roles.clone();
+    let Some(need) = void_engine::reverse::clip_need(project, clip.id) else { return };
+    match app.reverse.status(&need) {
+        void_engine::ReverseStatus::Ready => {
+            ui.label(RichText::new("Reverse render ready").size(10.5).color(r.text_disabled));
+        }
+        void_engine::ReverseStatus::Queued => {
+            ui.label(
+                RichText::new("Preparing reverse (queued): a proxy frame or a hold shows meanwhile")
+                    .size(10.5)
+                    .color(r.warning),
+            );
+        }
+        void_engine::ReverseStatus::Building(f) => {
+            ui.label(
+                RichText::new(format!("Preparing reverse {:.0}%: a proxy frame or a hold shows meanwhile", f * 100.0))
+                    .size(10.5)
+                    .color(r.warning),
+            );
+        }
+        void_engine::ReverseStatus::Failed(e) => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Reverse render failed").size(10.5).color(r.danger)).on_hover_text(e);
+                if ui.small_button("Retry").clicked() {
+                    app.reverse.retry();
+                    app.reverse.request(project);
+                }
+            });
+        }
+    }
 }
 
 pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {

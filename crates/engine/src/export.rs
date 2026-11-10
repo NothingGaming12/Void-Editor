@@ -411,6 +411,9 @@ pub struct ExportProgress {
     pub audio_only: bool,
     /// Fraction of the audio mix rendered, 0..1.
     pub audio_done: f32,
+    /// While reversed clips are being rendered (see [`crate::reverse`]): how
+    /// far along that is, 0..1.
+    pub reversing: Option<f32>,
 }
 
 impl ExportProgress {
@@ -478,6 +481,7 @@ pub fn start_export(project: Arc<Project>, settings: ExportSettings, notify: imp
         video_started: None,
         audio_only: settings.audio_only,
         audio_done: 0.0,
+        reversing: None,
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (p, c, s) = (progress.clone(), cancel.clone(), settings.clone());
@@ -614,6 +618,26 @@ fn run(
     cancel: &AtomicBool,
     notify: &dyn Fn(),
 ) -> Result<()> {
+    // Reversed clips export from their renders (the very files the preview
+    // plays), so any that are missing are made first.
+    let rewritten;
+    let project: &Project = if project.tracks.iter().any(|t| t.clips.iter().any(|c| c.reverse)) {
+        progress.lock().reversing = Some(0.0);
+        notify();
+        let ready = crate::reverse::render_all(project, &|| cancel.load(Ordering::Relaxed), &|f| {
+            progress.lock().reversing = Some(f);
+            notify();
+        })
+        .context("rendering the reversed clips")?;
+        rewritten = crate::reverse::rewrite(Arc::new(project.clone()), &ready);
+        if rewritten.tracks.iter().any(|t| t.clips.iter().any(|c| c.reverse)) {
+            bail!("a reversed clip has no render");
+        }
+        progress.lock().reversing = None;
+        &rewritten
+    } else {
+        project
+    };
     let (start, end) = export_range(project, s);
     if end <= start {
         bail!("nothing to export (empty range)");
@@ -1016,7 +1040,10 @@ impl LayerFrames {
         if dec.current_covers(source_time) && last.is_some() {
             return Ok(last.clone());
         }
-        if !dec.can_decode_forward_to(source_time, Time::from_seconds(3.0)) {
+        // A reversed render is all-intra: decode forward over a few frames
+        // rather than flush the decoder's threads with a seek for each.
+        let intra_step = crate::reverse::is_synthetic(source.id) && dec.is_just_ahead(source_time, 6);
+        if !intra_step && !dec.can_decode_forward_to(source_time, Time::from_seconds(3.0)) {
             dec.seek_keyframe(source_time)?;
         }
         while let Some(f) = dec.next_frame()? {

@@ -162,6 +162,8 @@ pub struct TimelineView {
     fit_request: Option<Time>,
     /// Sources whose media is missing: their clips are drawn as offline.
     pub offline: Vec<void_core::SourceId>,
+    /// Reversed clips whose render isn't ready yet.
+    pub reverse_pending: std::collections::BTreeSet<void_core::ClipId>,
     /// Length of a transition added from the right-click menu (the app's setting).
     pub transition_length: Time,
     /// Target of the open right-click menu.
@@ -180,6 +182,7 @@ impl Default for TimelineView {
             lanes_width: 800.0,
             fit_request: None,
             offline: vec![],
+            reverse_pending: Default::default(),
         }
     }
 }
@@ -1417,7 +1420,10 @@ impl TimelineView {
                 }
                 // dB scale over the top 48 dB: quiet dialogue and game audio stay
                 // readable (linear amplitude would draw them as a flat line).
-                let v = peaks.peak(t0, t0 + secs_per_px);
+                // A reversed clip walks the source downwards: this column
+                // covers the source just below `t0`.
+                let (a, b) = if clip.reverse { (t0 - secs_per_px, t0) } else { (t0, t0 + secs_per_px) };
+                let v = peaks.peak(a.max(0.0), b);
                 let frac = ((void_audio::mix::gain_to_db(v) + WAVEFORM_RANGE_DB) / WAVEFORM_RANGE_DB).clamp(0.0, 1.0);
                 if frac > 0.0 {
                     let h = (frac * half).max(0.5);
@@ -1490,6 +1496,11 @@ impl TimelineView {
                 (true, _) => label,
                 (false, true) => format!("{label}  {}", clip.speed.label()),
                 (false, false) => format!("{label}  {} · resampled", clip.speed.label()),
+            };
+            let label = match (clip.reverse, self.reverse_pending.contains(&clip.id)) {
+                (false, _) => label,
+                (true, false) => format!("{label}  reversed"),
+                (true, true) => format!("{label}  reversed · preparing"),
             };
             let text_pos = Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0);
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(

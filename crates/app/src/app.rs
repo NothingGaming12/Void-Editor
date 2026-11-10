@@ -40,6 +40,9 @@ pub struct EditorApp {
     pub snapping: bool,
     show_cheat_sheet: bool,
     pub proxies: ProxyManager,
+    /// Renders of reversed clips (see `void_engine::reverse`).
+    pub reverse: void_engine::ReverseManager,
+    pub(crate) reverse_changes: Option<u64>,
     /// Last proxy change pushed to the player.
     pub(crate) proxy_changes: Option<u64>,
     pub use_proxies: bool,
@@ -148,6 +151,11 @@ impl EditorApp {
                 let ctx = cc.egui_ctx.clone();
                 ProxyManager::new(proxy_res, move || ctx.request_repaint())
             },
+            reverse: {
+                let ctx = cc.egui_ctx.clone();
+                void_engine::ReverseManager::new(move || ctx.request_repaint())
+            },
+            reverse_changes: None,
             proxy_changes: None,
             use_proxies: true,
             settings,
@@ -425,6 +433,34 @@ impl EditorApp {
         self.commit();
     }
 
+    /// Reverse `ids` on or off as one undo step, from the first one's state:
+    /// with their linked clips, or (`alone`) just them.
+    pub fn toggle_reverse(&mut self, ids: &[ClipId], alone: bool) {
+        let Some(rev) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| !c.reverse) else { return };
+        let before = self.project.clone();
+        self.edit("Reverse", |p| if alone { p.set_reverse_only(ids, rev) } else { p.set_reverse(ids, rev) });
+        if self.project != before {
+            self.status = Some(if rev { "Reversed".into() } else { "Reverse off".to_string() });
+        }
+    }
+
+    /// Which reversed clips are still waiting for their render (the timeline
+    /// says "preparing" on them).
+    fn refresh_reverse_pending(&mut self) {
+        self.timeline.reverse_pending = self
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.reverse)
+            .filter(|c| {
+                void_engine::reverse::clip_need(&self.project, c.id)
+                    .is_some_and(|n| self.reverse.status(&n) != void_engine::ReverseStatus::Ready)
+            })
+            .map(|c| c.id)
+            .collect();
+    }
+
     /// Push the working project to the engine.
     pub fn commit(&mut self) {
         // Forget selected clips that no longer exist.
@@ -439,6 +475,8 @@ impl EditorApp {
         self.offline = void_engine::offline_sources(&self.project);
         self.timeline.offline = self.offline.clone();
         self.session.touch();
+        self.reverse.request(&self.project);
+        self.refresh_reverse_pending();
         self.player.set_project(Arc::new(self.project.clone()));
     }
 
@@ -642,6 +680,17 @@ impl EditorApp {
                 self.edit("Keep pitch", |p| p.set_keep_pitch(&ids, keep));
                 self.status = Some(format!("Keep pitch {}", if keep { "on" } else { "off (pitch follows speed)" }));
             }
+            Action::ToggleReverse | Action::ToggleReverseAlone => {
+                let alone = action == Action::ToggleReverseAlone;
+                // With links the picture and its audio turn together; alone,
+                // only the selected clips (else the video clip under the playhead).
+                let ids = if alone && self.selection.is_empty() {
+                    self.project.top_video_at(self.player.position()).map(|h| vec![h.clip.id]).unwrap_or_default()
+                } else {
+                    self.speed_targets()
+                };
+                self.toggle_reverse(&ids, alone);
+            }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::SelectAll => {
@@ -765,6 +814,13 @@ impl eframe::App for EditorApp {
         if self.proxy_changes != Some(changes) {
             self.proxy_changes = Some(changes);
             self.player.set_proxies(self.proxies.ready(), self.use_proxies);
+        }
+        // …and newly finished reversed renders.
+        let changes = self.reverse.changes();
+        if self.reverse_changes != Some(changes) {
+            self.reverse_changes = Some(changes);
+            self.player.set_reversed(self.reverse.ready());
+            self.refresh_reverse_pending();
         }
 
         if let Some(b) = &mut self.bench {

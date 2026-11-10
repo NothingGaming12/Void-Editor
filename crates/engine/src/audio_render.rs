@@ -45,6 +45,9 @@ pub struct MixLevels {
 
 struct ClipReader {
     dec: AudioDecoder,
+    /// File and stream the decoder reads: a clip can change both (reversing
+    /// swaps in the reversed render), and its reader must follow.
+    origin: (std::path::PathBuf, usize),
     /// Source time of the first sample in `buf` (`None` until the first read).
     next: Option<Time>,
     /// Output samples (after any speed change), interleaved.
@@ -231,11 +234,16 @@ impl TimelineAudio {
                 let first_frame = self.frames_between(clip.start, at) as u64;
                 let src_time = clip.source_time(at).max(Time::ZERO);
                 let rate = self.rate;
+                // A reader opened for another file or stream (the clip was
+                // reversed, or relinked) is not this clip's any more.
+                if self.readers.get(&clip.id).is_some_and(|r| r.origin != (source.path.clone(), stream)) {
+                    self.readers.remove(&clip.id);
+                }
                 let reader = match self.readers.entry(clip.id) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
                         match AudioDecoder::open(&source.path, Some(stream), rate, CHANNELS as u16) {
-                            Ok(dec) => e.insert(ClipReader::new(dec)),
+                            Ok(dec) => e.insert(ClipReader::new(dec, (source.path.clone(), stream))),
                             Err(err) => {
                                 log::warn!("audio {}: {err:#}", source.name);
                                 continue;
@@ -286,12 +294,19 @@ impl TimelineAudio {
 /// crossfades both sub-lanes of [`void_core::Track::resolved_lanes`] (which
 /// overlap during each crossfade and are summed by the mixer).
 fn playing_clips(track: &void_core::Track) -> std::borrow::Cow<'_, [Clip]> {
-    if !track.has_transitions() {
-        return std::borrow::Cow::Borrowed(&track.clips);
+    let mut clips = if track.has_transitions() {
+        let [mut a, b] = track.resolved_lanes();
+        a.extend(b);
+        std::borrow::Cow::Owned(a)
+    } else {
+        std::borrow::Cow::Borrowed(&track.clips[..])
+    };
+    // A clip still reversed here has no render yet (see `crate::reverse`):
+    // silent until it is ready.
+    if clips.iter().any(|c| c.reverse) {
+        clips = std::borrow::Cow::Owned(clips.iter().filter(|c| !c.reverse).cloned().collect());
     }
-    let [mut a, b] = track.resolved_lanes();
-    a.extend(b);
-    std::borrow::Cow::Owned(a)
+    clips
 }
 
 impl ClipReader {
@@ -308,7 +323,7 @@ impl ClipReader {
             log::warn!("{e:#}");
             return None;
         }
-        let mut reader = ClipReader::new(dec);
+        let mut reader = ClipReader::new(dec, (req.path.clone(), req.stream));
         reader.set_speed(req.speed, req.keep_pitch, rate);
         reader.restart(req.at);
         reader.next = Some(req.at);
@@ -317,8 +332,8 @@ impl ClipReader {
         Some(reader)
     }
 
-    fn new(dec: AudioDecoder) -> Self {
-        Self { dec, next: None, buf: VecDeque::new(), eof: false, speed: Speed::NORMAL, stretch: None }
+    fn new(dec: AudioDecoder, origin: (std::path::PathBuf, usize)) -> Self {
+        Self { dec, origin, next: None, buf: VecDeque::new(), eof: false, speed: Speed::NORMAL, stretch: None }
     }
 
     /// Follow the clip's speed settings (they change with edits). A change
