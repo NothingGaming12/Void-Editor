@@ -71,6 +71,7 @@ actions! {
     ToggleReverse,   "toggle_reverse",    "Editing",  "Reverse clip on / off (selection, else the clip under the playhead)", ["Ctrl+R"];
     ToggleReverseAlone, "toggle_reverse_alone", "Editing", "Reverse only the selected clip, not its linked audio / video", ["Ctrl+Alt+R"];
     AddTransition,   "add_transition",    "Editing",  "Add transition (cuts between selected clips, else the cut nearest the playhead)", ["Ctrl+D"];
+    TextToSpeech,    "text_to_speech",    "Editing",  "Text to speech (espeak-ng) at the playhead", ["Shift+T"];
     MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
     ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];

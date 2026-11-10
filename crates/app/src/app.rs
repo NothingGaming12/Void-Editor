@@ -60,6 +60,7 @@ pub struct EditorApp {
     /// Project file, autosave, recovery and relink state.
     pub session: crate::session::Session,
     pub new_project: crate::new_project::NewProjectDialog,
+    pub tts: crate::tts::TtsDialog,
     /// Media item selected in the media list (Delete removes it).
     pub media_selected: Option<SourceId>,
     /// Media waiting for "remove its clips too?" confirmation.
@@ -168,6 +169,7 @@ impl EditorApp {
             fit_pending: false,
             session: crate::session::Session::new(),
             new_project: Default::default(),
+            tts: Default::default(),
             media_selected: None,
             pending_remove: None,
             pending_track_delete: None,
@@ -290,6 +292,30 @@ impl EditorApp {
         if let Some(id) = created {
             self.selection = [id].into_iter().collect();
             self.status = Some("Text added: edit it in the properties panel, drag it on the preview".into());
+        }
+    }
+
+    /// Import a rendered speech file and place it at the playhead on the first
+    /// free audio track: one undo step ("Text to speech").
+    pub(crate) fn add_speech(&mut self, path: PathBuf) {
+        let src = match void_engine::probe_source(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = Some(format!("{}: {e:#}", path.display()));
+                return;
+            }
+        };
+        let at = self.player.position();
+        let mut placed = None;
+        self.edit("Text to speech", |p| {
+            let id = p.add_source(src);
+            placed = Some((id, p.place_source_at(id, at, 0)));
+            true
+        });
+        if let Some((id, clips)) = placed {
+            self.register_media(id);
+            self.selection = clips.into_iter().collect();
+            self.status = Some(format!("Added {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
         }
     }
 
@@ -652,6 +678,7 @@ impl EditorApp {
                 });
             }
             Action::AddText => self.add_text(),
+            Action::TextToSpeech => self.tts.open(),
             Action::AddZoom => self.add_zoom(),
             Action::AddBlur => self.add_blur(),
             Action::AddTransition => self.add_transition(),
@@ -934,6 +961,7 @@ impl eframe::App for EditorApp {
         crate::export_ui::show(self, &ctx);
         let prompts = self.bench.is_none();
         crate::new_project::show(self, &ctx);
+        crate::tts::show(self, &ctx);
         crate::panels::remove_media_prompt(self, &ctx);
         crate::panels::delete_track_prompt(self, &ctx);
         crate::session::show(self, &ctx, prompts);
