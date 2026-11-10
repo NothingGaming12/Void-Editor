@@ -62,6 +62,7 @@ roles!(
     clip_text,
     clip_zoom,
     clip_blur,
+    clip_transition,
     danger,
     warning,
     proxy_ready,
@@ -86,6 +87,7 @@ pub enum ClipKind {
     Text,
     Zoom,
     Blur,
+    Transition,
 }
 
 impl Theme {
@@ -154,6 +156,7 @@ impl Theme {
             ClipKind::Text => r.clip_text,
             ClipKind::Zoom => r.clip_zoom,
             ClipKind::Blur => r.clip_blur,
+            ClipKind::Transition => r.clip_transition,
         }
     }
 

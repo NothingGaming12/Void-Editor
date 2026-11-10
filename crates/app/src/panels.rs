@@ -332,6 +332,11 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
         crate::blur_ui::properties(app, ui, &b);
         return;
     }
+    let transitions = crate::transition_ui::selected(&project, &app.selection);
+    if !transitions.is_empty() {
+        crate::transition_ui::properties(app, ui, &transitions);
+        return;
+    }
     let first = app.selection.iter().next().copied();
     if app.selection.len() > 1 {
         let n = app.selection.len();
@@ -524,6 +529,24 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 resp.on_hover_text(
                     "Length of still images when placed on the timeline (drag a clip's edge to change one)",
                 );
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Transition length").color(r.text_hint));
+                let mut secs = app.settings.transition_seconds;
+                let resp = ui.add(
+                    egui::DragValue::new(&mut secs)
+                        .range(0.05..=void_core::MAX_TRANSITION_SECONDS)
+                        .speed(0.01)
+                        .fixed_decimals(2)
+                        .suffix(" s"),
+                );
+                if resp.changed() {
+                    app.settings.transition_seconds = secs;
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
+                    app.settings.save();
+                }
+                resp.on_hover_text("Length of a new transition (Ctrl+D, or right-click a cut on the timeline)");
             });
             ui.add_space(12.0);
             ui.label(RichText::new("Proxy quality").color(r.text_hint));

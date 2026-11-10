@@ -27,7 +27,79 @@ struct Planes {
 /// What the uniform buffer was last written for: colour space, size, crop,
 /// opacity bits, the chroma key (colour, tolerance, softness, spill bits) and
 /// the clip's crop edges.
-type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>, [u32; 4]);
+type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>, [u32; 4], [u32; 6]);
+
+/// A layer's share of a transition: the weight its picture gets at each
+/// output pixel. The two layers of a transition are drawn with weights that
+/// add up to the blended picture (see [`crate::Compositor`]).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Mix {
+    /// Constant weight (cross dissolve: `1 − p` and `p`).
+    pub weight: f32,
+    /// Colour multiplier with the alpha kept (dip to black).
+    pub dim: f32,
+    /// Wipe mask in canvas space: weight × `smoothstep(0, 1, x·a + y·b + c)`
+    /// for `[a, b, c]`, with (x, y) the normalised canvas position.
+    pub wipe: Option<[f32; 3]>,
+}
+
+impl Mix {
+    /// Draws the layer unchanged.
+    pub const NONE: Mix = Mix { weight: 1.0, dim: 1.0, wipe: None };
+
+    /// The mask as the shader wants it: over the output's 0..1 coordinates
+    /// when the output shows the canvas `window`.
+    fn rows(&self, window: [f32; 4]) -> [[f32; 4]; 2] {
+        let wipe = self
+            .wipe
+            .map_or([0.0; 4], |[a, b, c]| [a * window[2], b * window[3], a * window[0] + b * window[1] + c, 0.0]);
+        [[self.weight, self.dim, if self.wipe.is_some() { 1.0 } else { 0.0 }, 0.0], wipe]
+    }
+}
+
+/// Width of a wipe's soft edge, in canvas pixels.
+pub const WIPE_FEATHER_PX: f32 = 8.0;
+
+/// The [`Mix`] of one side of a transition of `kind` at `progress` (0..1):
+/// the `incoming` clip's picture or the outgoing one's. `None` means that
+/// side isn't visible at all and needn't be drawn. Preview and export both
+/// get their weights here.
+///
+/// - Cross dissolve: `1 − p` and `p`.
+/// - Dip to black: the outgoing picture darkens to black over the first
+///   half, the incoming one brightens from black over the second (each keeps
+///   its alpha, so an overlay dips to a black shape, not to transparent).
+/// - Wipes: an edge with a [`WIPE_FEATHER_PX`] soft band crosses the canvas
+///   in the wipe's direction, the incoming picture behind it. The band is
+///   wholly off the canvas at 0 and 1.
+pub fn transition_mix(kind: void_core::TransitionKind, progress: f32, incoming: bool, canvas: [u32; 2]) -> Option<Mix> {
+    use void_core::TransitionKind as K;
+    let p = progress.clamp(0.0, 1.0);
+    match kind {
+        K::CrossDissolve => {
+            let weight = if incoming { p } else { 1.0 - p };
+            (weight > 0.0).then_some(Mix { weight, ..Mix::NONE })
+        }
+        K::DipToBlack => {
+            let dim = if incoming { 2.0 * p - 1.0 } else { 1.0 - 2.0 * p };
+            // Exactly one side is drawn at any time (the incoming one from the middle).
+            (if incoming { p >= 0.5 } else { p < 0.5 }).then_some(Mix { dim: dim.max(0.0), ..Mix::NONE })
+        }
+        K::WipeLeft | K::WipeRight | K::WipeUp | K::WipeDown => {
+            let d = kind.wipe_direction().unwrap_or([1.0, 0.0]);
+            let horizontal = d[0] != 0.0;
+            let size = if horizontal { canvas[0] } else { canvas[1] }.max(1) as f32;
+            let f = WIPE_FEATHER_PX / size;
+            // Position along the direction of travel: s = x·d0 + y·d1 + s0, 0..1.
+            let s0 = if d[0] + d[1] < 0.0 { 1.0 } else { 0.0 };
+            let edge = p * (1.0 + f) - f / 2.0;
+            // Incoming where s is behind the edge.
+            let sign = if incoming { -1.0 } else { 1.0 };
+            let wipe = [sign * d[0] / f, sign * d[1] / f, sign * (s0 - edge) / f + 0.5];
+            Some(Mix { wipe: Some(wipe), ..Mix::NONE })
+        }
+    }
+}
 
 /// Converts uploaded YUV frames into an sRGB output texture at the frame's size.
 pub struct VideoRenderer {
@@ -35,6 +107,11 @@ pub struct VideoRenderer {
     nv12: wgpu::RenderPipeline,
     planar: wgpu::RenderPipeline,
     rgba: wgpu::RenderPipeline,
+    /// The same three with additive blending (the two sides of a transition
+    /// summed into a scratch texture); built on first use.
+    additive: Option<[wgpu::RenderPipeline; 3]>,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
     params_key: Option<ParamsKey>,
@@ -88,32 +165,7 @@ impl VideoRenderer {
             immediate_size: 0,
         });
         let pipeline = |entry: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    // Premultiplied alpha: layers composite over what's below.
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: OUTPUT_FORMAT,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+            make_pipeline(device, &shader, &pipeline_layout, entry, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
         };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("yuv"),
@@ -131,6 +183,8 @@ impl VideoRenderer {
                 1.0,
                 None,
                 &Crop::NONE,
+                &Mix::NONE,
+                FULL_FRAME,
             )),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -138,6 +192,9 @@ impl VideoRenderer {
             nv12: pipeline("fs_nv12"),
             planar: pipeline("fs_planar"),
             rgba: pipeline("fs_rgba"),
+            additive: None,
+            shader,
+            pipeline_layout,
             layout,
             sampler,
             params,
@@ -197,7 +254,7 @@ impl VideoRenderer {
     ) -> bool {
         let recreated = self.ensure_output(device, out_w, out_h);
         let view = self.output.as_ref().map(|(_, v)| v.clone()).expect("output exists");
-        self.render(device, queue, img, 0, &view, crop, 1.0, None, &Crop::NONE, true);
+        self.render(device, queue, img, 0, &view, crop, 1.0, None, &Crop::NONE, true, None);
         recreated
     }
 
@@ -209,7 +266,9 @@ impl VideoRenderer {
     /// uncut side keeps the frame's hard edge). `clear` first fills the
     /// target with opaque black (the bottom layer). A non-zero `frame_id`
     /// equal to the last one drawn skips the upload (the picture is already
-    /// on the GPU).
+    /// on the GPU). `mix` = the layer's share of a transition and the canvas
+    /// window the target shows: drawn additively (`clear` then clears to
+    /// transparent), for summing the two sides in a scratch target.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -223,7 +282,11 @@ impl VideoRenderer {
         key: Option<&ChromaKey>,
         edges: &Crop,
         clear: bool,
+        mix: Option<(&Mix, [f32; 4], bool)>,
     ) {
+        let (mix, window, additive) = mix.map_or((&Mix::NONE, FULL_FRAME, false), |(m, w, a)| (m, w, a));
+        let [m0, m1] = mix.rows(window);
+        let mix_bits = [m0[0], m0[1], m0[2], m1[0], m1[1], m1[2]].map(f32::to_bits);
         let key_bits = key.map(|k| {
             let [r, g, b] = k.color;
             [
@@ -234,13 +297,23 @@ impl VideoRenderer {
             ]
         });
         let edge_bits = [edges.left, edges.top, edges.right, edges.bottom].map(f32::to_bits);
-        let cache_key =
-            (img.color, img.width, img.height, crop.map(f32::to_bits), opacity.to_bits(), key_bits, edge_bits);
+        let cache_key = (
+            img.color,
+            img.width,
+            img.height,
+            crop.map(f32::to_bits),
+            opacity.to_bits(),
+            key_bits,
+            edge_bits,
+            mix_bits,
+        );
         if self.params_key != Some(cache_key) {
             queue.write_buffer(
                 &self.params,
                 0,
-                bytemuck::cast_slice(&params_for(img.color, img.width, img.height, crop, opacity, key, edges)),
+                bytemuck::cast_slice(&params_for(
+                    img.color, img.width, img.height, crop, opacity, key, edges, mix, window,
+                )),
             );
             self.params_key = Some(cache_key);
         }
@@ -258,6 +331,9 @@ impl VideoRenderer {
                 self.planes.truncate(2);
                 self.uploaded = 0;
             }
+        }
+        if additive {
+            self.prepare_additive(device);
         }
         let planes = &self.planes[0];
 
@@ -288,7 +364,11 @@ impl VideoRenderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                        load: match (clear, additive) {
+                            (true, true) => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            (true, false) => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            (false, _) => wgpu::LoadOp::Load,
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -297,15 +377,37 @@ impl VideoRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            let [nv12, planar, rgba] = match (&self.additive, additive) {
+                (Some([a, b, c]), true) => [a, b, c],
+                _ => [&self.nv12, &self.planar, &self.rgba],
+            };
             pass.set_pipeline(match img.layout {
-                PixelLayout::Nv12 => &self.nv12,
-                PixelLayout::Yuv420p => &self.planar,
-                PixelLayout::Rgba => &self.rgba,
+                PixelLayout::Nv12 => nv12,
+                PixelLayout::Yuv420p => planar,
+                PixelLayout::Rgba => rgba,
             });
             pass.set_bind_group(0, &planes.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         queue.submit([enc.finish()]);
+    }
+
+    /// Build the additive pipelines (used for the two sides of a
+    /// transition) ahead of their first use.
+    pub fn prepare_additive(&mut self, device: &wgpu::Device) {
+        if self.additive.is_some() {
+            return;
+        }
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let blend = wgpu::BlendState { color: add, alpha: add };
+        self.additive = Some(
+            ["fs_nv12", "fs_planar", "fs_rgba"]
+                .map(|entry| make_pipeline(device, &self.shader, &self.pipeline_layout, entry, blend)),
+        );
     }
 
     /// Fill the output with black (video content in timeline gaps). Returns
@@ -395,6 +497,41 @@ impl VideoRenderer {
         });
         Planes { width: img.width, height: img.height, layout: img.layout, y, u, v, bind_group }
     }
+}
+
+fn make_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    entry: &str,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            // Premultiplied alpha: layers composite over what's below.
+            targets: &[Some(wgpu::ColorTargetState {
+                format: OUTPUT_FORMAT,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// The full source frame (no crop).
@@ -491,7 +628,8 @@ fn shader_rect(window: [f32; 4], r: [f32; 4]) -> [f32; 4] {
 
 /// Shader uniform: 3 matrix rows, chroma offset (normalised to texture
 /// coords) plus opacity, the source crop rectangle, the chroma key and the
-/// visible source bounds ([`crop_bounds`]).
+/// visible source bounds ([`crop_bounds`]), and the transition share.
+#[allow(clippy::too_many_arguments)]
 fn params_for(
     color: ColorSpace,
     width: u32,
@@ -500,7 +638,10 @@ fn params_for(
     opacity: f32,
     key: Option<&ChromaKey>,
     edges: &Crop,
-) -> [[f32; 4]; 8] {
+    mix: &Mix,
+    window: [f32; 4],
+) -> [[f32; 4]; 10] {
+    let [mix0, mix1] = mix.rows(window);
     let [r, g, b] = color.yuv_to_rgb_rows();
     let [ox, oy] = color.chroma_offset_px();
     let (key_color, key_params) = match key {
@@ -519,6 +660,8 @@ fn params_for(
         key_color,
         key_params,
         crop_bounds(edges),
+        mix0,
+        mix1,
     ]
 }
 

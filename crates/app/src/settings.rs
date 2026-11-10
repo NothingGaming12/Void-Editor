@@ -21,6 +21,8 @@ pub struct Settings {
     pub project_folder: Option<PathBuf>,
     /// Length of a still image when placed on the timeline, seconds.
     pub image_seconds: f64,
+    /// Length of a new transition, seconds.
+    pub transition_seconds: f64,
     /// Export dialog: last folder, file name and every option. Kept here so a
     /// new project starts from them instead of a default path.
     pub export: void_core::file::ExportPrefs,
@@ -32,6 +34,7 @@ impl Default for Settings {
             proxy_resolution: ProxyResolution::default().label().into(),
             project_folder: None,
             image_seconds: 5.0,
+            transition_seconds: void_core::DEFAULT_TRANSITION_SECONDS,
             export: Default::default(),
         }
     }

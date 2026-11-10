@@ -11,6 +11,7 @@ mod proxy;
 mod stats;
 mod text_layers;
 mod thumbs;
+mod transitions;
 mod video_thread;
 mod waveform;
 
@@ -34,11 +35,18 @@ pub fn offline_sources(project: &Project) -> Vec<SourceId> {
 /// The project as one video track's worker sees it: the other video tracks'
 /// clips removed, so `top_video_at` resolves only this layer (cuts, pre-roll
 /// and scrubbing all stay per layer).
-pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId) -> Arc<Project> {
+///
+/// A track with transitions plays as two sub-lanes
+/// ([`void_core::Track::resolved_lanes`]): clips joined by a transition
+/// alternate between them, each extended over its transitions, so both
+/// pictures of a transition are decoded at once by two ordinary workers.
+/// `sub` picks the sub-lane; a track without transitions is all in sub-lane 0.
+pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId, sub: usize) -> Arc<Project> {
     let has_text = project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text());
     let others =
         project.tracks.iter().any(|t| t.kind == void_core::TrackKind::Video && t.id != track && !t.clips.is_empty());
-    if !others && !has_text {
+    let transitions = project.track(track).is_some_and(|t| t.has_transitions());
+    if !others && !has_text && !transitions && sub == 0 {
         return project;
     }
     let mut p = (*project).clone();
@@ -47,6 +55,10 @@ pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId) -> Ar
             if t.id == track {
                 // Text clips have no frames to decode; the player draws them.
                 t.clips.retain(|c| !c.is_text());
+                if transitions || sub != 0 {
+                    let [a, b] = t.resolved_lanes();
+                    t.clips = if sub == 0 { a } else { b };
+                }
             } else {
                 t.clips.clear();
             }

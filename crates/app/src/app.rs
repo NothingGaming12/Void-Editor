@@ -429,8 +429,13 @@ impl EditorApp {
     pub fn commit(&mut self) {
         // Forget selected clips that no longer exist.
         let project = &self.project;
-        self.selection
-            .retain(|id| project.clip(*id).is_some() || project.zoom(*id).is_some() || project.blur(*id).is_some());
+        let transitions: Vec<_> = project.transitions().iter().map(|t| t.transition.id).collect();
+        self.selection.retain(|id| {
+            project.clip(*id).is_some()
+                || project.zoom(*id).is_some()
+                || project.blur(*id).is_some()
+                || transitions.contains(id)
+        });
         self.offline = void_engine::offline_sources(&self.project);
         self.timeline.offline = self.offline.clone();
         self.session.touch();
@@ -594,7 +599,8 @@ impl EditorApp {
                 let ids = self.project.with_links(&selected);
                 self.edit("Delete", |p| {
                     p.delete(&ids);
-                    let blocks = p.delete_zooms(&selected) | p.delete_blurs(&selected);
+                    let blocks =
+                        p.delete_zooms(&selected) | p.delete_blurs(&selected) | p.remove_transitions(&selected);
                     blocks || !ids.is_empty()
                 });
             }
@@ -602,7 +608,7 @@ impl EditorApp {
                 let ids: Vec<ClipId> = self.selection.iter().copied().collect();
                 self.edit("Ripple delete", |p| {
                     // Zoom blocks have nothing to close up: they're just removed.
-                    let blocks = p.delete_zooms(&ids) | p.delete_blurs(&ids);
+                    let blocks = p.delete_zooms(&ids) | p.delete_blurs(&ids) | p.remove_transitions(&ids);
                     p.ripple_delete(&ids);
                     blocks || !ids.is_empty()
                 });
@@ -610,6 +616,7 @@ impl EditorApp {
             Action::AddText => self.add_text(),
             Action::AddZoom => self.add_zoom(),
             Action::AddBlur => self.add_blur(),
+            Action::AddTransition => self.add_transition(),
             Action::ToggleChromaKey => self.toggle_chroma_key(),
             Action::ToggleZoomEditView => {
                 self.zoom_edit_view = !self.zoom_edit_view;
@@ -809,6 +816,10 @@ impl eframe::App for EditorApp {
             let (w, h) = (self.project.width, self.project.height);
             let shown = self.player.layers();
             upload(&mut self.renderer, &mut self.texture, frame, &shown, zoom, &blurs, unkeyed, w, h);
+            if let Some(rs) = frame.wgpu_render_state() {
+                // Before the first transition plays, not during it.
+                self.renderer.prepare_pairs(&rs.device, &self.player.transition_slots());
+            }
             self.drawn_blurs = blurs;
             if let (Some(b), Some(t)) = (&mut self.bench, self.player.shown_time()) {
                 b.on_presented(&self.player, t);
@@ -838,6 +849,7 @@ impl eframe::App for EditorApp {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let project = self.player.project().clone();
+                self.timeline.transition_length = self.transition_length();
                 self.timeline.show(
                     ui,
                     &self.theme,
@@ -1040,6 +1052,7 @@ fn upload(
                 key: l.key.filter(|_| !unkeyed),
                 crop: l.crop,
                 text: l.native_size.is_some(),
+                mix: l.mix,
             }
         })
         .collect();

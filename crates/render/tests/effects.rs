@@ -30,6 +30,7 @@ fn layer(slot: u64, data: &[u8], key: Option<ChromaKey>) -> Layer<'_> {
         key,
         crop: Default::default(),
         text: false,
+        mix: None,
     }
 }
 

@@ -21,7 +21,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 4 | Background proxies with transparent switching | done |
 | 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
-| 7 | Overlays and transforms, clip speed, text, zoom lane (in review), blur and chroma key (in review), crop (in review); transitions | in progress |
+| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop; transitions (in review) | done (transitions in review) |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
 | 9 | Polish, Windows port | planned |
 
@@ -83,6 +83,12 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - The timeline shows the speed on the clip ("200%"; "· resampled" when keep pitch is off).
 - **Blur.** A blur lane under the zoom lane holds blur blocks. Each block blurs rectangles and ellipses you place on the preview (Gaussian or mosaic, adjustable strength), for its time range only. Blocks can overlap: they stack into sub-lanes and apply top lane first (drag a block up or down to reorder). Captions on top of the picture stay sharp unless the block's "Blur text too" is on. Shapes follow the picture under a zoom. Press `B` to add one.
 - **Crop.** Per video or image clip: cut any of the four edges off the picture (fractions of the source frame). Drag the bar handles in the middle of each edge of the selected picture on the preview (the uncropped frame is outlined while you drag), or type **Left / Right / Top / Bottom** percentages in the properties panel (**Reset** shows the whole frame). The rest of the picture stays where it was, the cut parts show the layers below, and it works with move/scale, zoom, blur, chroma key and Shorts framing. Each drag is one undo step.
+- **Transitions.** Between two clips that touch on the same track: cross dissolve, dip to black, and wipes left / right / up / down (with a soft edge).
+  - **Ctrl+D** adds a cross dissolve of the default length (0.5 s) to the cuts between the selected clips, or with none selected to the cut nearest the playhead. Right-click a cut on the timeline to pick the type directly. The linked audio on the same cut gets a crossfade of the same length (equal power, so the loudness stays even); audio cuts can also have a crossfade on their own.
+  - A transition is drawn as a box across the cut, along the bottom of the track. **Drag either end** to change its length (it stays centred on the cut and snaps to frames); click it to select it, **Delete** removes it. The properties panel has the type, the length and Remove. Right-click it to change the type.
+  - The clips don't move and the timeline keeps its length: during the transition each clip plays a little of its footage from beyond the cut. Where a clip has none (it runs to the very start or end of its file) its edge frame is held and its audio is silent there.
+  - Each side keeps its own speed, crop, position, scale and chroma key; zoom and blur apply to the blended picture. Ripple edits keep transitions; an edit that opens a gap at the cut, or removes either clip, removes the transition, and shortening a clip shortens it.
+  - The default length is in the properties panel with nothing selected (**Transition length**). Text clips have fades instead.
 - **Chroma key.** Per clip, in the properties panel: pick the colour (eyedropper on the preview), tolerance, softness and spill reduction. `Shift+K` toggles a green-screen key on the selected clips.
 - **Zoom.** A zoom lane sits above V1 with zoom blocks. A block zooms the whole composited picture (footage, overlays and text) in the preview and in export, with no keyframes.
   - **Z** adds a block: over the in/out marks if set, else over the selected clips, else 3 s at the playhead. A block that would overlap another is cut short; with no room at all you get a message.
@@ -141,6 +147,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Delete / Shift+Delete | Delete (leave gap) / ripple delete |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+] / Ctrl+[ | Clip speed faster / slower |
+| Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead) |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
 | B / Shift+K | Add blur block / chroma key on or off for the selected clips |
 | N | Toggle snapping |
@@ -158,7 +165,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | File | Purpose |
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
-| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`), `image_seconds = 5.0` (still-image length on placement), `project_folder` (where New Project starts), and an `[export]` table with the export dialog's last folder, file name and options (written by the app; delete it to reset). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
+| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`), `image_seconds = 5.0` (still-image length on placement), `transition_seconds = 0.5` (length of a new transition), `project_folder` (where New Project starts), and an `[export]` table with the export dialog's last folder, file name and options (written by the app; delete it to reset). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
 | `~/.local/share/void-editor/autosave/` | Autosaves of open projects (one per window). Deleted after a save or a clean exit; whatever is left after a crash is offered for restore at the next start. |
 | `~/.local/share/void-editor/recent.txt` | The recent projects list. |
 | `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |

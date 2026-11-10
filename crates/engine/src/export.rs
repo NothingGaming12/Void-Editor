@@ -1033,12 +1033,13 @@ fn is_still(source: &void_core::Source) -> bool {
     source.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still)
 }
 
-/// Layer worker: sends `track`'s frame for each of the `total` output frames, in
-/// order, into a bounded queue. Stops after an error, on cancel, or when the
+/// Layer worker: sends the frame of `clips` (a track, or one sub-lane of a
+/// track with transitions) for each of the `total` output frames, in order,
+/// into a bounded queue. Stops after an error, on cancel, or when the
 /// compositor hangs up.
 fn decode_layer(
     project: &Project,
-    track: &void_core::Track,
+    clips: &[void_core::Clip],
     start: Time,
     total: u64,
     fps: Rational,
@@ -1051,8 +1052,10 @@ fn decode_layer(
             return;
         }
         let t = start + Time::from_frame(i as i64, fps);
-        let item = match track.clip_at(t).and_then(|c| Some((c, project.source(c.source)?))) {
-            Some((clip, src)) => frames.frame(src, clip.source_time(t)),
+        let item = match crate::transitions::clip_at(clips, t).and_then(|c| Some((c, project.source(c.source)?))) {
+            // `held`: a clip extended over a transition holds its edge frame
+            // where its file has no more media (as the preview does).
+            Some((clip, src)) => frames.frame(src, src.held(clip.source_time(t))),
             None => Ok(None),
         };
         let failed = item.is_err();
@@ -1094,16 +1097,24 @@ fn encode_video(
     // Bottom to top; empty tracks never show anything.
     let tracks: Vec<&void_core::Track> =
         project.tracks_of(TrackKind::Video).filter(|tr| !tr.clips.is_empty()).collect();
+    let lanes: Vec<[Vec<void_core::Clip>; 2]> = tracks.iter().map(|tr| tr.resolved_lanes()).collect();
     let mut last_notify = Instant::now();
     std::thread::scope(|scope| {
+        // One worker per track; a track with transitions has two sub-lanes
+        // (`Track::resolved_lanes`, the same split the preview's workers
+        // use), so both pictures of a transition are decoded.
         let mut workers = Vec::new();
-        for &track in &tracks {
-            let (tx, rx) = sync_channel(LAYER_QUEUE);
-            std::thread::Builder::new()
-                .name(format!("export-layer-{}", track.id))
-                .spawn_scoped(scope, move || decode_layer(project, track, start, total, fps, tx, cancel))
-                .context("starting a layer decoder")?;
-            workers.push(rx);
+        for (&track, lanes) in tracks.iter().zip(&lanes) {
+            let mut subs = Vec::new();
+            for (sub, clips) in lanes.iter().enumerate().take(1 + track.has_transitions() as usize) {
+                let (tx, rx) = sync_channel(LAYER_QUEUE);
+                std::thread::Builder::new()
+                    .name(format!("export-layer-{}-{sub}", track.id))
+                    .spawn_scoped(scope, move || decode_layer(project, clips, start, total, fps, tx, cancel))
+                    .context("starting a layer decoder")?;
+                subs.push(rx);
+            }
+            workers.push(subs);
         }
         // Returning (error or done) drops the receivers, which stops the workers
         // at their next send; the scope then joins them.
@@ -1118,12 +1129,16 @@ fn encode_video(
             let view = project.zoom_view_at(t);
             let window = void_render::zoom_window(window, view);
             let text_scale = text_scale * view.map_or(1.0, |v| (1.0 / v[2]).round().max(1.0));
-            // (slot, clip, picture, size of a text picture in canvas pixels, opacity)
+            // (slot, clip, picture, size of a text picture in canvas pixels, opacity, transition share)
             let mut shown = Vec::with_capacity(tracks.len());
-            for (track, rx) in tracks.iter().zip(&workers) {
-                let frame = rx.recv().map_err(|_| anyhow::anyhow!("a layer decoder stopped"))??;
-                let Some(clip) = track.clip_at(t) else { continue };
-                if let Some(text) = crate::text_of(clip) {
+            for ((track, lanes), subs) in tracks.iter().zip(&lanes).zip(&workers) {
+                let mut frames = [None, None];
+                for (sub, rx) in subs.iter().enumerate() {
+                    frames[sub] = rx.recv().map_err(|_| anyhow::anyhow!("a layer decoder stopped"))??;
+                }
+                if let Some(clip) = track.clip_at(t)
+                    && let Some(text) = crate::text_of(clip)
+                {
                     if let Some(p) = texts.get(text, canvas, text_scale) {
                         let opacity = clip.transform.opacity * clip.fade_opacity(t);
                         shown.push((
@@ -1132,15 +1147,22 @@ fn encode_video(
                             p.frame.clone(),
                             Some(p.size),
                             opacity,
+                            None,
                         ));
                     }
-                } else if let Some(frame) = frame {
-                    shown.push((track.id as u64, clip, frame, None, clip.transform.opacity));
+                    continue;
+                }
+                // One clip, or the two sides of a transition with their weights.
+                for part in crate::transitions::parts(track, lanes, t, canvas) {
+                    if let Some(frame) = frames[part.sub].clone() {
+                        let slot = crate::transitions::slot(track.id, part.sub);
+                        shown.push((slot, part.clip, frame, None, part.clip.transform.opacity, part.mix));
+                    }
                 }
             }
             let layers: Vec<Layer> = shown
                 .iter()
-                .map(|(slot, clip, vf, native, opacity)| Layer {
+                .map(|(slot, clip, vf, native, opacity, mix)| Layer {
                     slot: *slot,
                     frame_id: vf.id,
                     image: YuvImage {
@@ -1161,6 +1183,7 @@ fn encode_video(
                     key: if native.is_some() { None } else { clip.chroma_key },
                     crop: if native.is_some() { void_core::Crop::NONE } else { clip.crop },
                     text: native.is_some(),
+                    mix: *mix,
                 })
                 .collect();
             // The blur lane: every block under this frame, in lane order,

@@ -88,6 +88,8 @@ impl Project {
                 // The cut point gets no fade; each half keeps its outer fade.
                 fade_in: Time::ZERO,
                 fade_out: clip.fade_out.min(clip.end() - at),
+                // The new cut has no transition; the left half keeps the one into it.
+                transition_in: None,
                 ..clip
             };
             let left = self.clip_mut(id).unwrap();
@@ -97,6 +99,7 @@ impl Project {
             created.push(right.id);
             self.track_mut(track).unwrap().insert(right);
         }
+        self.fit_transitions();
         created
     }
 
@@ -109,8 +112,16 @@ impl Project {
     /// Remove clips, leaving gaps (does not expand links; use [`Self::with_links`]).
     pub fn delete(&mut self, ids: &[ClipId]) {
         for t in &mut self.tracks {
+            // A transition goes with either of its clips (also when the gap
+            // is rippled shut afterwards and another clip becomes the neighbour).
+            for i in 1..t.clips.len() {
+                if ids.contains(&t.clips[i - 1].id) {
+                    t.clips[i].transition_in = None;
+                }
+            }
             t.clips.retain(|c| !ids.contains(&c.id));
         }
+        self.fit_transitions();
     }
 
     /// Remove clips (and their links) and close the gaps they leave.
@@ -258,6 +269,7 @@ impl Project {
         for t in &mut self.tracks {
             t.clips.sort_by_key(|c| c.start);
         }
+        self.fit_transitions();
         grow
     }
 
@@ -312,6 +324,7 @@ impl Project {
             return false;
         }
         *self = next;
+        self.fit_transitions();
         true
     }
 
@@ -425,12 +438,22 @@ impl Project {
         }) {
             return false;
         }
-        self.delete(&moving_ids);
+        // A transition moves along only when both of its clips do.
+        let kept: Vec<ClipId> = moving_ids
+            .iter()
+            .copied()
+            .filter(|&id| self.cut_before(id).is_some_and(|p| moving_ids.contains(&p)))
+            .collect();
+        self.tracks.iter_mut().for_each(|t| t.clips.retain(|c| !moving_ids.contains(&c.id)));
         for (kind, idx, mut c) in plan {
+            if !kept.contains(&c.id) {
+                c.transition_in = None;
+            }
             c.start += delta;
             let dest = self.tracks_of(kind).nth(idx).unwrap().id;
             self.track_mut(dest).unwrap().insert(c);
         }
+        self.fit_transitions();
         true
     }
 

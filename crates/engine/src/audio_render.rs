@@ -130,10 +130,8 @@ impl TimelineAudio {
         self.adopt_prefetched();
         let Some(pf) = &mut self.prefetcher else { return };
         let project = self.project.clone();
-        for clip in project
-            .tracks_of(TrackKind::Audio)
-            .flat_map(|t| t.clips.iter())
-            .filter(|c| c.start >= from && c.start < from + PREFETCH_AHEAD)
+        let tracks: Vec<_> = project.tracks_of(TrackKind::Audio).map(playing_clips).collect();
+        for clip in tracks.iter().flat_map(|t| t.iter()).filter(|c| c.start >= from && c.start < from + PREFETCH_AHEAD)
         {
             let StreamRef::Audio(stream) = clip.stream else { continue };
             if self.readers.contains_key(&clip.id) || pf.pending.contains(&clip.id) || pf.failed.contains(&clip.id) {
@@ -145,7 +143,7 @@ impl TimelineAudio {
                 path: source.path.clone(),
                 name: source.name.clone(),
                 stream,
-                at: clip.source_in,
+                at: clip.source_in.max(Time::ZERO),
                 speed: clip.speed,
                 keep_pitch: clip.keep_pitch,
             };
@@ -206,10 +204,16 @@ impl TimelineAudio {
             if track_gain == 0.0 {
                 continue;
             }
-            for clip in track.clips.iter().filter(|c| c.start < end && c.end() > start) {
+            // A track with crossfades plays as two overlapping sub-lanes, the
+            // clips extended over their transitions with fades to match.
+            let lanes = playing_clips(track);
+            for clip in lanes.iter().filter(|c| c.start < end && c.end() > start) {
                 let StreamRef::Audio(stream) = clip.stream else { continue };
                 let Some(source) = project.source(clip.source) else { continue };
-                let i0 = self.frames_between(start, clip.start.max(start));
+                // Before the start of the file (a crossfade without a handle
+                // there) the clip is silent; past its end the reader is.
+                let from = clip.start.max(clip.timeline_time(Time::ZERO));
+                let i0 = self.frames_between(start, from.max(start)).min(frames);
                 let i1 = self.frames_between(start, clip.end().min(end)).min(frames);
                 if i1 <= i0 {
                     continue;
@@ -225,7 +229,7 @@ impl TimelineAudio {
                     continue;
                 }
                 let first_frame = self.frames_between(clip.start, at) as u64;
-                let src_time = clip.source_time(at);
+                let src_time = clip.source_time(at).max(Time::ZERO);
                 let rate = self.rate;
                 let reader = match self.readers.entry(clip.id) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -265,7 +269,8 @@ impl TimelineAudio {
         if self.readers.len() <= 16 {
             return;
         }
-        let window = Time(10 * TICKS_PER_SECOND);
+        // Wide enough to cover a clip extended over a transition.
+        let window = Time(15 * TICKS_PER_SECOND);
         let keep: Vec<ClipId> = self
             .project
             .tracks_of(TrackKind::Audio)
@@ -275,6 +280,18 @@ impl TimelineAudio {
             .collect();
         self.readers.retain(|id, _| keep.contains(id));
     }
+}
+
+/// The clips of an audio track as they play: the track's own, or with
+/// crossfades both sub-lanes of [`void_core::Track::resolved_lanes`] (which
+/// overlap during each crossfade and are summed by the mixer).
+fn playing_clips(track: &void_core::Track) -> std::borrow::Cow<'_, [Clip]> {
+    if !track.has_transitions() {
+        return std::borrow::Cow::Borrowed(&track.clips);
+    }
+    let [mut a, b] = track.resolved_lanes();
+    a.extend(b);
+    std::borrow::Cow::Owned(a)
 }
 
 impl ClipReader {

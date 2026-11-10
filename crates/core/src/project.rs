@@ -8,6 +8,7 @@
 use crate::effects::{BlurBlock, ChromaKey};
 use crate::file::Fingerprint;
 use crate::text::TextClip;
+use crate::transition::Transition;
 use crate::zoom::ZoomBlock;
 use crate::{Rational, Time};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,17 @@ pub struct Source {
     /// to detect moved or replaced media on load (`None`: not computed).
     #[serde(default)]
     pub fingerprint: Option<Fingerprint>,
+}
+
+impl Source {
+    /// `source_time` kept inside the file's picture: before the start it is
+    /// the first frame, past the end the last one. A clip extended over a
+    /// transition reaches outside its file when it has no handle there, and
+    /// holds its edge frame.
+    pub fn held(&self, source_time: Time) -> Time {
+        let frame = self.video.as_ref().map_or(Time::ZERO, |v| Time::from_frame(1, v.frame_rate));
+        source_time.min(self.duration - frame).max(Time::ZERO)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +139,11 @@ pub struct Clip {
     /// it was, the cut parts become transparent.
     #[serde(default, skip_serializing_if = "Crop::is_none")]
     pub crop: Crop,
+    /// Transition from the previous clip on the track into this one. It
+    /// exists only while that clip ends exactly where this one starts (see
+    /// [`crate::transition`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_in: Option<Transition>,
 }
 
 fn yes() -> bool {
@@ -465,7 +482,7 @@ impl Project {
             max = max.max(t.id as u64);
             t.clips.sort_by_key(|c| c.start);
             for c in &mut t.clips {
-                max = max.max(c.id).max(c.link.unwrap_or(0));
+                max = max.max(c.id).max(c.link.unwrap_or(0)).max(c.transition_in.map_or(0, |t| t.id));
                 c.speed = c.speed.checked();
                 c.chroma_key = c.chroma_key.map(ChromaKey::clamped);
                 c.crop = c.crop.clamped();
@@ -478,6 +495,7 @@ impl Project {
         max = self.blurs.iter().fold(max, |m, b| m.max(b.id));
         self.fit_zooms();
         self.fit_blurs();
+        self.fit_transitions();
         self.next_id = self.next_id.max(max + 1);
     }
 
@@ -499,13 +517,10 @@ impl Project {
     pub fn remove_source(&mut self, id: SourceId) -> Option<usize> {
         let i = self.sources.iter().position(|s| s.id == id)?;
         self.sources.remove(i);
-        let mut removed = 0;
-        for t in &mut self.tracks {
-            let before = t.clips.len();
-            t.clips.retain(|c| c.source != id);
-            removed += before - t.clips.len();
-        }
-        Some(removed)
+        let ids: Vec<ClipId> =
+            self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.source == id).map(|c| c.id).collect();
+        self.delete(&ids);
+        Some(ids.len())
     }
 
     pub fn source(&self, id: SourceId) -> Option<&Source> {
@@ -630,7 +645,9 @@ impl Project {
         self.tracks_of(TrackKind::Video).rev().find_map(|track| {
             let clip = track.clip_at(t)?;
             let source = self.source(clip.source)?;
-            Some(VideoHit { clip, source, source_time: clip.source_time(t) })
+            // A clip extended over a transition can reach outside its file
+            // (no handle there): hold the edge frame.
+            Some(VideoHit { clip, source, source_time: source.held(clip.source_time(t)) })
         })
     }
 
@@ -708,6 +725,7 @@ impl Project {
             text: None,
             chroma_key: None,
             crop: Crop::NONE,
+            transition_in: None,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id

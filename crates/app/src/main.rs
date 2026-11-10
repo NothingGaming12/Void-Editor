@@ -27,6 +27,7 @@ mod text_props;
 mod theme;
 mod thumbs;
 mod timeline;
+mod transition_ui;
 mod zoom_ui;
 
 use anyhow::Result;
