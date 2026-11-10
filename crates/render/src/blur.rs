@@ -17,6 +17,8 @@ pub struct BlurPass {
     pub ellipse: bool,
     /// Pixelate instead of a Gaussian blur.
     pub mosaic: bool,
+    /// Fill with opaque black instead (no taps; `mosaic` and `strength` are ignored).
+    pub black: bool,
     /// 0…1: blur radius or mosaic cell size.
     pub strength: f32,
     /// Also blur text drawn on top of the picture (the block's `blur_text`):
@@ -40,6 +42,7 @@ impl BlurPass {
                     rect: r.rect,
                     ellipse: r.shape == void_core::BlurShape::Ellipse,
                     mosaic: block.kind == void_core::BlurKind::Mosaic,
+                    black: block.kind == void_core::BlurKind::BlackBox,
                     strength: block.strength,
                     text: block.blur_text,
                 })
@@ -73,6 +76,7 @@ pub struct BlurRenderer {
     horizontal: wgpu::RenderPipeline,
     vertical: wgpu::RenderPipeline,
     mosaic: wgpu::RenderPipeline,
+    fill: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     /// One uniform buffer per pass of the frame being built.
     uniforms: Vec<wgpu::Buffer>,
@@ -157,6 +161,7 @@ impl BlurRenderer {
             horizontal: pipeline("fs_h", None),
             vertical: pipeline("fs_v", over),
             mosaic: pipeline("fs_mosaic", over),
+            fill: pipeline("fs_fill", over),
             layout,
             sampler,
             uniforms: vec![],
@@ -183,7 +188,7 @@ impl BlurRenderer {
             return;
         }
         self.ensure_scratch(device, size);
-        let needed = jobs.iter().map(|j| if j.mosaic { 1 } else { 2 }).sum::<usize>();
+        let needed = jobs.iter().map(|j| if j.mosaic || j.black { 1 } else { 2 }).sum::<usize>();
         while self.uniforms.len() < needed {
             self.uniforms.push(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("blur params"),
@@ -233,7 +238,10 @@ impl BlurRenderer {
                 pass.set_scissor_rect(area[0], area[1], area[2], area[3]);
                 pass.draw(0..3, 0..1);
             };
-            if job.mosaic {
+            if job.black {
+                // A fill reads nothing; any bound texture will do.
+                run(&mut enc, &self.fill, &scratch.copy.1, &out_view, job.params([0.0, 0.0]), job.area);
+            } else if job.mosaic {
                 // The pass reads what it overwrites, so read a copy of the region.
                 let [x, y, w, h] = job.padded;
                 enc.copy_texture_to_texture(
@@ -295,6 +303,7 @@ struct Job {
     rect_uv: [f32; 4],
     ellipse: bool,
     mosaic: bool,
+    black: bool,
     /// Gaussian: sigma and tap spacing in output pixels, taps per side.
     sigma: f32,
     spacing: f32,
@@ -337,6 +346,7 @@ impl Job {
             rect_uv,
             ellipse: p.ellipse,
             mosaic: p.mosaic,
+            black: p.black,
             sigma,
             spacing,
             taps,

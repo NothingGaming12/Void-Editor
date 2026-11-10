@@ -372,7 +372,7 @@ fn version_7_file_migrates() {
     assert_eq!(f.project.blur_lanes(), 2);
     assert_eq!(f.project.zooms.len(), 1);
     let text = file::to_string(&f);
-    assert!(text.contains("version: 10") && !text.contains("crop:"));
+    assert!(text.contains(&format!("version: {}", file::VERSION)) && !text.contains("crop:"));
     assert_eq!(file::from_str(&text).unwrap(), f);
 }
 
@@ -394,7 +394,7 @@ fn version_8_file_migrates() {
     let v1 = f.project.tracks_of(TrackKind::Video).next().unwrap();
     assert_eq!(v1.resolved_lanes(), [v1.clips.clone(), vec![]], "plays exactly as before");
     let text = file::to_string(&f);
-    assert!(text.contains("version: 10") && !text.contains("transition_in"));
+    assert!(text.contains(&format!("version: {}", file::VERSION)) && !text.contains("transition_in"));
     assert_eq!(file::from_str(&text).unwrap(), f);
     // The cuts are there to take transitions now.
     let mut p = f.project.clone();
@@ -414,7 +414,7 @@ fn version_9_file_migrates() {
     assert!(clips.iter().all(|c| !c.reverse));
     assert!(!f.project.transitions().is_empty(), "transitions survive the migration");
     let text = file::to_string(&f);
-    assert!(text.contains("version: 10") && !text.contains("reverse"));
+    assert!(text.contains(&format!("version: {}", file::VERSION)) && !text.contains("reverse"));
     assert_eq!(file::from_str(&text).unwrap(), f);
     // The clips can be reversed now, and the choice is saved and loaded.
     let mut p = f.project.clone();
@@ -521,4 +521,27 @@ fn effects_round_trip_and_repair() {
     assert_eq!(fixed.blurs[0].strength, 1.0);
     let key = fixed.tracks.iter().flat_map(|t| &t.clips).find_map(|c| c.chroma_key).unwrap();
     assert_eq!(key.tolerance, 0.0);
+}
+
+#[test]
+fn version_10_file_migrates() {
+    // Saved by the v10 build (main at 929fbbb, `void-bench effects` blur-stack:
+    // 60 Gaussian / mosaic blocks in three sub-lanes with captions): everything
+    // loads unchanged, and a block can become a black box and be saved.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v10.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(f.project.blurs.len() >= 60);
+    assert!(f.project.blurs.iter().all(|b| b.kind != BlurKind::BlackBox));
+    let text = file::to_string(&f);
+    assert!(!text.contains("BlackBox"));
+    assert_eq!(file::from_str(&text).unwrap(), f);
+    let mut p = f.project.clone();
+    let id = p.blurs[0].id;
+    let mut b = p.blurs[0].clone();
+    b.kind = BlurKind::BlackBox;
+    assert!(p.set_blur(id, &b));
+    let g = file::from_str(&file::to_string(&ProjectFile::new(p.clone()))).unwrap();
+    assert_eq!(g.project, p);
+    assert_eq!(g.project.blur(id).unwrap().kind, BlurKind::BlackBox);
 }

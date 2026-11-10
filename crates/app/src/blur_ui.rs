@@ -278,6 +278,8 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
         ui.label(RichText::new("Type").color(r.text_hint));
         ui.selectable_value(&mut kind, BlurKind::Gaussian, "Gaussian").on_hover_text("A smooth blur");
         ui.selectable_value(&mut kind, BlurKind::Mosaic, "Mosaic").on_hover_text("Pixelate into flat squares");
+        ui.selectable_value(&mut kind, BlurKind::BlackBox, "Black box")
+            .on_hover_text("Cover the region with solid black");
     });
     if kind != block.kind {
         let mut params = block.clone();
@@ -285,19 +287,22 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
         app.edit("Blur type", |p| p.set_blur(id, &params));
     }
 
-    let mut strength = block.strength * 100.0;
-    let resp = row(ui, "Strength", r.text_hint, |ui| {
-        ui.add(egui::DragValue::new(&mut strength).range(0.0..=100.0).speed(0.5).fixed_decimals(0).suffix(" %"))
-            .on_hover_text("Blur radius, or the size of the mosaic squares")
-    });
-    if resp.changed() {
-        let mut params = block.clone();
-        params.strength = strength / 100.0;
-        let mut p = app.project.clone();
-        p.set_blur(id, &params);
-        app.apply_live(LABEL, p, false);
-    } else if !resp.dragged() && !resp.has_focus() && !ui.input(|i| i.pointer.any_down()) {
-        app.finish_live(LABEL);
+    // A black box has no strength.
+    if block.kind != BlurKind::BlackBox {
+        let mut strength = block.strength * 100.0;
+        let resp = row(ui, "Strength", r.text_hint, |ui| {
+            ui.add(egui::DragValue::new(&mut strength).range(0.0..=100.0).speed(0.5).fixed_decimals(0).suffix(" %"))
+                .on_hover_text("Blur radius, or the size of the mosaic squares")
+        });
+        if resp.changed() {
+            let mut params = block.clone();
+            params.strength = strength / 100.0;
+            let mut p = app.project.clone();
+            p.set_blur(id, &params);
+            app.apply_live(LABEL, p, false);
+        } else if !resp.dragged() && !resp.has_focus() && !ui.input(|i| i.pointer.any_down()) {
+            app.finish_live(LABEL);
+        }
     }
 
     let mut blur_text = block.blur_text;

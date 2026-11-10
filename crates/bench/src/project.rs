@@ -483,7 +483,7 @@ pub fn zoom(file: &Path, out: &Path) -> Result<()> {
 
 /// Write effect benchmark projects into `out`: `blur-few.void` (one 60 s clip
 /// with five blur blocks: Gaussian and mosaic, rectangles and ellipses, one
-/// with two regions), `blur-heavy.void` (blocks back to back for the whole
+/// with two regions), `blur-black.void` (blur-heavy with black boxes), `blur-heavy.void` (blocks back to back for the whole
 /// clip, each with six large regions at full strength, Gaussian and mosaic
 /// alternating, so the picture is blurred all the time), `key.void` (the
 /// clip with a second copy chroma-keyed over it, half size) and `key-blur.void`
@@ -551,10 +551,14 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
             add(p, 2.0 + 9.0 * i as f64, 5.0, kind, strength, regions);
         }
     };
-    let heavy = |p: &mut Project| {
+    let heavy = |p: &mut Project, black: bool| {
         use BlurShape::{Ellipse, Rectangle};
         for i in 0..(length / 2.0) as usize {
-            let kind = if i % 2 == 0 { BlurKind::Gaussian } else { BlurKind::Mosaic };
+            let kind = match (black, i % 2) {
+                (true, _) => BlurKind::BlackBox,
+                (_, 0) => BlurKind::Gaussian,
+                _ => BlurKind::Mosaic,
+            };
             let regions = (0..6)
                 .map(|j| {
                     let (x, y) = (0.05 + 0.3 * (j % 3) as f32, 0.05 + 0.45 * (j / 3) as f32);
@@ -587,8 +591,11 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     few(&mut p);
     write(p, "blur-few")?;
     let (mut p, _) = base();
-    heavy(&mut p);
+    heavy(&mut p, false);
     write(p, "blur-heavy")?;
+    let (mut p, _) = base();
+    heavy(&mut p, true);
+    write(p, "blur-black")?;
     let (mut p, id) = base();
     keyed(&mut p, id);
     write(p, "key")?;
@@ -597,7 +604,7 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     few(&mut p);
     write(p, "key-blur")?;
     let (mut p, _) = base();
-    heavy(&mut p);
+    heavy(&mut p, false);
     for i in 0..(length / 4.0) as usize {
         use BlurShape::{Ellipse, Rectangle};
         let at = 4.0 * i as f64;

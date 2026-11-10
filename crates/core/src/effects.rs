@@ -76,6 +76,8 @@ pub enum BlurKind {
     Gaussian,
     /// Pixelate: the region becomes a grid of flat cells.
     Mosaic,
+    /// A solid opaque black fill; strength does not apply.
+    BlackBox,
 }
 
 /// One region of a blur block, in canvas fractions (`[x, y, w, h]`, y down).
