@@ -765,9 +765,16 @@ impl TimelineView {
             }
             let header = Rect::from_min_max(rect.min, Pos2::new(lanes_x, rect.bottom()));
             let lane = Rect::from_min_max(Pos2::new(lanes_x, rect.top()), rect.max);
-            rows_painter.rect_filled(header, 0.0, r.panel);
-            rows_painter.rect_filled(lane, 0.0, r.lanes);
             let track = row.track.and_then(|id| project.track(id));
+            rows_painter.rect_filled(header, 0.0, r.panel);
+            // Effect lanes (zoom, blur) sit on the panel colour; tracks on `lanes`.
+            rows_painter.rect_filled(lane, 0.0, if track.is_some() { r.lanes } else { r.panel });
+            // A strip in the track type's colour down the header's left edge.
+            if let Some(t) = track {
+                let kind = if t.kind == TrackKind::Audio { ClipKind::Audio } else { ClipKind::Video };
+                let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + 3.0, header.bottom()));
+                rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.panel, theme.clip_color(kind), 0.7));
+            }
             let (name, color) = match track {
                 // The zoom lane's header holds the add-track buttons.
                 None if row.blur => ("Blur".to_string(), r.text_hint),
@@ -784,7 +791,11 @@ impl TimelineView {
                 name_pos,
                 if is_audio { Align2::LEFT_TOP } else { Align2::LEFT_CENTER },
                 name,
-                FontId::proportional(if track.is_none() { 11.0 } else { 13.0 }),
+                if track.is_none() {
+                    FontId::proportional(crate::style::TEXT_SMALL)
+                } else {
+                    crate::style::semibold(crate::style::TEXT_BODY)
+                },
                 color,
             );
             // Right-click a header: delete the track (the last of a kind stays).
@@ -834,7 +845,7 @@ impl TimelineView {
                         lane.left_center() + Vec2::new(8.0, 0.0),
                         Align2::LEFT_CENTER,
                         "Blur lane · B adds a blur block",
-                        FontId::proportional(11.0),
+                        FontId::proportional(crate::style::TEXT_SMALL),
                         r.text_disabled,
                     );
                 }
@@ -857,7 +868,7 @@ impl TimelineView {
                         lane.left_center() + Vec2::new(8.0, 0.0),
                         Align2::LEFT_CENTER,
                         "Zoom lane · Z adds a zoom block",
-                        FontId::proportional(11.0),
+                        FontId::proportional(crate::style::TEXT_SMALL),
                         r.text_disabled,
                     );
                 }
@@ -930,7 +941,7 @@ impl TimelineView {
         }
         painter.line_segment(
             [Pos2::new(lanes_x, body.top()), Pos2::new(lanes_x, body.bottom())],
-            Stroke::new(1.0, r.border),
+            Stroke::new(1.0, r.border_subtle),
         );
 
         // In/out marks: shaded range over ruler and lanes, with edge lines.
@@ -996,9 +1007,16 @@ impl TimelineView {
         // Playhead on top of everything.
         let x = self.x(lanes, playhead);
         if x >= lanes.left() && x <= lanes.right() {
-            painter.line_segment([Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())], Stroke::new(1.5, r.accent));
-            let head =
-                vec![Pos2::new(x - 6.0, ruler.top()), Pos2::new(x + 6.0, ruler.top()), Pos2::new(x, ruler.top() + 9.0)];
+            painter.line_segment([Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())], Stroke::new(1.0, r.accent));
+            // A tab with a point, sitting in the ruler.
+            let top = ruler.top();
+            let head = vec![
+                Pos2::new(x - 5.0, top),
+                Pos2::new(x + 5.0, top),
+                Pos2::new(x + 5.0, top + 6.0),
+                Pos2::new(x, top + 11.0),
+                Pos2::new(x - 5.0, top + 6.0),
+            ];
             painter.add(egui::Shape::convex_polygon(head, r.accent, Stroke::NONE));
         }
         action
@@ -1518,7 +1536,7 @@ impl TimelineView {
 
     fn draw_ruler(&self, painter: &egui::Painter, theme: &Theme, ruler: Rect, project: &Project) {
         let r = &theme.roles;
-        painter.rect_filled(ruler, 0.0, r.widget);
+        painter.rect_filled(ruler, 0.0, r.panel);
         let fps = project.frame_rate.as_f64();
         // Smallest "nice" major step at least 90 px apart.
         let frame = 1.0 / fps;
@@ -1564,12 +1582,12 @@ impl TimelineView {
                     Pos2::new(x + 4.0, ruler.top() + 3.0),
                     Align2::LEFT_TOP,
                     ruler_label(secs, major < 1.0, fps),
-                    FontId::monospace(10.5),
+                    crate::style::mono(crate::style::TEXT_MICRO),
                     r.text_hint,
                 );
             }
         }
-        painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, r.border));
+        painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, r.border_subtle));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1664,6 +1682,13 @@ impl TimelineView {
             }
         }
 
+        // Label strip across the top, in the clip's colour (the accent's
+        // lighter shade while selected).
+        let strip = Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + LABEL_H).min(rect.bottom())));
+        let strip_color =
+            if selected { r.accent_hover } else { crate::theme::mix(r.lanes, theme.clip_color(kind), 0.68) };
+        painter.rect_filled(strip, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, strip_color);
+
         // Fades (audio, text): shade the faded part above the gain curve
         // (equal-power for audio, linear for text opacity), and draw the
         // handles used to drag them.
@@ -1701,9 +1726,7 @@ impl TimelineView {
             }
         }
 
-        // Top stripe + label.
-        let stripe = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0));
-        painter.rect_filled(stripe, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme.clip_color(kind));
+        // The label, dark on the strip.
         if rect.width() > 30.0 {
             let label = match (source, clip.stream) {
                 (_, StreamRef::Text) => {
@@ -1730,13 +1753,15 @@ impl TimelineView {
                 (true, false) => format!("{label}  reversed"),
                 (true, true) => format!("{label}  reversed · preparing"),
             };
-            let text_pos = Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0);
+            // Clips with fade handles in their top corners start the label after the handle.
+            let inset = if matches!(kind, ClipKind::Audio | ClipKind::Text) { 2.0 * FADE_HANDLE + 1.0 } else { 5.0 };
+            let text_pos = Pos2::new(rect.left().max(lanes.left()) + inset, rect.top() + LABEL_H / 2.0);
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
                 text_pos,
-                Align2::LEFT_TOP,
+                Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(11.5),
-                r.text,
+                FontId::proportional(crate::style::TEXT_MICRO),
+                r.on_accent,
             );
         }
         // Muted / not soloed: dim the whole clip.
@@ -1758,7 +1783,7 @@ impl TimelineView {
             }
         }
         let (width, color) = if selected {
-            (2.0, r.accent)
+            (1.5, r.accent)
         } else if offline {
             (1.0, r.danger)
         } else {
@@ -1789,9 +1814,10 @@ impl TimelineView {
             } else {
                 r.widget
             };
-            ui.painter().rect_filled(rect, 3.0, fill);
-            let text = if on { r.letterbox } else { r.text_secondary };
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), text);
+            ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
+            let text = if on { r.on_accent } else { r.text_secondary };
+            let font = crate::style::semibold(crate::style::TEXT_MICRO);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, text);
             resp
         };
         let mute = toggle(ui, 10.0, "M", track.mute, r.danger, "mute").on_hover_text("Mute track");
@@ -1808,6 +1834,10 @@ impl TimelineView {
         }
         let mut db = track.volume_db;
         let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 58.0, y), Vec2::new(header.width() - 64.0, 16.0));
+        // Drawn as a field well, like every number field.
+        let idle = ui.visuals().widgets.inactive;
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = r.field;
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, r.border_subtle);
         let resp = ui
             .put(
                 vol_rect,
@@ -1818,6 +1848,7 @@ impl TimelineView {
                     .suffix(" dB"),
             )
             .on_hover_text("Track volume (drag; −60 dB = silent)");
+        ui.visuals_mut().widgets.inactive = idle;
         if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
             let mut p = base.clone();
             p.set_track_volume(track.id, db);
