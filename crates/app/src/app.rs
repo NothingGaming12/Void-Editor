@@ -10,7 +10,7 @@ use crate::timeline::{TimelineAction, TimelineView};
 use anyhow::{Context as _, Result};
 use egui::{Pos2, Rect, Vec2};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use void_core::{ClipId, Edge, Project, SourceId, Time};
@@ -64,6 +64,8 @@ pub struct EditorApp {
     pub new_project: crate::new_project::NewProjectDialog,
     pub tts: crate::tts::TtsDialog,
     pub bleep: crate::bleep::BleepDialog,
+    /// The media panel's Sounds tab (library scan, search, preview).
+    pub sounds: crate::sounds_ui::SoundsState,
     pub captions: crate::captions_ui::CaptionsDialog,
     /// The Freeze frame popup, and the frame being rendered for it or for Frame to PNG.
     pub freeze: crate::frames::FreezeDialog,
@@ -183,6 +185,7 @@ impl EditorApp {
             new_project: Default::default(),
             tts: Default::default(),
             bleep: Default::default(),
+            sounds: Default::default(),
             captions: Default::default(),
             freeze: Default::default(),
             frame_job: None,
@@ -332,6 +335,40 @@ impl EditorApp {
             self.register_media(id);
             self.selection = clips.into_iter().collect();
             self.status = Some(format!("Added {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+        }
+    }
+
+    /// Add a library sound as an ordinary audio clip at `at`, on the first
+    /// audio track at or above the `audio_min`-th with room (a file already in
+    /// the project is reused): one undo step, "Add sound".
+    pub(crate) fn place_sound(&mut self, path: &Path, at: Time, audio_min: usize) {
+        let existing =
+            path.canonicalize().ok().and_then(|c| self.project.sources.iter().find(|s| s.path == c).map(|s| s.id));
+        let src = match existing {
+            Some(_) => None,
+            None => match void_engine::probe_source(path) {
+                Ok(s) if !s.audio.is_empty() => Some(s),
+                Ok(_) => {
+                    self.status = Some(format!("{}: no audio", path.display()));
+                    return;
+                }
+                Err(e) => {
+                    self.status = Some(format!("{}: {e:#}", path.display()));
+                    return;
+                }
+            },
+        };
+        let mut placed = None;
+        self.edit("Add sound", |p| {
+            let id = existing.unwrap_or_else(|| p.add_source(src.expect("probed above")));
+            placed = Some((id, existing.is_none(), p.place_source_on(id, at, 0, audio_min)));
+            true
+        });
+        if let Some((id, new, clips)) = placed {
+            if new {
+                self.register_media(id);
+            }
+            self.selection = clips.into_iter().collect();
         }
     }
 
@@ -991,6 +1028,7 @@ impl eframe::App for EditorApp {
             Some(TimelineAction::PlaceSource(src, at, video_min)) => {
                 self.edit("Place clip", |p| !p.place_source_at(src, at, video_min).is_empty())
             }
+            Some(TimelineAction::PlaceSound(path, at, audio_min)) => self.place_sound(&path, at, audio_min),
             Some(TimelineAction::Edit(label, edited)) => self.apply_edited(label, edited),
             Some(TimelineAction::Live { label, project, done }) => self.apply_live(label, project, done),
             None => {}

@@ -13,7 +13,7 @@ pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-back` (Advanced then back to Simple),
-    /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`.
+    /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`).
     pub ui: String,
     frame: u32,
     requested: bool,
@@ -50,6 +50,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.run(Action::Undo, ctx);
                 app.show_history = true;
             }
+            "sounds" => app.show_sounds_for_screenshot(),
             "freeze" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));
                 app.run(crate::keymap::Action::FreezeFrame, ctx);

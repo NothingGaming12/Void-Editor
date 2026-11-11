@@ -686,6 +686,13 @@ impl Project {
     /// Like [`Self::place_source`], with the video going on the first free
     /// video track at or above the `video_min`-th (dropping onto V2 overlays it).
     pub fn place_source_at(&mut self, source: SourceId, at: Time, video_min: usize) -> Vec<ClipId> {
+        self.place_source_on(source, at, video_min, 0)
+    }
+
+    /// Like [`Self::place_source_at`], with the first audio stream going on the
+    /// first free audio track at or above the `audio_min`-th (dropping a sound
+    /// onto A2 puts it on A2 or higher).
+    pub fn place_source_on(&mut self, source: SourceId, at: Time, video_min: usize, audio_min: usize) -> Vec<ClipId> {
         let Some(src) = self.source(source).cloned() else { return vec![] };
         let dur = src.duration;
         let link = (src.video.is_some() as usize + src.audio.len() > 1).then(|| self.next_id());
@@ -695,7 +702,7 @@ impl Project {
             let track = self.free_track(TrackKind::Video, video_min, at, at + dur);
             ids.push(self.insert_clip(track, source, StreamRef::Video, at, dur, link));
         }
-        let mut min_audio_track = 0;
+        let mut min_audio_track = audio_min;
         for a in &src.audio {
             let track = self.free_track(TrackKind::Audio, min_audio_track, at, at + dur);
             min_audio_track = self.tracks_of(TrackKind::Audio).position(|t| t.id == track).unwrap() + 1;
@@ -923,6 +930,32 @@ pub(crate) mod tests {
         let hit = p.top_video_at(Time::from_seconds(6.0)).unwrap();
         assert_eq!(hit.source_time, Time::from_seconds(1.0));
         assert_eq!(p.duration(), Time::from_seconds(20.0));
+    }
+
+    #[test]
+    fn audio_min_picks_the_track_at_or_above() {
+        let mut p = Project::default();
+        let mut sound = src(0, 2.0);
+        sound.video = None;
+        sound.audio = src(1, 2.0).audio;
+        let s = p.add_source(sound);
+        let clips_on = |p: &Project, i: usize| p.tracks_of(TrackKind::Audio).nth(i).map_or(0, |t| t.clips.len());
+        // Without a minimum it lands on the first audio track.
+        p.place_source_on(s, Time::ZERO, 0, 0);
+        assert_eq!(clips_on(&p, 0), 1);
+        // Dropped on the second audio row: that track (created if needed), not the first.
+        p.place_source_on(s, Time::from_seconds(5.0), 0, 1);
+        assert_eq!((clips_on(&p, 0), clips_on(&p, 1)), (1, 1));
+        // Beyond the last track: a new one is added.
+        let n = p.tracks_of(TrackKind::Audio).count();
+        p.place_source_on(s, Time::from_seconds(9.0), 0, n);
+        assert_eq!(p.tracks_of(TrackKind::Audio).count(), n + 1);
+        assert_eq!(clips_on(&p, n), 1);
+        // Overlapping the clip on A2 goes to the next free track at or above A2.
+        p.place_source_on(s, Time::from_seconds(5.5), 0, 1);
+        assert_eq!(clips_on(&p, 1), 1);
+        assert_eq!(p.tracks_of(TrackKind::Audio).skip(2).map(|t| t.clips.len()).sum::<usize>(), 2);
+        assert_eq!(p.tracks_of(TrackKind::Video).map(|t| t.clips.len()).sum::<usize>(), 0, "no video for a sound");
     }
 
     #[test]

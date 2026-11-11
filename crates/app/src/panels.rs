@@ -65,18 +65,27 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     use crate::keymap::Action;
     let theme = app.theme.clone();
     ui.horizontal(|ui| {
-        crate::widgets::panel_title(ui, &theme, "Media");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let import = || tip(app, "Import media", Action::Import);
-            if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked() {
-                app.open_import_dialog();
-            }
-        });
+        use crate::sounds_ui::MediaTab;
+        let mut tab = app.sounds.tab;
+        crate::widgets::segmented(ui, &theme, &mut tab, &[(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds")]);
+        app.sounds.tab = tab;
+        if tab == MediaTab::Media {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let import = || tip(app, "Import media", Action::Import);
+                if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked() {
+                    app.open_import_dialog();
+                }
+            });
+        }
     });
     ui.add_space(crate::style::S2);
     let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, theme.roles.border_subtle));
     ui.add_space(crate::style::S2);
+    if app.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
+        crate::sounds_ui::show(app, ui);
+        return;
+    }
     if app.project.sources.is_empty() {
         ui.add_space(crate::style::S12);
         ui.vertical_centered(|ui| {
@@ -504,6 +513,11 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             if clip.link.is_some() {
                 row(ui, "Linked", "yes".into());
             }
+            // Audio first: volume and fades are what is adjusted most.
+            let targets = audio_targets(&project, &app.selection);
+            if !targets.is_empty() {
+                audio_section(app, ui, &project, &targets);
+            }
             if !project.is_still(clip) {
                 speed_controls(app, ui, &project, clip);
             }
@@ -570,10 +584,6 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             }
             if let Some(params) = crate::bleep::clip_params(app, clip) {
                 crate::bleep::properties(app, ui, clip, params);
-            }
-            let targets = audio_targets(&project, &app.selection);
-            if !targets.is_empty() {
-                audio_section(app, ui, &project, &targets);
             }
         }
         None => {

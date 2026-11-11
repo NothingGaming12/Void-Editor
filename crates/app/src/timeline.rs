@@ -34,6 +34,8 @@ pub enum TimelineAction {
     /// the first free video track at or above the given index (the row it
     /// was dropped on).
     PlaceSource(SourceId, Time, usize),
+    /// A sound-library file dropped at a time, onto the audio track with this index or above.
+    PlaceSound(std::path::PathBuf, Time, usize),
     /// "+ Video" / "+ Audio" in the corner header.
     AddTrack(TrackKind),
     /// Right-click a track header → Delete track.
@@ -1107,6 +1109,34 @@ impl TimelineView {
                     r.text,
                 );
             }
+        }
+        if let Some(snd) = resp.dnd_hover_payload::<crate::sounds_ui::SoundDrag>()
+            && let Some(p) = hover.filter(|p| lanes.contains(*p))
+        {
+            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
+            let x = self.x(lanes, t);
+            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
+            if let Some(name) = snd.0.file_name() {
+                painter.text(
+                    Pos2::new(x + 6.0, body.top() + 4.0),
+                    Align2::LEFT_TOP,
+                    name.to_string_lossy(),
+                    FontId::proportional(12.0),
+                    r.text,
+                );
+            }
+        }
+        if let Some(snd) = resp.dnd_release_payload::<crate::sounds_ui::SoundDrag>()
+            && let Some(p) = hover.filter(|p| lanes.contains(*p))
+        {
+            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
+            let audio_min = layout
+                .iter()
+                .find(|row| row.rect.contains(p))
+                .and_then(|row| row.track)
+                .and_then(|id| base.tracks_of(TrackKind::Audio).position(|t| t.id == id))
+                .unwrap_or(0);
+            action = Some(TimelineAction::PlaceSound(snd.0.clone(), t, audio_min));
         }
         if let Some(src) = resp.dnd_release_payload::<SourceId>()
             && let Some(p) = hover.filter(|p| lanes.contains(*p))
@@ -2234,6 +2264,7 @@ mod gesture_tests {
                     label
                 }
                 Some(TimelineAction::PlaceSource(..)) => "place",
+                Some(TimelineAction::PlaceSound(..)) => "place sound",
                 Some(TimelineAction::AddTrack(..)) => "add track",
                 Some(TimelineAction::DeleteTrack(..)) => "delete track",
                 None => "none",
