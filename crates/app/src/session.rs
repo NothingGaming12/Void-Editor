@@ -709,43 +709,43 @@ fn prompt(app: &mut EditorApp, ctx: &egui::Context) {
         return;
     }
     let r = app.theme.roles.clone();
+    let theme = app.theme.clone();
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("unsaved-prompt")).show(ctx, |ui| {
+    crate::widgets::modal(ctx, egui::Id::unique("unsaved-prompt")).show(ctx, |ui| {
         ui.set_max_width(380.0);
         if dirty {
-            ui.label(RichText::new(format!("Save changes to “{}”?", app.session.name())).strong());
+            crate::widgets::dialog_title(ui, &theme, &format!("Save changes to “{}”?", app.session.name()));
             ui.label(RichText::new("Your changes are lost if you don't save them.").color(r.text_hint));
         }
         if export {
             if dirty {
                 ui.add_space(4.0);
             } else {
-                ui.label(RichText::new("An export is still running.").strong());
+                crate::widgets::dialog_title(ui, &theme, "An export is still running.");
             }
             ui.label(RichText::new("Quitting cancels the export and deletes the unfinished file.").color(r.text_hint));
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
             if dirty {
-                let save = ui.button(RichText::new("Save").strong());
+                let save = crate::widgets::primary_button(ui, &theme, "Save");
                 focus_default(ui, &save);
                 if save.clicked() {
                     choice = Some(1);
                 }
-                if ui.button(RichText::new("Don't save").color(r.danger)).clicked() {
+                if crate::widgets::danger_button(ui, &theme, "Don't save").clicked() {
                     choice = Some(2);
                 }
                 if ui.button("Cancel").clicked() {
                     choice = Some(0);
                 }
             } else {
-                if ui.button(RichText::new("Cancel export and quit").color(r.danger)).clicked() {
-                    choice = Some(2);
-                }
                 let keep = ui.button("Keep exporting");
                 focus_default(ui, &keep);
                 if keep.clicked() {
                     choice = Some(0);
+                }
+                if crate::widgets::danger_button(ui, &theme, "Cancel export and quit").clicked() {
+                    choice = Some(2);
                 }
             }
         });
@@ -772,10 +772,11 @@ fn recovery_dialog(app: &mut EditorApp, ctx: &egui::Context) {
         return;
     }
     let r = app.theme.roles.clone();
+    let theme = app.theme.clone();
     let mut action = None;
-    egui::Modal::new(egui::Id::unique("recovery")).show(ctx, |ui| {
+    crate::widgets::modal(ctx, egui::Id::unique("recovery")).show(ctx, |ui| {
         ui.set_max_width(460.0);
-        ui.label(RichText::new("Restore unsaved work?").strong());
+        crate::widgets::dialog_title(ui, &theme, "Restore unsaved work?");
         ui.label(
             RichText::new("Void Editor didn't close normally. These autosaves have changes that weren't saved.")
                 .color(r.text_hint),
@@ -796,7 +797,7 @@ fn recovery_dialog(app: &mut EditorApp, ctx: &egui::Context) {
                     if ui.button("Discard").clicked() {
                         action = Some((i, false));
                     }
-                    let restore = ui.button(RichText::new("Restore").strong());
+                    let restore = crate::widgets::primary_button(ui, &theme, "Restore");
                     if i == 0 {
                         focus_default(ui, &restore);
                     }
@@ -843,7 +844,7 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
                         ui.add(egui::Label::new(RichText::new(&issue.name).color(r.text)).truncate());
                         let why = if issue.replaced { "replaced by a different file at" } else { "was at" };
                         let path = issue.expected.display().to_string();
-                        ui.add(egui::Label::new(RichText::new(format!("{why} {path}")).size(11.0).color(r.text_hint)).truncate())
+                        ui.add(egui::Label::new(RichText::new(format!("{why} {path}")).size(crate::style::TEXT_SMALL).color(r.text_hint)).truncate())
                             .on_hover_text(path);
                     });
                     let button = ui.button("Locate…");
@@ -864,7 +865,7 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
                 ui.add_space(6.0);
                 let dir = suggestions[0].1.parent().map(|d| d.display().to_string()).unwrap_or_default();
                 ui.label(format!("Found {} more of the missing files in {dir}.", suggestions.len()));
-                if ui.button(RichText::new(format!("Relink {} more", suggestions.len())).strong()).clicked() {
+                if crate::widgets::primary_button(ui, &app.theme.clone(), &format!("Relink {} more", suggestions.len())).clicked() {
                     apply_suggestions = true;
                 }
             }
@@ -915,7 +916,8 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let mut forget = None;
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.18).max(16.0));
-        ui.label(RichText::new("Void Editor").size(26.0).color(r.text));
+        ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
+        ui.label(RichText::new("Start a project, or drop media files on the window").color(r.text_hint));
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             let w = 3.0 * 130.0 + 2.0 * ui.spacing().item_spacing.x;
@@ -932,7 +934,11 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
         });
         if !app.session.recent.is_empty() {
             ui.add_space(22.0);
-            ui.label(RichText::new("Recent projects").color(r.text_hint));
+            ui.label(
+                RichText::new("Recent projects")
+                    .font(crate::style::semibold(crate::style::TEXT_SMALL))
+                    .color(r.text_secondary),
+            );
             ui.add_space(4.0);
             for p in app.session.recent.clone() {
                 let exists = p.exists();
@@ -947,10 +953,19 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
                     let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
                     ui.label(
                         RichText::new(if exists { dir } else { format!("{dir} (missing)") })
-                            .size(11.0)
+                            .size(crate::style::TEXT_SMALL)
                             .color(r.text_hint),
                     );
-                    if ui.small_button("×").on_hover_text("Remove from list").clicked() {
+                    if crate::icons::button(
+                        ui,
+                        crate::icons::Icon::Close,
+                        16.0,
+                        r.text_disabled,
+                        r.text,
+                        "Remove from list",
+                    )
+                    .clicked()
+                    {
                         forget = Some(p.clone());
                     }
                 });

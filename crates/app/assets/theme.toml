@@ -39,24 +39,28 @@ crust = "#120e1c"
 # Backgrounds
 letterbox = "crust"        # behind the video, gaps between tracks
 panel = "mantle"           # media list, properties, track headers, transport
-lanes = "base"             # timeline lanes, window fill
+lanes = "base"             # timeline lanes
+raised = "base"            # dialogs, menus, tooltips (outlined with `border`)
+field = "crust"            # text inputs and number fields
 # Widgets
 widget = "surface0"        # idle widgets, ruler background
 widget_hover = "surface1"
 widget_active = "surface2" # pressed
-border = "surface1"        # separators, panel borders
+border = "surface1"        # control and dialog outlines
+border_subtle = "surface0" # panel separators, section rules
 clip_border = "surface2"
 # Lines and text
 gridline = "overlay0"
 tick_minor = "overlay0"
 tick_major = "overlay1"
-text_disabled = "overlay0"
+text_disabled = "overlay1"
 text_hint = "subtext0"     # ruler timecodes, hints
 text_secondary = "subtext1" # track names, labels
 text = "text"
 # Accent
 accent = "mauve"           # playhead, selection, active toggles, focus
 accent_hover = "lavender"
+on_accent = "crust"        # text on accent-filled buttons
 # Clips per track type
 clip_video = "blue"
 clip_audio = "teal"
@@ -67,9 +71,11 @@ clip_transition = "flamingo"
 # Status
 danger = "red"             # mute active, errors
 warning = "yellow"         # solo active, warnings, snap line
+success = "green"          # done, ready, meter
 proxy_ready = "green"
 proxy_building = "peach"
 
 [style]
 clip_fill_mix = 0.30       # clip body = this much clip colour mixed into `lanes`
 selection_alpha = 0.20     # selection / in-out range fill opacity
+accent_fill_mix = 0.25     # active toggles / selected rows = this much accent mixed into `panel`

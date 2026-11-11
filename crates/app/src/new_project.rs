@@ -160,15 +160,17 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         return;
     }
     let r = app.theme.roles.clone();
+    let theme = app.theme.clone();
     let mut create = false;
     let mut cancel = false;
     let mut browse = false;
     let mut open_existing = None;
     let d = &mut app.new_project;
-    let modal = egui::Modal::new(egui::Id::unique("new-project")).show(ctx, |ui| {
+    let modal = crate::widgets::modal(ctx, egui::Id::unique("new-project")).show(ctx, |ui| {
         ui.set_width(440.0);
         let title = if d.mode == Mode::New { "New project" } else { "Project settings" };
-        ui.label(RichText::new(title).strong().size(15.0).color(r.text));
+        crate::widgets::dialog_title(ui, &theme, title);
+        crate::widgets::dialog_spacing(ui);
         ui.add_space(8.0);
         egui::Grid::new("new-project-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             if d.mode == Mode::New {
@@ -196,9 +198,15 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 });
                 if d.res == RESOLUTIONS.len() {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut d.custom[0]).range(16..=8192).suffix(" px"));
+                        crate::widgets::field(
+                            ui,
+                            egui::DragValue::new(&mut d.custom[0]).range(16..=8192).suffix(" px"),
+                        );
                         ui.label("×");
-                        ui.add(egui::DragValue::new(&mut d.custom[1]).range(16..=8192).suffix(" px"));
+                        crate::widgets::field(
+                            ui,
+                            egui::DragValue::new(&mut d.custom[1]).range(16..=8192).suffix(" px"),
+                        );
                     });
                 }
             });
@@ -213,7 +221,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     ui.selectable_value(&mut d.fps, FRAME_RATES.len(), "Custom");
                 });
                 if d.fps == FRAME_RATES.len() {
-                    ui.add(egui::DragValue::new(&mut d.custom_fps).range(1..=240).suffix(" fps"));
+                    crate::widgets::field(ui, egui::DragValue::new(&mut d.custom_fps).range(1..=240).suffix(" fps"));
                 }
             });
             ui.end_row();
@@ -222,13 +230,17 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             && let Ok(spec) = d.spec()
         {
             ui.add_space(4.0);
-            ui.label(RichText::new(format!("Saved as {}", spec.path().display())).size(11.0).color(r.text_disabled));
+            ui.label(
+                RichText::new(format!("Saved as {}", spec.path().display()))
+                    .size(crate::style::TEXT_SMALL)
+                    .color(r.text_disabled),
+            );
         }
         if d.mode == Mode::Settings {
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Clips keep their timing; the preview and export use the new size and rate.")
-                    .size(11.0)
+                    .size(crate::style::TEXT_SMALL)
                     .color(r.text_disabled),
             );
         }
@@ -241,10 +253,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         {
             open_existing = Some(p);
         }
-        ui.add_space(10.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
             let label = if d.mode == Mode::New { "Create" } else { "Apply" };
-            create = ui.button(RichText::new(label).strong()).clicked();
+            create = crate::widgets::primary_button(ui, &theme, label).clicked();
             cancel = ui.button("Cancel").clicked();
         });
     });

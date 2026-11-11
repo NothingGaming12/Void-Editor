@@ -13,11 +13,13 @@ const LABEL: &str = "Edit chroma key";
 /// A labelled percent field for a 0…1 value; `true` while it is being edited.
 fn percent(ui: &mut egui::Ui, label: &str, value: &mut f32, tip: &str, hint: egui::Color32) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(hint));
+        crate::widgets::row_label(ui, label, hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut v = *value * 100.0;
-            let resp =
-                ui.add(egui::DragValue::new(&mut v).range(0.0..=100.0).speed(0.4).fixed_decimals(0).suffix(" %"));
+            let resp = crate::widgets::field(
+                ui,
+                egui::DragValue::new(&mut v).range(0.0..=100.0).speed(0.4).fixed_decimals(0).suffix(" %"),
+            );
             let changed = resp.changed();
             if changed {
                 *value = v / 100.0;
@@ -32,8 +34,7 @@ fn percent(ui: &mut egui::Ui, label: &str, value: &mut f32, tip: &str, hint: egu
 
 pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let r = app.theme.roles.clone();
-    ui.add_space(10.0);
-    ui.label(RichText::new("Chroma key").color(r.text_hint));
+    crate::widgets::section(ui, &app.theme.clone(), "Chroma key");
     let mut on = clip.chroma_key.is_some();
     let mut key = clip.chroma_key.unwrap_or_default();
     let before = clip.chroma_key;
@@ -48,7 +49,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     }
     if on {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Colour").color(r.text_hint));
+            crate::widgets::row_label(ui, "Colour", r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let picking = app.eyedropper.is_some();
                 let label = if picking { "Click the preview..." } else { "Pick" };

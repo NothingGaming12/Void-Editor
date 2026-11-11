@@ -51,7 +51,7 @@ License: GPL-3.0-or-later.
 - `render` (`void-render`): wgpu YUV (NV12/planar) → RGB into an offscreen sRGB texture. Grows into the compositor.
 - `audio` (`void-audio`): cpal output, sample queue, the master clock (`heard_seconds`, interpolated between device callbacks), the scrub-snippet path, `mix`: pure mixing math (dB↔gain, equal-power fades, mute/solo rules, peaks, clipping), and `stretch`: pitch-preserving time-stretch (Rubber Band FFI).
 - `engine` (`void-engine`): the timeline `Player`. `reverse`: background renders of reversed clips (see "Reverse"). Its video worker resolves timeline → source frame and owns the frame cache, scrub logic, adaptive HW/SW decoder choice (measured, plus a bitrate look-ahead), next-cut pre-roll and drift catch-up. Its audio worker renders all audio tracks summed at unity gain (the Phase 5 mixer extends it). Also the thumbnail worker and `probe_source`.
-- `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, action dispatch, edits), `timeline` (widget and gestures, with headless gesture tests), `keymap` (action registry, `keymap.toml`, cheat sheet), `history` (undo/redo), `panels` (media list, properties, transport), `crop_props` (crop fields), `transition_ui` (Ctrl+D targets, properties), `theme`, `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
+- `app` (`void-editor`): the eframe window. Modules: `app` (shell, import, action dispatch, edits), `timeline` (widget and gestures, with headless gesture tests), `keymap` (action registry, `keymap.toml`, cheat sheet), `history` (undo/redo), `panels` (media list, properties, transport), `crop_props` (crop fields), `transition_ui` (Ctrl+D targets, properties), `theme` (colours), `style` (fonts, spacing and type scale, the egui `Style`), `widgets` (shared buttons, rows, sections, dialog chrome), `icons` (painter-drawn icon set), `thumbs` (filmstrip textures), `bench` (in-window benchmarks).
 - `text` (`void-text`): cosmic-text layout (system fonts, shaping, wrapping) and a CPU rasterizer that draws a `TextClip` into a premultiplied RGBA bitmap: box, shadow, outline, fill. See "Text".
 - `captions` (`void-captions`): auto captions: whisper.cpp (`whisper-rs`; Vulkan via the `vulkan` feature, on by default in `void-editor` and `void-bench`), phrase layout, timeline mapping, model download. See "Auto captions". Depends on `void-core` and `void-media` only.
 - `bench` (`void-bench`): decode/seek benchmarks on real footage.
@@ -81,7 +81,7 @@ Keys (defaults; remappable, and the full list is in the in-app cheat sheet, F1 o
 - Transitions: **Ctrl+D** add a cross dissolve (cuts between the selected clips, else the cut nearest the playhead; right-click a cut for the other types; with no cut, a fade from/to black on the free edge nearer the playhead) · Delete removes the selected transition.
 - Editing: **Shift+T** text to speech · **Ctrl+Shift+C** generate captions · **Ctrl+Shift+B** bleep dialog · **Shift+B** bleep selection · **S** (or Ctrl+K) split at playhead (selected clips, else all tracks) · **Q / W** ripple-trim the clip start/end to the playhead · Delete/Backspace delete (leaves a gap) · **Shift+Delete** ripple delete · Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+A select all · Esc deselect · N toggle snapping · **Ctrl+] / Ctrl+[** clip speed faster/slower (selection, else the clip under the playhead; `speed_reset` and `toggle_keep_pitch` have no default key) · **Ctrl+R** reverse the selection / the clip under the playhead on or off, with its linked audio (**Ctrl+Alt+R**, or Alt on the properties checkbox: that clip only).
 - View: `=`/`-` zoom · `\` fit · F3 stats · Shift+F3 reset stats · F5 reload theme + keymap · Ctrl+I import.
-- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: File menu (no default key: Ctrl+W was too close to W). The top bar has a **File** menu (New, Open, Save, Save as, Import, Export, Close project) and an **Export** button at the right.
+- File: Ctrl+S save · Ctrl+Shift+S save as · Ctrl+O open · Ctrl+N new (dialog) · Ctrl+M export. Close project: File menu (no default key: Ctrl+W was too close to W). The top bar has **File**, **Edit**, **View** and **Help** menus (every entry is an action from the registry, shown with its first key) and an **Export** button at the right.
 - Held keys repeat only playhead stepping, edit-point jumps and zoom (`Action::repeats`); edits fire once per press.
 
 Timeline mouse:
@@ -158,7 +158,8 @@ The remaining max diffs (~30–46) against swscale are only at sharp chroma edge
 
 ## Theme
 - `crates/app/assets/theme.toml` is embedded as the default. A user override at `~/.config/void-editor/theme.toml` is merged key by key over it; press F5 to reload. A bad reference logs an error and falls back.
-- `[palette]` holds named hex colors. `[roles]` maps UI roles to palette names or `#rrggbb`, and `[style]` holds `clip_fill_mix` and `selection_alpha`.
+- `[palette]` holds named hex colors. `[roles]` maps UI roles to palette names or `#rrggbb`, and `[style]` holds `clip_fill_mix`, `selection_alpha` and `accent_fill_mix`.
+- Roles added by the UI redesign (all with defaults, so older user themes load): `raised` (dialogs, menus, tooltips), `field` (input wells), `border_subtle` (panel separators), `on_accent` (text on accent fills), `success`. `Theme::accent_fill()` is the quiet accent background (active toggles, selected rows).
 - Approved role mapping (Catppuccin Mocha layout):
   - Backgrounds: crust = letterbox and track gaps, mantle = panels and headers, base = timeline lanes.
   - Widgets: surface0 idle and ruler background, surface1 hover and borders, surface2 pressed and clip borders.
@@ -744,6 +745,33 @@ No model or file-format change (no version bump); playback, render and export pa
 - **Bleep**: the dialog has a **Preview** button (`Player::play_preview`, the paused scrub-snippet path, resampled by `mono_to_stereo`). Selecting a bleep clip shows Length / Frequency / Tone volume in the properties (`bleep::properties`); a bleep is recognised by its file (`read_params`: `bleep-<hz>hz-…wav`, length and peak level from the samples). Changing a field writes a new WAV and `retone` repoints the clip (clamped to the room before the next clip, old tone file dropped from the media list if unused): one undo step "Edit bleep".
 - **Captions button** in the media panel (next to Speech) opens the Ctrl+Shift+C dialog.
 
+## UI redesign (ui-redesign)
+Layout and style only: no model, file-format, engine or compositor change, and every shortcut and action is unchanged.
+- **Fonts** (`crates/app/assets/fonts/`, embedded, OFL, licences next to them): Inter Regular and SemiBold for the UI, JetBrains Mono for timecode, ruler and number fields. egui's built-in fonts stay behind them as glyph fallbacks. `style::semibold(size)` / `style::mono(size)`; egui's `strong()` only changes colour, so titles use the semibold face. **Still never use arrow glyphs in UI strings** (`labels_use_renderable_text` checks against egui's built-in fonts).
+- **`app::style`**: the spacing scale (`S2`…`S16`), control heights (22 px in panels, 26 px in dialogs via `widgets::dialog_spacing`), radii (3 clips / 4 controls / 8 dialogs), bar heights, the type scale (`TEXT_MICRO` 10.5, `TEXT_SMALL` 11.5, `TEXT_BODY` 12.5, `TEXT_TITLE` 14, `TEXT_DISPLAY` 20) and `style::apply(ctx, theme)`, which builds the whole egui `Style` (start-up and F5). Hover animations are 80 ms so nothing keeps the UI repainting. Use these constants, not literal sizes.
+- **`app::widgets`** (use these instead of ad-hoc styling): `primary_button` (accent fill; one per dialog, plus Export), `danger_button`, `icon_button` / `icon_toggle` / `icon_text_button` (tooltips are closures, built only when shown), `segmented`, `field` (wraps a `DragValue` so number fields are sunken wells, not buttons), `row_label` / `prop_row` / `value_row` (fixed 84 px label column), `section` / `section_with` (rule + semibold caption, optional tooltip and a control at the right), `status_dot`, `hint`, `key_cap`, and the dialog chrome `modal` (window frame for `egui::Modal`), `dialog_title`, `dialog_spacing`, `dialog_footer` (right-to-left: add the primary button first).
+- **`app::icons`**: 35 painter-drawn icons on a unit square, one stroke width, one colour (`Icon`, `icons::paint`). The test `every_icon_draws_inside_its_square` covers the set. M and S on track headers stay letters.
+- **Window** (`EditorApp::ui`): top bar 28 px (menus, project name with an unsaved dot, Export), status bar 20 px (last status message; export and proxy progress; project format), the timeline, then the **tool bar** 32 px (`panels::tool_bar`: edit tools left, transport and clock centred, snap / proxies / scrub-audio toggles, shortcuts and the master meter right; every button calls `EditorApp::run(Action)`), then the media and properties panels beside the preview. **The timeline and bars now span the window** (before, the timeline sat between the side panels).
+- **Media panel**: Import in the header; Text, Speech, Captions and Bleep as icon buttons; rows with a tinted background and an accent bar when selected, status as a coloured dot.
+- **Properties panel**: sections (Clip, Speed, Transform, Crop, Chroma key, Audio, Text, Effects, Fade; Project, Defaults, Proxy quality with nothing selected). The "drag on the preview" hint lines became tooltips on their section titles.
+- **Timeline** (paint only; `HEADER_W`, row heights, `EDGE_PX`, handle sizes and every hit rectangle are unchanged, and the gesture tests were not touched): ruler on the panel colour, a strip in the track type's colour down each header, effect lanes (zoom, blur) on the panel colour, clips with a `LABEL_H` label strip in the clip colour and dark text (the lighter accent while selected), 1.5 px accent outline for the selection, a tabbed playhead.
+- **Dialogs**: New Project / Project settings, Export, Text to speech, Bleep, Captions, the unsaved / recovery / remove-media / delete-track prompts and the relink window share the title, spacing and footer; Simple/Advanced and Video/Audio only are segmented controls; the shortcuts window draws bindings as key caps (still one column: the long action labels don't fit two).
+- **Performance work that paid for it** (the first pass was 0.1–0.2 ms slower per frame, mostly because the full-width timeline draws ~40 % more waveform columns):
+  - `TimelineView::wave_cache`: one `egui::Mesh` per audio clip on screen (a quad per pixel column), reused while its `WaveKey` (peak data, column range, source time of the first column and step, colour) is unchanged. During playback the view stands still, so the peak lookups run once. At most 96 meshes; past that the cache starts over.
+  - `panels::proxy_cache_bytes`: `ProxyManager::cache_bytes()` lists the cache folder (~0.1 ms). It ran on every frame with nothing selected (also on main); it is now read once a second, so the "Cache: N GB" line can lag a second.
+  - `project.transitions()` is computed once per frame, not once per track row.
+- **Results** (120 Hz display, 60 fps timeline, `--bench-play 25 --bench-start 0`, two runs each, main (8f2a1af) and this branch run back to back; every run **LATE 0, skipped 0, underruns 0, 0 UI frames over 20 ms**):
+
+  | Project | UI work p50 main / branch | UI work p95 main / branch | Queue min | Decode max |
+  |---|---|---|---|---|
+  | CBR 80 clip alone | 0.58–0.59 / **0.36–0.38 ms** | 1.00–1.03 / **0.83 ms** | 33 / 33 | 20–22 / 16 ms |
+  | long.void (450 clips, 22.5 min) | 0.68 / **0.52–0.57 ms** | 1.30–1.33 / **1.20–1.21 ms** | 29 / 29 | 67–71 / 67–68 ms |
+  | crop-all.void (2 layers, zoom, blur, text) | 1.01–1.15 / **0.93–0.97 ms** | 1.97–2.06 / **1.80–1.96 ms** | 23–24 / 23–24 | 29–30 / 31–32 ms |
+
+  An earlier session on a quieter desktop gave main 0.90–0.91 / 1.22–1.23 / 1.43–1.54 ms p95 for the same three; compare runs from one session only. Scrub (`--bench-scrub 8`, CBR 80): 67 / 117 ms behind the playhead forward and backward on both, UI work p95 1.34 ms on main and 1.18 ms here; long.void 67 / 117 ms.
+- **Tests added:** `style::tests::bundled_fonts_lead_their_families`, `icons::tests::every_icon_draws_inside_its_square`, `widgets::tests::{segmented_control_switches_on_click, buttons_click_and_toggles_report}`.
+- **Not done:** a two-column shortcuts window, restyled zoom / blur / transition blocks on the timeline (they keep their top stripe), dialog windows still open at the top left (as before), a light theme.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅
@@ -754,7 +782,7 @@ No model or file-format change (no version bump); playback, render and export pa
 6. Export (VAAPI H.264/HEVC, background job) ✅; redesign (Simple/Advanced dialog, audio-only, size estimate, File menu; PR D, in review)
 7. Overlays and transforms ✅ (A2); speed ✅ (B1); text ✅ (B2); zoom lane ✅ (B3); blur and chroma key ✅ (C part 1); crop ✅; transitions ✅; edge fades (phase-7-edge-fades, in review); reverse (phase-7-reverse, in review); text to speech (phase-7-tts, in review); black box blur (phase-7-blackbox, in review); bleep (phase-7-bleep, in review); auto captions (phase-7-captions, in review)
 8. Project save/load, autosave, crash recovery, relink ✅
-9. Polish, theme, Windows port (D3D11VA, AMF)
+9. Polish: UI redesign (ui-redesign, in review); Windows port (D3D11VA, AMF)
 
 ## Open items
 - Need an OBS test clip with 2+ audio tracks (current clips have one stream each).

@@ -367,7 +367,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, clip: &void_core::Clip
     let mut commit = false;
     let mut field = |ui: &mut egui::Ui, label: &str, dv: egui::DragValue| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(r.text_hint));
+            crate::widgets::row_label(ui, label, r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let resp = ui.add(dv);
                 if resp.drag_stopped() || resp.lost_focus() {
@@ -393,7 +393,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, clip: &void_core::Clip
     );
     ui.label(
         RichText::new("Changing these writes a new tone file. The clip volume above still applies.")
-            .size(10.5)
+            .size(crate::style::TEXT_MICRO)
             .color(r.text_disabled),
     );
     if commit && p != current {
@@ -411,10 +411,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     }
     let r = app.theme.roles.clone();
     let (mut add, mut close, mut preview) = (false, false, false);
+    let theme = app.theme.clone();
     let d = &mut app.bleep;
-    let modal = egui::Modal::new(egui::Id::unique("bleep")).show(ctx, |ui| {
+    let modal = crate::widgets::modal(ctx, egui::Id::unique("bleep")).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.label(RichText::new("Bleep").strong().size(15.0).color(r.text));
+        crate::widgets::dialog_title(ui, &theme, "Bleep");
+        crate::widgets::dialog_spacing(ui);
         ui.label(RichText::new("A generated tone, placed as an audio clip at the playhead.").color(r.text_hint));
         ui.add_space(8.0);
         egui::Grid::new("bleep-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -435,11 +437,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         if let Some(e) = &d.error {
             ui.label(RichText::new(e).color(r.danger));
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            preview = ui.button("Preview").on_hover_text("Hear the tone at this length, pitch and volume").clicked();
-            add = ui.button("Add").on_hover_text("Place the tone at the playhead").clicked();
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
+            add = crate::widgets::primary_button(ui, &theme, "Add")
+                .on_hover_text("Place the tone at the playhead")
+                .clicked();
             close = ui.button("Close").clicked();
+            preview = ui.button("Preview").on_hover_text("Hear the tone at this length, pitch and volume").clicked();
         });
     });
     if modal.should_close() {

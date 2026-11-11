@@ -6,7 +6,6 @@
 //! (`preview_handles`).
 
 use crate::app::EditorApp;
-use egui::RichText;
 use void_core::{Clip, Crop};
 
 /// Undo label of a crop edit from the panel.
@@ -14,16 +13,13 @@ const LABEL: &str = "Crop";
 
 pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let r = app.theme.roles.clone();
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Crop").color(r.text_hint));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let reset = ui.add_enabled(!clip.crop.is_none(), egui::Button::new("Reset").small());
-            if reset.on_hover_text("Show the whole frame").clicked() {
-                let id = clip.id;
-                app.edit("Reset crop", |p| p.set_crop(&[id], Crop::NONE));
-            }
-        });
+    let theme = app.theme.clone();
+    crate::widgets::section_with(ui, &theme, "Crop", "Drag the edge handles on the preview to crop.", |ui| {
+        let reset = ui.add_enabled(!clip.crop.is_none(), egui::Button::new("Reset").small());
+        if reset.on_hover_text("Show the whole frame").clicked() {
+            let id = clip.id;
+            app.edit("Reset crop", |p| p.set_crop(&[id], Crop::NONE));
+        }
     });
     let c = clip.crop;
     let mut v = [c.left, c.right, c.top, c.bottom].map(|x| x * 100.0);
@@ -31,10 +27,12 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let mut live = None;
     for (i, label) in ["Left", "Right", "Top", "Bottom"].into_iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(r.text_hint));
+            crate::widgets::row_label(ui, label, r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let resp =
-                    ui.add(egui::DragValue::new(&mut v[i]).range(0.0..=max).speed(0.25).fixed_decimals(1).suffix(" %"));
+                let resp = crate::widgets::field(
+                    ui,
+                    egui::DragValue::new(&mut v[i]).range(0.0..=max).speed(0.25).fixed_decimals(1).suffix(" %"),
+                );
                 let resp =
                     resp.on_hover_text(format!("How much of the frame's {} edge is cut off", label.to_lowercase()));
                 if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
@@ -49,5 +47,4 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         p.set_crop(&[clip.id], crop);
         app.apply_live(LABEL, p, done);
     }
-    ui.label(RichText::new("Drag the edge handles on the preview to crop.").size(10.5).color(r.text_disabled));
 }

@@ -25,12 +25,14 @@ mod panels;
 mod preview_handles;
 mod session;
 mod settings;
+mod style;
 mod text_props;
 mod theme;
 mod thumbs;
 mod timeline;
 mod transition_ui;
 mod tts;
+mod widgets;
 mod zoom_ui;
 
 use anyhow::Result;
