@@ -52,7 +52,7 @@ fn media_info(s: &void_core::Source) -> String {
 fn media_thumb(ui: &mut egui::Ui, app: &EditorApp, s: &void_core::Source) {
     let r = &app.theme.roles;
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(64.0, 36.0), Sense::hover());
-    ui.painter().rect_filled(rect, 3.0, r.letterbox);
+    ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, r.letterbox);
     match &s.video {
         Some(v) => {
             let at = if v.kind == void_core::VideoKind::Video { Time(s.duration.0 / 16) } else { Time::ZERO };
@@ -67,33 +67,54 @@ fn media_thumb(ui: &mut egui::Ui, app: &EditorApp, s: &void_core::Source) {
 
 /// Imported files. Drag an item onto the timeline, or double-click to append.
 pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
+    use crate::icons::Icon;
+    use crate::keymap::Action;
+    use crate::widgets::icon_button;
+    let theme = app.theme.clone();
     ui.horizontal(|ui| {
-        heading(ui, app, "Media");
+        crate::widgets::panel_title(ui, &theme, "Media");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Import").on_hover_text("Import media (Ctrl+I)").clicked() {
+            let import = tip(app, "Import media", Action::Import);
+            if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", &import).clicked() {
                 app.open_import_dialog();
-            }
-            if ui.button("Text").on_hover_text("Add a text clip at the playhead (T)").clicked() {
-                app.add_text();
-            }
-            if ui.button("Speech").on_hover_text("Text to speech at the playhead (Shift+T)").clicked() {
-                app.tts.open();
-            }
-            if ui.button("Captions").on_hover_text("Generate captions from an audio track (Ctrl+Shift+C)").clicked() {
-                app.open_captions();
-            }
-            if ui
-                .button("Bleep")
-                .on_hover_text("Add a bleep tone at the playhead (Ctrl+Shift+B); Shift+B bleeps the selection")
-                .clicked()
-            {
-                app.bleep.open();
             }
         });
     });
-    ui.separator();
+    // Things made in the app rather than imported.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = crate::style::S2;
+        if icon_button(ui, &theme, Icon::Text, &tip(app, "Add a text clip at the playhead", Action::AddText)).clicked()
+        {
+            app.add_text();
+        }
+        let speech = tip(app, "Text to speech at the playhead", Action::TextToSpeech);
+        if icon_button(ui, &theme, Icon::Speech, &speech).clicked() {
+            app.tts.open();
+        }
+        let captions = tip(app, "Generate captions from an audio track", Action::GenerateCaptions);
+        if icon_button(ui, &theme, Icon::Captions, &captions).clicked() {
+            app.open_captions();
+        }
+        let bleep = format!(
+            "{}; {}",
+            tip(app, "Add a bleep tone at the playhead", Action::AddBleep),
+            tip(app, "bleep the selection", Action::BleepSelection)
+        );
+        if icon_button(ui, &theme, Icon::Bleep, &bleep).clicked() {
+            app.bleep.open();
+        }
+    });
+    ui.add_space(crate::style::S2);
+    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, theme.roles.border_subtle));
+    ui.add_space(crate::style::S2);
     if app.project.sources.is_empty() {
-        ui.label(RichText::new("Drop files here or click Import.").color(app.theme.roles.text_hint));
+        ui.add_space(crate::style::S12);
+        ui.vertical_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), Sense::hover());
+            crate::icons::paint(ui.painter(), rect, Icon::Import, theme.roles.text_disabled);
+            ui.label(RichText::new("Drop files here, or click Import").color(theme.roles.text_hint));
+        });
         return;
     }
     let r = app.theme.roles.clone();
@@ -105,6 +126,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         for s in &app.project.sources {
             let id = ui.make_persistent_id(("media", s.id));
+            let background = ui.painter().add(egui::Shape::Noop);
             let row = ui.horizontal(|ui| {
                 let trash_w = 22.0;
                 let resp = ui
@@ -113,16 +135,19 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                         ui.horizontal(|ui| {
                             media_thumb(ui, app, s);
                             ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.add(egui::Label::new(RichText::new(&s.name).color(r.text)).truncate());
                                 ui.add(
-                                    egui::Label::new(RichText::new(media_info(s)).size(11.0).color(r.text_hint))
-                                        .truncate(),
+                                    egui::Label::new(
+                                        RichText::new(media_info(s)).size(crate::style::TEXT_MICRO).color(r.text_hint),
+                                    )
+                                    .truncate(),
                                 );
                                 if app.offline.contains(&s.id) {
-                                    ui.label(
-                                        RichText::new("offline: file missing (right-click to relink)")
-                                            .size(11.0)
-                                            .color(r.danger),
+                                    crate::widgets::status_dot(
+                                        ui,
+                                        r.danger,
+                                        "offline: file missing (right-click to relink)",
                                     );
                                 } else if let Some(v) =
                                     s.video.as_ref().filter(|v| v.kind == void_core::VideoKind::Video)
@@ -142,7 +167,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ui,
                     crate::icons::Icon::Trash,
                     trash_w,
-                    r.text_hint,
+                    r.text_disabled,
                     r.danger,
                     "Remove from project",
                 );
@@ -153,13 +178,21 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             });
             let resp = row.inner;
             let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
-            if app.media_selected == Some(s.id) {
-                ui.painter().rect_stroke(
-                    resp.rect.expand(2.0),
-                    3.0,
-                    egui::Stroke::new(1.0, r.accent),
-                    egui::StrokeKind::Outside,
+            // Row background (behind the content drawn above): tinted with an
+            // accent bar while selected, lifted a little under the pointer.
+            let selected = app.media_selected == Some(s.id);
+            let row_rect = resp.rect.expand2(egui::vec2(crate::style::S4, crate::style::S2));
+            if selected {
+                let bar = egui::Rect::from_min_size(row_rect.min, egui::vec2(2.0, row_rect.height()));
+                ui.painter().set(
+                    background,
+                    egui::Shape::Vec(vec![
+                        egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, theme.accent_fill()),
+                        egui::Shape::rect_filled(bar, 0.0, r.accent),
+                    ]),
                 );
+            } else if resp.hovered() {
+                ui.painter().set(background, egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, r.widget));
             }
             let offline = app.offline.contains(&s.id);
             let has_proxy = s.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Video);
@@ -191,7 +224,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                 append = Some(s.id);
             }
             resp.on_hover_text("Drag onto the timeline, or double-click to append");
-            ui.add_space(4.0);
+            ui.add_space(crate::style::S4);
         }
     });
     if let Some(id) = append {
@@ -271,7 +304,7 @@ fn proxy_line(ui: &mut egui::Ui, r: &crate::theme::Roles, status: Option<void_en
     };
     let ready = matches!(status, Some(ProxyStatus::Ready(_)));
     let text = if heavy && !ready { format!("{text} · heavy, may stutter until ready") } else { text };
-    let resp = ui.label(RichText::new(text).size(10.5).color(if heavy && !ready { r.warning } else { color }));
+    let resp = crate::widgets::status_dot(ui, if heavy && !ready { r.warning } else { color }, text);
     if let Some(ProxyStatus::Failed(e)) = &status {
         resp.on_hover_text(e);
     }
