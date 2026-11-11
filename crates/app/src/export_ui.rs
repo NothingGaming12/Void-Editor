@@ -65,6 +65,8 @@ pub struct ExportDialog {
     audio_kbps: Option<u32>,
     audio_only: bool,
     audio_format: AudioFormat,
+    /// Write the markers as YouTube chapters (`.txt`) next to the export.
+    chapters: bool,
     use_marks: bool,
     separate: bool,
     crop: bool,
@@ -94,6 +96,7 @@ impl Default for ExportDialog {
             audio_kbps: None,
             audio_only: false,
             audio_format: AudioFormat::Mp3,
+            chapters: false,
             use_marks: true,
             separate: false,
             crop: true,
@@ -153,6 +156,7 @@ impl ExportDialog {
             audio_kbps: self.audio_kbps,
             audio_only: self.audio_only,
             audio_format: self.audio_format.key().into(),
+            chapters: self.chapters,
         }
     }
 
@@ -191,6 +195,7 @@ impl ExportDialog {
         self.audio_kbps = p.audio_kbps;
         self.audio_only = p.audio_only;
         self.audio_format = AudioFormat::parse(&p.audio_format).unwrap_or(AudioFormat::Mp3);
+        self.chapters = p.chapters;
     }
 
     /// File extension for what is being exported.
@@ -445,6 +450,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     }
                 });
                 ui.end_row();
+
+                if !project.markers.is_empty() {
+                    label(ui, "Chapters");
+                    ui.checkbox(&mut d.chapters, "Also write the markers as YouTube chapters (.txt)").on_hover_text(
+                        "A text file next to the export, named like it, with one `0:00 Name` line per marker.",
+                    );
+                    ui.end_row();
+                }
             });
         });
         ui.separator();
@@ -755,6 +768,19 @@ pub fn start_bench(d: &mut ExportDialog, project: Arc<void_core::Project>, path:
     start(d, project, None, "", ctx);
 }
 
+/// Write the chapters next to `output` (same name, `.txt`). A failure is
+/// logged, not fatal: the export itself matters more.
+fn write_chapters(output: &Path, project: &void_core::Project, marks: Option<(void_core::Time, void_core::Time)>) {
+    let text = match marks {
+        Some((a, b)) => project.chapters_text_in(a, b),
+        None => project.chapters_text(),
+    };
+    let path = output.with_extension("txt");
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("couldn't write chapters to {}: {e}", path.display());
+    }
+}
+
 fn start(
     d: &mut ExportDialog,
     project: Arc<void_core::Project>,
@@ -763,6 +789,9 @@ fn start(
     ctx: &egui::Context,
 ) {
     let settings = d.settings(&project, marks, default_name);
+    if d.chapters && !project.markers.is_empty() {
+        write_chapters(&settings.path, &project, marks.filter(|_| d.use_marks));
+    }
     let ctx = ctx.clone();
     d.job = Some(export::start_export(project, settings, move || ctx.request_repaint()));
 }
@@ -943,6 +972,7 @@ mod tests {
         d.audio_only = true;
         d.audio_format = AudioFormat::Opus;
         d.use_marks = false;
+        d.chapters = true;
         let prefs = d.prefs();
         // Through TOML, as settings.toml stores it.
         let text = toml::to_string_pretty(&prefs).unwrap();

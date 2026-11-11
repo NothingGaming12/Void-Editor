@@ -180,6 +180,7 @@ impl Project {
         }
         self.shift_zooms(from, delta);
         self.shift_blurs(from, delta);
+        self.shift_markers(from, delta);
         delta
     }
 

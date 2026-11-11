@@ -108,6 +108,10 @@ fn complex_project() -> Project {
         BlurRegion { shape: BlurShape::Rectangle, rect: [0.6, 0.55, 0.2, 0.3] },
     ];
     assert!(p.set_blur(blur, &b));
+    // Chapters.
+    p.add_marker(secs(0.0), "Intro");
+    p.add_marker(secs(61.5), "Boss fight, \"round 2\" \u{00e9}");
+    p.add_marker(secs(90.0), "");
     p
 }
 
@@ -138,6 +142,7 @@ fn complex_project_round_trips_exactly() {
         audio_kbps: Some(128),
         audio_only: true,
         audio_format: "flac".into(),
+        chapters: true,
     });
     f.proxy_resolution = Some("540p".into());
     let text = file::to_string(&f);
@@ -580,4 +585,50 @@ fn caption_sets_round_trip() {
     let mut q = g.project;
     let next = q.add_text(void_core::TextClip::new("x"), secs(10.0), secs(1.0), 1);
     assert!(next > set);
+}
+
+#[test]
+fn markers_round_trip_and_ids_continue() {
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    let a = p.add_marker(secs(12.0), "Boss").unwrap();
+    let text = file::to_string(&ProjectFile::new(p.clone()));
+    assert!(text.contains("markers"));
+    let g = file::from_str(&text).unwrap();
+    assert_eq!(g.project, p);
+    // An empty list writes nothing, and ids continue past the markers'.
+    assert!(!file::to_string(&ProjectFile::new(Project::default())).contains("markers"));
+    let mut q = g.project;
+    assert!(q.add_marker(secs(20.0), "x").unwrap() > a);
+}
+
+#[test]
+fn version_12_file_migrates() {
+    // Saved by the v12 build (main at abf45e4, `void-bench text` text-few,
+    // paths rewritten to `/clips/`): no markers, everything else unchanged.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v12.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(f.project.markers.is_empty());
+    assert!(f.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.text.is_some()).count() >= 5);
+    // Markers can be added, saved and loaded back, and ids don't collide.
+    let mut p = f.project.clone();
+    let id = p.add_marker(secs(4.0), "Chapter").unwrap();
+    assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| c.id != id));
+    let text = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
+    assert!(text.contains(&format!("version: {}", file::VERSION)));
+    assert_eq!(file::from_str(&text).unwrap().project, p);
+    assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
+}
+
+#[test]
+fn markers_follow_ripple_edits() {
+    let mut p = complex_project();
+    let times = |p: &Project| p.markers.iter().map(|m| m.time).collect::<Vec<_>>();
+    assert_eq!(times(&p), vec![secs(0.0), secs(61.5), secs(90.0)]);
+    // A ripple insert at 50 s moves the later markers with the clips.
+    assert_eq!(p.shift_after(secs(50.0), secs(5.0), &[]), secs(5.0));
+    assert_eq!(times(&p), vec![secs(0.0), secs(66.5), secs(95.0)]);
+    // And back; an edit before every marker moves all but the one at 0.
+    p.shift_after(secs(50.0), secs(-5.0), &[]);
+    assert_eq!(times(&p), vec![secs(0.0), secs(61.5), secs(90.0)]);
 }

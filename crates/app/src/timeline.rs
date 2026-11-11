@@ -865,6 +865,7 @@ impl TimelineView {
             .chain(audio_tracks.iter().zip(&heard).filter(|(_, h)| **h).map(|(t, _)| t.id))
             .collect();
         self.draw_ruler(&painter, theme, ruler, project);
+        self.draw_markers(&painter, theme, ruler, project);
         let rows_painter = painter.with_clip_rect(body);
         // Every transition, found once for all rows.
         let transitions = project.transitions();
@@ -1731,6 +1732,41 @@ impl TimelineView {
         painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, r.border_subtle));
     }
 
+    /// Markers: a mauve tick with a small flag at the bottom of the ruler, and
+    /// the name (when there is one) after it, cut off where the next marker starts.
+    fn draw_markers(&self, painter: &egui::Painter, theme: &Theme, ruler: Rect, project: &Project) {
+        let r = &theme.roles;
+        let painter = painter.with_clip_rect(ruler);
+        let x_of = |t: Time| ruler.left() + ((t.as_seconds() - self.scroll) * self.px_per_sec as f64) as f32;
+        let font = crate::style::mono(crate::style::TEXT_MICRO);
+        for (i, m) in project.markers.iter().enumerate() {
+            let x = x_of(m.time);
+            let next_x = project.markers.get(i + 1).map_or(f32::INFINITY, |n| x_of(n.time));
+            if x > ruler.right() || next_x < ruler.left() {
+                continue;
+            }
+            let (top, bottom) = (ruler.bottom() - 12.0, ruler.bottom());
+            painter.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], Stroke::new(2.0, r.accent));
+            let flag = vec![Pos2::new(x, top), Pos2::new(x + 6.0, top + 3.0), Pos2::new(x, top + 6.0)];
+            painter.add(egui::Shape::convex_polygon(flag, r.accent, Stroke::NONE));
+            if m.name.is_empty() {
+                continue;
+            }
+            let room = next_x - x - 12.0;
+            let mut name = m.name.clone();
+            let mut galley = painter.layout_no_wrap(name.clone(), font.clone(), r.accent_hover);
+            while galley.size().x > room && name.pop().is_some() {
+                galley = painter.layout_no_wrap(name.clone(), font.clone(), r.accent_hover);
+            }
+            if name.is_empty() {
+                continue;
+            }
+            let pos = Pos2::new(x + 9.0, top - 1.0);
+            painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(2.0, 0.0)), 1.0, r.panel);
+            painter.galley(pos, galley, r.accent_hover);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_clip(
         &self,
@@ -2036,7 +2072,7 @@ impl TimelineView {
 }
 
 /// Ruler label: `m:ss` / `h:mm:ss`, with `:ff` frames when zoomed in below 1 s.
-fn ruler_label(secs: f64, show_frames: bool, fps: f64) -> String {
+pub(crate) fn ruler_label(secs: f64, show_frames: bool, fps: f64) -> String {
     let total = secs.max(0.0);
     let s = total.floor() as u64;
     let (h, m, sec) = (s / 3600, s / 60 % 60, s % 60);

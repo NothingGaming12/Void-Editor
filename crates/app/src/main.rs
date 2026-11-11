@@ -21,6 +21,7 @@ mod history;
 mod icons;
 mod key_props;
 mod keymap;
+mod markers_ui;
 mod new_project;
 mod panels;
 mod pixels;

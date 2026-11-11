@@ -591,6 +591,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     app.request(crate::session::Pending::Close, &ctx);
                 }
             });
+            crate::markers_ui::properties(app, ui);
             crate::widgets::section(ui, &theme, "Defaults");
             crate::widgets::prop_row(ui, &theme, "Image length", |ui| {
                 let mut secs = app.settings.image_seconds;
@@ -736,6 +737,10 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         None,
                         Some((Action::SelectAll, "Select all")),
                         Some((Action::Deselect, "Deselect")),
+                        None,
+                        Some((Action::AddMarker, "Add marker")),
+                        Some((Action::NextMarker, "Next marker")),
+                        Some((Action::PrevMarker, "Previous marker")),
                         None,
                         Some((Action::MarkIn, "Mark in")),
                         Some((Action::MarkOut, "Mark out")),

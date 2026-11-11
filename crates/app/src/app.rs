@@ -761,6 +761,9 @@ impl EditorApp {
                 self.save_as(None);
             }
             Action::Export => self.export.open = true,
+            Action::AddMarker => crate::markers_ui::add(self),
+            Action::NextMarker => crate::markers_ui::jump(self, true),
+            Action::PrevMarker => crate::markers_ui::jump(self, false),
             Action::MarkIn => {
                 let at = self.player.position();
                 self.edit("Mark in", |p| {

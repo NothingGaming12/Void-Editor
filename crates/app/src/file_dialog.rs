@@ -184,6 +184,8 @@ pub enum Purpose {
     ExportFolder,
     /// Folder for the New Project dialog.
     ProjectFolder,
+    /// Save the markers as a chapters text file there.
+    Chapters,
     /// Relink this source to the chosen file.
     Locate(void_core::SourceId),
 }

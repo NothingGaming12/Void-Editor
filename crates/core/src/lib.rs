@@ -9,6 +9,7 @@ pub mod color;
 pub mod edit;
 pub mod effects;
 pub mod file;
+pub mod markers;
 pub mod project;
 pub mod text;
 pub mod time;
@@ -22,6 +23,7 @@ pub use effects::{
     BlurBlock, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, MAX_BLUR_LANES, MIN_SHAPE_SIDE,
 };
 pub use file::{Fingerprint, ProjectFile};
+pub use markers::{Marker, MarkerId, chapter_stamp};
 pub use project::{
     Clip, ClipId, Crop, NO_SOURCE, Project, Source, SourceAudio, SourceId, SourceVideo, Speed, StreamRef, Track,
     TrackId, TrackKind, Transform, VideoHit, VideoKind,

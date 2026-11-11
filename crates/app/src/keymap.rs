@@ -76,6 +76,9 @@ actions! {
     BleepSelection,  "bleep_selection",   "Editing",  "Bleep selection (mute the in/out range or selected audio, put a bleep over it)", ["Shift+B"];
     GenerateCaptions, "generate_captions", "Editing", "Generate captions from an audio track (whisper, offline)", ["Ctrl+Shift+C"];
     RemoveCaptions,  "remove_captions",   "Editing",  "Remove generated captions (the selected caption's set, else all)", [];
+    AddMarker,       "add_marker",        "Editing",  "Add marker (chapter) at the playhead", ["M"];
+    NextMarker,      "next_marker",       "Playback", "Next marker",                      ["Ctrl+Right"];
+    PrevMarker,      "prev_marker",       "Playback", "Previous marker",                  ["Ctrl+Left"];
     MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
     ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];
@@ -113,6 +116,8 @@ impl Action {
                 | Action::StepForwardSecond
                 | Action::PrevEdit
                 | Action::NextEdit
+                | Action::NextMarker
+                | Action::PrevMarker
                 | Action::ZoomIn
                 | Action::ZoomOut
         )
