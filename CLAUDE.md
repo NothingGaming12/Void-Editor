@@ -736,6 +736,14 @@ A transition at a clip edge with no neighbour: **fade in from black** (start) an
 - **Tests** (`tts::tests`): voice table parsing, argument clamping and stdin use, media folder, unique safe names, text validation, a real render probed back as one mono audio stream with slower speech longer (skipped without espeak-ng), placement on an audio track only and the next free track for overlap.
 - **Not done:** SSML, Piper or other engines, saving the dialog's voice/speed/pitch, editing an existing speech clip's text.
 
+## UI fixes (fix-ui-bugs)
+No model or file-format change (no version bump); playback, render and export paths untouched.
+- **Font picker** (`text_props::font_picker`): the ComboBox used the default `CloseOnClick`, so the click that focused the search field closed the list. It now uses `PopupCloseBehavior::CloseOnClickOutside` and closes itself (`ui.close()`) when a font is picked. Test `clicking_the_search_field_keeps_the_font_list_open` (headless frames; fails with the old behaviour).
+- **Clip volume**: the Volume/Fade controls only showed when the *first* selected clip was audio, so a selected video clip (the normal click, with its links) never offered them. `panels::audio_targets` = selected audio clips plus the audio linked to selected video clips; `audio_section` edits all of them live (one undo step) through `set_clip_gain`/`set_fade`. Export already mixes `gain_db` through `TimelineAudio`.
+- **Shortcuts window** (`keymap::cheat_sheet`): fixed size (`CHEAT_SHEET_SIZE`), not resizable, scroll area inside. Test `cheat_sheet_has_a_fixed_size`.
+- **Bleep**: the dialog has a **Preview** button (`Player::play_preview`, the paused scrub-snippet path, resampled by `mono_to_stereo`). Selecting a bleep clip shows Length / Frequency / Tone volume in the properties (`bleep::properties`); a bleep is recognised by its file (`read_params`: `bleep-<hz>hz-…wav`, length and peak level from the samples). Changing a field writes a new WAV and `retone` repoints the clip (clamped to the room before the next clip, old tone file dropped from the media list if unused): one undo step "Edit bleep".
+- **Captions button** in the media panel (next to Speech) opens the Ctrl+Shift+C dialog.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅

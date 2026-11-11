@@ -69,9 +69,14 @@ fn amount(ui: &mut egui::Ui, v: &mut f32, max: f32, suffix: &str, tip: &str) -> 
 /// A searchable list of installed font families.
 fn font_picker(ui: &mut egui::Ui, family: &mut String) -> Change {
     let mut change = Change::None;
-    egui::ComboBox::from_id_salt("text-font").selected_text(family.as_str()).width(ui.available_width()).show_ui(
-        ui,
-        |ui| {
+    egui::ComboBox::from_id_salt("text-font")
+        .selected_text(family.as_str())
+        .width(ui.available_width())
+        // The default closes the popup on any click inside it, including the
+        // click that focuses the search field. Close on outside clicks and on
+        // picking a font instead.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
             let filter_id = ui.scope_id().with("font-filter");
             let mut filter: String = ui.data_mut(|d| d.get_temp(filter_id).unwrap_or_default());
             ui.add(TextEdit::singleline(&mut filter).hint_text("Search fonts"));
@@ -86,11 +91,11 @@ fn font_picker(ui: &mut egui::Ui, family: &mut String) -> Change {
                     if ui.selectable_label(name == family, name).clicked() {
                         *family = name.clone();
                         change = Change::Done;
+                        ui.close();
                     }
                 }
             });
-        },
-    );
+        });
     change
 }
 
@@ -262,4 +267,56 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
             app.remove_captions();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, family: &mut String) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                font_picker(ui, family);
+            });
+        });
+        out.textures_delta.clear();
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            })
+            .collect()
+    }
+
+    /// Clicking inside the open font list (the search field) used to close it
+    /// at once, so nothing could be typed. It must stay open and keep focus.
+    #[test]
+    fn clicking_the_search_field_keeps_the_font_list_open() {
+        let ctx = egui::Context::default();
+        let mut family = "JetBrains Mono".to_string();
+        frame(&ctx, vec![], &mut family);
+        // Open the combo box by clicking it.
+        let box_pos = egui::pos2(60.0, 20.0);
+        frame(&ctx, vec![egui::Event::PointerMoved(box_pos)], &mut family);
+        frame(&ctx, click(box_pos), &mut family);
+        frame(&ctx, vec![], &mut family);
+        assert!(egui::Popup::is_any_open(&ctx), "the list should be open");
+        // Click inside the list (where the search field is).
+        let below = box_pos + egui::vec2(0.0, 30.0);
+        frame(&ctx, vec![egui::Event::PointerMoved(below)], &mut family);
+        frame(&ctx, click(below), &mut family);
+        frame(&ctx, vec![], &mut family);
+        assert!(egui::Popup::is_any_open(&ctx), "clicking inside the list must not close it");
+    }
 }

@@ -79,6 +79,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             if ui.button("Speech").on_hover_text("Text to speech at the playhead (Shift+T)").clicked() {
                 app.tts.open();
             }
+            if ui.button("Captions").on_hover_text("Generate captions from an audio track (Ctrl+Shift+C)").clicked() {
+                app.open_captions();
+            }
             if ui
                 .button("Bleep")
                 .on_hover_text("Add a bleep tone at the playhead (Ctrl+Shift+B); Shift+B bleeps the selection")
@@ -364,6 +367,88 @@ fn reverse_status(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
     }
 }
 
+/// The audio clips whose volume and fades the properties panel edits: every
+/// selected audio clip, plus the audio linked to a selected video clip (so
+/// a video clip with sound still shows its volume, also after Alt-click).
+pub fn audio_targets(
+    project: &void_core::Project,
+    selection: &std::collections::BTreeSet<void_core::ClipId>,
+) -> Vec<void_core::ClipId> {
+    let ids: Vec<_> = selection.iter().copied().collect();
+    project
+        .with_links(&ids)
+        .into_iter()
+        .filter(|&id| project.clip(id).is_some_and(|(_, c)| matches!(c.stream, StreamRef::Audio(_))))
+        .collect()
+}
+
+/// Volume and fades of `targets` (shown from the first, applied to all).
+fn audio_section(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Project, targets: &[void_core::ClipId]) {
+    let r = app.theme.roles.clone();
+    let Some((_, clip)) = project.clip(targets[0]) else { return };
+    if targets.len() > 1 {
+        ui.add_space(4.0);
+    }
+    ui.add_space(10.0);
+    ui.label(RichText::new("Audio").color(r.text_hint));
+    let (mut gain, mut fade_in, mut fade_out) =
+        (clip.gain_db, clip.fade_in.as_seconds() as f32, clip.fade_out.as_seconds() as f32);
+    let max_fade = clip.duration.as_seconds() as f32;
+    let mut edit = None;
+    // A labelled drag value; Some(done) when it changed (done = gesture over).
+    let control = |ui: &mut egui::Ui, label: &str, dv: egui::DragValue| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).color(r.text_hint));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let resp = ui.add(dv);
+                (resp.changed() || resp.drag_stopped() || resp.lost_focus())
+                    .then(|| !resp.dragged() && !resp.has_focus())
+            })
+            .inner
+        })
+        .inner
+    };
+    if let Some(done) = control(
+        ui,
+        "Volume",
+        egui::DragValue::new(&mut gain)
+            .range(void_core::edit::MIN_GAIN_DB..=void_core::edit::MAX_GAIN_DB)
+            .speed(0.25)
+            .fixed_decimals(1)
+            .suffix(" dB"),
+    ) {
+        let mut p = (*project).clone();
+        p.set_clip_gain(targets, gain);
+        edit = Some(("Clip volume", p, done));
+    }
+    if let Some(done) = control(
+        ui,
+        "Fade in",
+        egui::DragValue::new(&mut fade_in).range(0.0..=max_fade).speed(0.02).fixed_decimals(2).suffix(" s"),
+    ) {
+        let mut p = (*project).clone();
+        for &id in targets {
+            p.set_fade(id, void_core::Edge::Start, void_core::Time::from_seconds(fade_in as f64));
+        }
+        edit = Some(("Fade in", p, done));
+    }
+    if let Some(done) = control(
+        ui,
+        "Fade out",
+        egui::DragValue::new(&mut fade_out).range(0.0..=max_fade).speed(0.02).fixed_decimals(2).suffix(" s"),
+    ) {
+        let mut p = (*project).clone();
+        for &id in targets {
+            p.set_fade(id, void_core::Edge::End, void_core::Time::from_seconds(fade_out as f64));
+        }
+        edit = Some(("Fade out", p, done));
+    }
+    ui.label(RichText::new("Fades can also be dragged on the clip's top corners.").size(10.5).color(r.text_disabled));
+    if let Some((label, p, done)) = edit {
+        app.apply_live(label, p, done);
+    }
+}
+
 pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| properties_body(app, ui));
 }
@@ -492,70 +577,12 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 crate::crop_props::show(app, ui, clip);
                 crate::key_props::show(app, ui, clip);
             }
-            if matches!(clip.stream, StreamRef::Audio(_)) {
-                ui.add_space(10.0);
-                ui.label(RichText::new("Audio").color(r.text_hint));
-                let id = clip.id;
-                let (mut gain, mut fade_in, mut fade_out) =
-                    (clip.gain_db, clip.fade_in.as_seconds() as f32, clip.fade_out.as_seconds() as f32);
-                let max_fade = clip.duration.as_seconds() as f32;
-                let mut edit = None;
-                // A labelled drag value; Some(done) when it changed (done = gesture over).
-                let control = |ui: &mut egui::Ui, label: &str, dv: egui::DragValue| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).color(r.text_hint));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let resp = ui.add(dv);
-                            (resp.changed() || resp.drag_stopped() || resp.lost_focus())
-                                .then(|| !resp.dragged() && !resp.has_focus())
-                        })
-                        .inner
-                    })
-                    .inner
-                };
-                if let Some(done) = control(
-                    ui,
-                    "Volume",
-                    egui::DragValue::new(&mut gain)
-                        .range(void_core::edit::MIN_GAIN_DB..=void_core::edit::MAX_GAIN_DB)
-                        .speed(0.25)
-                        .fixed_decimals(1)
-                        .suffix(" dB"),
-                ) {
-                    let mut p = (*project).clone();
-                    p.set_clip_gain(&[id], gain);
-                    edit = Some(("Clip volume", p, done));
-                }
-                if let Some(done) = control(
-                    ui,
-                    "Fade in",
-                    egui::DragValue::new(&mut fade_in).range(0.0..=max_fade).speed(0.02).fixed_decimals(2).suffix(" s"),
-                ) {
-                    let mut p = (*project).clone();
-                    p.set_fade(id, void_core::Edge::Start, void_core::Time::from_seconds(fade_in as f64));
-                    edit = Some(("Fade in", p, done));
-                }
-                if let Some(done) = control(
-                    ui,
-                    "Fade out",
-                    egui::DragValue::new(&mut fade_out)
-                        .range(0.0..=max_fade)
-                        .speed(0.02)
-                        .fixed_decimals(2)
-                        .suffix(" s"),
-                ) {
-                    let mut p = (*project).clone();
-                    p.set_fade(id, void_core::Edge::End, void_core::Time::from_seconds(fade_out as f64));
-                    edit = Some(("Fade out", p, done));
-                }
-                ui.label(
-                    RichText::new("Fades can also be dragged on the clip's top corners.")
-                        .size(10.5)
-                        .color(r.text_disabled),
-                );
-                if let Some((label, p, done)) = edit {
-                    app.apply_live(label, p, done);
-                }
+            if let Some(params) = crate::bleep::clip_params(app, clip) {
+                crate::bleep::properties(app, ui, clip, params);
+            }
+            let targets = audio_targets(&project, &app.selection);
+            if !targets.is_empty() {
+                audio_section(app, ui, &project, &targets);
             }
         }
         None => {
@@ -830,5 +857,63 @@ pub fn delete_track_prompt(app: &mut EditorApp, ctx: &egui::Context) {
         }
         Some(false) => app.pending_track_delete = None,
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use void_core::{Project, Rational, Source, SourceAudio, SourceVideo, Time};
+
+    fn video_with_audio() -> (Project, Vec<void_core::ClipId>) {
+        let mut p = Project::default();
+        let src = p.add_source(Source {
+            id: 0,
+            path: "x.mp4".into(),
+            name: "x".into(),
+            duration: Time::from_seconds(10.0),
+            video: Some(SourceVideo {
+                width: 1920,
+                height: 1080,
+                frame_rate: Rational::new(60, 1),
+                codec: "h264".into(),
+                bit_rate: 0,
+                kind: Default::default(),
+            }),
+            audio: vec![
+                SourceAudio { stream: 1, channels: 2, sample_rate: 48000, title: None },
+                SourceAudio { stream: 2, channels: 2, sample_rate: 48000, title: None },
+            ],
+            fingerprint: None,
+        });
+        let ids = p.append_source(src);
+        (p, ids)
+    }
+
+    /// The volume control must be reachable from a video clip (its linked
+    /// audio), from an audio clip, and never target video clips.
+    #[test]
+    fn audio_targets_cover_audio_and_the_audio_linked_to_video() {
+        let (p, ids) = video_with_audio();
+        let video = ids.iter().copied().find(|&i| p.clip(i).unwrap().1.stream == StreamRef::Video).unwrap();
+        let audio: Vec<_> =
+            ids.iter().copied().filter(|&i| matches!(p.clip(i).unwrap().1.stream, StreamRef::Audio(_))).collect();
+        assert_eq!(audio.len(), 2);
+        // Only the video clip selected (Alt-click): still both linked audio clips.
+        let sel: std::collections::BTreeSet<_> = [video].into();
+        assert_eq!(audio_targets(&p, &sel), audio);
+        // One audio clip selected: its link group's audio.
+        let sel: std::collections::BTreeSet<_> = [audio[0]].into();
+        assert!(audio_targets(&p, &sel).contains(&audio[0]));
+        // Nothing selected: nothing.
+        assert!(audio_targets(&p, &Default::default()).is_empty());
+        // Changing the volume of the targets lowers every one and leaves the video.
+        let mut q = p.clone();
+        let sel: std::collections::BTreeSet<_> = [video].into();
+        assert!(q.set_clip_gain(&audio_targets(&q, &sel), -12.0));
+        for &a in &audio {
+            assert_eq!(q.clip(a).unwrap().1.gain_db, -12.0);
+        }
+        assert_eq!(q.clip(video).unwrap().1.gain_db, 0.0);
     }
 }

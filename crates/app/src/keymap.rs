@@ -119,6 +119,9 @@ impl Action {
     }
 }
 
+/// Fixed size of the shortcuts window: it is not resizable, and its list scrolls inside.
+pub const CHEAT_SHEET_SIZE: egui::Vec2 = egui::vec2(860.0, 480.0);
+
 /// Mouse gestures (listed in the cheat sheet; not remappable).
 pub const MOUSE: &[(&str, &str)] = &[
     ("Drag ruler / empty lane", "Scrub"),
@@ -298,43 +301,49 @@ impl Keymap {
         egui::Window::new("Keyboard shortcuts")
             .open(open)
             .collapsible(false)
-            .resizable(true)
-            .default_width(520.0)
+            .resizable(false)
+            .fixed_size(CHEAT_SHEET_SIZE)
+            .max_size(CHEAT_SHEET_SIZE)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    let mut group = "";
-                    egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).striped(false).show(ui, |ui| {
-                        for &a in Action::ALL {
-                            if a.group() != group {
-                                group = a.group();
-                                ui.label(egui::RichText::new(group).strong().color(r.accent));
+                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(CHEAT_SHEET_SIZE.y).show(
+                    ui,
+                    |ui| {
+                        let mut group = "";
+                        egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).striped(false).show(ui, |ui| {
+                            for &a in Action::ALL {
+                                if a.group() != group {
+                                    group = a.group();
+                                    ui.label(egui::RichText::new(group).strong().color(r.accent));
+                                    ui.end_row();
+                                }
+                                ui.label(egui::RichText::new(a.label()).color(r.text));
+                                let keys: Vec<String> = self.bindings(a).iter().map(|b| b.label()).collect();
+                                ui.label(
+                                    egui::RichText::new(if keys.is_empty() { "—".into() } else { keys.join("   ") })
+                                        .monospace()
+                                        .color(r.text_secondary),
+                                );
                                 ui.end_row();
                             }
-                            ui.label(egui::RichText::new(a.label()).color(r.text));
-                            let keys: Vec<String> = self.bindings(a).iter().map(|b| b.label()).collect();
-                            ui.label(
-                                egui::RichText::new(if keys.is_empty() { "—".into() } else { keys.join("   ") })
-                                    .monospace()
-                                    .color(r.text_secondary),
-                            );
+                            ui.label(egui::RichText::new("Mouse").strong().color(r.accent));
                             ui.end_row();
-                        }
-                        ui.label(egui::RichText::new("Mouse").strong().color(r.accent));
-                        ui.end_row();
-                        for (gesture, what) in MOUSE {
-                            ui.label(egui::RichText::new(*what).color(r.text));
-                            ui.label(egui::RichText::new(*gesture).monospace().color(r.text_secondary));
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(8.0);
-                    let path = Self::user_path().map(|p| p.display().to_string()).unwrap_or_default();
-                    ui.label(
-                        egui::RichText::new(format!("Remap in {path} ([bindings] action = [\"Ctrl+K\"]), then F5."))
+                            for (gesture, what) in MOUSE {
+                                ui.label(egui::RichText::new(*what).color(r.text));
+                                ui.label(egui::RichText::new(*gesture).monospace().color(r.text_secondary));
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(8.0);
+                        let path = Self::user_path().map(|p| p.display().to_string()).unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Remap in {path} ([bindings] action = [\"Ctrl+K\"]), then F5."
+                            ))
                             .size(11.0)
                             .color(r.text_hint),
-                    );
-                });
+                        );
+                    },
+                );
             });
     }
 }
@@ -342,6 +351,45 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shortcuts window has one fixed size whatever the screen does, so
+    /// its scroll area keeps working (resizing it used to break scrolling).
+    #[test]
+    fn cheat_sheet_has_a_fixed_size() {
+        let km = Keymap {
+            bindings: Action::ALL
+                .iter()
+                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect()))
+                .collect(),
+        };
+        let theme = crate::theme::Theme::load();
+        let ctx = egui::Context::default();
+        let mut open = true;
+        let mut sizes = vec![];
+        for h in [900.0, 900.0, 900.0, 700.0, 900.0] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, h))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| km.cheat_sheet(ui.ctx(), &mut open, &theme));
+            out.textures_delta.clear();
+            let rect = ctx
+                .memory(|m| {
+                    m.areas()
+                        .visible_layer_ids()
+                        .into_iter()
+                        .filter(|l| l.order == egui::Order::Middle)
+                        .filter_map(|l| m.area_rect(l.id))
+                        .next()
+                })
+                .expect("the window is shown");
+            sizes.push(rect.size());
+        }
+        let sizes = sizes.split_off(1);
+        let first = sizes[0];
+        assert!(sizes.iter().all(|s| (*s - first).length() < 1.0), "{sizes:?}");
+        assert!(first.y <= CHEAT_SHEET_SIZE.y + 60.0 && first.x <= CHEAT_SHEET_SIZE.x + 60.0, "{first:?}");
+    }
 
     #[test]
     fn all_defaults_parse_and_dont_conflict() {
