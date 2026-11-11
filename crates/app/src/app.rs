@@ -767,6 +767,7 @@ impl EditorApp {
             }
             Action::Export => self.export.open = true,
             Action::FreezeFrame => crate::frames::open_freeze(self),
+            Action::SaveFrame => crate::frames::save_frame(self),
             Action::AddMarker => crate::markers_ui::add(self),
             Action::NextMarker => crate::markers_ui::jump(self, true),
             Action::PrevMarker => crate::markers_ui::jump(self, false),

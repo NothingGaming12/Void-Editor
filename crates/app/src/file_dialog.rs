@@ -184,6 +184,8 @@ pub enum Purpose {
     ExportFolder,
     /// Folder for the New Project dialog.
     ProjectFolder,
+    /// Save the frame at this time as a PNG there.
+    FramePng(void_core::Time),
     /// Save the markers as a chapters text file there.
     Chapters,
     /// Relink this source to the chosen file.

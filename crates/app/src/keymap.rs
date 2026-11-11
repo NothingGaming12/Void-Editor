@@ -101,6 +101,7 @@ actions! {
     CloseProject,    "close_project",     "File",     "Close project", [];
     Save,            "save",              "File",     "Save project",                     ["Ctrl+S"];
     SaveAs,          "save_as",           "File",     "Save project as…",                 ["Ctrl+Shift+S"];
+    SaveFrame,       "save_frame",        "File",     "Save frame as PNG…",               ["Ctrl+Shift+P"];
     Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];
     Export,          "export",            "File",     "Export…",                          ["Ctrl+M"];
 }

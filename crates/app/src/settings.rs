@@ -31,6 +31,8 @@ pub struct Settings {
     pub caption_gpu: bool,
     /// Length of a freeze frame, seconds (the popup's last value).
     pub freeze_seconds: f64,
+    /// Folder the Frame to PNG dialog starts in (the last one used).
+    pub frame_folder: Option<PathBuf>,
     /// Export dialog: last folder, file name and every option. Kept here so a
     /// new project starts from them instead of a default path.
     pub export: void_core::file::ExportPrefs,
@@ -47,6 +49,7 @@ impl Default for Settings {
             caption_language: "auto".into(),
             caption_gpu: true,
             freeze_seconds: crate::frames::DEFAULT_HOLD_SECONDS,
+            frame_folder: None,
             export: Default::default(),
         }
     }

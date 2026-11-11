@@ -1,6 +1,6 @@
-//! Single frames: Freeze frame.
+//! Single frames: Freeze frame and Frame to PNG.
 //!
-//! It renders one picture with the export's compositor
+//! Both render one picture with the export's compositor
 //! (`void_engine::export::render_frame`) on a worker thread, so the window
 //! never waits for a decode:
 //!
@@ -10,6 +10,8 @@
 //!   folder and imports it like any other still. One edit then splits the clip
 //!   at the playhead, ripples everything later by the hold and places the
 //!   still in the gap (`Project::freeze_frame`): one undo step.
+//! - **Frame to PNG** renders the whole composite at the playhead at the
+//!   project's resolution and saves it where the user chooses.
 
 use crate::app::EditorApp;
 use egui::RichText;
@@ -36,6 +38,7 @@ pub struct FreezeDialog {
 /// What a running render is for.
 enum What {
     Freeze { clip: Box<Clip>, at: Time, hold: Time },
+    Png { path: PathBuf },
 }
 
 /// A frame being rendered on a worker thread.
@@ -220,6 +223,7 @@ pub fn poll(app: &mut EditorApp) {
         }
     };
     match what {
+        What::Png { path } => app.status = Some(format!("Saved frame to {}", path.display())),
         What::Freeze { clip, at, hold } => finish_freeze(app, path, &clip, at, hold),
     }
 }
@@ -260,6 +264,73 @@ fn finish_freeze(app: &mut EditorApp, path: PathBuf, clip: &Clip, at: Time, hold
         }
         None => app.status = Some("Couldn't freeze the frame there".into()),
     }
+}
+
+/// Frame to PNG (`Ctrl+Shift+P`): ask where to save the frame under the playhead.
+pub fn save_frame(app: &mut EditorApp) {
+    if app.project.duration() == Time::ZERO {
+        app.status = Some("Nothing on the timeline to save".into());
+        return;
+    }
+    let at = app.player.position();
+    let dir = app
+        .settings
+        .frame_folder
+        .clone()
+        .filter(|d| d.is_dir())
+        .or_else(|| app.session.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)))
+        .or_else(dirs::picture_dir)
+        .or_else(dirs::home_dir)
+        .unwrap_or_default();
+    let name = app
+        .session
+        .path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .map_or("frame".to_string(), |s| slug(&s.to_string_lossy()));
+    let default = unique_path(&dir, &format!("{name}-frame-{}", at.to_frame(app.project.frame_rate)), "png");
+    app.dialogs.show(crate::file_dialog::Purpose::FramePng(at), move || {
+        crate::file_dialog::save_file("Save frame as PNG", &default).into_iter().collect()
+    });
+}
+
+/// `path` ending in `.png` (added when it doesn't already, whatever the case).
+fn with_png_extension(path: &Path) -> PathBuf {
+    let mut path = path.to_path_buf();
+    if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
+        path.as_mut_os_string().push(".png");
+    }
+    path
+}
+
+/// The user chose where the frame at `at` goes: render it and write it.
+pub fn write_frame(app: &mut EditorApp, path: &Path, at: Time, ctx: &egui::Context) {
+    if app.frame_job.is_some() {
+        app.status = Some("Still rendering the last frame".into());
+        return;
+    }
+    let path = with_png_extension(path);
+    if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+        app.settings.frame_folder = Some(dir.to_path_buf());
+        app.settings.save();
+    }
+    let project = app.project.clone();
+    let (tx, rx) = channel();
+    let (out, ctx) = (path.clone(), ctx.clone());
+    std::thread::Builder::new()
+        .name("frame-png".into())
+        .spawn(move || {
+            let result = (|| -> anyhow::Result<PathBuf> {
+                let image = render_frame(&project, at, project.width, project.height, Framing::Crop { offset: 0.0 })?;
+                image.write_png(&out)?;
+                Ok(out)
+            })();
+            let _ = tx.send(result.map_err(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        })
+        .expect("spawn frame thread");
+    app.frame_job = Some(FrameJob { rx, what: What::Png { path } });
+    app.status = Some("Rendering the frame…".into());
 }
 
 #[cfg(test)]
@@ -326,6 +397,13 @@ mod tests {
         // The same source time as in the edited project.
         assert_eq!(c.source_time(secs(3.0)), p.clip(ids[0]).unwrap().1.source_time(secs(3.0)));
         assert!(clip_alone(&p, 9999).is_none());
+    }
+
+    #[test]
+    fn saved_frames_end_in_png() {
+        assert_eq!(with_png_extension(Path::new("/a/b/shot")), PathBuf::from("/a/b/shot.png"));
+        assert_eq!(with_png_extension(Path::new("/a/b/shot.PNG")), PathBuf::from("/a/b/shot.PNG"));
+        assert_eq!(with_png_extension(Path::new("/a/b/shot.v2")), PathBuf::from("/a/b/shot.v2.png"));
     }
 
     #[test]

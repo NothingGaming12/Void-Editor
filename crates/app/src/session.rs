@@ -378,6 +378,7 @@ impl EditorApp {
                 self.export.set_folder(&first);
                 self.remember_export_settings();
             }
+            Purpose::FramePng(at) => crate::frames::write_frame(self, &first, at, ctx),
             Purpose::Chapters => crate::markers_ui::write_chapters(self, &first),
             Purpose::ProjectFolder => self.new_project.set_folder(&first),
             Purpose::Locate(source) => self.located(source, &first),
