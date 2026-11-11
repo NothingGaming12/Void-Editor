@@ -162,6 +162,8 @@ fn layer_of(
 
 /// How far ahead of the playhead text pictures are drawn.
 const TEXT_PREFETCH: Time = Time(3 * void_core::time::TICKS_PER_SECOND);
+/// How far ahead the per-letter and per-word pictures of a clip are drawn.
+const TEXT_VARIANT_HORIZON: Time = Time(void_core::time::TICKS_PER_SECOND);
 
 pub struct Player {
     /// The project as edited (reversed clips still reversed); `project` is
@@ -750,6 +752,10 @@ impl Player {
                 && let Some(t) = crate::text_of(c)
             {
                 self.texts.request(t, canvas);
+                // A clip about to appear: also its typewriter / highlight / blur pictures.
+                if c.start < from + TEXT_VARIANT_HORIZON {
+                    self.texts.request_variants(c.id, t, canvas);
+                }
             }
         }
     }
@@ -771,9 +777,11 @@ impl Player {
             .tracks_of(TrackKind::Video)
             .filter_map(|track| {
                 if let Some(clip) = track.clip_at(t).filter(|c| c.is_text()) {
-                    let picture = self.texts.get(clip.id, crate::text_of(clip)?, canvas)?;
-                    let mut transform = clip.transform;
-                    transform.opacity *= clip.fade_opacity(t);
+                    // Animation presets and the word highlight at the timeline
+                    // frame, as export evaluates them (`Clip::text_at`).
+                    let (text, mut transform) = clip.text_at(frame_time)?;
+                    let picture = self.texts.get(clip.id, &text, canvas)?;
+                    transform.opacity *= clip.fade_opacity(frame_time);
                     return Some(vec![ShownLayer {
                         track: track.id,
                         slot: crate::text_layers::TEXT_SLOT_BASE + track.id as u64,

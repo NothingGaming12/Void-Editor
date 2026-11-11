@@ -1158,7 +1158,7 @@ fn composite_frame(
     let view = project.zoom_view_at(t);
     let window = void_render::zoom_window(setup.window, view);
     let text_scale = setup.text_scale * view.map_or(1.0, |v| (1.0 / v[2]).round().max(1.0));
-    // (slot, clip, picture, size of a text picture in canvas pixels, opacity, transition share)
+    // (slot, clip, transform, picture, size of a text picture in canvas pixels, opacity, transition share)
     let mut shown = Vec::with_capacity(setup.tracks.len());
     for (ti, (track, lanes)) in setup.tracks.iter().zip(&setup.lanes).enumerate() {
         let mut frames = [None, None];
@@ -1168,11 +1168,15 @@ fn composite_frame(
         if let Some(clip) = track.clip_at(t)
             && let Some(text) = crate::text_of(clip)
         {
-            if let Some(p) = texts.get(text, canvas, text_scale) {
-                let opacity = clip.transform.opacity * clip.fade_opacity(t);
+            // The animation presets and the word highlight at this frame
+            // (the same `text_at` as the preview).
+            let (text, transform) = clip.text_at(t).unwrap_or((std::borrow::Cow::Borrowed(text), clip.transform));
+            if let Some(p) = texts.get(&text, canvas, text_scale) {
+                let opacity = transform.opacity * clip.fade_opacity(t);
                 shown.push((
                     crate::text_layers::TEXT_SLOT_BASE + track.id as u64,
                     clip,
+                    transform,
                     p.frame.clone(),
                     Some(p.size),
                     opacity,
@@ -1188,6 +1192,7 @@ fn composite_frame(
                 shown.push((
                     slot,
                     part.clip,
+                    part.clip.transform,
                     frame,
                     None,
                     part.clip.transform.opacity * part.clip.fade_opacity(t),
@@ -1198,7 +1203,7 @@ fn composite_frame(
     }
     let layers: Vec<Layer> = shown
         .iter()
-        .map(|(slot, clip, vf, native, opacity, mix)| Layer {
+        .map(|(slot, clip, transform, vf, native, opacity, mix)| Layer {
             slot: *slot,
             frame_id: vf.id,
             image: YuvImage {
@@ -1212,8 +1217,8 @@ fn composite_frame(
             // size), transformed, then the canvas framed into the
             // output (same as the preview).
             rect: match native {
-                Some(size) => void_render::native_layer_rect(*size, canvas, window, [w, h], &clip.transform),
-                None => void_render::layer_rect([vf.width, vf.height], canvas, window, &clip.transform),
+                Some(size) => void_render::native_layer_rect(*size, canvas, window, [w, h], transform),
+                None => void_render::layer_rect([vf.width, vf.height], canvas, window, transform),
             },
             opacity: *opacity,
             key: if native.is_some() { None } else { clip.chroma_key },

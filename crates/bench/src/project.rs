@@ -300,7 +300,85 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
         p.set_transform(id, void_core::Transform { x: 0.0, y: 0.3, scale: 1.0, opacity: 1.0 });
         p.set_fade(id, void_core::Edge::Start, secs(0.1));
     }
-    write(p, "text-many")
+    write(p, "text-many")?;
+
+    // Text styles: `text-anim.void` has a text clip every 1.5 s cycling through
+    // the animation presets (In and Out); `caption-styles.void` a generated-style
+    // caption set of 58 captions (1 s each, four spoken words apiece, Karaoke)
+    // and `caption-many.void` 100 captions of 0.55 s (Shorts pop: pop in, a
+    // highlighted word, fade) so every half second a different picture is needed.
+    use void_core::{AnimKind, BuiltinCaptionStyle, CaptionItem, CaptionStyle, CaptionWord, TextAnim};
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    base(&mut p);
+    let kinds = [
+        AnimKind::Pop,
+        AnimKind::SlideLeft,
+        AnimKind::Typewriter,
+        AnimKind::BlurIn,
+        AnimKind::SlideUp,
+        AnimKind::Fade,
+        AnimKind::SlideRight,
+        AnimKind::SlideDown,
+    ];
+    for i in 0..((length / 1.5) as usize - 1) {
+        let mut t = TextClip::new(format!("Animated text number {i}"));
+        t.style.size = 90.0;
+        t.style.bold = true;
+        t.anim_in = TextAnim { kind: kinds[i % kinds.len()], seconds: 0.4 };
+        t.anim_out = TextAnim { kind: kinds[(i + 3) % kinds.len()], seconds: 0.4 };
+        let id = p.add_text(t, secs(i as f64 * 1.5), secs(1.5), 1);
+        p.set_transform(id, void_core::Transform { x: 0.0, y: 0.25, scale: 1.0, opacity: 1.0 });
+    }
+    write(p, "text-anim")?;
+
+    let words = ["so", "today", "we", "edit", "faster", "than", "ever", "before"];
+    let captions = |n: usize, each: f64, step: usize| -> Vec<CaptionItem> {
+        (0..n)
+            .map(|i| {
+                let ws: Vec<&str> = (0..step).map(|k| words[(i + k) % words.len()]).collect();
+                let text = ws.join(" ");
+                let mut at = 0;
+                let timed = ws
+                    .iter()
+                    .enumerate()
+                    .map(|(k, w)| {
+                        let from = at as u32;
+                        at += w.len() + 1;
+                        let a = each * k as f64 / step as f64;
+                        CaptionWord {
+                            from,
+                            to: from + w.len() as u32,
+                            start: secs(a),
+                            end: secs(a + each / step as f64),
+                        }
+                    })
+                    .collect();
+                CaptionItem { start: secs(i as f64 * each), duration: secs(each), text, words: timed }
+            })
+            .collect()
+    };
+    for (name, n, each, which) in [
+        ("caption-styles", 58usize, 1.0f64, BuiltinCaptionStyle::Karaoke),
+        ("caption-many", 100, 0.55, BuiltinCaptionStyle::ShortsPop),
+        // The same captions as plain phrases (no word timing, Default style):
+        // what the previous build draws, for before-and-after runs.
+        ("caption-many-plain", 100, 0.55, BuiltinCaptionStyle::Default),
+    ] {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        base(&mut p);
+        let style = CaptionStyle::builtin(which, [1920, 1080]);
+        let mut items = captions(n, each, 4);
+        if which == BuiltinCaptionStyle::Default {
+            items.iter_mut().for_each(|i| i.words.clear());
+        }
+        if let Some((set, _)) =
+            p.add_caption_set(&items, &style.style_for(1080), style.transform(void_core::Transform::IDENTITY))
+        {
+            p.apply_caption_style(set, &style);
+        }
+        write(p, name)?;
+    }
+    Ok(())
 }
 
 /// Speed benches: `speed-<pct>.void` with one 20 s clip of `file` (from its

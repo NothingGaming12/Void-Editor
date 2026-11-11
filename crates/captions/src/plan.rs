@@ -16,10 +16,12 @@
 //!    reversed clip (its speech plays backwards, so each phrase's caption is
 //!    on screen over the stretch where that phrase is heard).
 
-use crate::layout::{Layout, Word, phrases};
+use crate::layout::{Layout, Phrase, Word, phrases};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use void_core::{CaptionItem, Clip, ClipId, Project, Rational, SourceId, StreamRef, Time, TrackId, TrackKind};
+use void_core::{
+    CaptionItem, CaptionWord, Clip, ClipId, Project, Rational, SourceId, StreamRef, Time, TrackId, TrackKind,
+};
 
 /// Runs whose source gap is at most this are transcribed together, seconds.
 pub const MERGE_GAP: f64 = 8.0;
@@ -160,6 +162,23 @@ fn snap(start: Time, end: Time, fps: Rational) -> (Time, Time) {
     (Time::from_frame(s, fps), Time::from_frame(e.max(s + 1), fps))
 }
 
+/// The words of a phrase placed in time relative to the caption's start
+/// (`start..end` on the timeline): mapped through the clip like the phrase
+/// itself, clamped to the caption, never going back in time.
+fn word_times(piece: &Piece, ph: &Phrase, start: Time, end: Time) -> Vec<CaptionWord> {
+    let rel = |s: f64| piece.clip.timeline_time(Time::from_seconds(s)).clamp(start, end) - start;
+    let mut last = Time::ZERO;
+    ph.words
+        .iter()
+        .map(|w| {
+            let a = rel(w.start).max(last);
+            let b = rel(w.end).max(a);
+            last = a;
+            CaptionWord { from: w.from as u32, to: w.to as u32, start: a, end: b }
+        })
+        .collect()
+}
+
 /// The captions for one piece. `words` are the span's words in source
 /// seconds. Phrases are laid out in source order (so a reversed clip's
 /// sentences stay whole), then each is placed over the timeline stretch where
@@ -177,7 +196,10 @@ pub fn captions_for_piece(piece: &Piece, words: &[Word], layout: &Layout, fps: R
             let (start, end) = (start.max(t0), end.min(t1));
             (end > start).then(|| {
                 let (start, end) = snap(start, end, fps);
-                CaptionItem { start, duration: end - start, text: ph.text }
+                // A reversed clip plays its speech backwards: the words would
+                // light up in the wrong order, so it keeps phrase-level timing.
+                let words = if piece.clip.reverse { vec![] } else { word_times(piece, &ph, start, end) };
+                CaptionItem { start, duration: end - start, text: ph.text, words }
             })
         })
         .collect();
@@ -378,6 +400,47 @@ mod tests {
         moved.timeline = (t(100.0), t(130.0));
         let caps = captions_for_piece(&moved, &words, &layout, FPS);
         assert_eq!(caps[0].start, t(105.0));
+    }
+
+    #[test]
+    fn words_are_timed_inside_their_caption_and_follow_speed() {
+        let (mut p, ids) = project();
+        p.set_speed(&[ids.mic_clip], Speed::from_f64(2.0));
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        let words = vec![Word::new("alpha", 10.0, 10.4), Word::new("beta", 11.0, 11.4), Word::new("gamma", 12.0, 12.4)];
+        let layout = Layout { hold: 0.0, min_seconds: 0.0, ..Layout::landscape() };
+        let caps = captions_for_piece(&piece, &words, &layout, FPS);
+        assert_eq!(caps.len(), 1);
+        let c = &caps[0];
+        assert_eq!(c.text, "alpha beta gamma");
+        assert_eq!(c.words.len(), 3);
+        // Each range holds its word; times are relative to the caption and run at 2×.
+        let said: Vec<_> = c.words.iter().map(|w| &c.text[w.from as usize..w.to as usize]).collect();
+        assert_eq!(said, ["alpha", "beta", "gamma"]);
+        let rel: Vec<f64> = c.words.iter().map(|w| w.start.as_seconds()).collect();
+        assert!(rel[0] < 0.05, "{rel:?}");
+        assert!((rel[1] - 0.5).abs() < 0.05 && (rel[2] - 1.0).abs() < 0.05, "{rel:?}");
+        assert!(c.words.iter().all(|w| w.end >= w.start && w.end <= c.duration));
+        // They survive going into the project, where the highlight finds them.
+        let mut proj = Project::new(FPS, 1920, 1080);
+        let style = void_core::TextStyle { highlight: void_core::Highlight::Word, ..Default::default() };
+        let (_, clips) = proj.add_caption_set(&caps, &style, void_core::Transform::IDENTITY).unwrap();
+        let clip = proj.clip(clips[0]).unwrap().1;
+        assert!(clip.text.as_ref().unwrap().has_word_timing());
+        let lit = clip.text_at(clip.start + t(0.55)).unwrap().0.fx.highlight;
+        assert_eq!(lit, Some((c.words[1].from, c.words[1].to)));
+    }
+
+    #[test]
+    fn a_reversed_clip_has_no_word_timing_but_keeps_phrases_whole() {
+        let (mut p, ids) = project();
+        p.trim(ids.mic_clip, Edge::End, t(30.0), false);
+        p.set_reverse(&[ids.mic_clip], true);
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        let words = vec![Word::new("First", 2.0, 2.4), Word::new("one.", 2.5, 3.0)];
+        let caps = captions_for_piece(&piece, &words, &Layout::landscape(), FPS);
+        assert_eq!(caps.len(), 1);
+        assert!(caps[0].words.is_empty(), "heard backwards: phrase level only");
     }
 
     #[test]

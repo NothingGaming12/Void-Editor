@@ -9,10 +9,19 @@
 
 use crate::Time;
 use crate::project::{Clip, ClipId, LinkId, Project, SourceId, Speed, StreamRef, TrackId, VideoKind};
+use crate::text::TextAnim;
 use std::collections::{BTreeSet, HashMap};
 
 /// "No source limit" for stills: far beyond any timeline (≈ 1.5 years).
 const UNLIMITED: Time = Time(1 << 55);
+
+/// `source_in` after the head of `c` grew by `grow`. Media clips stop at the
+/// start of their file; a text clip's `source_in` is the clip time its word
+/// timings are measured in (see `TextClip::words`), which may go below zero.
+fn shift_anchor(c: &Clip, grow: Time) -> Time {
+    let moved = c.source_in - c.speed.source_span(grow);
+    if c.is_text() { moved } else { moved.max(Time::ZERO) }
+}
 
 /// Which end of a clip.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -116,12 +125,19 @@ impl Project {
                 ..clip
             };
             let left = self.clip_mut(id).unwrap();
+            if let Some(t) = left.text.as_mut() {
+                t.anim_out = TextAnim::NONE; // the first half keeps the In
+            }
             if clip.reverse {
                 left.source_in = left_in;
             }
             left.duration = at - clip.start;
             left.fade_out = Time::ZERO;
             left.fade_in = left.fade_in.min(left.duration);
+            let mut right = right;
+            if let Some(t) = right.text.as_mut() {
+                t.anim_in = TextAnim::NONE; // the second half keeps the Out
+            }
             created.push(right.id);
             self.track_mut(track).unwrap().insert(right);
         }
@@ -368,19 +384,19 @@ impl Project {
                 // Ripple start: content trimmed at the head, clip start stays.
                 (Edge::Start, true) => {
                     if !c.reverse {
-                        c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
+                        c.source_in = shift_anchor(c, grow);
                     }
                     c.duration += grow;
                 }
                 (Edge::Start, false) => {
                     c.start -= grow;
                     if !c.reverse {
-                        c.source_in = (c.source_in - c.speed.source_span(grow)).max(Time::ZERO);
+                        c.source_in = shift_anchor(c, grow);
                     }
                     c.duration += grow;
                 }
             }
-            if still {
+            if still && !c.is_text() {
                 c.source_in = Time::ZERO; // a still has no position to keep
             }
         }

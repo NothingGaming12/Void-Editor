@@ -67,6 +67,8 @@ pub struct EditorApp {
     /// The media panel's Sounds tab (library scan, search, preview).
     pub sounds: crate::sounds_ui::SoundsState,
     pub captions: crate::captions_ui::CaptionsDialog,
+    /// Where the one-shot text animation preview stops (see `preview_text_anim`).
+    pub anim_preview_until: Option<Time>,
     pub silence: crate::silence_ui::SilenceDialog,
     /// The Freeze frame popup, and the frame being rendered for it or for Frame to PNG.
     pub freeze: crate::frames::FreezeDialog,
@@ -188,6 +190,7 @@ impl EditorApp {
             bleep: Default::default(),
             sounds: Default::default(),
             captions: Default::default(),
+            anim_preview_until: None,
             silence: Default::default(),
             freeze: Default::default(),
             frame_job: None,
@@ -904,6 +907,7 @@ impl eframe::App for EditorApp {
             }
         }
         self.handle_keys(&ctx);
+        self.step_anim_preview();
         if let Some((purpose, paths)) = self.dialogs.poll() {
             self.on_dialog(purpose, paths, &ctx);
         }
