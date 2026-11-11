@@ -504,6 +504,11 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             if clip.link.is_some() {
                 row(ui, "Linked", "yes".into());
             }
+            // Audio first: volume and fades are what is adjusted most.
+            let targets = audio_targets(&project, &app.selection);
+            if !targets.is_empty() {
+                audio_section(app, ui, &project, &targets);
+            }
             if !project.is_still(clip) {
                 speed_controls(app, ui, &project, clip);
             }
@@ -570,10 +575,6 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             }
             if let Some(params) = crate::bleep::clip_params(app, clip) {
                 crate::bleep::properties(app, ui, clip, params);
-            }
-            let targets = audio_targets(&project, &app.selection);
-            if !targets.is_empty() {
-                audio_section(app, ui, &project, &targets);
             }
         }
         None => {
