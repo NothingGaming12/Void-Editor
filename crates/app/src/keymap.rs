@@ -59,6 +59,7 @@ actions! {
     Delete,          "delete",            "Editing",  "Delete (leave gap)",               ["Delete", "Backspace"];
     RippleDelete,    "ripple_delete",     "Editing",  "Ripple delete (close gap)",        ["Shift+Delete", "Shift+Backspace"];
     Undo,            "undo",              "Editing",  "Undo",                             ["Ctrl+Z"];
+    ToggleHistory,   "toggle_history",    "Editing",  "Undo history window",              ["Ctrl+H"];
     Redo,            "redo",              "Editing",  "Redo",                             ["Ctrl+Shift+Z", "Ctrl+Y"];
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];

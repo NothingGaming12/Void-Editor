@@ -19,6 +19,7 @@ mod export_ui;
 mod file_dialog;
 mod frames;
 mod history;
+mod history_ui;
 mod icons;
 mod key_props;
 mod keymap;

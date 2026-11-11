@@ -39,6 +39,8 @@ pub struct EditorApp {
     pub(crate) history: History,
     pub snapping: bool,
     show_cheat_sheet: bool,
+    /// The undo history window.
+    pub show_history: bool,
     pub proxies: ProxyManager,
     /// Renders of reversed clips (see `void_engine::reverse`).
     pub reverse: void_engine::ReverseManager,
@@ -156,6 +158,7 @@ impl EditorApp {
             history: History::default(),
             snapping: true,
             show_cheat_sheet: false,
+            show_history: false,
             proxies: {
                 let ctx = cc.egui_ctx.clone();
                 ProxyManager::new(proxy_res, move || ctx.request_repaint())
@@ -527,6 +530,15 @@ impl EditorApp {
         }
     }
 
+    /// Go to the state after edit `state` of the history window (0 = before the first).
+    pub(crate) fn jump_history(&mut self, state: usize) {
+        if let Some((label, project)) = self.history.jump(state, &self.project) {
+            self.project = project;
+            self.status = Some(format!("History: {label}"));
+            self.commit();
+        }
+    }
+
     fn redo(&mut self) {
         if let Some((label, after)) = self.history.redo(&self.project) {
             self.project = after;
@@ -733,6 +745,7 @@ impl EditorApp {
             }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
+            Action::ToggleHistory => self.show_history = !self.show_history,
             Action::SelectAll => {
                 self.selection = self.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
             }
@@ -990,6 +1003,7 @@ impl eframe::App for EditorApp {
         crate::bleep::show(self, &ctx);
         crate::captions_ui::show(self, &ctx);
         crate::frames::show(self, &ctx);
+        crate::history_ui::show(self, &ctx);
         crate::frames::poll(self);
         crate::panels::remove_media_prompt(self, &ctx);
         crate::panels::delete_track_prompt(self, &ctx);

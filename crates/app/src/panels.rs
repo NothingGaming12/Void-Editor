@@ -729,6 +729,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     &[
                         Some((Action::Undo, "Undo")),
                         Some((Action::Redo, "Redo")),
+                        Some((Action::ToggleHistory, "Undo history…")),
                         None,
                         Some((Action::Split, "Split at playhead")),
                         Some((Action::FreezeFrame, "Freeze frame…")),
