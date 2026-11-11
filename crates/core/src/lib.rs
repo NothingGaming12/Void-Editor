@@ -4,6 +4,7 @@
 //! editing logic can be unit-tested in isolation.
 
 pub mod blocks;
+pub mod caption_style;
 pub mod captions;
 pub mod color;
 pub mod edit;
@@ -16,6 +17,7 @@ pub mod time;
 pub mod transition;
 pub mod zoom;
 
+pub use caption_style::{Builtin as BuiltinCaptionStyle, CaptionStyle};
 pub use captions::{CaptionItem, CaptionSetId};
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
@@ -28,7 +30,10 @@ pub use project::{
     Clip, ClipId, Crop, NO_SOURCE, Project, Source, SourceAudio, SourceId, SourceVideo, Speed, StreamRef, Track,
     TrackId, TrackKind, Transform, VideoHit, VideoKind,
 };
-pub use text::{DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Rgba, TextAlign, TextClip, TextStyle};
+pub use text::{
+    AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, Rgba, TextAlign, TextAnim, TextClip, TextFx,
+    TextStyle,
+};
 pub use time::{Rational, Time};
 pub use transition::{
     ActiveTransition, DEFAULT_TRANSITION_SECONDS, MAX_TRANSITION_SECONDS, PlacedTransition, Transition, TransitionId,

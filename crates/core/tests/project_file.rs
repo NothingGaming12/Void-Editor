@@ -2,11 +2,14 @@
 
 use std::path::{Path, PathBuf};
 use void_core::file::{self, ExportPrefs, ViewState};
-use void_core::{BlurKind, BlurRegion, BlurShape, ChromaKey};
+use void_core::{
+    AnimKind, BlurKind, BlurRegion, BlurShape, BuiltinCaptionStyle, CaptionItem, CaptionStyle, CaptionWord, ChromaKey,
+};
 use void_core::{
     Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
     TextClip, Time, TrackKind,
 };
+use void_core::{Highlight, TextAnim, Transform};
 
 fn secs(s: f64) -> Time {
     Time::from_seconds(s)
@@ -571,8 +574,8 @@ fn caption_sets_round_trip() {
     use void_core::{CaptionItem, Transform};
     let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
     let items = [
-        CaptionItem { start: secs(1.0), duration: secs(1.0), text: "one".into() },
-        CaptionItem { start: secs(2.5), duration: secs(1.0), text: "two\nlines".into() },
+        CaptionItem { start: secs(1.0), duration: secs(1.0), text: "one".into(), ..Default::default() },
+        CaptionItem { start: secs(2.5), duration: secs(1.0), text: "two\nlines".into(), ..Default::default() },
     ];
     let (set, clips) = p.add_caption_set(&items, &void_core::TextStyle::default(), Transform::IDENTITY).unwrap();
     let f = ProjectFile::new(p.clone());
@@ -618,6 +621,55 @@ fn version_12_file_migrates() {
     assert!(text.contains(&format!("version: {}", file::VERSION)));
     assert_eq!(file::from_str(&text).unwrap().project, p);
     assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
+}
+
+#[test]
+fn version_13_file_migrates() {
+    // Saved by the v13 build (main at 896dfc8, `void-bench text` text-few,
+    // paths rewritten to `/clips/`): text clips with no animation, no word
+    // timings and no highlight, all of which keep working as before.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v13.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let texts: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| c.text.as_ref()).collect();
+    assert!(texts.len() >= 5);
+    assert!(texts.iter().all(|t| t.anim_in.is_none() && t.anim_out.is_none() && t.words.is_empty()));
+    assert!(texts.iter().all(|t| t.style.highlight == Highlight::Off && !t.has_word_timing()));
+    // They animate, save and load back like new ones.
+    let mut p = f.project.clone();
+    let id = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.text.is_some()).unwrap().id;
+    let c = p.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == id).unwrap();
+    c.text.as_mut().unwrap().anim_in = TextAnim::new(AnimKind::Pop);
+    let text = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
+    assert!(text.contains(&format!("version: {}", file::VERSION)));
+    assert_eq!(file::from_str(&text).unwrap().project, p);
+    assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
+}
+
+#[test]
+fn animated_and_word_timed_captions_round_trip() {
+    let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+    let word = |from, to, a: f64, b: f64| CaptionWord { from, to, start: secs(a), end: secs(b) };
+    let items = vec![CaptionItem {
+        start: secs(1.0),
+        duration: secs(2.0),
+        text: "hello big\nworld".into(),
+        words: vec![word(0, 5, 0.0, 0.4), word(6, 9, 0.5, 0.8), word(10, 15, 1.0, 1.5)],
+    }];
+    let style = CaptionStyle::builtin(BuiltinCaptionStyle::Karaoke, [1920, 1080]);
+    let (set, ids) = p.add_caption_set(&items, &style.style, Transform::IDENTITY).unwrap();
+    assert!(p.apply_caption_style(set, &style));
+    assert!(!p.apply_caption_style(set, &style), "applying twice changes nothing");
+    let f = ProjectFile {
+        project: p.clone(),
+        ..file::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v13.void")).unwrap()
+    };
+    let back = file::from_str(&file::to_string(&f)).unwrap();
+    assert_eq!(back.project, p);
+    let t = back.project.clip(ids[0]).unwrap().1.text.clone().unwrap();
+    assert_eq!(t.words.len(), 3);
+    assert_eq!(t.style.highlight, Highlight::Fill);
+    assert_eq!(t.anim_in.kind, AnimKind::Fade);
 }
 
 #[test]

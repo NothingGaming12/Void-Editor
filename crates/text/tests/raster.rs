@@ -211,3 +211,92 @@ fn same_input_same_pixels() {
     let c = plain("Deterministic");
     assert_eq!(rasterize(&c, CANVAS, 1.0).unwrap().rgba, rasterize(&c, CANVAS, 1.0).unwrap().rgba);
 }
+
+fn skip() -> bool {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return true;
+    }
+    false
+}
+
+fn ink(r: &Rasterized) -> u64 {
+    r.rgba.chunks(4).map(|p| p[3] as u64).sum()
+}
+
+#[test]
+fn typewriter_hides_the_rest_but_keeps_the_layout() {
+    if skip() {
+        return;
+    }
+    let full = rasterize(&plain("HHHH HHHH"), CANVAS, 1.0).unwrap();
+    let mut c = plain("HHHH HHHH");
+    c.fx.reveal = Some(4);
+    let part = rasterize(&c, CANVAS, 1.0).unwrap();
+    assert_eq!((part.width, part.height), (full.width, full.height), "same size, so nothing jumps");
+    assert!(ink(&part) < ink(&full) * 6 / 10 && ink(&part) > 0);
+    let b = ink_bounds(&part);
+    assert!(b[2] < full.width / 2 + 4, "only the left word: {b:?} of {}", full.width);
+    c.fx.reveal = Some(0);
+    assert_eq!(ink(&rasterize(&c, CANVAS, 1.0).unwrap()), 0, "nothing yet");
+}
+
+#[test]
+fn highlighted_words_take_the_highlight_colour_and_the_rest_keeps_its_own() {
+    if skip() {
+        return;
+    }
+    let mut c = plain("HHH HHH");
+    c.style.highlight_color = [0, 255, 0, 255];
+    c.fx.highlight = Some((4, 7));
+    let r = rasterize(&c, CANVAS, 1.0).unwrap();
+    let (left, right): (Vec<_>, Vec<_>) = (0..r.height)
+        .flat_map(|y| (0..r.width).map(move |x| (x, y)))
+        .map(|(x, y)| (x, px(&r, x, y)))
+        .filter(|(_, p)| p[3] == 255)
+        .partition(|(x, _)| *x < r.width / 2);
+    assert!(!left.is_empty() && !right.is_empty());
+    assert!(left.iter().all(|(_, p)| *p == [255, 0, 0, 255]), "first word stays red");
+    assert!(right.iter().all(|(_, p)| *p == [0, 255, 0, 255]), "second word is green");
+    // The same text without a highlight is all red and the same shape.
+    let plain_r = rasterize(&plain("HHH HHH"), CANVAS, 1.0).unwrap();
+    assert_eq!(ink(&plain_r), ink(&r));
+}
+
+#[test]
+fn a_second_line_is_found_by_its_byte_offset() {
+    if skip() {
+        return;
+    }
+    let mut c = plain("HHH\nHHH");
+    c.style.highlight_color = [0, 255, 0, 255];
+    c.fx.highlight = Some((4, 7));
+    let r = rasterize(&c, CANVAS, 1.0).unwrap();
+    let green_rows: Vec<u32> =
+        (0..r.height).filter(|&y| (0..r.width).any(|x| px(&r, x, y) == [0, 255, 0, 255])).collect();
+    let red_rows: Vec<u32> =
+        (0..r.height).filter(|&y| (0..r.width).any(|x| px(&r, x, y) == [255, 0, 0, 255])).collect();
+    assert!(green_rows.iter().min() > red_rows.iter().min(), "green is the lower line");
+    assert!(red_rows.iter().max() < green_rows.iter().max());
+    assert!(green_rows.iter().all(|y| *y > r.height / 2 - 6));
+}
+
+#[test]
+fn blur_softens_and_spreads_inside_a_bigger_bitmap() {
+    if skip() {
+        return;
+    }
+    let sharp = rasterize(&plain("HHH"), CANVAS, 1.0).unwrap();
+    let mut c = plain("HHH");
+    c.fx.blur = 3;
+    let soft = rasterize(&c, CANVAS, 1.0).unwrap();
+    assert!(soft.width > sharp.width && soft.height > sharp.height, "room for the spread");
+    assert!(!soft.rgba.chunks(4).any(|p| p == [255, 0, 0, 255]), "no solid pixel left");
+    assert!(soft.rgba.chunks(4).all(|p| p[0] <= p[3]), "still premultiplied");
+    // Light is spread, not lost (within rounding).
+    let (a, b) = (ink(&sharp) as f64, ink(&soft) as f64);
+    assert!((a - b).abs() / a < 0.08, "{a} vs {b}");
+    // Symmetric margins: the words stay centred.
+    let bounds = ink_bounds(&soft);
+    assert!((bounds[0] as i64 - (soft.width - 1 - bounds[2]) as i64).abs() <= 3, "{bounds:?}");
+}

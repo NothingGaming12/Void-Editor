@@ -71,7 +71,9 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
     let shadow_on = st.shadow_distance > 0.0 || st.shadow_blur > 0.0;
     let shadow_reach =
         if shadow_on && st.shadow_color[3] > 0 { outline + st.shadow_distance * k + 3.0 * blur_r as f32 } else { 0.0 };
-    let margin = box_pad.max(outline).max(shadow_reach).ceil() as usize + 2;
+    // A blurred look (blur-in animation) spreads the whole picture.
+    let blur_px = if clip.fx.blur > 0 { (clip.fx.blur as f32 * 0.05 * size).round().max(1.0) as usize } else { 0 };
+    let margin = box_pad.max(outline).max(shadow_reach).max(3.0 * blur_px as f32).ceil() as usize + 2;
     let (w, h) = (block_w as usize + 2 * margin, block_h.ceil() as usize + 2 * margin);
     if w > MAX_SIDE || h > MAX_SIDE {
         log::warn!("text bitmap {w}×{h} is too large; not drawn");
@@ -80,10 +82,27 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
 
     // Glyph coverage (and colour glyphs such as emoji).
     let mut fill = vec![0.0f32; w * h];
+    // Glyphs in the highlight colour (word highlight) are kept apart so the
+    // base colour never fringes their edges.
+    let mut lit = clip.fx.highlight.map(|_| vec![0.0f32; w * h]);
+    // Byte offset of each line in the text, to place a glyph in the whole string.
+    let mut line_at = vec![0usize];
+    for (i, b) in clip.text.bytes().enumerate() {
+        if b == b'\n' {
+            line_at.push(i + 1);
+        }
+    }
     let mut colour = vec![[0.0f32; 4]; w * h]; // premultiplied
     let mut any_colour = false;
     for run in buf.layout_runs() {
         for glyph in run.glyphs {
+            let at = line_at.get(run.line_i).copied().unwrap_or(0) + glyph.start;
+            // Typewriter: letters past the reveal point are not drawn at all
+            // (the layout stays that of the whole text).
+            if clip.fx.reveal.is_some_and(|r| at >= r as usize) {
+                continue;
+            }
+            let highlighted = clip.fx.highlight.is_some_and(|(a, b)| at >= a as usize && at < b as usize);
             let pg = glyph.physical((margin as f32, margin as f32 + run.line_y), 1.0);
             let Some(img) = eng.swash.get_image(&mut eng.fonts, pg.cache_key).as_ref() else { continue };
             let (gx, gy) = (pg.x + img.placement.left, pg.y - img.placement.top);
@@ -102,7 +121,11 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
                     match img.content {
                         SwashContent::Mask => {
                             let a = img.data[row * gw + col] as f32 / 255.0;
-                            fill[i] = fill[i] + a - fill[i] * a;
+                            let mask = match (&mut lit, highlighted) {
+                                (Some(l), true) => l,
+                                _ => &mut fill,
+                            };
+                            mask[i] = mask[i] + a - mask[i] * a;
                         }
                         SwashContent::Color => {
                             let p = &img.data[(row * gw + col) * 4..][..4];
@@ -121,6 +144,11 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
     }
     // Colour glyphs count as ink for the outline and shadow.
     let mut ink = fill.clone();
+    if let Some(l) = &lit {
+        for (m, x) in ink.iter_mut().zip(l) {
+            *m = (*m).max(*x);
+        }
+    }
     if any_colour {
         for (m, c) in ink.iter_mut().zip(&colour) {
             *m = (*m).max(c[3]);
@@ -154,6 +182,9 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
         over_mask(&mut out, o, st.outline_color);
     }
     over_mask(&mut out, &fill, st.color);
+    if let Some(l) = &lit {
+        over_mask(&mut out, l, st.highlight_color);
+    }
     if any_colour {
         for (o, c) in out.iter_mut().zip(&colour) {
             for ch in 0..4 {
@@ -162,6 +193,16 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
         }
     }
 
+    if blur_px > 0 {
+        // Premultiplied channels blur independently and stay premultiplied.
+        for c in 0..4 {
+            let mut plane: Vec<f32> = out.iter().map(|p| p[c]).collect();
+            effects::blur(&mut plane, w, h, blur_px);
+            for (p, v) in out.iter_mut().zip(plane) {
+                p[c] = v;
+            }
+        }
+    }
     let rgba: Vec<u8> = out.iter().flat_map(|p| p.map(|c| (c * 255.0 + 0.5).clamp(0.0, 255.0) as u8)).collect();
     Some(Rasterized { width: w as u32, height: h as u32, rgba, size: [w as f32 / k, h as f32 / k] })
 }

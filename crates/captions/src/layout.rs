@@ -60,6 +60,17 @@ pub struct Phrase {
     pub text: String,
     pub start: f64,
     pub end: f64,
+    /// Each word: its byte range in `text` and when it is said (source seconds).
+    pub words: Vec<PhraseWord>,
+}
+
+/// One word of a [`Phrase`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhraseWord {
+    pub from: usize,
+    pub to: usize,
+    pub start: f64,
+    pub end: f64,
 }
 
 /// Whisper's non-speech markers: `[BLANK_AUDIO]`, `(music)`, `♪`.
@@ -162,11 +173,18 @@ pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
         .iter()
         .map(|ws| {
             let texts: Vec<&str> = ws.iter().map(|w| w.text.as_str()).collect();
-            Phrase {
-                text: break_lines(&texts, layout.max_line_chars),
-                start: ws[0].start,
-                end: ws[ws.len() - 1].end.max(ws[0].start),
-            }
+            let text = break_lines(&texts, layout.max_line_chars);
+            // The text is the words joined by a space or a line break, in order.
+            let mut at = 0;
+            let timed = ws
+                .iter()
+                .filter_map(|w| {
+                    let from = at + text[at..].find(w.text.as_str())?;
+                    at = from + w.text.len();
+                    Some(PhraseWord { from, to: at, start: w.start, end: w.end.max(w.start) })
+                })
+                .collect();
+            Phrase { text, start: ws[0].start, end: ws[ws.len() - 1].end.max(ws[0].start), words: timed }
         })
         .collect();
     for i in 0..phrases.len() {
@@ -187,6 +205,28 @@ mod tests {
             .enumerate()
             .map(|(i, w)| Word::new(w, start + i as f64 * step, start + i as f64 * step + step * 0.8))
             .collect()
+    }
+
+    #[test]
+    fn every_word_knows_its_place_in_the_text_and_its_time() {
+        let mut w = say("so today we are going to look at how to edit a video fast without losing quality", 2.0, 0.25);
+        w.extend(say("Done.", 30.0, 0.3));
+        for l in [Layout::landscape(), Layout::vertical()] {
+            let ph = phrases(&w, &l);
+            let mut seen = 0;
+            for p in &ph {
+                assert!(!p.words.is_empty());
+                for pw in &p.words {
+                    let said: Vec<&Word> = w.iter().filter(|x| x.start == pw.start).collect();
+                    assert_eq!(said.len(), 1);
+                    assert_eq!(&p.text[pw.from..pw.to], said[0].text, "range holds exactly the word");
+                    assert!(pw.end >= pw.start && pw.end <= said[0].end + 1e-9, "never longer than whisper's");
+                    seen += 1;
+                }
+                assert!(p.words.windows(2).all(|x| x[0].to <= x[1].from && x[0].start <= x[1].start));
+            }
+            assert_eq!(seen, w.len());
+        }
     }
 
     #[test]

@@ -35,7 +35,10 @@
 //! refuses v11. v12 = generated caption sets
 //! (`TextClip::caption_set`); a v11 build would drop the field on save and lose
 //! the grouping, so it refuses v12. v13 = markers (`Project::markers`); a v12
-//! build would drop them on save, so it refuses v13.
+//! build would drop them on save, so it refuses v13. v14 = text animation
+//! presets, per-word caption timings and the word highlight style
+//! (`TextClip::{anim_in, anim_out, words}`, `TextStyle::highlight`); a v13 build
+//! would drop them on save, so it refuses v14.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -44,7 +47,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -361,7 +364,8 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // `Clip::reverse` (absent = forwards); v10 → v11 only added the
         // `BlurKind::BlackBox` variant; v11 → v12 only added `TextClip::caption_set`
         // (absent = an ordinary text clip); v12 → v13 only added `Project::markers`
-        // (absent when empty). All parse with the current structs.
+        // (absent when empty); v13 → v14 only added text animation presets, word
+        // timings and the highlight style (all defaulted). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;

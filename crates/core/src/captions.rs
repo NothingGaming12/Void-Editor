@@ -8,18 +8,20 @@
 //! trims, splits (both halves stay in the set), fades, the properties panel.
 
 use crate::project::{ClipId, NO_SOURCE, Project, StreamRef, TrackId, TrackKind, Transform};
-use crate::text::{TextClip, TextStyle};
+use crate::text::{CaptionWord, TextAnim, TextClip, TextStyle};
 use crate::time::Time;
 
 /// Identity of a caption set (`TextClip::caption_set`; never 0).
 pub type CaptionSetId = u64;
 
 /// One caption to add: when it is on screen and what it says.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CaptionItem {
     pub start: Time,
     pub duration: Time,
     pub text: String,
+    /// When each word is said, relative to `start` (empty: no word timing).
+    pub words: Vec<CaptionWord>,
 }
 
 impl Project {
@@ -51,7 +53,13 @@ impl Project {
         for item in kept {
             let id = self.insert_clip(track, 0, StreamRef::Text, item.start, item.duration, None);
             if let Some(c) = self.clip_mut(id) {
-                c.text = Some(TextClip { text: item.text.clone(), style: style.clone().clamped(), caption_set: set });
+                c.text = Some(TextClip {
+                    text: item.text.clone(),
+                    style: style.clone().clamped(),
+                    caption_set: set,
+                    words: item.words.clone(),
+                    ..TextClip::default()
+                });
                 c.transform = transform.clamped();
             }
             clips.push(id);
@@ -118,6 +126,22 @@ impl Project {
         !ids.is_empty()
     }
 
+    /// Give every clip of a set the same In and Out animation presets.
+    /// Returns whether anything changed.
+    pub fn set_caption_anims(&mut self, set: CaptionSetId, anim_in: TextAnim, anim_out: TextAnim) -> bool {
+        let (anim_in, anim_out) = (anim_in.clamped(), anim_out.clamped());
+        let mut changed = false;
+        for id in self.caption_set_clips(set) {
+            if let Some(t) = self.clip_mut(id).and_then(|c| c.text.as_mut())
+                && (t.anim_in != anim_in || t.anim_out != anim_out)
+            {
+                (t.anim_in, t.anim_out) = (anim_in, anim_out);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Give every clip of a set `style` (and `transform`, when given),
     /// keeping each clip's words. Returns whether anything changed.
     pub fn set_caption_style(&mut self, set: CaptionSetId, style: &TextStyle, transform: Option<Transform>) -> bool {
@@ -153,8 +177,8 @@ mod tests {
 
     fn items() -> Vec<CaptionItem> {
         vec![
-            CaptionItem { start: t(1.0), duration: t(1.5), text: "Hello there".into() },
-            CaptionItem { start: t(3.0), duration: t(2.0), text: "and welcome\nback".into() },
+            CaptionItem { start: t(1.0), duration: t(1.5), text: "Hello there".into(), ..Default::default() },
+            CaptionItem { start: t(3.0), duration: t(2.0), text: "and welcome\nback".into(), ..Default::default() },
         ]
     }
 
@@ -183,8 +207,8 @@ mod tests {
         // Something already on V2 at 3 s: the set moves up to V3.
         p.add_text(TextClip::new("title"), t(3.5), t(1.0), 1);
         let mut it = items();
-        it.push(CaptionItem { start: t(3.5), duration: t(1.0), text: "overlaps".into() }); // inside the second
-        it.push(CaptionItem { start: t(9.0), duration: Time::ZERO, text: "empty".into() });
+        it.push(CaptionItem { start: t(3.5), duration: t(1.0), text: "overlaps".into(), ..Default::default() }); // inside the second
+        it.push(CaptionItem { start: t(9.0), duration: Time::ZERO, text: "empty".into(), ..Default::default() });
         let (_, clips) = p.add_caption_set(&it, &TextStyle::default(), Transform::IDENTITY).unwrap();
         assert_eq!(clips.len(), 2, "overlap and empty items are skipped");
         let track = p.clip(clips[0]).unwrap().0;

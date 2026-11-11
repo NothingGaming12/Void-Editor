@@ -18,8 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use void_core::{Clip, ClipId, TextClip};
 use void_media::VideoFrame;
 
-/// Pictures kept (about 0.1–2 MB each).
-const CACHE_PICTURES: usize = 64;
+/// Pictures kept (about 0.1–2 MB each). Sized for a typewriter or a word
+/// highlight, which use one picture per letter or word.
+const CACHE_PICTURES: usize = 192;
 
 /// First compositor slot used by text layers (above any track id), so a
 /// track's text and footage keep separate GPU textures.
@@ -80,6 +81,8 @@ struct Shared {
     last: Mutex<HashMap<ClipId, Arc<TextPicture>>>,
     /// Set when a background picture finished: the preview must redraw.
     arrived: AtomicBool,
+    /// Clips whose animation and highlight variants were already requested.
+    variants_requested: Mutex<HashSet<(ClipId, u64, usize)>>,
 }
 
 /// Preview-side text pictures, drawn on a background thread.
@@ -96,6 +99,7 @@ impl TextPictures {
             pending: Mutex::default(),
             last: Mutex::default(),
             arrived: AtomicBool::new(false),
+            variants_requested: Mutex::default(),
         });
         let (jobs, rx) = crossbeam_channel::unbounded();
         let s = shared.clone();
@@ -111,6 +115,30 @@ impl TextPictures {
         }
         if self.shared.pending.lock().insert(k) {
             let _ = self.jobs.send(Job { key: k, clip: clip.clone(), canvas });
+        }
+    }
+
+    /// Draw every picture an animated or word-highlighted clip can ask for
+    /// (one per letter, word or blur level), once per clip and look, so the
+    /// frame that needs one finds it ready.
+    pub fn request_variants(&self, id: ClipId, clip: &TextClip, canvas: [u32; 2]) {
+        let animated = !clip.anim_in.is_none() || !clip.anim_out.is_none();
+        if !animated && clip.style.highlight == void_core::Highlight::Off {
+            return;
+        }
+        let tag =
+            (id, clip.picture_key(), clip.words.len() + clip.anim_in.kind as usize * 64 + clip.anim_out.kind as usize);
+        {
+            let mut seen = self.shared.variants_requested.lock();
+            if seen.len() > 512 {
+                seen.clear();
+            }
+            if !seen.insert(tag) {
+                return;
+            }
+        }
+        for v in clip.variants() {
+            self.request(&v, canvas);
         }
     }
 
