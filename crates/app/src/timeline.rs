@@ -176,7 +176,29 @@ pub struct TimelineView {
     pub transition_length: Time,
     /// Target of the open right-click menu.
     menu: Option<CutMenu>,
+    /// Waveform meshes of the audio clips on screen, reused while nothing
+    /// they depend on changes (see [`WaveKey`]).
+    wave_cache: std::cell::RefCell<std::collections::HashMap<void_core::ClipId, (WaveKey, std::sync::Arc<egui::Mesh>)>>,
 }
+
+/// Everything a clip's waveform mesh is computed from. While it is equal the
+/// cached mesh is drawn again: during playback the view stands still, so the
+/// per-column peak lookups happen once, not on every frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WaveKey {
+    /// The peak data (replaced by a new allocation as generation progresses).
+    peaks: usize,
+    peaks_len: u64,
+    /// First and last column, vertical centre and half height (bit patterns).
+    columns: [u32; 4],
+    /// Source time of the first column and the step per column (bit patterns).
+    time: [u64; 2],
+    color: [u8; 4],
+}
+
+/// Most cached waveform meshes; past it the cache starts over (the clips on
+/// screen are rebuilt on the next frame).
+const WAVE_CACHE_MAX: usize = 96;
 
 impl Default for TimelineView {
     fn default() -> Self {
@@ -191,6 +213,7 @@ impl Default for TimelineView {
             fit_request: None,
             offline: vec![],
             reverse_pending: Default::default(),
+            wave_cache: Default::default(),
         }
     }
 }
@@ -756,6 +779,8 @@ impl TimelineView {
             .collect();
         self.draw_ruler(&painter, theme, ruler, project);
         let rows_painter = painter.with_clip_rect(body);
+        // Every transition, found once for all rows.
+        let transitions = project.transitions();
         // Gaps between rows show `letterbox`, separating tracks.
         rows_painter.rect_filled(body, 0.0, r.letterbox);
         for row in &layout {
@@ -893,7 +918,7 @@ impl TimelineView {
                         audible.contains(&track.id),
                     );
                 }
-                for t in project.transitions().iter().filter(|t| t.track == track.id) {
+                for t in transitions.iter().filter(|t| t.track == track.id) {
                     let selected = selection.contains(&t.transition.id);
                     self.draw_transition(&lane_painter, theme, lanes, lane, t, track.kind, selected);
                 }
@@ -1658,27 +1683,60 @@ impl TimelineView {
             let color = crate::theme::with_alpha(theme.clip_color(kind), if audible { 0.85 } else { 0.35 });
             // Source seconds per pixel: a sped-up clip packs more source in.
             let secs_per_px = clip.speed.as_f64() / self.px_per_sec as f64;
-            let mut x = visible.left().floor();
-            while x < visible.right() {
-                let t0 = clip.source_time(self.time_at(lanes, x)).as_seconds();
-                if t0 > peaks.duration_secs() {
-                    break;
+            // Source time is linear in x within a clip: convert the first
+            // column exactly, then step (down for a reversed clip).
+            let first = visible.left().floor();
+            let start = clip.source_time(self.time_at(lanes, first)).as_seconds();
+            let step = if clip.reverse { -secs_per_px } else { secs_per_px };
+            let key = WaveKey {
+                peaks: std::sync::Arc::as_ptr(&peaks) as usize,
+                peaks_len: peaks.duration_secs().to_bits(),
+                columns: [first.to_bits(), visible.right().to_bits(), mid.to_bits(), half.to_bits()],
+                time: [start.to_bits(), step.to_bits()],
+                color: color.to_array(),
+            };
+            let mut cache = self.wave_cache.borrow_mut();
+            let mesh = match cache.get(&clip.id) {
+                Some((k, mesh)) if *k == key => mesh.clone(),
+                _ => {
+                    let mut mesh = egui::Mesh::default();
+                    let end = peaks.duration_secs();
+                    let mut x = first;
+                    let mut t0 = start;
+                    while x < visible.right() {
+                        if t0 > end {
+                            break;
+                        }
+                        // dB scale over the top 48 dB: quiet dialogue and game audio stay
+                        // readable (linear amplitude would draw them as a flat line).
+                        // A reversed clip walks the source downwards: this column
+                        // covers the source just below `t0`.
+                        let (a, b) = if clip.reverse { (t0 - secs_per_px, t0) } else { (t0, t0 + secs_per_px) };
+                        let v = peaks.peak(a.max(0.0), b);
+                        let frac =
+                            ((void_audio::mix::gain_to_db(v) + WAVEFORM_RANGE_DB) / WAVEFORM_RANGE_DB).clamp(0.0, 1.0);
+                        if frac > 0.0 {
+                            let h = (frac * half).max(0.5);
+                            // One pixel column, as a quad.
+                            mesh.add_colored_rect(
+                                Rect::from_min_max(Pos2::new(x, mid - h), Pos2::new(x + 1.0, mid + h)),
+                                color,
+                            );
+                        }
+                        x += 1.0;
+                        t0 += step;
+                    }
+                    let mesh = std::sync::Arc::new(mesh);
+                    if cache.len() >= WAVE_CACHE_MAX {
+                        cache.clear();
+                    }
+                    cache.insert(clip.id, (key, mesh.clone()));
+                    mesh
                 }
-                // dB scale over the top 48 dB: quiet dialogue and game audio stay
-                // readable (linear amplitude would draw them as a flat line).
-                // A reversed clip walks the source downwards: this column
-                // covers the source just below `t0`.
-                let (a, b) = if clip.reverse { (t0 - secs_per_px, t0) } else { (t0, t0 + secs_per_px) };
-                let v = peaks.peak(a.max(0.0), b);
-                let frac = ((void_audio::mix::gain_to_db(v) + WAVEFORM_RANGE_DB) / WAVEFORM_RANGE_DB).clamp(0.0, 1.0);
-                if frac > 0.0 {
-                    let h = (frac * half).max(0.5);
-                    painter.line_segment(
-                        [Pos2::new(x + 0.5, mid - h), Pos2::new(x + 0.5, mid + h)],
-                        Stroke::new(1.0, color),
-                    );
-                }
-                x += 1.0;
+            };
+            drop(cache);
+            if !mesh.is_empty() {
+                painter.add(egui::Shape::mesh(mesh));
             }
         }
 

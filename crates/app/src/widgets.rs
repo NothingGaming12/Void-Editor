@@ -51,11 +51,12 @@ pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     resp
 }
 
-/// A frameless square icon button for bars and panel headers.
-pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: &str) -> Response {
+/// A frameless square icon button for bars and panel headers. The tooltip is
+/// built only when it is shown (these sit in bars drawn every frame).
+pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tooltip));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tooltip()));
     if ui.is_rect_visible(rect) {
         let down = resp.is_pointer_button_down_on();
         if resp.hovered() || down {
@@ -70,14 +71,16 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: &str) -> Res
         };
         icons::paint(ui.painter(), icon_rect(rect), icon, ink);
     }
-    resp.on_hover_text(tooltip)
+    resp.on_hover_ui(|ui| {
+        ui.label(tooltip());
+    })
 }
 
 /// An icon button that stays lit while `on` (snap, proxies, scrub audio).
-pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: &str) -> Response {
+pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip()));
     if ui.is_rect_visible(rect) {
         let fill = match (on, resp.hovered()) {
             (true, _) => Some(theme.accent_fill()),
@@ -95,7 +98,9 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: &s
         };
         icons::paint(ui.painter(), icon_rect(rect), icon, ink);
     }
-    resp.on_hover_text(tooltip)
+    resp.on_hover_ui(|ui| {
+        ui.label(tooltip());
+    })
 }
 
 fn icon_rect(button: egui::Rect) -> egui::Rect {
@@ -103,7 +108,7 @@ fn icon_rect(button: egui::Rect) -> egui::Rect {
 }
 
 /// A button with an icon before its label (panel headers: "Import").
-pub fn icon_text_button(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: &str) -> Response {
+pub fn icon_text_button(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(style::TEXT_BODY), r.text);
     let w = style::S6 + style::ICON + style::S4 + galley.size().x + style::S8;
@@ -119,7 +124,9 @@ pub fn icon_text_button(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tool
         icons::paint(p, icon_at, icon, r.text_secondary);
         p.galley(egui::pos2(icon_at.right() + style::S4, rect.center().y - galley.size().y / 2.0), galley, r.text);
     }
-    resp.on_hover_text(tooltip)
+    resp.on_hover_ui(|ui| {
+        ui.label(tooltip());
+    })
 }
 
 /// Panel title: the semibold line at the top of a panel.
@@ -366,7 +373,7 @@ mod tests {
             origin.set(ui.cursor().min);
             ui.horizontal(|ui| {
                 primary |= primary_button(ui, &theme, "Export").clicked();
-                toggle |= icon_toggle(ui, &theme, Icon::Snap, true, "Snap").clicked();
+                toggle |= icon_toggle(ui, &theme, Icon::Snap, true, || "Snap".into()).clicked();
             });
         };
         // egui hit-tests against the previous frame's widgets: lay out once first.

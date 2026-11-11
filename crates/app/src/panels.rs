@@ -68,8 +68,8 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         crate::widgets::panel_title(ui, &theme, "Media");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let import = tip(app, "Import media", Action::Import);
-            if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", &import).clicked() {
+            let import = || tip(app, "Import media", Action::Import);
+            if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked() {
                 app.open_import_dialog();
             }
         });
@@ -77,24 +77,27 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     // Things made in the app rather than imported.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = crate::style::S2;
-        if icon_button(ui, &theme, Icon::Text, &tip(app, "Add a text clip at the playhead", Action::AddText)).clicked()
+        if icon_button(ui, &theme, Icon::Text, || tip(app, "Add a text clip at the playhead", Action::AddText))
+            .clicked()
         {
             app.add_text();
         }
-        let speech = tip(app, "Text to speech at the playhead", Action::TextToSpeech);
-        if icon_button(ui, &theme, Icon::Speech, &speech).clicked() {
+        let speech = || tip(app, "Text to speech at the playhead", Action::TextToSpeech);
+        if icon_button(ui, &theme, Icon::Speech, speech).clicked() {
             app.tts.open();
         }
-        let captions = tip(app, "Generate captions from an audio track", Action::GenerateCaptions);
-        if icon_button(ui, &theme, Icon::Captions, &captions).clicked() {
+        let captions = || tip(app, "Generate captions from an audio track", Action::GenerateCaptions);
+        if icon_button(ui, &theme, Icon::Captions, captions).clicked() {
             app.open_captions();
         }
-        let bleep = format!(
-            "{}; {}",
-            tip(app, "Add a bleep tone at the playhead", Action::AddBleep),
-            tip(app, "bleep the selection", Action::BleepSelection)
-        );
-        if icon_button(ui, &theme, Icon::Bleep, &bleep).clicked() {
+        let bleep = || {
+            format!(
+                "{}; {}",
+                tip(app, "Add a bleep tone at the playhead", Action::AddBleep),
+                tip(app, "bleep the selection", Action::BleepSelection)
+            )
+        };
+        if icon_button(ui, &theme, Icon::Bleep, bleep).clicked() {
             app.bleep.open();
         }
     });
@@ -659,13 +662,28 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             crate::widgets::hint(
                 ui,
                 &theme,
-                format!("Used while scrubbing. Cache: {:.1} GB", app.proxies.cache_bytes() as f64 / 1e9),
+                format!("Used while scrubbing. Cache: {:.1} GB", proxy_cache_bytes(app, ui) as f64 / 1e9),
             );
             if chosen != current {
                 app.set_proxy_resolution(chosen);
             }
         }
     }
+}
+
+/// Size of the proxy cache on disk. Listing the folder costs about 0.1 ms, so
+/// the number is refreshed once a second, not on every frame.
+fn proxy_cache_bytes(app: &EditorApp, ui: &egui::Ui) -> u64 {
+    let id = egui::Id::unique("proxy-cache-bytes");
+    let now = ui.input(|i| i.time);
+    if let Some((at, bytes)) = ui.data(|d| d.get_temp::<(f64, u64)>(id))
+        && now - at < 1.0
+    {
+        return bytes;
+    }
+    let bytes = app.proxies.cache_bytes();
+    ui.data_mut(|d| d.insert_temp(id, (now, bytes)));
+    bytes
 }
 
 /// "Split at playhead (S)": a tooltip with the action's first key binding.
@@ -810,7 +828,10 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             let exporting = app.export.busy();
             let text = if exporting { "Exporting…" } else { "Export" };
             let export = crate::widgets::primary_button(ui, &theme, text);
-            if export.on_hover_text(tip(app, "Export the timeline", Action::Export)).clicked() {
+            let export = export.on_hover_ui(|ui| {
+                ui.label(tip(app, "Export the timeline", Action::Export));
+            });
+            if export.clicked() {
                 run = Some(Action::Export);
             }
         });
@@ -861,7 +882,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::RippleDelete, "Ripple delete (closes the gap)", Action::RippleDelete),
         ];
         for (icon, text, action) in tools {
-            if icon_button(ui, &theme, icon, &tip(app, text, action)).clicked() {
+            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
                 run = Some(action);
             }
         }
@@ -873,7 +894,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::Blur, "Add a blur block", Action::AddBlur),
         ];
         for (icon, text, action) in add {
-            if icon_button(ui, &theme, icon, &tip(app, text, action)).clicked() {
+            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
                 run = Some(action);
             }
         }
@@ -894,7 +915,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::NextEdit, "Next edit point", Action::NextEdit),
         ];
         for (icon, text, action) in buttons {
-            if icon_button(ui, &theme, icon, &tip(app, text, action)).clicked() {
+            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
                 run = Some(action);
             }
         }
@@ -920,23 +941,23 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.ctx().request_repaint();
         }
         ui.add_space(crate::style::S6);
-        if icon_button(ui, &theme, Icon::Keyboard, &tip(app, "Keyboard shortcuts", Action::CheatSheet)).clicked() {
+        if icon_button(ui, &theme, Icon::Keyboard, || tip(app, "Keyboard shortcuts", Action::CheatSheet)).clicked() {
             run = Some(Action::CheatSheet);
         }
         gap(ui);
-        let scrub = tip(app, "Play audio snippets while scrubbing", Action::ToggleAudioScrub);
-        if icon_toggle(ui, &theme, Icon::Audio, app.player.audio_scrub(), &scrub).clicked() {
+        let scrub = || tip(app, "Play audio snippets while scrubbing", Action::ToggleAudioScrub);
+        if icon_toggle(ui, &theme, Icon::Audio, app.player.audio_scrub(), scrub).clicked() {
             run = Some(Action::ToggleAudioScrub);
         }
-        let proxies = tip(app, "Use proxies for playback and scrubbing", Action::ToggleProxies);
-        if icon_toggle(ui, &theme, Icon::Proxy, app.use_proxies, &proxies).clicked() {
+        let proxies = || tip(app, "Use proxies for playback and scrubbing", Action::ToggleProxies);
+        if icon_toggle(ui, &theme, Icon::Proxy, app.use_proxies, proxies).clicked() {
             run = Some(Action::ToggleProxies);
         }
-        if icon_toggle(ui, &theme, Icon::Snap, app.snapping, &tip(app, "Snapping", Action::ToggleSnap)).clicked() {
+        if icon_toggle(ui, &theme, Icon::Snap, app.snapping, || tip(app, "Snapping", Action::ToggleSnap)).clicked() {
             run = Some(Action::ToggleSnap);
         }
         gap(ui);
-        if icon_button(ui, &theme, Icon::Fit, &tip(app, "Fit the timeline", Action::ZoomFit)).clicked() {
+        if icon_button(ui, &theme, Icon::Fit, || tip(app, "Fit the timeline", Action::ZoomFit)).clicked() {
             run = Some(Action::ZoomFit);
         }
     });
