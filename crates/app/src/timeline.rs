@@ -204,6 +204,8 @@ pub struct TimelineView {
     pub offline: Vec<void_core::SourceId>,
     /// Reversed clips whose render isn't ready yet.
     pub reverse_pending: std::collections::BTreeSet<void_core::ClipId>,
+    /// Ranges the Remove silence dialog would cut, drawn as ghost regions.
+    pub ghosts: Vec<(Time, Time)>,
     /// Length of a transition added from the right-click menu (the app's setting).
     pub transition_length: Time,
     /// Target of the open right-click menu.
@@ -245,6 +247,7 @@ impl Default for TimelineView {
             fit_request: None,
             offline: vec![],
             reverse_pending: Default::default(),
+            ghosts: vec![],
             wave_cache: Default::default(),
         }
     }
@@ -1090,6 +1093,31 @@ impl TimelineView {
                         Stroke::new(1.0, r.accent_hover),
                     );
                 }
+            }
+        }
+
+        // Ghost regions: what the Remove silence dialog would cut.
+        for &(a, b) in &self.ghosts {
+            let (xa, xb) = (self.x(lanes, a).max(lanes.left()), self.x(lanes, b).min(lanes.right()));
+            if xb < xa {
+                continue;
+            }
+            let w = (xb - xa).max(1.0);
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(xa, body.top()), Vec2::new(w, body.height())),
+                0.0,
+                crate::theme::with_alpha(r.danger, 0.28),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(xa, ruler.top()), Vec2::new(w, ruler.height())),
+                0.0,
+                crate::theme::with_alpha(r.danger, 0.55),
+            );
+            for x in [xa, xa + w] {
+                painter.line_segment(
+                    [Pos2::new(x, body.top()), Pos2::new(x, body.bottom())],
+                    Stroke::new(1.0, crate::theme::with_alpha(r.danger, 0.8)),
+                );
             }
         }
 

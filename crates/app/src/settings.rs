@@ -29,6 +29,10 @@ pub struct Settings {
     pub caption_language: String,
     /// Run whisper on the GPU (Vulkan) when it works.
     pub caption_gpu: bool,
+    /// Remove silence: threshold (dBFS), minimum length and padding (seconds).
+    pub silence_threshold_db: f32,
+    pub silence_min_seconds: f64,
+    pub silence_padding_seconds: f64,
     /// Length of a freeze frame, seconds (the popup's last value).
     pub freeze_seconds: f64,
     /// Folder the Frame to PNG dialog starts in (the last one used).
@@ -52,6 +56,9 @@ impl Default for Settings {
             caption_model: void_captions::Model::DEFAULT.id().into(),
             caption_language: "auto".into(),
             caption_gpu: true,
+            silence_threshold_db: void_engine::silence::Settings::default().threshold_db,
+            silence_min_seconds: void_engine::silence::Settings::default().min_seconds,
+            silence_padding_seconds: void_engine::silence::Settings::default().padding_seconds,
             freeze_seconds: crate::frames::DEFAULT_HOLD_SECONDS,
             frame_folder: None,
             sounds_folder: None,

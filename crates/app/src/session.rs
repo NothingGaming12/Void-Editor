@@ -578,6 +578,7 @@ impl EditorApp {
     fn reset_media(&mut self) {
         self.proxies.reset();
         self.captions.cancel_job();
+        self.silence.close();
         self.proxy_changes = None;
         self.reverse.reset();
         self.reverse_changes = None;

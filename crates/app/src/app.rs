@@ -67,6 +67,7 @@ pub struct EditorApp {
     /// The media panel's Sounds tab (library scan, search, preview).
     pub sounds: crate::sounds_ui::SoundsState,
     pub captions: crate::captions_ui::CaptionsDialog,
+    pub silence: crate::silence_ui::SilenceDialog,
     /// The Freeze frame popup, and the frame being rendered for it or for Frame to PNG.
     pub freeze: crate::frames::FreezeDialog,
     pub frame_job: Option<crate::frames::FrameJob>,
@@ -187,6 +188,7 @@ impl EditorApp {
             bleep: Default::default(),
             sounds: Default::default(),
             captions: Default::default(),
+            silence: Default::default(),
             freeze: Default::default(),
             frame_job: None,
             media_selected: None,
@@ -739,6 +741,7 @@ impl EditorApp {
             Action::TextToSpeech => self.tts.open(),
             Action::GenerateCaptions => self.open_captions(),
             Action::RemoveCaptions => self.remove_captions(),
+            Action::RemoveSilence => self.open_silence(),
             Action::AddBleep => self.bleep.open(),
             Action::BleepSelection => self.bleep_selection(),
             Action::AddZoom => self.add_zoom(),
@@ -1040,6 +1043,7 @@ impl eframe::App for EditorApp {
         crate::tts::show(self, &ctx);
         crate::bleep::show(self, &ctx);
         crate::captions_ui::show(self, &ctx);
+        crate::silence_ui::show(self, &ctx);
         crate::frames::show(self, &ctx);
         crate::history_ui::show(self, &ctx);
         crate::frames::poll(self);

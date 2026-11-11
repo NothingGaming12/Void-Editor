@@ -747,6 +747,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::RippleTrimEnd, "Ripple-trim end to playhead")),
                         Some((Action::Delete, "Delete")),
                         Some((Action::RippleDelete, "Ripple delete")),
+                        Some((Action::RemoveSilence, "Remove silence…")),
                         None,
                         Some((Action::SelectAll, "Select all")),
                         Some((Action::Deselect, "Deselect")),
@@ -905,6 +906,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::Text, "Add text at the playhead", Action::AddText),
             (Icon::Speech, "Text to speech at the playhead", Action::TextToSpeech),
             (Icon::Captions, "Generate captions from an audio track", Action::GenerateCaptions),
+            (Icon::Silence, "Remove silence from audio", Action::RemoveSilence),
         ];
         for (icon, text, action) in make {
             if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {

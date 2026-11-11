@@ -26,6 +26,8 @@ pub enum Icon {
     Speech,
     Captions,
     Bleep,
+    /// Remove silence: a waveform with a gap cut out.
+    Silence,
     // Toggles
     Snap,
     /// Audio (a speaker).
@@ -69,6 +71,7 @@ pub const ALL: &[Icon] = &[
     Icon::Speech,
     Icon::Captions,
     Icon::Bleep,
+    Icon::Silence,
     Icon::Snap,
     Icon::Audio,
     Icon::Proxy,
@@ -218,6 +221,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             closed(&[(0.12, 0.2), (0.88, 0.2), (0.88, 0.8), (0.12, 0.8)]);
             line(&[(0.26, 0.5), (0.56, 0.5)]);
             line(&[(0.26, 0.65), (0.74, 0.65)]);
+        }
+        Icon::Silence => {
+            // Two bursts of waveform with a gap between them.
+            line(&[(0.14, 0.38), (0.14, 0.62)]);
+            line(&[(0.26, 0.24), (0.26, 0.76)]);
+            line(&[(0.38, 0.4), (0.38, 0.6)]);
+            line(&[(0.62, 0.4), (0.62, 0.6)]);
+            line(&[(0.74, 0.24), (0.74, 0.76)]);
+            line(&[(0.86, 0.38), (0.86, 0.62)]);
         }
         Icon::Bleep => {
             // One period of a sine wave.
