@@ -110,4 +110,44 @@ mod tests {
         assert_eq!(selected(&p, &sel).map(|b| b.id), Some(id));
         assert!(selected(&p, &BTreeSet::new()).is_none());
     }
+
+    /// Regression: `commit()` pruned the selection with a list that did not
+    /// know shake blocks, so the first live edit deselected the block and the
+    /// panel stopped accepting changes. Edit every property repeatedly, as
+    /// the panel does (`set_shake` then `prune_selection`), for all block kinds.
+    #[test]
+    fn a_selected_block_survives_repeated_property_edits() {
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        let shake = p.add_shake(Time::ZERO, Time::from_seconds(1.0)).unwrap();
+        let zoom = p.add_zoom(Time::from_seconds(5.0), Time::from_seconds(2.0)).unwrap();
+        let blur = p.add_blur(Time::from_seconds(9.0), Time::from_seconds(2.0)).unwrap();
+        for id in [shake, zoom, blur] {
+            let mut sel: BTreeSet<ClipId> = [id].into_iter().collect();
+            for i in 0..6 {
+                let f = i as f32;
+                let mut s = p.shake(shake).unwrap().clone();
+                s.amount = 0.2 + 0.1 * f;
+                s.frequency = 5.0 + f;
+                s.decay = 0.1 * f;
+                s.edge = 0.2 * f;
+                p.set_shake(shake, &s);
+                let mut z = p.zoom(zoom).unwrap().clone();
+                z.amount = 1.5 + 0.2 * f;
+                p.set_zoom(zoom, &z);
+                let mut b = p.blur(blur).unwrap().clone();
+                b.strength = 0.1 * f;
+                p.set_blur(blur, &b);
+                crate::app::prune_selection(&p, &mut sel);
+                assert!(sel.contains(&id), "block {id} lost its selection after edit {i}");
+            }
+        }
+        let sel: BTreeSet<ClipId> = [shake].into_iter().collect();
+        let s = selected(&p, &sel).expect("still selected");
+        assert_eq!((s.amount, s.frequency), (0.2 + 0.5, 10.0));
+        // A deleted block does leave the selection.
+        let mut sel: BTreeSet<ClipId> = [shake].into_iter().collect();
+        p.delete_shakes(&[shake]);
+        crate::app::prune_selection(&p, &mut sel);
+        assert!(sel.is_empty());
+    }
 }

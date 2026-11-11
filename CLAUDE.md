@@ -93,7 +93,7 @@ Timeline mouse:
 - **Drag a clip edge to trim; Ctrl+drag for a ripple trim.**
 - **Transitions:** a box across the cut along the bottom of the row. Click selects it (with the linked audio's crossfade; Alt: it alone), **drag either end to change its length**, right-click it or a cut for the menu. The cut above the box still trims.
 - **Zoom lane** (top row): drag a block to move it, drag its edges to resize; both snap and never overlap a neighbour (red outline when refused).
-- **Shake lane** (under the blur lane): drag a block to move it, drag its edges to resize; like the zoom lane, blocks never overlap.
+- **Shake lane** (under the blur lane; only shown while the project has a shake block): drag a block to move it, drag its edges to resize; like the zoom lane, blocks never overlap.
 - **Several zoom/blur/shake blocks:** Shift/Ctrl-click, or drag a box from empty space in the zoom or blur lane, to select several. Dragging a selected block moves all of them (each in its own row); dragging an edge resizes them all by the same amount, clamped by the first one to meet a neighbour. One undo step each.
 - Wheel pans · Ctrl+wheel zooms at the cursor · Shift+wheel scrolls tracks · middle-drag pans.
 
@@ -886,6 +886,8 @@ No keyframes. **File format v15** (a v14 build would drop the new fields on save
   | look-shake from the HEVC 60 clip | 18.9 ms / 33 | 1.12 / 1.90 / 4.1 ms |
 
   Without the new effects the branch matches main (p95 within the run-to-run spread). With them, UI work p95 rises only for the two-layer glow project (+0.5-0.7 ms over key.void, for the second draw of each glowing layer and the glow passes submitted from the UI thread); the 120 fps timeline skips 4 of 2281 composites (never late). Export (`export-project`, 60 s, VAAPI H.264): look 2.69x, shake 2.70x realtime (a plain clip is ~2.7x); key 1.71x vs look-shake 1.67x; 3600/3600 frames each.
+- **Fix: shake panel stopped accepting edits.** `EditorApp::commit()` pruned the selection to ids that are a clip, zoom, blur or transition, and did not know shake ids, so the first live edit deselected the block and the panel vanished. It is now `app::prune_selection`, which uses `Project::is_block` (zoom, blur and shake together), so a new block kind can't be forgotten. Zoom and blur were not affected. Test `shake_ui::tests::a_selected_block_survives_repeated_property_edits` (six rounds of edits on a shake, zoom and blur block, then delete).
+- **Compact shake lane:** the lane is in the layout only while `project.shakes` is non-empty (no height, no gap otherwise; `J` adds from the hidden lane and the lane appears, deleting the last shake hides it), and `SHAKE_LANE_H` is 16 px (zoom 24, blur 22). Rows below move up 18 px when it is hidden; gesture-test constants follow. Test `the_shake_lane_exists_only_while_there_is_a_shake_and_is_slim`.
 - **Not done:** glow on text clips, a coloured glow or tint, a vignette colour other than black or a centre other than the picture's, shaking text on top (captions always stay steady), per-block seeds other than the id (two blocks never shake alike; a block shakes the same after a move), a shake curve preview on the preview.
 
 ## Phases

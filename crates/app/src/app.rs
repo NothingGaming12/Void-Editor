@@ -114,6 +114,14 @@ pub struct EditorApp {
     pub dialogs: crate::file_dialog::Dialogs,
 }
 
+/// Drop selected ids that are no longer a clip, a zoom/blur/shake block or a
+/// transition. (A block kind missing here loses its selection on the first
+/// edit, and the properties panel then stops responding.)
+pub(crate) fn prune_selection(project: &Project, selection: &mut std::collections::BTreeSet<ClipId>) {
+    let transitions: Vec<_> = project.transitions().iter().map(|t| t.transition.id).collect();
+    selection.retain(|id| project.clip(*id).is_some() || project.is_block(*id) || transitions.contains(id));
+}
+
 impl EditorApp {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -581,14 +589,7 @@ impl EditorApp {
     /// Push the working project to the engine.
     pub fn commit(&mut self) {
         // Forget selected clips that no longer exist.
-        let project = &self.project;
-        let transitions: Vec<_> = project.transitions().iter().map(|t| t.transition.id).collect();
-        self.selection.retain(|id| {
-            project.clip(*id).is_some()
-                || project.zoom(*id).is_some()
-                || project.blur(*id).is_some()
-                || transitions.contains(id)
-        });
+        prune_selection(&self.project, &mut self.selection);
         self.offline = void_engine::offline_sources(&self.project);
         self.timeline.offline = self.offline.clone();
         self.session.touch();

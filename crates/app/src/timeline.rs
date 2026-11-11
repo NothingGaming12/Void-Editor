@@ -18,7 +18,9 @@ const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 26.0;
 const ZOOM_LANE_H: f32 = 24.0;
 const BLUR_LANE_H: f32 = 22.0;
-const SHAKE_LANE_H: f32 = 22.0;
+/// The shake lane is a slim strip: shakes are used rarely, and the lane is
+/// only there while the project has one.
+const SHAKE_LANE_H: f32 = 16.0;
 const VIDEO_H: f32 = 62.0;
 const AUDIO_H: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -1004,15 +1006,6 @@ impl TimelineView {
                 }
             } else if track.is_none() && row.shake {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
-                if project.shakes.is_empty() {
-                    lane_painter.text(
-                        lane.left_center() + Vec2::new(8.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        "Shake lane · J adds a shake at the playhead",
-                        FontId::proportional(crate::style::TEXT_SMALL),
-                        r.text_disabled,
-                    );
-                }
                 for z in &project.shakes {
                     self.draw_shake_block(&lane_painter, theme, lanes, lane, z, selection.contains(&z.id));
                 }
@@ -1236,15 +1229,17 @@ impl TimelineView {
     }
 
     /// Row rectangles, top to bottom: zoom lane, blur lane (as tall as its
-    /// sub-lanes), shake lane, Vn..V1, A1..An.
+    /// sub-lanes), shake lane (only while the project has a shake block, so
+    /// it takes no height otherwise), Vn..V1, A1..An.
     fn layout(&mut self, project: &Project, body: Rect) -> Vec<RowLayout> {
         let blur_h = BLUR_LANE_H * project.blur_lanes().max(1) as f32;
         // (track, blur lane, shake lane, height)
-        let tracks =
-            [(None, false, false, ZOOM_LANE_H), (None, true, false, blur_h), (None, false, true, SHAKE_LANE_H)]
-                .into_iter()
-                .chain(project.tracks_of(TrackKind::Video).rev().map(|t| (Some(t.id), false, false, VIDEO_H)))
-                .chain(project.tracks_of(TrackKind::Audio).map(|t| (Some(t.id), false, false, AUDIO_H)));
+        let shake_lane = (!project.shakes.is_empty()).then_some((None, false, true, SHAKE_LANE_H));
+        let tracks = [Some((None, false, false, ZOOM_LANE_H)), Some((None, true, false, blur_h)), shake_lane]
+            .into_iter()
+            .flatten()
+            .chain(project.tracks_of(TrackKind::Video).rev().map(|t| (Some(t.id), false, false, VIDEO_H)))
+            .chain(project.tracks_of(TrackKind::Audio).map(|t| (Some(t.id), false, false, AUDIO_H)));
         let mut rows = vec![];
         let mut y = body.top() - self.scroll_y;
         for (track, blur, shake, h) in tracks {
@@ -1690,10 +1685,10 @@ impl TimelineView {
         );
         if rect.width() > 44.0 {
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 3.0),
-                Align2::LEFT_TOP,
+                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.center().y),
+                Align2::LEFT_CENTER,
                 format!("Shake {:.0}%", z.amount * 100.0),
-                FontId::proportional(11.0),
+                FontId::proportional(crate::style::TEXT_MICRO),
                 r.text,
             );
         }
@@ -2253,12 +2248,13 @@ mod gesture_tests {
 
     const W: f32 = 1200.0;
     const H: f32 = 400.0;
-    // Layout: ruler 0..26, zoom lane 26..50, blur lane 52..74, shake lane 76..98, V1 100..162, A1 164..208;
+    // Layout: ruler 0..26, zoom lane 26..50, blur lane 52..74, V1 76..138, A1 140..184; with a shake block the
+    // shake lane is 76..92 and the rows below move down by 18;
     // lanes from x = HEADER_W.
-    const V1_Y: f32 = 125.0;
+    const V1_Y: f32 = 101.0;
     const ZOOM_Y: f32 = 38.0;
     const BLUR_Y: f32 = 63.0;
-    const SHAKE_Y: f32 = 87.0;
+    const SHAKE_Y: f32 = 84.0;
     const PX_PER_SEC: f32 = 50.0;
 
     fn x_at(secs: f32) -> f32 {
@@ -2431,7 +2427,7 @@ mod gesture_tests {
     #[test]
     fn transitions_select_resize_and_leave_the_cut_trimmable() {
         // The box is a band along the bottom of the row (V1: y 113..137).
-        const BAND_Y: f32 = 149.0;
+        const BAND_Y: f32 = 125.0;
         let secs = Time::from_seconds;
         let mut h = Harness::new();
         let v1: Vec<ClipId> =
@@ -2476,7 +2472,7 @@ mod gesture_tests {
 
     #[test]
     fn fades_from_black_resize_with_snapping_and_the_cut_stays_trimmable() {
-        const BAND_Y: f32 = 149.0;
+        const BAND_Y: f32 = 125.0;
         let secs = Time::from_seconds;
         let mut h = Harness::new();
         let v1: Vec<ClipId> =
@@ -2514,7 +2510,7 @@ mod gesture_tests {
 
     #[test]
     fn transition_ends_snap_to_edit_points() {
-        const BAND_Y: f32 = 149.0;
+        const BAND_Y: f32 = 125.0;
         let secs = Time::from_seconds;
         let mut h = Harness::new();
         let v1: Vec<ClipId> =
@@ -2582,7 +2578,7 @@ mod gesture_tests {
     }
 
     // A1 row: 110..154. Audio clip top = 111; fade handles sit ~4 px below it.
-    const A1_HANDLE_Y: f32 = 165.0;
+    const A1_HANDLE_Y: f32 = 141.0;
 
     #[test]
     fn drag_fade_handle_sets_fade_on_that_clip() {
@@ -2600,8 +2596,8 @@ mod gesture_tests {
     #[test]
     fn header_mute_toggle() {
         let mut h = Harness::new();
-        // A1 header: M button at x 10..30, y 180..196.
-        h.click(Pos2::new(20.0, 188.0), egui::Modifiers::NONE);
+        // A1 header: M button at x 10..30, y 156..172.
+        h.click(Pos2::new(20.0, 164.0), egui::Modifiers::NONE);
         let a1 = h.project.tracks_of(TrackKind::Audio).next().unwrap().id;
         assert!(h.project.track(a1).unwrap().mute, "track muted");
     }
@@ -2654,6 +2650,30 @@ mod gesture_tests {
         assert_eq!(shakes(&h), vec![(7.0, 8.0), (15.0, 2.0)]);
         assert_eq!(h.zooms(), vec![(7.0, 2.0)]);
         assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)], "clips are untouched");
+    }
+
+    #[test]
+    fn the_shake_lane_exists_only_while_there_is_a_shake_and_is_slim() {
+        let secs = Time::from_seconds;
+        let body = Rect::from_min_size(Pos2::new(0.0, 26.0), Vec2::new(W, H));
+        let mut h = Harness::new();
+        let rows = |h: &mut Harness| h.view.layout(&h.project, body);
+        let without = rows(&mut h);
+        assert!(without.iter().all(|l| !l.shake), "hidden without shake blocks");
+        let v1_y = without.iter().find(|l| l.track.is_some()).unwrap().rect.top();
+        assert!((v1_y - (body.top() + ZOOM_LANE_H + BLUR_LANE_H + 2.0 * ROW_GAP)).abs() < 0.01, "takes no height");
+        // Adding one (what J does) shows a lane slimmer than the zoom and blur lanes.
+        let id = h.project.add_shake(secs(4.0), secs(1.0)).unwrap();
+        let with = rows(&mut h);
+        let lane = with.iter().find(|l| l.shake).expect("shown with a shake");
+        assert!(lane.rect.height() < BLUR_LANE_H && lane.rect.height() < ZOOM_LANE_H);
+        let v1_with = with.iter().find(|l| l.track.is_some()).unwrap().rect.top();
+        assert!((v1_with - v1_y - (SHAKE_LANE_H + ROW_GAP)).abs() < 0.01);
+        // Deleting the last one hides it again, and everything below returns.
+        h.project.delete_shakes(&[id]);
+        let back = rows(&mut h);
+        assert!(back.iter().all(|l| !l.shake));
+        assert_eq!(back.iter().find(|l| l.track.is_some()).unwrap().rect.top(), v1_y);
     }
 
     #[test]
