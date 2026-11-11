@@ -3336,6 +3336,7 @@ dependencies = [
  "log",
  "lru",
  "parking_lot",
+ "png",
  "void-audio",
  "void-core",
  "void-media",

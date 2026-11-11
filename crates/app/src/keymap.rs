@@ -76,6 +76,7 @@ actions! {
     BleepSelection,  "bleep_selection",   "Editing",  "Bleep selection (mute the in/out range or selected audio, put a bleep over it)", ["Shift+B"];
     GenerateCaptions, "generate_captions", "Editing", "Generate captions from an audio track (whisper, offline)", ["Ctrl+Shift+C"];
     RemoveCaptions,  "remove_captions",   "Editing",  "Remove generated captions (the selected caption's set, else all)", [];
+    FreezeFrame,     "freeze_frame",      "Editing",  "Freeze frame (split at the playhead and hold the frame)", ["Shift+F"];
     AddMarker,       "add_marker",        "Editing",  "Add marker (chapter) at the playhead", ["M"];
     NextMarker,      "next_marker",       "Playback", "Next marker",                      ["Ctrl+Right"];
     PrevMarker,      "prev_marker",       "Playback", "Previous marker",                  ["Ctrl+Left"];

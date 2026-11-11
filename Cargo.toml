@@ -26,6 +26,7 @@ eframe = { version = "0.37", default-features = false, features = ["wgpu", "wayl
 egui = "0.37"
 egui-wgpu = "0.37"
 wgpu = "30"
+png = "0.18"
 cpal = "0.18"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"

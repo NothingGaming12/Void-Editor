@@ -63,6 +63,9 @@ pub struct EditorApp {
     pub tts: crate::tts::TtsDialog,
     pub bleep: crate::bleep::BleepDialog,
     pub captions: crate::captions_ui::CaptionsDialog,
+    /// The Freeze frame popup, and the frame being rendered for it or for Frame to PNG.
+    pub freeze: crate::frames::FreezeDialog,
+    pub frame_job: Option<crate::frames::FrameJob>,
     /// Media item selected in the media list (Delete removes it).
     pub media_selected: Option<SourceId>,
     /// Media waiting for "remove its clips too?" confirmation.
@@ -178,6 +181,8 @@ impl EditorApp {
             tts: Default::default(),
             bleep: Default::default(),
             captions: Default::default(),
+            freeze: Default::default(),
+            frame_job: None,
             media_selected: None,
             pending_remove: None,
             pending_track_delete: None,
@@ -761,6 +766,7 @@ impl EditorApp {
                 self.save_as(None);
             }
             Action::Export => self.export.open = true,
+            Action::FreezeFrame => crate::frames::open_freeze(self),
             Action::AddMarker => crate::markers_ui::add(self),
             Action::NextMarker => crate::markers_ui::jump(self, true),
             Action::PrevMarker => crate::markers_ui::jump(self, false),
@@ -982,6 +988,8 @@ impl eframe::App for EditorApp {
         crate::tts::show(self, &ctx);
         crate::bleep::show(self, &ctx);
         crate::captions_ui::show(self, &ctx);
+        crate::frames::show(self, &ctx);
+        crate::frames::poll(self);
         crate::panels::remove_media_prompt(self, &ctx);
         crate::panels::delete_track_prompt(self, &ctx);
         crate::session::show(self, &ctx, prompts);

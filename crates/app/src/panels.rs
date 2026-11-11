@@ -730,6 +730,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::Redo, "Redo")),
                         None,
                         Some((Action::Split, "Split at playhead")),
+                        Some((Action::FreezeFrame, "Freeze frame…")),
                         Some((Action::RippleTrimStart, "Ripple-trim start to playhead")),
                         Some((Action::RippleTrimEnd, "Ripple-trim end to playhead")),
                         Some((Action::Delete, "Delete")),

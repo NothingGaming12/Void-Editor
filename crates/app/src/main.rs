@@ -17,6 +17,7 @@ mod captions_ui;
 mod crop_props;
 mod export_ui;
 mod file_dialog;
+mod frames;
 mod history;
 mod icons;
 mod key_props;
