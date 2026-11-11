@@ -1234,7 +1234,10 @@ fn composite_frame(
     // content under a zoom). `compose` orders layers, blur and text
     // exactly as the preview does.
     let blurs = void_render::BlurPass::of_blocks(project.blurs_at(t));
-    renderer.compose(device, queue, &layers, &blurs, window, canvas, w, h);
+    // The shake lane moves the picture under the text on top (same
+    // function and frame time as the preview).
+    let shake = project.shake_view_at(t, w as f32 / h.max(1) as f32);
+    renderer.compose(device, queue, &layers, &blurs, window, canvas, w, h, shake);
     Ok(())
 }
 

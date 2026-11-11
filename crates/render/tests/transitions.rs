@@ -61,7 +61,7 @@ fn pair<'a>(kind: TransitionKind, p: f32, a: &'a [u8], b: &'a [u8], under: &'a [
 }
 
 fn run(comp: &mut Compositor, device: &wgpu::Device, queue: &wgpu::Queue, layers: &[Layer]) -> Vec<u8> {
-    comp.compose(device, queue, layers, &[], FULL_FRAME, [N, N], N, N);
+    comp.compose(device, queue, layers, &[], FULL_FRAME, [N, N], N, N, None);
     comp.read_output(device, queue).unwrap()
 }
 
@@ -133,7 +133,7 @@ fn wipes_move_a_soft_edge_across_the_canvas() {
     let mut comp = Compositor::new();
     let mut shot = |kind, p: f32, window: [f32; 4]| {
         let layers = pair(kind, p, &a, &b, &under);
-        comp.compose(&device, &queue, &layers, &[], window, [N, N], N, N);
+        comp.compose(&device, &queue, &layers, &[], window, [N, N], N, N, None);
         comp.read_output(&device, &queue).unwrap()
     };
     // Start and end: one picture only, everywhere.

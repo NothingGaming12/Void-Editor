@@ -94,6 +94,7 @@ pub struct EditorApp {
     pub zoom_edit_view: bool,
     /// The zoom window the preview texture was last drawn with.
     drawn_zoom: Option<[f32; 4]>,
+    drawn_shake: Option<void_core::ShakeView>,
     /// The blur regions the preview texture was last drawn with.
     drawn_blurs: Vec<void_render::BlurPass>,
     drawn_unkeyed: bool,
@@ -205,6 +206,7 @@ impl EditorApp {
             pick_request: None,
             zoom_edit_view: true,
             drawn_zoom: None,
+            drawn_shake: None,
             drawn_blurs: vec![],
             drawn_unkeyed: false,
             default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
@@ -399,6 +401,27 @@ impl EditorApp {
         }
     }
 
+    /// Add a shake block at the playhead (`J`) and select it: an impact
+    /// starts where the playhead is, [`void_core::DEFAULT_SHAKE_SECONDS`] long
+    /// (cut short at the next shake block).
+    pub fn add_shake(&mut self) {
+        let start = self.zoom_time();
+        let mut created = None;
+        self.edit("Add shake", |p| {
+            created = p.add_shake(start, Time::from_seconds(void_core::DEFAULT_SHAKE_SECONDS));
+            created.is_some()
+        });
+        match created {
+            Some(id) => {
+                self.selection = [id].into_iter().collect();
+                self.status = Some(
+                    "Shake added at the playhead: set its amount, frequency and decay in the properties panel".into(),
+                );
+            }
+            None => self.status = Some("No room for a shake block there (it would overlap another)".into()),
+        }
+    }
+
     /// The playhead snapped to a timeline frame: the time the zoom is
     /// evaluated at (the export evaluates it at each output frame).
     fn zoom_time(&self) -> Time {
@@ -413,6 +436,16 @@ impl EditorApp {
             return None;
         }
         self.project.zoom_view_at(self.zoom_time())
+    }
+
+    /// The shake of the picture the preview shows now (`None` = still). The
+    /// focus and blur-region editors show the picture unshaken, so their
+    /// handles line up with it.
+    pub(crate) fn shake_view(&self) -> Option<void_core::ShakeView> {
+        if crate::zoom_ui::editing(self) || crate::blur_ui::editing(self) {
+            return None;
+        }
+        self.project.shake_view_at(self.zoom_time(), self.project.width as f32 / self.project.height.max(1) as f32)
     }
 
     /// Set the key colour of the selected clips to the preview's pixel at
@@ -726,8 +759,10 @@ impl EditorApp {
                 let ids = self.project.with_links(&selected);
                 self.edit("Delete", |p| {
                     p.delete(&ids);
-                    let blocks =
-                        p.delete_zooms(&selected) | p.delete_blurs(&selected) | p.remove_transitions(&selected);
+                    let blocks = p.delete_zooms(&selected)
+                        | p.delete_blurs(&selected)
+                        | p.delete_shakes(&selected)
+                        | p.remove_transitions(&selected);
                     blocks || !ids.is_empty()
                 });
             }
@@ -735,7 +770,10 @@ impl EditorApp {
                 let ids: Vec<ClipId> = self.selection.iter().copied().collect();
                 self.edit("Ripple delete", |p| {
                     // Zoom blocks have nothing to close up: they're just removed.
-                    let blocks = p.delete_zooms(&ids) | p.delete_blurs(&ids) | p.remove_transitions(&ids);
+                    let blocks = p.delete_zooms(&ids)
+                        | p.delete_blurs(&ids)
+                        | p.delete_shakes(&ids)
+                        | p.remove_transitions(&ids);
                     p.ripple_delete(&ids);
                     blocks || !ids.is_empty()
                 });
@@ -749,6 +787,7 @@ impl EditorApp {
             Action::BleepSelection => self.bleep_selection(),
             Action::AddZoom => self.add_zoom(),
             Action::AddBlur => self.add_blur(),
+            Action::AddShake => self.add_shake(),
             Action::AddTransition => self.add_transition(),
             Action::ToggleChromaKey => self.toggle_chroma_key(),
             Action::ToggleZoomEditView => {
@@ -963,18 +1002,37 @@ impl eframe::App for EditorApp {
             ctx.request_repaint();
         }
         let zoom = self.zoom_view();
-        // Redraw when a new picture is due, or when only the zoom window moved
-        // (an ease while playing, an edit or the focus view while paused).
+        let shake = self.shake_view();
+        // Redraw when a new picture is due, or when only the zoom window or
+        // the shake moved (an ease or a shake while playing, an edit or the
+        // focus view while paused).
         let new_picture = self.player.update();
         // Picking a key colour shows the picture as it is, without keys and blurs.
         let unkeyed = self.eyedropper.is_some();
         let blurs = if unkeyed { vec![] } else { self.blur_passes() };
-        if new_picture || zoom != self.drawn_zoom || blurs != self.drawn_blurs || unkeyed != self.drawn_unkeyed {
+        if new_picture
+            || zoom != self.drawn_zoom
+            || shake != self.drawn_shake
+            || blurs != self.drawn_blurs
+            || unkeyed != self.drawn_unkeyed
+        {
             self.drawn_zoom = zoom;
+            self.drawn_shake = shake;
             self.drawn_unkeyed = unkeyed;
             let (w, h) = (self.project.width, self.project.height);
             let shown = self.player.layers();
-            upload(&mut self.renderer, &mut self.texture, frame, &shown, zoom, &blurs, unkeyed, w, h);
+            upload(
+                &mut self.renderer,
+                &mut self.texture,
+                frame,
+                &shown,
+                zoom,
+                shake.filter(|_| !unkeyed),
+                &blurs,
+                unkeyed,
+                w,
+                h,
+            );
             if let Some(rs) = frame.wgpu_render_state() {
                 // Before the first transition plays, not during it.
                 self.renderer.prepare_pairs(&rs.device, &self.player.transition_slots());
@@ -1213,6 +1271,7 @@ fn upload(
     frame: &mut eframe::Frame,
     shown: &[void_engine::ShownLayer],
     zoom: Option<[f32; 4]>,
+    shake: Option<void_core::ShakeView>,
     blurs: &[void_render::BlurPass],
     unkeyed: bool,
     width: u32,
@@ -1253,7 +1312,8 @@ fn upload(
         })
         .collect();
     // Layers, blur and text in the one order the export uses too.
-    let recreated = renderer.compose(&rs.device, &rs.queue, &layers, blurs, window, [width, height], width, height);
+    let recreated =
+        renderer.compose(&rs.device, &rs.queue, &layers, blurs, window, [width, height], width, height, shake);
     if recreated || texture.is_none() {
         let view = renderer.output_view().expect("drawn");
         let mut r = rs.renderer.write();

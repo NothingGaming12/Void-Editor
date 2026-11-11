@@ -457,6 +457,9 @@ pub struct Project {
     /// one sub-lane never overlap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<BlurBlock>,
+    /// The shake lane: shake blocks sorted by start, non-overlapping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shakes: Vec<crate::shake::ShakeBlock>,
     /// Markers / chapters, sorted by time, one per time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
@@ -481,6 +484,7 @@ impl Project {
             out_point: None,
             zooms: vec![],
             blurs: vec![],
+            shakes: vec![],
             markers: vec![],
             next_id: 1,
         };
@@ -524,10 +528,12 @@ impl Project {
         }
         max = self.zooms.iter().fold(max, |m, z| m.max(z.id));
         max = self.blurs.iter().fold(max, |m, b| m.max(b.id));
+        max = self.shakes.iter().fold(max, |m, b| m.max(b.id));
         max = self.markers.iter().fold(max, |m, k| m.max(k.id));
         self.fit_markers();
         self.fit_zooms();
         self.fit_blurs();
+        self.fit_shakes();
         self.fit_transitions();
         self.next_id = self.next_id.max(max + 1);
     }

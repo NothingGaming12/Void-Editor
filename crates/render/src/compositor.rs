@@ -19,7 +19,7 @@
 //! over the layers below: exactly `(1 − p)·A + p·B`, wherever each of them is.
 
 use crate::video::read_texture;
-use crate::{BlurPass, BlurRenderer, FULL_FRAME, Mix, OUTPUT_FORMAT, VideoRenderer, YuvImage};
+use crate::{BlurPass, BlurRenderer, FULL_FRAME, Mix, OUTPUT_FORMAT, ShakeRenderer, VideoRenderer, YuvImage};
 use std::collections::HashMap;
 
 /// One picture to composite.
@@ -63,6 +63,8 @@ pub struct Compositor {
     renderers: HashMap<u64, VideoRenderer>,
     output: Option<(wgpu::Texture, wgpu::TextureView)>,
     blur: Option<BlurRenderer>,
+    /// The shake pass (created on the first shaken frame).
+    shake: Option<ShakeRenderer>,
     /// Where the two sides of a transition are summed, and the pass that
     /// draws the sum over the output (created on the first transition).
     pair: Option<PairBlend>,
@@ -187,8 +189,11 @@ impl Compositor {
     ///
     /// 1. the layers up to the topmost footage or overlay layer,
     /// 2. the blur passes that leave text alone (the default),
-    /// 3. the text layers above all footage, which therefore stay sharp,
-    /// 4. the passes of blocks set to blur text too.
+    /// 3. the shake (`shake`, the picture moved as one; see
+    ///    [`ShakeRenderer`]),
+    /// 4. the text layers above all footage, which therefore stay sharp and
+    ///    steady,
+    /// 5. the passes of blocks set to blur text too.
     ///
     /// Text *under* an overlay is part of the picture the overlay covers and
     /// is blurred with it (stacking order is never changed). `window` and
@@ -205,12 +210,16 @@ impl Compositor {
         canvas: [u32; 2],
         width: u32,
         height: u32,
+        shake: Option<void_core::ShakeView>,
     ) -> bool {
         let recreated = self.ensure_output(device, width, height);
         let (under, over): (Vec<BlurPass>, Vec<BlurPass>) = blurs.iter().copied().partition(|b| !b.text);
         let split = text_on_top(layers);
         self.draw_layers(device, queue, &layers[..split], window, true);
         self.apply_blurs(device, queue, window, canvas, &under);
+        if let (Some(view), Some((output, _))) = (shake, &self.output) {
+            self.shake.get_or_insert_with(|| ShakeRenderer::new(device)).apply(device, queue, output, &view);
+        }
         self.draw_layers(device, queue, &layers[split..], window, false);
         self.apply_blurs(device, queue, window, canvas, &over);
         self.forget_unused(layers);

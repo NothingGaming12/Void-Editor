@@ -166,3 +166,38 @@ fn glow_radius_follows_the_zoom_window() {
     // The same canvas at a smaller output keeps its size relative to the frame.
     assert!((glow_sigma(0.5, 540, 1.0) / full - 0.5).abs() < 0.01);
 }
+
+#[test]
+fn shake_moves_the_picture_and_leaves_text_on_top_steady() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    // Left half white, right half black; text on top: a grey square at the centre.
+    let pic = picture(|x, _| if x < N / 2 { [255; 3] } else { [0; 3] });
+    let text_pic = picture(|_, _| [128; 3]);
+    let text_rect = [-3.5, -3.5, 8.0, 8.0]; // an eighth of the frame, centred: 56..72
+    let layers = vec![layer(1, &pic), Layer { rect: text_rect, text: true, ..layer(2, &text_pic) }];
+    let mut comp = Compositor::new();
+    let draw = |comp: &mut Compositor, shake: Option<void_core::ShakeView>| {
+        comp.compose(&device, &queue, &layers, &[], FULL_FRAME, [N, N], N, N, shake);
+        comp.read_output(&device, &queue).unwrap()
+    };
+    let still = draw(&mut comp, None);
+    // Moved right by a tenth of the height (12.8 px): the edge at 64 goes to ~77.
+    let moved = draw(&mut comp, Some(void_core::ShakeView { x: 0.1, y: 0.0, angle: 0.0, scale: 1.0 }));
+    assert_eq!(luma(&moved, 74, 20), 255, "white now reaches past the old edge");
+    assert_eq!(luma(&still, 74, 20), 0);
+    assert_eq!(luma(&moved, 4, 20), 0, "black came in at the left edge (no over-scale)");
+    assert_eq!(luma(&moved, 64, 64), 128, "the text on top stays where it was");
+    assert_eq!(luma(&moved, 58, 58), luma(&still, 58, 58));
+    // With enough over-scale no black edge shows.
+    let scale = void_core::cover_scale(0.1, 0.0, 0.0, 1.0);
+    let covered = draw(&mut comp, Some(void_core::ShakeView { x: 0.1, y: 0.0, angle: 0.0, scale }));
+    assert_eq!(luma(&covered, 1, 20), 255, "the edge is filled by the scaled picture");
+    // A rotation turns the vertical edge: above the centre it moves one way, below the other.
+    let turned = draw(&mut comp, Some(void_core::ShakeView { x: 0.0, y: 0.0, angle: 0.1, scale: 1.2 }));
+    assert_ne!(luma(&turned, 60, 10), luma(&turned, 60, 118));
+    // No shake: identical to no shake pass at all.
+    assert_eq!(draw(&mut comp, None), still);
+}

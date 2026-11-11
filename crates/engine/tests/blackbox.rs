@@ -91,7 +91,7 @@ fn preview(p: &Project, png: &Path, t: Time, framing: Framing, device: &wgpu::De
     };
     let blurs = BlurPass::of_blocks(p.blurs_at(t));
     let mut comp = Compositor::new();
-    comp.compose(device, queue, &[layer], &blurs, window, CANVAS, OUT[0], OUT[1]);
+    comp.compose(device, queue, &[layer], &blurs, window, CANVAS, OUT[0], OUT[1], None);
     displayed_rgb(&comp.read_output(device, queue).unwrap())
 }
 

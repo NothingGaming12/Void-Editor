@@ -477,6 +477,10 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
         crate::blur_ui::properties(app, ui, &b);
         return;
     }
+    if let Some(b) = crate::shake_ui::selected(&project, &app.selection).cloned() {
+        crate::shake_ui::properties(app, ui, &b);
+        return;
+    }
     let transitions = crate::transition_ui::selected(&project, &app.selection);
     if !transitions.is_empty() {
         crate::transition_ui::properties(app, ui, &transitions);
@@ -775,6 +779,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                             Some((Action::AddTransition, "Transition")),
                             Some((Action::AddZoom, "Zoom block")),
                             Some((Action::AddBlur, "Blur block")),
+                            Some((Action::AddShake, "Shake block")),
                             None,
                             Some((Action::TextToSpeech, "Text to speech…")),
                             Some((Action::AddBleep, "Bleep…")),
@@ -895,6 +900,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::Transition, "Add a transition", Action::AddTransition),
             (Icon::Zoom, "Add a zoom block", Action::AddZoom),
             (Icon::Blur, "Add a blur block", Action::AddBlur),
+            (Icon::Shake, "Add a shake block (impact) at the playhead", Action::AddShake),
         ];
         for (icon, text, action) in add {
             if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {

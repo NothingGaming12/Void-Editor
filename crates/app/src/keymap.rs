@@ -89,6 +89,7 @@ actions! {
     AddZoom,         "add_zoom",          "Zoom",     "Add zoom block (marked range, else selected clips, else 3 s at playhead)", ["Z"];
     ToggleZoomEditView, "toggle_zoom_edit_view", "Zoom", "Edit focus on the unzoomed frame / review the zoom", ["Shift+Z"];
     AddBlur,         "add_blur",          "Effects",  "Add blur block (marked range, else selected clips, else 3 s at playhead)", ["B"];
+    AddShake,        "add_shake",         "Effects",  "Add shake block (impact) at the playhead", ["J"];
     ToggleChromaKey, "toggle_chroma_key", "Effects",  "Chroma key on / off for the selected clips (green screen)", ["Shift+K"];
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
