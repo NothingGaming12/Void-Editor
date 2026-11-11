@@ -123,7 +123,8 @@ impl EditorApp {
         // Remove partial files and temp audio from exports killed last time.
         void_engine::export::cleanup_stale();
         let theme = Theme::load();
-        cc.egui_ctx.set_visuals(theme.visuals());
+        crate::style::install_fonts(&cc.egui_ctx);
+        crate::style::apply(&cc.egui_ctx, &theme);
 
         let ctx = cc.egui_ctx.clone();
         let player = Player::new(accel, move || ctx.request_repaint())?;
@@ -746,7 +747,7 @@ impl EditorApp {
             Action::ResetStats => self.player.reset_stats(),
             Action::ReloadTheme => {
                 self.theme = Theme::load();
-                ctx.set_visuals(self.theme.visuals());
+                crate::style::apply(ctx, &self.theme);
                 self.keymap = Keymap::load();
                 self.status = Some("Reloaded theme and keymap".into());
             }

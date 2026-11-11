@@ -43,10 +43,13 @@ roles!(
     letterbox,
     panel,
     lanes,
+    raised,
+    field,
     widget,
     widget_hover,
     widget_active,
     border,
+    border_subtle,
     clip_border,
     gridline,
     tick_minor,
@@ -57,6 +60,7 @@ roles!(
     text,
     accent,
     accent_hover,
+    on_accent,
     clip_video,
     clip_audio,
     clip_text,
@@ -65,6 +69,7 @@ roles!(
     clip_transition,
     danger,
     warning,
+    success,
     proxy_ready,
     proxy_building,
 );
@@ -76,6 +81,7 @@ pub struct Theme {
     pub roles: Roles,
     pub clip_fill_mix: f32,
     pub selection_alpha: f32,
+    pub accent_fill_mix: f32,
 }
 
 /// What a clip represents, for picking its colour.
@@ -116,6 +122,12 @@ impl Theme {
         }
     }
 
+    /// The built-in theme, ignoring any user file.
+    #[allow(dead_code)]
+    pub fn load_default() -> Self {
+        Self::parse(DEFAULT_THEME, None).expect("built-in theme is valid")
+    }
+
     /// Parse `base` (complete) with optional `overlay` keys on top.
     fn parse(base: &str, overlay: Option<&str>) -> Result<Self, String> {
         let mut file: ThemeFile = toml::from_str(base).map_err(|e| e.to_string())?;
@@ -145,6 +157,7 @@ impl Theme {
             roles: Roles::resolve(lookup)?,
             clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.3),
             selection_alpha: file.style.get("selection_alpha").copied().unwrap_or(0.2),
+            accent_fill_mix: file.style.get("accent_fill_mix").copied().unwrap_or(0.25),
         })
     }
 
@@ -171,15 +184,22 @@ impl Theme {
         with_alpha(self.roles.accent, self.selection_alpha)
     }
 
-    /// egui widget styling derived from the roles.
+    #[allow(dead_code)]
+    /// Quiet accent background: active toggles, selected rows, the active segment.
+    pub fn accent_fill(&self) -> Color32 {
+        mix(self.roles.panel, self.roles.accent, self.accent_fill_mix)
+    }
+
+    /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
     pub fn visuals(&self) -> egui::Visuals {
         let r = &self.roles;
         let mut v = egui::Visuals::dark();
         v.override_text_color = None;
         v.panel_fill = r.panel;
-        v.window_fill = r.panel;
+        v.window_fill = r.raised;
         v.window_stroke = Stroke::new(1.0, r.border);
-        v.extreme_bg_color = r.letterbox;
+        v.extreme_bg_color = r.field;
+        v.text_edit_bg_color = Some(r.field);
         v.faint_bg_color = r.lanes;
         v.code_bg_color = r.widget;
         v.hyperlink_color = r.accent;
@@ -187,11 +207,13 @@ impl Theme {
         v.error_fg_color = r.danger;
         v.selection.bg_fill = with_alpha(r.accent, 0.35);
         v.selection.stroke = Stroke::new(1.0, r.accent);
+        v.weak_text_color = Some(r.text_hint);
+        v.text_cursor.stroke = Stroke::new(1.5, r.accent);
 
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = r.panel;
         w.noninteractive.weak_bg_fill = r.panel;
-        w.noninteractive.bg_stroke = Stroke::new(1.0, r.border);
+        w.noninteractive.bg_stroke = Stroke::new(1.0, r.border_subtle);
         w.noninteractive.fg_stroke = Stroke::new(1.0, r.text_secondary);
         w.inactive.bg_fill = r.widget;
         w.inactive.weak_bg_fill = r.widget;
@@ -199,13 +221,14 @@ impl Theme {
         w.inactive.fg_stroke = Stroke::new(1.0, r.text);
         w.hovered.bg_fill = r.widget_hover;
         w.hovered.weak_bg_fill = r.widget_hover;
-        w.hovered.bg_stroke = Stroke::new(1.0, r.accent_hover);
-        w.hovered.fg_stroke = Stroke::new(1.5, r.text);
+        w.hovered.bg_stroke = Stroke::new(1.0, r.clip_border);
+        w.hovered.fg_stroke = Stroke::new(1.0, r.text);
         w.active.bg_fill = r.widget_active;
         w.active.weak_bg_fill = r.widget_active;
         w.active.bg_stroke = Stroke::new(1.0, r.accent);
-        w.active.fg_stroke = Stroke::new(2.0, r.text);
-        w.open = w.active;
+        w.active.fg_stroke = Stroke::new(1.0, r.text);
+        w.open = w.hovered;
+        w.open.bg_stroke = Stroke::new(1.0, r.accent);
         v
     }
 }

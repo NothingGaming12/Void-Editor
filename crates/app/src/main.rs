@@ -25,6 +25,7 @@ mod panels;
 mod preview_handles;
 mod session;
 mod settings;
+mod style;
 mod text_props;
 mod theme;
 mod thumbs;
