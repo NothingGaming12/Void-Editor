@@ -109,6 +109,24 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
 }
 
+/// Scroll bars of every scroll area (panels, lists, dialogs, combo popups).
+///
+/// **Solid, not floating:** a floating bar is drawn over the content and
+/// covered the values at the right edge of the properties panel whenever the
+/// pointer reached it. A solid bar reserves its own thin gutter
+/// ([`egui::style::ScrollStyle::allocated_width`]) beside the content, so
+/// it never covers anything; the handle shows faintly while idle.
+pub fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 6.0,
+        bar_inner_margin: S4,
+        bar_outer_margin: 0.0,
+        dormant_handle_opacity: 0.35,
+        dormant_background_opacity: 0.0,
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
 /// Apply the theme's colours and this module's sizes to `ctx` (start-up and F5).
 pub fn apply(ctx: &egui::Context, theme: &Theme) {
     let r = &theme.roles;
@@ -140,10 +158,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     s.slider_rail_height = 4.0;
     s.combo_height = 320.0;
     s.tooltip_width = 380.0;
-    s.scroll = egui::style::ScrollStyle::floating();
-    s.scroll.floating_width = 6.0;
-    s.scroll.bar_width = 6.0;
-    s.scroll.floating_allocated_width = 0.0;
+    s.scroll = scroll_style();
 
     let v = &mut style.visuals;
     let radius = CornerRadius::same(RADIUS as u8);
@@ -174,6 +189,33 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scroll bars take their own gutter: content never extends under them.
+    #[test]
+    fn scroll_bars_never_cover_content() {
+        let style = scroll_style();
+        assert!(!style.floating);
+        assert!(style.allocated_width() >= 8.0);
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        apply(&ctx, &Theme::load_default());
+        let mut widths = None;
+        // The second frame knows the content overflows and shows the bar.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let outer = ui.available_width();
+                egui::ScrollArea::vertical().max_height(100.0).auto_shrink([false, false]).show(ui, |ui| {
+                    widths = Some((outer, ui.available_width()));
+                    for i in 0..50 {
+                        ui.label(format!("row {i}"));
+                    }
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let (outer, inner) = widths.expect("scroll area ran");
+        assert!(outer - inner >= style.bar_width, "outer {outer}, inner {inner}");
+    }
 
     /// The bundled faces load, lead their families, and egui's fonts stay as fallbacks.
     #[test]
