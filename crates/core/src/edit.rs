@@ -8,7 +8,7 @@
 //! largest amount that fits.
 
 use crate::Time;
-use crate::project::{Clip, ClipId, LinkId, Project, Speed, TrackId, VideoKind};
+use crate::project::{Clip, ClipId, LinkId, Project, SourceId, Speed, StreamRef, TrackId, VideoKind};
 use std::collections::{BTreeSet, HashMap};
 
 /// "No source limit" for stills: far beyond any timeline (≈ 1.5 years).
@@ -129,6 +129,51 @@ impl Project {
         created
     }
 
+    /// Freeze frame: hold the picture of video clip `id` at `at` for `hold`.
+    ///
+    /// The clip (and its linked audio) is split at `at`, everything from `at`
+    /// on is rippled `hold` later on every track (markers, zoom and blur
+    /// blocks too), and an ordinary clip of `still` (an image of the frame:
+    /// see `engine::export::render_frame`) fills the gap on the clip's own
+    /// track. The still keeps the clip's transform, crop and chroma key so it
+    /// looks like the frame it replaces. The linked audio is split, not
+    /// extended, so the hold is silent; other audio tracks play on. At the
+    /// clip's first frame there is no split: the hold goes in front of it.
+    /// Returns the new clip, or `None` (nothing changes) for text, still and
+    /// audio clips, a time outside the clip or a hold under a frame.
+    pub fn freeze_frame(&mut self, id: ClipId, at: Time, hold: Time, still: SourceId) -> Option<ClipId> {
+        let (track, clip) = self.clip(id).map(|(t, c)| (t.id, c.clone()))?;
+        if clip.stream != StreamRef::Video || self.is_still(&clip) || !clip.contains(at) || hold < self.one_frame() {
+            return None;
+        }
+        self.source(still)?;
+        let mut work = self.clone();
+        if at > clip.start {
+            work.split(&[id], at);
+        }
+        work.shift_after(at, hold, &[]);
+        let frozen = Clip {
+            id: work.next_id(),
+            source: still,
+            start: at,
+            source_in: Time::ZERO,
+            duration: hold,
+            link: None,
+            fade_in: Time::ZERO,
+            fade_out: Time::ZERO,
+            speed: Speed::NORMAL,
+            keep_pitch: true,
+            reverse: false,
+            transition_in: None,
+            ..clip
+        };
+        let new = frozen.id;
+        work.track_mut(track)?.insert(frozen);
+        work.fit_transitions();
+        *self = work;
+        Some(new)
+    }
+
     /// Split every clip under `at` on every track.
     pub fn split_all_at(&mut self, at: Time) -> Vec<ClipId> {
         let ids: Vec<ClipId> = self.tracks.iter().filter_map(|t| t.clip_at(at)).map(|c| c.id).collect();
@@ -180,6 +225,7 @@ impl Project {
         }
         self.shift_zooms(from, delta);
         self.shift_blurs(from, delta);
+        self.shift_markers(from, delta);
         delta
     }
 
@@ -975,5 +1021,107 @@ mod tests {
         assert!(!p.set_text(id, t), "unchanged");
         let (_, video) = project(1);
         assert!(!p.set_text(video[0], TextClip::default()), "not a text clip");
+    }
+
+    /// A one-frame-long PNG-like still source for the freeze tests.
+    fn still_source(p: &mut Project) -> SourceId {
+        p.add_source(Source {
+            id: 0,
+            path: "freeze.png".into(),
+            name: "freeze".into(),
+            duration: secs(5.0),
+            video: Some(SourceVideo {
+                width: 1920,
+                height: 1080,
+                frame_rate: Rational::new(1, 1),
+                codec: "png".into(),
+                bit_rate: 0,
+                kind: VideoKind::Still,
+            }),
+            audio: vec![],
+            fingerprint: None,
+        })
+    }
+
+    #[test]
+    fn freeze_frame_splits_holds_and_ripples_everything() {
+        let (mut p, v) = project(2);
+        // An unlinked sound effect on its own audio track after the freeze, a
+        // marker, a zoom block after it, and a music clip spanning it.
+        let music = p.add_source(Source {
+            audio: vec![SourceAudio { stream: 0, channels: 2, sample_rate: 48000, title: None }],
+            video: None,
+            ..p.sources[0].clone()
+        });
+        let m = p.place_source_at(music, secs(0.0), 0);
+        p.clip_mut(m[0]).unwrap().duration = secs(20.0);
+        p.add_marker(secs(5.0), "before");
+        p.add_marker(secs(15.0), "after");
+        let z = p.add_zoom(secs(16.0), secs(2.0)).unwrap();
+        let still = still_source(&mut p);
+        let new = p.freeze_frame(v[0], secs(4.0), secs(2.0), still).unwrap();
+        // V1: the first half, the hold, the second half, then the second clip, all later by 2 s.
+        assert_eq!(v1(&p), vec![(0.0, 4.0, 0.0), (4.0, 2.0, 0.0), (6.0, 6.0, 4.0), (12.0, 10.0, 0.0)]);
+        assert_eq!(p.clip(new).unwrap().1.source, still);
+        assert_eq!(p.clip(new).unwrap().1.link, None);
+        // The linked audio is split and the right half moved: 2 s of silence.
+        assert_eq!(a1(&p), vec![(0.0, 4.0), (6.0, 6.0), (12.0, 10.0)]);
+        // Markers and zoom blocks after the freeze move with it, earlier ones don't.
+        assert_eq!(p.markers[0].time, secs(5.0) + secs(2.0), "a marker inside the clip after the cut moves");
+        assert_eq!(p.markers[1].time, secs(17.0));
+        assert_eq!(p.zoom(z).unwrap().start, secs(18.0));
+        // The music that spans the cut keeps playing across the hold.
+        let a2 = p.tracks_of(TrackKind::Audio).nth(1).unwrap();
+        assert_eq!((a2.clips[0].start, a2.clips[0].duration), (secs(0.0), secs(20.0)));
+        // Nothing overlaps anywhere.
+        for t in &p.tracks {
+            assert!(t.clips.windows(2).all(|w| w[0].end() <= w[1].start), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn freeze_frame_at_the_first_frame_goes_in_front_and_keeps_the_look() {
+        let (mut p, v) = project(2);
+        let still = still_source(&mut p);
+        p.set_transform(v[1], crate::Transform { x: 0.25, y: 0.0, scale: 0.5, opacity: 0.8 });
+        p.set_crop(&[v[1]], crate::Crop { left: 0.1, ..crate::Crop::NONE });
+        let new = p.freeze_frame(v[1], secs(10.0), secs(1.5), still).unwrap();
+        assert_eq!(v1(&p), vec![(0.0, 10.0, 0.0), (10.0, 1.5, 0.0), (11.5, 10.0, 0.0)]);
+        let hold = p.clip(new).unwrap().1;
+        let moved = p.clip(v[1]).unwrap().1;
+        assert_eq!((hold.transform, hold.crop), (moved.transform, moved.crop));
+        assert_eq!(moved.start, secs(11.5));
+    }
+
+    #[test]
+    fn freeze_frame_refuses_what_it_cannot_hold() {
+        let (mut p, v) = project(1);
+        let still = still_source(&mut p);
+        let before = p.clone();
+        assert!(p.freeze_frame(v[0], secs(12.0), secs(2.0), still).is_none(), "outside the clip");
+        assert!(p.freeze_frame(v[0], secs(4.0), Time::ZERO, still).is_none(), "no length");
+        assert!(p.freeze_frame(v[0], secs(4.0), secs(1.0), 999).is_none(), "unknown still source");
+        let audio = p.tracks_of(TrackKind::Audio).next().unwrap().clips[0].id;
+        assert!(p.freeze_frame(audio, secs(4.0), secs(1.0), still).is_none(), "audio clips have no picture");
+        assert_eq!(p, before, "a refusal changes nothing");
+        // Freezing a freeze (a still clip) is pointless.
+        let hold = p.freeze_frame(v[0], secs(4.0), secs(1.0), still).unwrap();
+        assert!(p.freeze_frame(hold, secs(4.5), secs(1.0), still).is_none());
+    }
+
+    #[test]
+    fn freeze_frame_of_a_reversed_and_sped_clip_splits_like_split() {
+        let (mut p, v) = project(1);
+        let still = still_source(&mut p);
+        p.set_speed(&[v[0]], Speed::from_f64(2.0));
+        p.set_reverse(&[v[0]], true);
+        let before = p.clone();
+        let new = p.freeze_frame(v[0], secs(2.0), secs(1.0), still).unwrap();
+        // The halves are exactly what a plain split at that point gives, moved by the hold.
+        let mut q = before;
+        q.split(&[v[0]], secs(2.0));
+        let (a, b) = (v1(&p), v1(&q));
+        assert_eq!((a[0], a[2].2), (b[0], b[1].2));
+        assert_eq!(p.clip(new).unwrap().1.duration, secs(1.0));
     }
 }

@@ -7,6 +7,7 @@
 
 use crate::effects::{BlurBlock, ChromaKey};
 use crate::file::Fingerprint;
+use crate::markers::Marker;
 use crate::text::TextClip;
 use crate::transition::Transition;
 use crate::zoom::ZoomBlock;
@@ -450,6 +451,9 @@ pub struct Project {
     /// one sub-lane never overlap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<BlurBlock>,
+    /// Markers / chapters, sorted by time, one per time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
     next_id: u64,
 }
 
@@ -471,6 +475,7 @@ impl Project {
             out_point: None,
             zooms: vec![],
             blurs: vec![],
+            markers: vec![],
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -511,6 +516,8 @@ impl Project {
         }
         max = self.zooms.iter().fold(max, |m, z| m.max(z.id));
         max = self.blurs.iter().fold(max, |m, b| m.max(b.id));
+        max = self.markers.iter().fold(max, |m, k| m.max(k.id));
+        self.fit_markers();
         self.fit_zooms();
         self.fit_blurs();
         self.fit_transitions();

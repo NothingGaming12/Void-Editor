@@ -34,7 +34,8 @@
 //! (`BlurKind::BlackBox`); a v10 build cannot read the new variant, so it
 //! refuses v11. v12 = generated caption sets
 //! (`TextClip::caption_set`); a v11 build would drop the field on save and lose
-//! the grouping, so it refuses v12.
+//! the grouping, so it refuses v12. v13 = markers (`Project::markers`); a v12
+//! build would drop them on save, so it refuses v13.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -43,7 +44,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -190,6 +191,8 @@ pub struct ExportPrefs {
     pub audio_only: bool,
     /// Format of an audio-only export: "mp3" | "opus" | "wav" | "flac" | "aac".
     pub audio_format: String,
+    /// Also write the markers as YouTube chapters next to the export (`.txt`).
+    pub chapters: bool,
 }
 
 impl Default for ExportPrefs {
@@ -214,6 +217,7 @@ impl Default for ExportPrefs {
             audio_kbps: None,
             audio_only: false,
             audio_format: "mp3".into(),
+            chapters: false,
         }
     }
 }
@@ -356,7 +360,8 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // `Clip::transition_in` (absent = a hard cut); v9 → v10 only added
         // `Clip::reverse` (absent = forwards); v10 → v11 only added the
         // `BlurKind::BlackBox` variant; v11 → v12 only added `TextClip::caption_set`
-        // (absent = an ordinary text clip). All parse with the current structs.
+        // (absent = an ordinary text clip); v12 → v13 only added `Project::markers`
+        // (absent when empty). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;

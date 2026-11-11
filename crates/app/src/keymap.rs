@@ -59,6 +59,7 @@ actions! {
     Delete,          "delete",            "Editing",  "Delete (leave gap)",               ["Delete", "Backspace"];
     RippleDelete,    "ripple_delete",     "Editing",  "Ripple delete (close gap)",        ["Shift+Delete", "Shift+Backspace"];
     Undo,            "undo",              "Editing",  "Undo",                             ["Ctrl+Z"];
+    ToggleHistory,   "toggle_history",    "Editing",  "Undo history window",              ["Ctrl+H"];
     Redo,            "redo",              "Editing",  "Redo",                             ["Ctrl+Shift+Z", "Ctrl+Y"];
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
@@ -76,6 +77,10 @@ actions! {
     BleepSelection,  "bleep_selection",   "Editing",  "Bleep selection (mute the in/out range or selected audio, put a bleep over it)", ["Shift+B"];
     GenerateCaptions, "generate_captions", "Editing", "Generate captions from an audio track (whisper, offline)", ["Ctrl+Shift+C"];
     RemoveCaptions,  "remove_captions",   "Editing",  "Remove generated captions (the selected caption's set, else all)", [];
+    FreezeFrame,     "freeze_frame",      "Editing",  "Freeze frame (split at the playhead and hold the frame)", ["Shift+F"];
+    AddMarker,       "add_marker",        "Editing",  "Add marker (chapter) at the playhead", ["M"];
+    NextMarker,      "next_marker",       "Playback", "Next marker",                      ["Ctrl+Right"];
+    PrevMarker,      "prev_marker",       "Playback", "Previous marker",                  ["Ctrl+Left"];
     MarkIn,          "mark_in",           "Editing",  "Mark in (export range)",           ["I"];
     MarkOut,         "mark_out",          "Editing",  "Mark out (export range)",          ["O"];
     ClearMarks,      "clear_marks",       "Editing",  "Clear in/out",                     ["Alt+X"];
@@ -97,6 +102,7 @@ actions! {
     CloseProject,    "close_project",     "File",     "Close project", [];
     Save,            "save",              "File",     "Save project",                     ["Ctrl+S"];
     SaveAs,          "save_as",           "File",     "Save project as…",                 ["Ctrl+Shift+S"];
+    SaveFrame,       "save_frame",        "File",     "Save frame as PNG…",               ["Ctrl+Shift+P"];
     Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];
     Export,          "export",            "File",     "Export…",                          ["Ctrl+M"];
 }
@@ -113,6 +119,8 @@ impl Action {
                 | Action::StepForwardSecond
                 | Action::PrevEdit
                 | Action::NextEdit
+                | Action::NextMarker
+                | Action::PrevMarker
                 | Action::ZoomIn
                 | Action::ZoomOut
         )

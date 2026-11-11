@@ -17,9 +17,10 @@ crossbeam-channel.workspace = true
 parking_lot.workspace = true
 lru.workspace = true
 dirs.workspace = true
+wgpu.workspace = true
+png.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]
-wgpu.workspace = true

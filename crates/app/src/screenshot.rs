@@ -13,7 +13,7 @@ pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-back` (Advanced then back to Simple),
-    /// `shortcuts`, `bleep`.
+    /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`.
     pub ui: String,
     frame: u32,
     requested: bool,
@@ -41,6 +41,19 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
             "bleep" => app.bleep.open(),
+            "history" => {
+                use crate::keymap::Action;
+                for action in [Action::AddMarker, Action::Split, Action::ToggleSnap, Action::AddMarker] {
+                    app.player.seek(void_core::Time::from_seconds(2.0 + app.history.position() as f64));
+                    app.run(action, ctx);
+                }
+                app.run(Action::Undo, ctx);
+                app.show_history = true;
+            }
+            "freeze" => {
+                app.player.seek(void_core::Time::from_seconds(3.0));
+                app.run(crate::keymap::Action::FreezeFrame, ctx);
+            }
             _ => {}
         }
     }
