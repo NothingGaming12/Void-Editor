@@ -209,10 +209,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             crate::widgets::prop_row(ui, &theme, "Threshold", |ui| {
                 ui.add(egui::Slider::new(&mut settings.threshold_db, Settings::THRESHOLD_RANGE).suffix(" dB"));
             });
-            crate::widgets::prop_row(ui, &theme, "Minimum length", |ui| {
+            crate::widgets::prop_row(ui, &theme, "Min length", |ui| {
                 ui.add(egui::Slider::new(&mut settings.min_seconds, Settings::MIN_RANGE).suffix(" s"));
             });
-            crate::widgets::prop_row(ui, &theme, "Keep around speech", |ui| {
+            crate::widgets::prop_row(ui, &theme, "Padding", |ui| {
                 ui.add(egui::Slider::new(&mut settings.padding_seconds, Settings::PADDING_RANGE).suffix(" s"));
             });
             ui.add_space(4.0);

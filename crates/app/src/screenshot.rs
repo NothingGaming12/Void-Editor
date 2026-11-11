@@ -50,6 +50,10 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.run(Action::Undo, ctx);
                 app.show_history = true;
             }
+            "silence" => {
+                app.player.seek(void_core::Time::from_seconds(1.0));
+                app.run(crate::keymap::Action::RemoveSilence, ctx);
+            }
             "sounds" => app.show_sounds_for_screenshot(),
             "freeze" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));
