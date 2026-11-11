@@ -209,6 +209,49 @@ impl Project {
         }
     }
 
+    /// Cut time ranges out of the whole timeline and close the gaps: the
+    /// "remove silence" edit.
+    ///
+    /// For each range (latest first, so earlier times stay valid) every track
+    /// is split at both ends, everything inside is removed (linked clips,
+    /// text, other tracks: it is sync-locked like a ripple delete), and all
+    /// later clips, zoom and blur blocks and markers shift left by its length
+    /// through [`Self::shift_after`]. Zoom and blur blocks wholly inside a
+    /// range go with it; markers inside move to its start. Overlapping or
+    /// touching ranges are merged first. Returns the total time removed.
+    pub fn ripple_cut(&mut self, ranges: &[(Time, Time)]) -> Time {
+        let mut sorted: Vec<(Time, Time)> = ranges.iter().copied().filter(|(a, b)| b > a).collect();
+        sorted.sort();
+        let mut removed = Time::ZERO;
+        for (a, b) in merge_spans(sorted).into_iter().rev() {
+            let b = b.min(self.duration());
+            if b <= a {
+                continue;
+            }
+            self.split_all_at(b);
+            self.split_all_at(a);
+            let inside: Vec<ClipId> = self
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .filter(|c| c.start >= a && c.end() <= b)
+                .map(|c| c.id)
+                .collect();
+            self.delete(&inside);
+            let zooms: Vec<_> = self.zooms.iter().filter(|z| z.start >= a && z.end() <= b).map(|z| z.id).collect();
+            self.delete_zooms(&zooms);
+            let blurs: Vec<_> = self.blurs.iter().filter(|z| z.start >= a && z.end() <= b).map(|z| z.id).collect();
+            self.delete_blurs(&blurs);
+            for m in self.markers.iter_mut().filter(|m| m.time > a && m.time < b) {
+                m.time = a;
+            }
+            self.fit_markers();
+            self.shift_after(b, a - b, &[]);
+            removed += b - a;
+        }
+        removed
+    }
+
     /// Shift every clip starting at or after `from` by `delta` on all tracks,
     /// skipping `exclude`. A leftward shift is reduced so nothing collides.
     /// Returns the delta applied.
@@ -766,6 +809,59 @@ mod tests {
         let g1 = p.with_links(&[v[1]]);
         assert!(p.move_clips(&g1, secs(2.0), 1, 0));
         assert_eq!(a1(&p).last().unwrap().0, 12.0);
+    }
+
+    #[test]
+    fn ripple_cut_removes_ranges_on_every_track_and_closes_the_gaps() {
+        let (mut p, _) = project(2); // V1/A1: 0-10, 10-20
+        p.add_zoom(secs(14.0), secs(2.0)).unwrap(); // wholly inside a cut: removed
+        let kept_zoom = p.add_zoom(secs(17.0), secs(2.0)).unwrap(); // after every cut
+        p.add_blur(secs(14.5), secs(1.0)).unwrap(); // wholly inside a cut: removed
+        p.add_marker(secs(3.5), "inside");
+        p.add_marker(secs(12.0), "at the end of a cut");
+        p.add_marker(secs(17.0), "late");
+        // Unordered on purpose; cut 2-4, 9-12 (across the join) and 14-16.
+        let cuts = [(secs(14.0), secs(16.0)), (secs(2.0), secs(4.0)), (secs(9.0), secs(12.0))];
+        assert_eq!(p.ripple_cut(&cuts), secs(7.0));
+        assert_eq!(p.duration(), secs(13.0));
+        // Source ranges kept: 0-2 | 4-9 | 12-14 | 16-20, back to back.
+        let want = [(0.0, 2.0, 0.0), (2.0, 5.0, 4.0), (7.0, 2.0, 2.0), (9.0, 4.0, 6.0)];
+        for (got, want) in v1(&p).iter().zip(want) {
+            assert!((got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9 && (got.2 - want.2).abs() < 1e-9);
+        }
+        assert_eq!(v1(&p).len(), 4);
+        // The linked audio is cut the same way.
+        let audio = a1(&p);
+        assert_eq!(audio.len(), 4);
+        for (got, want) in audio.iter().zip(want) {
+            assert!((got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9);
+        }
+        // Effects and markers follow.
+        assert_eq!(p.zooms.len(), 1);
+        assert_eq!(p.zoom(kept_zoom).unwrap().start, secs(10.0));
+        assert!(p.blurs.is_empty());
+        let times: Vec<f64> = p.markers.iter().map(|m| m.time.as_seconds()).collect();
+        assert_eq!(times, vec![2.0, 7.0, 10.0]);
+        // Nothing to cut changes nothing.
+        let before = p.clone();
+        assert_eq!(p.ripple_cut(&[(secs(5.0), secs(5.0))]), Time::ZERO);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn ripple_cut_drops_transitions_across_removed_clips_and_keeps_others() {
+        let (mut p, v) = project(3); // cuts at 10 and 20
+        p.add_transition(v[1], crate::TransitionKind::CrossDissolve, secs(1.0), true);
+        p.add_transition(v[2], crate::TransitionKind::CrossDissolve, secs(1.0), true);
+        // Remove the middle clip entirely: both transitions touched it.
+        p.ripple_cut(&[(secs(10.0), secs(20.0))]);
+        assert_eq!(p.duration(), secs(20.0));
+        assert!(p.transitions().is_empty(), "{:?}", p.transitions());
+        // Cutting inside a clip leaves the transition at an untouched cut.
+        let (mut p, v) = project(2);
+        p.add_transition(v[1], crate::TransitionKind::CrossDissolve, secs(1.0), true);
+        p.ripple_cut(&[(secs(2.0), secs(4.0))]);
+        assert_eq!(p.transitions().len(), 2, "video and audio");
     }
 
     #[test]

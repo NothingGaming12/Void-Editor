@@ -31,6 +31,7 @@ mod preview_handles;
 mod screenshot;
 mod session;
 mod settings;
+mod silence_ui;
 mod sounds_ui;
 mod style;
 mod text_props;

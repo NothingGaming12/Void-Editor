@@ -9,6 +9,7 @@ pub mod media_link;
 mod player;
 mod proxy;
 pub mod reverse;
+pub mod silence;
 mod sounds;
 mod stats;
 mod text_layers;

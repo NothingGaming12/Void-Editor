@@ -75,6 +75,7 @@ actions! {
     TextToSpeech,    "text_to_speech",    "Editing",  "Text to speech (espeak-ng) at the playhead", ["Shift+T"];
     AddBleep,        "add_bleep",         "Editing",  "Bleep sound (dialog) at the playhead", ["Ctrl+Shift+B"];
     BleepSelection,  "bleep_selection",   "Editing",  "Bleep selection (mute the in/out range or selected audio, put a bleep over it)", ["Shift+B"];
+    RemoveSilence,   "remove_silence",    "Editing",  "Remove silence from audio (dialog)", ["Ctrl+Shift+X"];
     GenerateCaptions, "generate_captions", "Editing", "Generate captions from an audio track (whisper, offline)", ["Ctrl+Shift+C"];
     RemoveCaptions,  "remove_captions",   "Editing",  "Remove generated captions (the selected caption's set, else all)", [];
     FreezeFrame,     "freeze_frame",      "Editing",  "Freeze frame (split at the playhead and hold the frame)", ["Shift+F"];
