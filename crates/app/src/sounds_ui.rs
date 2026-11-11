@@ -6,7 +6,7 @@
 //! star) and handles previews. A preview decodes on a thread and plays through
 //! the audio-scrub snippet path (`Player::play_sound`): it never touches the
 //! timeline's clock or playback, and starting playback silences it.
-//! Dragging an entry onto the timeline or double-clicking it adds an ordinary
+//! Dragging an entry onto the timeline, double-clicking it or its + button adds an ordinary
 //! audio clip ([`EditorApp::place_sound`]).
 
 use crate::app::EditorApp;
@@ -246,11 +246,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                     let id = ui.make_persistent_id(("sound", &e.path));
                     let bg = ui.painter().add(egui::Shape::Noop);
                     let star_w = 22.0;
+                    let slot_w = star_w + crate::style::ICON_BUTTON + ui.spacing().item_spacing.x;
+                    let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_H));
+                    let show_add = add_visible(ui.rect_contains_pointer(row_rect), playing);
                     let inner = ui.horizontal(|ui| {
                         ui.set_height(ROW_H);
                         let drag = ui
                             .dnd_drag_source(id, SoundDrag(e.path.clone()), |ui| {
-                                ui.set_width(ui.available_width() - star_w - ui.spacing().item_spacing.x);
+                                ui.set_width(ui.available_width() - slot_w - ui.spacing().item_spacing.x);
                                 ui.horizontal(|ui| {
                                     wave(ui, &theme, &e.wave, playing);
                                     ui.vertical(|ui| {
@@ -266,6 +269,18 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                                 });
                             })
                             .response;
+                        if show_add {
+                            if crate::widgets::icon_button(ui, &theme, crate::icons::Icon::Plus, || {
+                                "Add at playhead".to_string()
+                            })
+                            .clicked()
+                            {
+                                add = Some(e.path.clone());
+                            }
+                        } else {
+                            // Keep the slot so the name doesn't shift on hover.
+                            ui.allocate_exact_size(egui::Vec2::splat(crate::style::ICON_BUTTON), Sense::hover());
+                        }
                         if star_button(ui, &theme, fav, if fav { "Remove favourite" } else { "Add favourite" })
                             .clicked()
                         {
@@ -287,7 +302,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                         click = Some(e.path.clone());
                     }
                     resp.on_hover_text(format!(
-                        "{}\nClick to preview, drag onto an audio track, or double-click to add at the playhead",
+                        "{}\nClick to preview, drag onto an audio track, or double-click (or +) to add at the playhead",
                         e.rel
                     ));
                 }
@@ -412,6 +427,12 @@ fn wave(ui: &mut egui::Ui, theme: &Theme, peaks: &[u8], playing: bool) {
 }
 
 /// A star toggle: filled in the warning colour when on, an outline when off.
+/// The row's "+" button shows while the pointer is over the row and on the
+/// selected (previewing) row.
+fn add_visible(row_hovered: bool, selected: bool) -> bool {
+    row_hovered || selected
+}
+
 fn star_button(ui: &mut egui::Ui, theme: &Theme, on: bool, tip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(22.0), Sense::click());
     let r = &theme.roles;
@@ -453,6 +474,13 @@ pub fn paint_star(painter: &egui::Painter, c: Pos2, radius: f32, colour: Color32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_button_shows_on_hover_and_on_the_selected_row() {
+        assert!(!add_visible(false, false));
+        assert!(add_visible(true, false));
+        assert!(add_visible(false, true));
+    }
 
     fn keys(rels: &[&str]) -> Vec<(String, String)> {
         rels.iter().map(|r| (r.to_string(), r.to_lowercase())).collect()
