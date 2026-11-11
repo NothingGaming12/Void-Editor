@@ -19,7 +19,7 @@ use void_media::HwAccel;
 use void_render::{Compositor, Layer, YuvImage};
 
 pub struct EditorApp {
-    pub theme: Theme,
+    pub theme: std::sync::Arc<Theme>,
     pub player: Player,
     /// Working copy of the project; pushed to the engine with [`Self::commit`].
     pub project: Project,
@@ -122,7 +122,7 @@ impl EditorApp {
         log::info!("GPU: {} ({:?})", info.name, info.backend);
         // Remove partial files and temp audio from exports killed last time.
         void_engine::export::cleanup_stale();
-        let theme = Theme::load();
+        let theme = std::sync::Arc::new(Theme::load());
         crate::style::install_fonts(&cc.egui_ctx);
         crate::style::apply(&cc.egui_ctx, &theme);
 
@@ -604,10 +604,6 @@ impl EditorApp {
         self.status = Some(format!("Proxies {}", if self.use_proxies { "on" } else { "off (originals)" }));
     }
 
-    pub fn run_cheat_sheet_toggle(&mut self) {
-        self.show_cheat_sheet = !self.show_cheat_sheet;
-    }
-
     pub fn run(&mut self, action: Action, ctx: &egui::Context) {
         let fps = self.player.frame_rate();
         let second = (fps.num / fps.den).max(1);
@@ -746,7 +742,7 @@ impl EditorApp {
             Action::ToggleStats => self.show_stats = !self.show_stats,
             Action::ResetStats => self.player.reset_stats(),
             Action::ReloadTheme => {
-                self.theme = Theme::load();
+                self.theme = std::sync::Arc::new(Theme::load());
                 crate::style::apply(ctx, &self.theme);
                 self.keymap = Keymap::load();
                 self.status = Some("Reloaded theme and keymap".into());
@@ -928,12 +924,17 @@ impl eframe::App for EditorApp {
             self.timeline.request_fit(self.project.duration());
         }
 
-        egui::Panel::top("menu").exact_size(28.0).show(ui, |ui| panels::menu_bar(self, ui));
-        egui::Panel::left("media").resizable(true).default_size(230.0).show(ui, |ui| panels::media_list(self, ui));
-        egui::Panel::right("properties")
-            .resizable(true)
-            .default_size(230.0)
-            .show(ui, |ui| panels::properties(self, ui));
+        // Bars and the timeline span the window; the side panels flank the preview.
+        let bar = |fill| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(crate::style::S8 as i8, 0));
+        let panel_fill = self.theme.roles.panel;
+        egui::Panel::top("menu")
+            .exact_size(crate::style::TOP_BAR_H)
+            .frame(bar(panel_fill))
+            .show(ui, |ui| panels::menu_bar(self, ui));
+        egui::Panel::bottom("status")
+            .exact_size(crate::style::STATUS_BAR_H)
+            .frame(bar(panel_fill))
+            .show(ui, |ui| panels::status_bar(self, ui));
         let action = egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(300.0)
@@ -989,7 +990,21 @@ impl eframe::App for EditorApp {
         let mut open = self.show_cheat_sheet;
         self.keymap.cheat_sheet(&ctx, &mut open, &self.theme);
         self.show_cheat_sheet = open;
-        egui::Panel::bottom("transport").exact_size(34.0).show(ui, |ui| panels::transport(self, ui));
+        egui::Panel::bottom("transport")
+            .exact_size(crate::style::TOOL_BAR_H)
+            .frame(bar(panel_fill))
+            .show(ui, |ui| panels::tool_bar(self, ui));
+        let side = egui::Frame::NONE.fill(panel_fill).inner_margin(egui::Margin::same(crate::style::S8 as i8));
+        egui::Panel::left("media")
+            .resizable(true)
+            .default_size(240.0)
+            .frame(side)
+            .show(ui, |ui| panels::media_list(self, ui));
+        egui::Panel::right("properties")
+            .resizable(true)
+            .default_size(250.0)
+            .frame(side)
+            .show(ui, |ui| panels::properties(self, ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
             .show(ui, |ui| self.preview(ui));

@@ -653,106 +653,330 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Top bar: the File menu (project and media commands) and, at the right, Export.
+/// "Split at playhead (S)": a tooltip with the action's first key binding.
+fn tip(app: &EditorApp, text: &str, action: crate::keymap::Action) -> String {
+    match app.keymap.bindings(action).first() {
+        Some(b) => format!("{text} ({})", b.label()),
+        None => text.to_string(),
+    }
+}
+
+/// Top bar: the menus (every entry is an action from the registry, with its
+/// first key binding), the project name, and Export at the right.
 pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     use crate::keymap::Action;
     let ctx = ui.ctx().clone();
+    let theme = app.theme.clone();
+    let r = &theme.roles;
     let mut run: Option<Action> = None;
+    let bar = ui.max_rect();
+    // One menu entry; `None` is a separator.
+    let entries = |ui: &mut egui::Ui, app: &EditorApp, run: &mut Option<Action>, items: &[Option<(Action, &str)>]| {
+        for item in items {
+            let Some((action, text)) = *item else {
+                ui.separator();
+                continue;
+            };
+            let shortcut = app.keymap.bindings(action).first().map(|b| b.label()).unwrap_or_default();
+            if ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked() {
+                *run = Some(action);
+                ui.close();
+            }
+        }
+    };
     ui.horizontal_centered(|ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                let items = [
-                    (Action::NewProject, "New project…"),
-                    (Action::OpenProject, "Open project…"),
-                    (Action::Save, "Save"),
-                    (Action::SaveAs, "Save as…"),
-                    (Action::Import, "Import media…"),
-                    (Action::Export, "Export…"),
-                    (Action::CloseProject, "Close project"),
-                ];
-                for (action, text) in items {
-                    // Separators group project files, media and output.
-                    if matches!(action, Action::Import | Action::CloseProject) {
-                        ui.separator();
-                    }
-                    let shortcut = app.keymap.bindings(action).first().map(|b| b.label()).unwrap_or_default();
-                    if ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked() {
-                        run = Some(action);
-                        ui.close();
-                    }
-                }
+                entries(
+                    ui,
+                    app,
+                    &mut run,
+                    &[
+                        Some((Action::NewProject, "New project…")),
+                        Some((Action::OpenProject, "Open project…")),
+                        Some((Action::Save, "Save")),
+                        Some((Action::SaveAs, "Save as…")),
+                        None,
+                        Some((Action::Import, "Import media…")),
+                        Some((Action::Export, "Export…")),
+                        None,
+                        Some((Action::CloseProject, "Close project")),
+                    ],
+                );
+            });
+            ui.menu_button("Edit", |ui| {
+                entries(
+                    ui,
+                    app,
+                    &mut run,
+                    &[
+                        Some((Action::Undo, "Undo")),
+                        Some((Action::Redo, "Redo")),
+                        None,
+                        Some((Action::Split, "Split at playhead")),
+                        Some((Action::RippleTrimStart, "Ripple-trim start to playhead")),
+                        Some((Action::RippleTrimEnd, "Ripple-trim end to playhead")),
+                        Some((Action::Delete, "Delete")),
+                        Some((Action::RippleDelete, "Ripple delete")),
+                        None,
+                        Some((Action::SelectAll, "Select all")),
+                        Some((Action::Deselect, "Deselect")),
+                        None,
+                        Some((Action::MarkIn, "Mark in")),
+                        Some((Action::MarkOut, "Mark out")),
+                        Some((Action::ClearMarks, "Clear in/out")),
+                    ],
+                );
+                ui.separator();
+                ui.menu_button("Add", |ui| {
+                    entries(
+                        ui,
+                        app,
+                        &mut run,
+                        &[
+                            Some((Action::AddText, "Text")),
+                            Some((Action::AddTransition, "Transition")),
+                            Some((Action::AddZoom, "Zoom block")),
+                            Some((Action::AddBlur, "Blur block")),
+                            None,
+                            Some((Action::TextToSpeech, "Text to speech…")),
+                            Some((Action::AddBleep, "Bleep…")),
+                            Some((Action::BleepSelection, "Bleep selection")),
+                            Some((Action::GenerateCaptions, "Captions…")),
+                            Some((Action::RemoveCaptions, "Remove captions")),
+                        ],
+                    );
+                });
+                ui.menu_button("Clip", |ui| {
+                    entries(
+                        ui,
+                        app,
+                        &mut run,
+                        &[
+                            Some((Action::SpeedUp, "Faster")),
+                            Some((Action::SpeedDown, "Slower")),
+                            Some((Action::SpeedReset, "Normal speed")),
+                            Some((Action::ToggleKeepPitch, "Keep pitch on / off")),
+                            None,
+                            Some((Action::ToggleReverse, "Reverse on / off")),
+                            Some((Action::ToggleReverseAlone, "Reverse this clip only")),
+                            None,
+                            Some((Action::ToggleChromaKey, "Chroma key on / off")),
+                        ],
+                    );
+                });
+            });
+            ui.menu_button("View", |ui| {
+                entries(
+                    ui,
+                    app,
+                    &mut run,
+                    &[
+                        Some((Action::ZoomIn, "Zoom timeline in")),
+                        Some((Action::ZoomOut, "Zoom timeline out")),
+                        Some((Action::ZoomFit, "Fit timeline")),
+                        None,
+                        Some((Action::ToggleSnap, "Snapping on / off")),
+                        Some((Action::ToggleProxies, "Proxies on / off")),
+                        Some((Action::ToggleAudioScrub, "Audio while scrubbing on / off")),
+                        Some((Action::ToggleZoomEditView, "Zoom: edit focus / review")),
+                        None,
+                        Some((Action::ToggleStats, "Performance overlay")),
+                        Some((Action::ResetStats, "Reset performance counters")),
+                        Some((Action::ReloadTheme, "Reload theme and keymap")),
+                    ],
+                );
+            });
+            ui.menu_button("Help", |ui| {
+                entries(ui, app, &mut run, &[Some((Action::CheatSheet, "Keyboard shortcuts"))]);
             });
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let exporting = app.export.busy();
-            let text = RichText::new(if exporting { "Exporting…" } else { "Export" }).strong();
-            if ui.button(text).on_hover_text("Export the timeline (Ctrl+M)").clicked() {
+            let text = if exporting { "Exporting…" } else { "Export" };
+            let export = crate::widgets::primary_button(ui, &theme, text);
+            if export.on_hover_text(tip(app, "Export the timeline", Action::Export)).clicked() {
                 run = Some(Action::Export);
             }
         });
+    });
+    // The project's name, centred in the bar; a dot while it has unsaved changes.
+    let name = app.session.name();
+    let painter = ui.painter_at(bar);
+    let galley = painter.layout_no_wrap(name, egui::FontId::proportional(crate::style::TEXT_BODY), r.text_secondary);
+    let at = bar.center() - galley.size() / 2.0;
+    let dot = egui::pos2(at.x + galley.size().x + 7.0, bar.center().y);
+    painter.galley(at, galley, r.text_secondary);
+    if app.session.dirty() {
+        painter.circle_filled(dot, 2.5, r.accent);
+    }
+    if let Some(action) = run {
+        app.run(action, &ctx);
+    }
+}
+
+/// The bar between preview and timeline: edit tools at the left, transport
+/// and timecode in the middle, toggles and the master meter at the right.
+/// Every button runs an action from the registry.
+pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
+    use crate::icons::Icon;
+    use crate::keymap::Action;
+    use crate::widgets::{icon_button, icon_toggle};
+    let ctx = ui.ctx().clone();
+    let theme = app.theme.clone();
+    let r = &theme.roles;
+    let mut run: Option<Action> = None;
+    let bar = ui.max_rect();
+    let group = |ui: &mut egui::Ui, rect: egui::Rect, layout: egui::Layout, add: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+            ui.spacing_mut().item_spacing.x = crate::style::S2;
+            add(ui)
+        });
+    };
+    let gap = |ui: &mut egui::Ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(crate::style::S8, crate::style::ICON), Sense::hover());
+        ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, r.border_subtle));
+    };
+
+    // Left: edit tools.
+    group(ui, bar, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
+        let tools = [
+            (Icon::Split, "Split at playhead", Action::Split),
+            (Icon::Trash, "Delete (leaves a gap)", Action::Delete),
+            (Icon::RippleDelete, "Ripple delete (closes the gap)", Action::RippleDelete),
+        ];
+        for (icon, text, action) in tools {
+            if icon_button(ui, &theme, icon, &tip(app, text, action)).clicked() {
+                run = Some(action);
+            }
+        }
+        gap(ui);
+        let add = [
+            (Icon::Text, "Add text at the playhead", Action::AddText),
+            (Icon::Transition, "Add a transition", Action::AddTransition),
+            (Icon::Zoom, "Add a zoom block", Action::AddZoom),
+            (Icon::Blur, "Add a blur block", Action::AddBlur),
+        ];
+        for (icon, text, action) in add {
+            if icon_button(ui, &theme, icon, &tip(app, text, action)).clicked() {
+                run = Some(action);
+            }
+        }
+    });
+
+    // Middle: transport and the clock. The clock sits at a fixed place so its
+    // digits don't shift the buttons.
+    let wide = bar.width() >= 980.0;
+    let middle_w = if wide { 400.0 } else { 250.0 };
+    let middle = egui::Rect::from_center_size(bar.center(), egui::vec2(middle_w, bar.height()));
+    group(ui, middle, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
+        let playing = app.player.is_playing();
+        let buttons = [
+            (Icon::PrevEdit, "Previous edit point", Action::PrevEdit),
+            (Icon::StepBack, "Previous frame", Action::StepBack),
+            (if playing { Icon::Pause } else { Icon::Play }, if playing { "Pause" } else { "Play" }, Action::PlayPause),
+            (Icon::StepForward, "Next frame", Action::StepForward),
+            (Icon::NextEdit, "Next edit point", Action::NextEdit),
+        ];
+        for (icon, text, action) in buttons {
+            if icon_button(ui, &theme, icon, &tip(app, text, action)).clicked() {
+                run = Some(action);
+            }
+        }
+        ui.add_space(crate::style::S8);
+        let fps = app.player.frame_rate();
+        let pos = app.player.position();
+        ui.label(RichText::new(pos.to_string()).font(crate::style::mono(crate::style::TEXT_TITLE)).color(r.text));
+        if wide {
+            ui.add_space(crate::style::S4);
+            let small = crate::style::mono(crate::style::TEXT_SMALL);
+            ui.label(RichText::new(format!("/ {}", app.player.duration())).font(small.clone()).color(r.text_hint));
+            ui.add_space(crate::style::S4);
+            ui.label(RichText::new(format!("frame {}", pos.to_frame(fps))).font(small).color(r.text_disabled));
+        }
+    });
+
+    // Right: toggles and the master meter.
+    group(ui, bar, egui::Layout::right_to_left(egui::Align::Center), &mut |ui| {
+        let levels = app.player.levels();
+        app.meter.update(levels, ui.input(|i| i.stable_dt));
+        meter(ui, r, &app.meter);
+        if app.player.is_playing() || app.meter.active() {
+            ui.ctx().request_repaint();
+        }
+        ui.add_space(crate::style::S6);
+        if icon_button(ui, &theme, Icon::Keyboard, &tip(app, "Keyboard shortcuts", Action::CheatSheet)).clicked() {
+            run = Some(Action::CheatSheet);
+        }
+        gap(ui);
+        let scrub = tip(app, "Play audio snippets while scrubbing", Action::ToggleAudioScrub);
+        if icon_toggle(ui, &theme, Icon::Audio, app.player.audio_scrub(), &scrub).clicked() {
+            run = Some(Action::ToggleAudioScrub);
+        }
+        let proxies = tip(app, "Use proxies for playback and scrubbing", Action::ToggleProxies);
+        if icon_toggle(ui, &theme, Icon::Proxy, app.use_proxies, &proxies).clicked() {
+            run = Some(Action::ToggleProxies);
+        }
+        if icon_toggle(ui, &theme, Icon::Snap, app.snapping, &tip(app, "Snapping", Action::ToggleSnap)).clicked() {
+            run = Some(Action::ToggleSnap);
+        }
+        gap(ui);
+        if icon_button(ui, &theme, Icon::Fit, &tip(app, "Fit the timeline", Action::ZoomFit)).clicked() {
+            run = Some(Action::ZoomFit);
+        }
     });
     if let Some(action) = run {
         app.run(action, &ctx);
     }
 }
 
-pub fn transport(app: &mut EditorApp, ui: &mut egui::Ui) {
-    let r = app.theme.roles.clone();
+/// Bottom line of the window: the last status message at the left; export
+/// and proxy progress and the project's format at the right.
+pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
+    let theme = app.theme.clone();
+    let r = &theme.roles;
+    let small = |text: String, color| RichText::new(text).size(crate::style::TEXT_SMALL).color(color);
     ui.horizontal_centered(|ui| {
-        let playing = app.player.is_playing();
-        if ui.button(if playing { "Pause" } else { "Play" }).on_hover_text("Space").clicked() {
-            app.player.toggle();
-        }
-        let fps = app.player.frame_rate();
-        let pos = app.player.position();
-        ui.label(RichText::new(pos.to_string()).monospace().color(r.text));
-        ui.label(RichText::new(format!("/ {}", app.player.duration())).monospace().color(r.text_hint));
-        ui.label(RichText::new(format!("frame {}", pos.to_frame(fps))).monospace().color(r.text_disabled));
-        if let Some(line) = crate::export_ui::status_line(app) {
-            if ui.link(RichText::new(line).color(r.accent)).on_hover_text("Show export").clicked() {
-                app.export.open = true;
-            }
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let levels = app.player.levels();
-            app.meter.update(levels, ui.input(|i| i.stable_dt));
-            meter(ui, &r, &app.meter);
-            if app.player.is_playing() || app.meter.active() {
-                ui.ctx().request_repaint();
+            let p = &app.project;
+            ui.label(small(format!("{}×{} · {} fps", p.width, p.height, p.frame_rate), r.text_hint));
+            if let Some(line) = proxy_summary(app) {
+                ui.label(small(line, r.proxy_building));
             }
-            let scrub_on = app.player.audio_scrub();
-            if ui
-                .selectable_label(scrub_on, "Scrub audio")
-                .on_hover_text("Play audio snippets while scrubbing (Shift+S)")
-                .clicked()
-            {
-                app.toggle_audio_scrub();
+            if let Some(line) = crate::export_ui::status_line(app) {
+                if ui.link(small(line, r.accent)).on_hover_text("Show export").clicked() {
+                    app.export.open = true;
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
-            let proxies = if app.use_proxies { "Proxies on" } else { "Proxies off" };
-            if ui
-                .selectable_label(app.use_proxies, proxies)
-                .on_hover_text("Use proxies for playback and scrubbing (P)")
-                .clicked()
-            {
-                app.toggle_proxies();
-            }
-            let snap = if app.snapping { "Snap on" } else { "Snap off" };
-            if ui.selectable_label(app.snapping, snap).on_hover_text("Toggle snapping (N)").clicked() {
-                app.snapping = !app.snapping;
-            }
-            if ui.button("Shortcuts").on_hover_text("F1").clicked() {
-                app.run_cheat_sheet_toggle();
-            }
-            // Status fills the space left between the clock and the controls.
-            if crate::export_ui::status_line(app).is_none()
-                && let Some(status) = &app.status
-            {
-                let line = status.lines().next().unwrap_or_default().to_string();
-                ui.add(egui::Label::new(RichText::new(line).color(r.text_hint)).truncate()).on_hover_text(status);
-            }
+            // The status message fills what is left.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(status) = &app.status {
+                    let line = status.lines().next().unwrap_or_default().to_string();
+                    ui.add(egui::Label::new(small(line, r.text_hint)).truncate()).on_hover_text(status);
+                }
+            });
         });
     });
+}
+
+/// "proxies 42%" while any proxy is being built or waits its turn.
+fn proxy_summary(app: &EditorApp) -> Option<String> {
+    use void_engine::ProxyStatus;
+    let (mut building, mut waiting) = (None, 0);
+    for s in &app.project.sources {
+        match app.proxies.status(s.id) {
+            Some(ProxyStatus::Building(p)) => building = Some(p),
+            Some(ProxyStatus::Queued) => waiting += 1,
+            _ => {}
+        }
+    }
+    match (building, waiting) {
+        (Some(p), 0) => Some(format!("proxy {:.0}%", p * 100.0)),
+        (Some(p), n) => Some(format!("proxy {:.0}% · {n} queued", p * 100.0)),
+        (None, 0) => None,
+        (None, n) => Some(format!("{n} proxies queued")),
+    }
 }
 
 /// Master meter display state: falling bars, peak hold, clip light.
@@ -792,7 +1016,7 @@ impl MeterState {
 
 /// Two thin horizontal bars (L/R), dB scale, peak-hold ticks and a clip light.
 fn meter(ui: &mut egui::Ui, r: &crate::theme::Roles, m: &MeterState) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(132.0, 16.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(120.0, 16.0), Sense::hover());
     let p = ui.painter();
     let clip_light = egui::Rect::from_min_size(egui::pos2(rect.right() - 6.0, rect.top() + 2.0), egui::vec2(6.0, 12.0));
     p.rect_filled(clip_light, 1.0, if m.now < m.clip_until { r.danger } else { r.widget });
@@ -805,7 +1029,7 @@ fn meter(ui: &mut egui::Ui, r: &crate::theme::Roles, m: &MeterState) {
         );
         p.rect_filled(row, 1.0, r.widget);
         let db = m.level[c];
-        let color = if db > -6.0 { r.warning } else { r.clip_audio };
+        let color = if db > -6.0 { r.warning } else { r.success };
         let fill = egui::Rect::from_min_size(row.min, egui::vec2(row.width() * frac(db), row.height()));
         p.rect_filled(fill, 1.0, color);
         let hx = row.left() + row.width() * frac(m.hold[c].0);
