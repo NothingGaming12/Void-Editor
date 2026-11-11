@@ -5,7 +5,7 @@
 //! placed as one video clip plus one *linked* audio clip per stream, each on
 //! its own audio track.
 
-use crate::effects::{BlurBlock, ChromaKey};
+use crate::effects::{BlurBlock, ChromaKey, Glow, Vignette};
 use crate::file::Fingerprint;
 use crate::markers::Marker;
 use crate::text::TextClip;
@@ -151,6 +151,12 @@ pub struct Clip {
     /// [`crate::transition`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_in: Option<Transition>,
+    /// Darkens the picture towards its edges; video clips only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vignette: Option<Vignette>,
+    /// Soft bloom around the bright parts of the picture; video clips only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<Glow>,
 }
 
 fn yes() -> bool {
@@ -451,6 +457,9 @@ pub struct Project {
     /// one sub-lane never overlap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<BlurBlock>,
+    /// The shake lane: shake blocks sorted by start, non-overlapping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shakes: Vec<crate::shake::ShakeBlock>,
     /// Markers / chapters, sorted by time, one per time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
@@ -475,6 +484,7 @@ impl Project {
             out_point: None,
             zooms: vec![],
             blurs: vec![],
+            shakes: vec![],
             markers: vec![],
             next_id: 1,
         };
@@ -508,6 +518,8 @@ impl Project {
                 max = max.max(c.id).max(c.link.unwrap_or(0)).max(c.transition_in.map_or(0, |t| t.id));
                 c.speed = c.speed.checked();
                 c.chroma_key = c.chroma_key.map(ChromaKey::clamped);
+                c.vignette = c.vignette.map(Vignette::clamped);
+                c.glow = c.glow.map(Glow::clamped);
                 c.crop = c.crop.clamped();
                 if let Some(t) = &mut c.text {
                     t.style = std::mem::take(&mut t.style).clamped();
@@ -516,10 +528,12 @@ impl Project {
         }
         max = self.zooms.iter().fold(max, |m, z| m.max(z.id));
         max = self.blurs.iter().fold(max, |m, b| m.max(b.id));
+        max = self.shakes.iter().fold(max, |m, b| m.max(b.id));
         max = self.markers.iter().fold(max, |m, k| m.max(k.id));
         self.fit_markers();
         self.fit_zooms();
         self.fit_blurs();
+        self.fit_shakes();
         self.fit_transitions();
         self.next_id = self.next_id.max(max + 1);
     }
@@ -759,6 +773,8 @@ impl Project {
             chroma_key: None,
             crop: Crop::NONE,
             transition_in: None,
+            vignette: None,
+            glow: None,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id

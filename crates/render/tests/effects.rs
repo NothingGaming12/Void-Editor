@@ -31,6 +31,8 @@ fn layer(slot: u64, data: &[u8], key: Option<ChromaKey>) -> Layer<'_> {
         crop: Default::default(),
         text: false,
         mix: None,
+        vignette: None,
+        glow: None,
     }
 }
 
@@ -254,7 +256,7 @@ fn text_on_top_is_drawn_over_the_blur_unless_the_block_blurs_text() {
     let region = [0.25, 0.25, 0.5, 0.5];
     let mut comp = Compositor::new();
     let mut run = |layers: &[Layer], passes: &[BlurPass]| {
-        comp.compose(&device, &queue, layers, passes, FULL_FRAME, [N, N], N, N);
+        comp.compose(&device, &queue, layers, passes, FULL_FRAME, [N, N], N, N, None);
         comp.read_output(&device, &queue).unwrap()
     };
 
@@ -316,7 +318,7 @@ fn overlapping_blocks_all_apply_in_lane_order() {
         |out: &[u8], y: u32| (8..56).map(|x| px(out, x, y)[0].abs_diff(px(out, x + 1, y)[0]) as u32).sum::<u32>();
     let mut comp = Compositor::new();
     let mut run = |passes: &[BlurPass]| {
-        comp.compose(&device, &queue, &[layer(1, &data, None)], passes, FULL_FRAME, [N, N], N, N);
+        comp.compose(&device, &queue, &[layer(1, &data, None)], passes, FULL_FRAME, [N, N], N, N, None);
         comp.read_output(&device, &queue).unwrap()
     };
     let plain = run(&[]);
@@ -488,6 +490,7 @@ fn black_box_hides_the_picture_but_text_on_top_stays_unless_the_block_covers_tex
             [N, N],
             N,
             N,
+            None,
         );
         results.push(comp.read_output(&device, &queue).unwrap());
     }

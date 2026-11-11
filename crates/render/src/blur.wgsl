@@ -17,6 +17,8 @@ struct Params {
     window: vec4<f32>,
     // Mosaic: canvas width, canvas height, cell size (canvas px).
     cell: vec4<f32>,
+    // Glow: threshold (luma), amount.
+    glow: vec4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -94,4 +96,40 @@ fn fs_mosaic(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_fill(in: VsOut) -> @location(0) vec4<f32> {
     let m = mask(in.uv);
     return vec4<f32>(0.0, 0.0, 0.0, m);
+}
+
+// Glow (a clip's bloom), at half the output size: `fs_glow_h` keeps the
+// parts of the layer's own picture brighter than the threshold (soft ramp
+// above it) and blurs them horizontally, `fs_glow_v` blurs vertically, and
+// `fs_glow_add` adds the result times the amount over the output.
+fn bright(c: vec3<f32>) -> vec3<f32> {
+    let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let th = params.glow.x;
+    return c * clamp((l - th) / max(1.0 - th, 0.05), 0.0, 1.0);
+}
+
+@fragment
+fn fs_glow_h(in: VsOut) -> @location(0) vec4<f32> {
+    let sigma = params.blur.z;
+    let spacing = params.blur.w;
+    let taps = i32(params.shape.x);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var i = -taps; i <= taps; i = i + 1) {
+        let off = f32(i) * spacing;
+        let w = exp(-(off * off) / (2.0 * sigma * sigma));
+        sum += bright(textureSampleLevel(src, samp, in.uv + params.blur.xy * off, 0.0).rgb) * w;
+        weight += w;
+    }
+    return vec4<f32>(sum / weight, 1.0);
+}
+
+@fragment
+fn fs_glow_v(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(gaussian(in.uv), 1.0);
+}
+
+@fragment
+fn fs_glow_add(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSampleLevel(src, samp, in.uv, 0.0).rgb * params.glow.y, 0.0);
 }

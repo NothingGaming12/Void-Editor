@@ -9,7 +9,7 @@ use void_core::{
     Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
     TextClip, Time, TrackKind,
 };
-use void_core::{Highlight, TextAnim, Transform};
+use void_core::{Glow, Highlight, TextAnim, Transform, Vignette};
 
 fn secs(s: f64) -> Time {
     Time::from_seconds(s)
@@ -643,6 +643,33 @@ fn version_13_file_migrates() {
     let text = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
     assert!(text.contains(&format!("version: {}", file::VERSION)));
     assert_eq!(file::from_str(&text).unwrap().project, p);
+    assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
+}
+
+#[test]
+fn version_14_file_migrates() {
+    // Saved by the v14 build (main at d669f79, `void-bench effects`
+    // key-blur, paths rewritten to `/clips/`): a keyed overlay and blur
+    // blocks, no vignette, glow or shake, which load as off.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v14.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert!(clips.iter().any(|c| c.chroma_key.is_some()));
+    assert!(!f.project.blurs.is_empty());
+    assert!(clips.iter().all(|c| c.vignette.is_none() && c.glow.is_none()));
+    assert!(f.project.shakes.is_empty());
+    // The new effects save and load back.
+    let mut p = f.project.clone();
+    let id = p.tracks[0].clips[0].id;
+    assert!(p.set_vignette(&[id], Some(Vignette { amount: 0.7, softness: 0.4 })));
+    assert!(p.set_glow(&[id], Some(Glow::default())));
+    let shake = p.add_shake(Time::from_seconds(2.0), Time::from_seconds(1.0)).unwrap();
+    let text = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
+    assert!(text.contains(&format!("version: {}", file::VERSION)));
+    let back = file::from_str(&text).unwrap().project;
+    assert_eq!(back, p);
+    assert_eq!(back.shake(shake), p.shake(shake), "the shake block, with its id (its seed)");
     assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
 }
 

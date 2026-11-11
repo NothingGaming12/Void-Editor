@@ -18,6 +18,9 @@ const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 26.0;
 const ZOOM_LANE_H: f32 = 24.0;
 const BLUR_LANE_H: f32 = 22.0;
+/// The shake lane is a slim strip: shakes are used rarely, and the lane is
+/// only there while the project has one.
+const SHAKE_LANE_H: f32 = 16.0;
 const VIDEO_H: f32 = 62.0;
 const AUDIO_H: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
@@ -75,7 +78,8 @@ enum Drag {
         clip: ClipId,
         edge: Edge,
     },
-    /// A zoom block (ids share the clip id space): move it along the zoom lane.
+    /// A zoom or shake block (ids share the clip id space): move it along its
+    /// lane (both are one row whose blocks never overlap).
     /// `group` = every selected zoom/blur block when the grabbed one is part of
     /// a selection of several (they all move), else just `id`.
     ZoomMove {
@@ -131,6 +135,15 @@ fn transition_band(row: Rect) -> Rect {
     Rect::from_min_max(Pos2::new(row.left(), row.bottom() - 1.0 - h), Pos2::new(row.right(), row.bottom() - 1.0))
 }
 
+/// Start and end of the zoom, blur or shake block `id`.
+fn block_span(project: &Project, id: ClipId) -> Option<(Time, Time)> {
+    project
+        .zoom(id)
+        .map(|z| (z.start, z.end()))
+        .or_else(|| project.blur(id).map(|b| (b.start, b.end())))
+        .or_else(|| project.shake(id).map(|b| (b.start, b.end())))
+}
+
 /// The blocks a drag on block `id` acts on: every selected zoom/blur block
 /// when `id` is one of several selected, else `id` alone.
 fn block_group(project: &Project, selection: &BTreeSet<ClipId>, id: ClipId) -> Vec<ClipId> {
@@ -156,11 +169,14 @@ enum CutMenu {
 }
 
 struct RowLayout {
-    /// `None` = the zoom lane, or the blur lane when `blur` is set.
+    /// `None` = the zoom lane, or the blur or shake lane when `blur` or
+    /// `shake` is set.
     track: Option<TrackId>,
     /// The blur lane (under the zoom lane): one row holding every sub-lane,
     /// [`BLUR_LANE_H`] each.
     blur: bool,
+    /// The shake lane (under the blur lane).
+    shake: bool,
     rect: Rect,
 }
 
@@ -612,7 +628,8 @@ impl TimelineView {
         let mut preview: Option<Project> = None;
         let mut invalid_ghost: Option<Vec<(usize, Time, Time)>> = None;
         // (start, end, blur lane?, sub-lane) of a refused zoom or blur block move.
-        let mut invalid_zoom: Option<(Time, Time, bool, u32)> = None;
+        // (start, end, blur lane, shake lane, blur sub-lane)
+        let mut invalid_zoom: Option<(Time, Time, bool, bool, u32)> = None;
         let mut snap_line: Option<Time> = None;
         let mut select_box: Option<Rect> = None;
         let released = !resp.dragged_by(egui::PointerButton::Primary) && !primary_started;
@@ -699,8 +716,7 @@ impl TimelineView {
             }
             Drag::ZoomTrim { id, edge, group } | Drag::BlurTrim { id, edge, group } if group.len() > 1 => {
                 // Every selected block's edge moves by the grabbed one's amount.
-                let at =
-                    base.zoom(*id).map(|z| (z.start, z.end())).or_else(|| base.blur(*id).map(|b| (b.start, b.end())));
+                let at = block_span(base, *id);
                 if let (Some(p), Some((start, end))) = (pointer, at) {
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), group, playhead, snapping);
                     snap_line = snapped;
@@ -712,8 +728,7 @@ impl TimelineView {
                 }
             }
             Drag::ZoomMove { id, grab, group } | Drag::BlurMove { id, grab, group } if group.len() > 1 => {
-                let span =
-                    base.zoom(*id).map(|z| (z.start, z.end())).or_else(|| base.blur(*id).map(|b| (b.start, b.end())));
+                let span = block_span(base, *id);
                 if let (Some(p), Some(span)) = (pointer, span) {
                     let raw = self.time_at(lanes, p.x) - *grab;
                     let (delta, snapped) = self.snap_move(base, group, span, raw, playhead, snapping);
@@ -740,18 +755,19 @@ impl TimelineView {
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
                     snap_line = snapped;
                     let mut edited = base.clone();
-                    edited.trim_zoom(*id, *edge, t);
+                    if base.shake(*id).is_some() {
+                        edited.trim_shake(*id, *edge, t);
+                    } else {
+                        edited.trim_zoom(*id, *edge, t);
+                    }
                     preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
             Drag::ZoomMove { id, grab, .. } | Drag::BlurMove { id, grab, .. } => {
                 let blur = matches!(self.drag, Drag::BlurMove { .. });
-                let span = if blur {
-                    base.blur(*id).map(|b| (b.start, b.end()))
-                } else {
-                    base.zoom(*id).map(|z| (z.start, z.end()))
-                };
+                let span = block_span(base, *id);
+                let shake = base.shake(*id).is_some();
                 if let (Some(p), Some((start, end))) = (pointer, span) {
                     let raw = self.time_at(lanes, p.x) - *grab;
                     let (delta, snapped) = self.snap_move(base, &[*id], (start, end), raw, playhead, snapping);
@@ -763,12 +779,18 @@ impl TimelineView {
                         .iter()
                         .find(|l| blur && l.blur)
                         .map_or(from, |l| blur_lane_at(l.rect, p.y, base.blur_lanes()));
-                    let moved = if blur { edited.move_blur(*id, delta, lane) } else { edited.move_zoom(*id, delta) };
+                    let moved = if blur {
+                        edited.move_blur(*id, delta, lane)
+                    } else if shake {
+                        edited.move_shake(*id, delta)
+                    } else {
+                        edited.move_zoom(*id, delta)
+                    };
                     if moved {
                         preview = Some(edited);
                     } else if delta != Time::ZERO || (lane != from && lane < base.blur_lanes()) {
                         // Overlaps another block (or goes before zero): show it in the danger colour.
-                        invalid_zoom = Some((start + delta, end + delta, blur, lane));
+                        invalid_zoom = Some((start + delta, end + delta, blur, shake, lane));
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
@@ -837,6 +859,8 @@ impl TimelineView {
                 Drag::Fade { .. } => Some("Fade"),
                 Drag::ZoomMove { group, .. } | Drag::BlurMove { group, .. } if group.len() > 1 => Some("Move blocks"),
                 Drag::ZoomTrim { group, .. } | Drag::BlurTrim { group, .. } if group.len() > 1 => Some("Resize blocks"),
+                Drag::ZoomMove { id, .. } if base.shake(*id).is_some() => Some("Move shake"),
+                Drag::ZoomTrim { id, .. } if base.shake(*id).is_some() => Some("Resize shake"),
                 Drag::ZoomMove { .. } => Some("Move zoom"),
                 Drag::ZoomTrim { .. } => Some("Resize zoom"),
                 Drag::BlurMove { .. } => Some("Move blur"),
@@ -896,6 +920,7 @@ impl TimelineView {
             let (name, color) = match track {
                 // The zoom lane's header holds the add-track buttons.
                 None if row.blur => ("Blur".to_string(), r.text_hint),
+                None if row.shake => ("Shake".to_string(), r.text_hint),
                 None => (String::new(), r.text_hint),
                 Some(t) => (t.name.clone(), r.text_secondary),
             };
@@ -935,7 +960,7 @@ impl TimelineView {
                 });
             }
             // The corner header (zoom lane row): add tracks.
-            if track.is_none() && !row.blur && body.contains_rect(header) {
+            if track.is_none() && !row.blur && !row.shake && body.contains_rect(header) {
                 let mut child = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(header.shrink2(Vec2::new(4.0, 2.0)))
@@ -978,6 +1003,11 @@ impl TimelineView {
                 for b in &project.blurs {
                     let sub = blur_lane_rect(lane, b.lane);
                     self.draw_blur_block(&lane_painter, theme, lanes, sub, b, selection.contains(&b.id));
+                }
+            } else if track.is_none() && row.shake {
+                let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
+                for z in &project.shakes {
+                    self.draw_shake_block(&lane_painter, theme, lanes, lane, z, selection.contains(&z.id));
                 }
             } else if track.is_none() {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
@@ -1043,8 +1073,8 @@ impl TimelineView {
                 rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
             }
         }
-        if let Some((s, e, blur, lane)) = invalid_zoom
-            && let Some(l) = base_layout.iter().find(|l| l.track.is_none() && l.blur == blur)
+        if let Some((s, e, blur, shake, lane)) = invalid_zoom
+            && let Some(l) = base_layout.iter().find(|l| l.track.is_none() && l.blur == blur && l.shake == shake)
         {
             let row = if blur { blur_lane_rect(l.rect, lane) } else { l.rect };
             let rect = Rect::from_min_max(
@@ -1199,20 +1229,24 @@ impl TimelineView {
     }
 
     /// Row rectangles, top to bottom: zoom lane, blur lane (as tall as its
-    /// sub-lanes), Vn..V1, A1..An.
+    /// sub-lanes), shake lane (only while the project has a shake block, so
+    /// it takes no height otherwise), Vn..V1, A1..An.
     fn layout(&mut self, project: &Project, body: Rect) -> Vec<RowLayout> {
         let blur_h = BLUR_LANE_H * project.blur_lanes().max(1) as f32;
-        // (track, blur lane, height)
-        let tracks = [(None, false, ZOOM_LANE_H), (None, true, blur_h)]
+        // (track, blur lane, shake lane, height)
+        let shake_lane = (!project.shakes.is_empty()).then_some((None, false, true, SHAKE_LANE_H));
+        let tracks = [Some((None, false, false, ZOOM_LANE_H)), Some((None, true, false, blur_h)), shake_lane]
             .into_iter()
-            .chain(project.tracks_of(TrackKind::Video).rev().map(|t| (Some(t.id), false, VIDEO_H)))
-            .chain(project.tracks_of(TrackKind::Audio).map(|t| (Some(t.id), false, AUDIO_H)));
+            .flatten()
+            .chain(project.tracks_of(TrackKind::Video).rev().map(|t| (Some(t.id), false, false, VIDEO_H)))
+            .chain(project.tracks_of(TrackKind::Audio).map(|t| (Some(t.id), false, false, AUDIO_H)));
         let mut rows = vec![];
         let mut y = body.top() - self.scroll_y;
-        for (track, blur, h) in tracks {
+        for (track, blur, shake, h) in tracks {
             rows.push(RowLayout {
                 track,
                 blur,
+                shake,
                 rect: Rect::from_min_max(Pos2::new(body.left(), y), Pos2::new(body.right(), y + h)),
             });
             y += h + ROW_GAP;
@@ -1452,9 +1486,9 @@ impl TimelineView {
         painter.rect_stroke(rect, radius, Stroke::new(width, stroke), StrokeKind::Inside);
     }
 
-    /// The zoom or blur block (and edge, if within grabbing distance) under
-    /// `p` on its lane (the rows without a track); the flag is `true` for a
-    /// blur block.
+    /// The zoom, blur or shake block (and edge, if within grabbing distance)
+    /// under `p` on its lane (the rows without a track); the flag is `true`
+    /// for a blur block (zoom and shake blocks share their drags).
     fn lane_hit(
         &self,
         project: &Project,
@@ -1470,6 +1504,8 @@ impl TimelineView {
             // Only the sub-lane under the pointer.
             let lane = ((p.y - row.rect.top()) / BLUR_LANE_H).floor().max(0.0) as u32;
             project.blurs.iter().filter(|b| b.lane == lane).map(|b| (b.id, b.start, b.end())).collect()
+        } else if row.shake {
+            project.shakes.iter().map(|z| (z.id, z.start, z.end())).collect()
         } else {
             project.zooms.iter().map(|z| (z.id, z.start, z.end())).collect()
         };
@@ -1490,7 +1526,7 @@ impl TimelineView {
         None
     }
 
-    /// Zoom and blur blocks whose drawn rectangles touch `rect` (a selection box).
+    /// Zoom, blur and shake blocks whose drawn rectangles touch `rect` (a selection box).
     fn blocks_in_rect(&self, project: &Project, layout: &[RowLayout], lanes: Rect, rect: Rect) -> Vec<ClipId> {
         let mut found = vec![];
         let span = |start: Time, end: Time, row: Rect| {
@@ -1501,6 +1537,12 @@ impl TimelineView {
                 for b in &project.blurs {
                     if span(b.start, b.end(), blur_lane_rect(l.rect, b.lane)).intersects(rect) {
                         found.push(b.id);
+                    }
+                }
+            } else if l.shake {
+                for z in &project.shakes {
+                    if span(z.start, z.end(), l.rect).intersects(rect) {
+                        found.push(z.id);
                     }
                 }
             } else {
@@ -1594,6 +1636,59 @@ impl TimelineView {
                 Align2::LEFT_TOP,
                 format!("{:.1}×", z.amount),
                 FontId::proportional(11.0),
+                r.text,
+            );
+        }
+        let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
+        painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+    }
+
+    fn draw_shake_block(
+        &self,
+        painter: &egui::Painter,
+        theme: &Theme,
+        lanes: Rect,
+        lane: Rect,
+        z: &void_core::ShakeBlock,
+        selected: bool,
+    ) {
+        let r = &theme.roles;
+        let (x0, x1) = (self.x(lanes, z.start), self.x(lanes, z.end()));
+        if x1 < lanes.left() || x0 > lanes.right() {
+            return;
+        }
+        let rect =
+            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
+        let radius = CornerRadius::same(3);
+        painter.rect_filled(rect, radius, theme.clip_fill(ClipKind::Shake));
+        // The shake itself: its horizontal motion, scaled to the row, inside
+        // the decay envelope.
+        let steps = ((rect.width() / 2.0).ceil() as usize).clamp(2, 600);
+        let mid = rect.center().y + 1.0;
+        let amp = (rect.height() - 6.0) * 0.5;
+        let wave: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let t = z.start + Time((z.duration.0 as f64 * i as f64 / steps as f64) as i64);
+                let x = z.view(t.min(z.end() - Time(1)), 16.0 / 9.0).map_or(0.0, |v| v.x);
+                let y = (x / void_core::shake::MAX_SHAKE_OFFSET).clamp(-1.0, 1.0) * amp;
+                Pos2::new(rect.left() + rect.width() * i as f32 / steps as f32, mid - y)
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            wave,
+            Stroke::new(1.2, crate::theme::with_alpha(theme.clip_color(ClipKind::Shake), 0.9)),
+        ));
+        painter.rect_filled(
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0)),
+            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
+            theme.clip_color(ClipKind::Shake),
+        );
+        if rect.width() > 44.0 {
+            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
+                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                format!("Shake {:.0}%", z.amount * 100.0),
+                FontId::proportional(crate::style::TEXT_MICRO),
                 r.text,
             );
         }
@@ -1702,6 +1797,7 @@ impl TimelineView {
         );
         v.extend(project.zooms.iter().filter(|z| !exclude.contains(&z.id)).flat_map(|z| [z.start, z.end()]));
         v.extend(project.blurs.iter().filter(|b| !exclude.contains(&b.id)).flat_map(|b| [b.start, b.end()]));
+        v.extend(project.shakes.iter().filter(|b| !exclude.contains(&b.id)).flat_map(|b| [b.start, b.end()]));
         v.push(playhead);
         v.push(Time::ZERO);
         v
@@ -2152,10 +2248,13 @@ mod gesture_tests {
 
     const W: f32 = 1200.0;
     const H: f32 = 400.0;
-    // Layout: ruler 0..26, zoom lane 26..50, blur lane 52..74, V1 76..138, A1 140..184; lanes from x = HEADER_W.
+    // Layout: ruler 0..26, zoom lane 26..50, blur lane 52..74, V1 76..138, A1 140..184; with a shake block the
+    // shake lane is 76..92 and the rows below move down by 18;
+    // lanes from x = HEADER_W.
     const V1_Y: f32 = 101.0;
     const ZOOM_Y: f32 = 38.0;
     const BLUR_Y: f32 = 63.0;
+    const SHAKE_Y: f32 = 84.0;
     const PX_PER_SEC: f32 = 50.0;
 
     fn x_at(secs: f32) -> f32 {
@@ -2497,7 +2596,7 @@ mod gesture_tests {
     #[test]
     fn header_mute_toggle() {
         let mut h = Harness::new();
-        // A1 header: M button at x 10..30, y 132..148.
+        // A1 header: M button at x 10..30, y 156..172.
         h.click(Pos2::new(20.0, 164.0), egui::Modifiers::NONE);
         let a1 = h.project.tracks_of(TrackKind::Audio).next().unwrap().id;
         assert!(h.project.track(a1).unwrap().mute, "track muted");
@@ -2513,9 +2612,68 @@ mod gesture_tests {
         h.click(pos(5.0, V1_Y), egui::Modifiers::ALT);
         assert_eq!(h.selection.len(), 1, "Alt-click selects just that clip");
         // Click on empty lane space (below the tracks): deselects and moves the playhead.
-        h.click(pos(4.0, 204.0), egui::Modifiers::NONE);
+        h.click(pos(4.0, 228.0), egui::Modifiers::NONE);
         assert!(h.selection.is_empty());
         assert!((h.player.position().as_seconds() - 4.0).abs() < 0.05, "playhead at {}", h.player.position());
+    }
+
+    #[test]
+    fn shake_blocks_select_move_resize_and_join_a_block_selection() {
+        let secs = Time::from_seconds;
+        let mut h = Harness::new();
+        let id = h.project.add_shake(secs(4.0), secs(4.0)).unwrap();
+        let other = h.project.add_shake(secs(14.0), secs(2.0)).unwrap();
+        let shakes = |h: &Harness| {
+            h.project.shakes.iter().map(|z| (z.start.as_seconds(), z.duration.as_seconds())).collect::<Vec<_>>()
+        };
+        h.click(pos(6.0, SHAKE_Y), egui::Modifiers::NONE);
+        assert_eq!(h.selection, [id].into_iter().collect());
+        let a = h.drag(pos(6.0, SHAKE_Y), pos(8.0, SHAKE_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Move shake");
+        assert_eq!(shakes(&h), vec![(6.0, 4.0), (14.0, 2.0)]);
+        // Into the neighbour: refused.
+        let a = h.drag(pos(8.0, SHAKE_Y), pos(14.0, SHAKE_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "none");
+        assert_eq!(shakes(&h), vec![(6.0, 4.0), (14.0, 2.0)]);
+        // The end edge resizes, stopping at the neighbour.
+        let a = h.drag(pos(10.0, SHAKE_Y) + Vec2::new(2.0, 0.0), pos(20.0, SHAKE_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Resize shake");
+        assert_eq!(shakes(&h), vec![(6.0, 8.0), (14.0, 2.0)]);
+        // A box from the zoom lane down into the shake lane selects a zoom
+        // block and both shakes; dragging one moves them all together.
+        let zoom = h.project.add_zoom(secs(6.0), secs(2.0)).unwrap();
+        let act = h.drag(pos(5.0, ZOOM_Y), pos(17.0, SHAKE_Y), egui::Modifiers::NONE);
+        assert!(act.is_none());
+        assert_eq!(h.selection, [id, other, zoom].into_iter().collect());
+        let a = h.drag(pos(15.0, SHAKE_Y), pos(16.0, SHAKE_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Move blocks");
+        assert_eq!(shakes(&h), vec![(7.0, 8.0), (15.0, 2.0)]);
+        assert_eq!(h.zooms(), vec![(7.0, 2.0)]);
+        assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)], "clips are untouched");
+    }
+
+    #[test]
+    fn the_shake_lane_exists_only_while_there_is_a_shake_and_is_slim() {
+        let secs = Time::from_seconds;
+        let body = Rect::from_min_size(Pos2::new(0.0, 26.0), Vec2::new(W, H));
+        let mut h = Harness::new();
+        let rows = |h: &mut Harness| h.view.layout(&h.project, body);
+        let without = rows(&mut h);
+        assert!(without.iter().all(|l| !l.shake), "hidden without shake blocks");
+        let v1_y = without.iter().find(|l| l.track.is_some()).unwrap().rect.top();
+        assert!((v1_y - (body.top() + ZOOM_LANE_H + BLUR_LANE_H + 2.0 * ROW_GAP)).abs() < 0.01, "takes no height");
+        // Adding one (what J does) shows a lane slimmer than the zoom and blur lanes.
+        let id = h.project.add_shake(secs(4.0), secs(1.0)).unwrap();
+        let with = rows(&mut h);
+        let lane = with.iter().find(|l| l.shake).expect("shown with a shake");
+        assert!(lane.rect.height() < BLUR_LANE_H && lane.rect.height() < ZOOM_LANE_H);
+        let v1_with = with.iter().find(|l| l.track.is_some()).unwrap().rect.top();
+        assert!((v1_with - v1_y - (SHAKE_LANE_H + ROW_GAP)).abs() < 0.01);
+        // Deleting the last one hides it again, and everything below returns.
+        h.project.delete_shakes(&[id]);
+        let back = rows(&mut h);
+        assert!(back.iter().all(|l| !l.shake));
+        assert_eq!(back.iter().find(|l| l.track.is_some()).unwrap().rect.top(), v1_y);
     }
 
     #[test]

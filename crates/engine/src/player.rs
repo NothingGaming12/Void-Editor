@@ -130,6 +130,9 @@ pub struct ShownLayer {
     pub key: Option<void_core::ChromaKey>,
     /// The clip's crop (never on text).
     pub crop: void_core::Crop,
+    /// The clip's vignette and glow (never on text).
+    pub vignette: Option<void_core::Vignette>,
+    pub glow: Option<void_core::Glow>,
     /// One side of a transition: the group and weight for
     /// `void_render::Layer::mix`.
     pub mix: Option<(u64, void_render::Mix)>,
@@ -156,6 +159,8 @@ fn layer_of(
         native_size: None,
         key: clip.and_then(|c| c.chroma_key),
         crop: clip.map_or(void_core::Crop::NONE, |c| c.crop),
+        vignette: clip.and_then(|c| c.vignette),
+        glow: clip.and_then(|c| c.glow),
         mix,
     }
 }
@@ -790,6 +795,8 @@ impl Player {
                         native_size: Some(picture.size),
                         key: None,
                         crop: void_core::Crop::NONE,
+                        vignette: None,
+                        glow: None,
                         mix: None,
                     }]);
                 }

@@ -1,6 +1,7 @@
-//! Several effect-lane blocks edited together: zoom blocks and blur blocks
+//! Several effect-lane blocks edited together: zoom, blur and shake blocks
 //! (they share the clip id space) moved or resized as one selection. Each
-//! block stays in its own row (the zoom lane, or its blur sub-lane) and keeps
+//! block stays in its own row (the zoom lane, its blur sub-lane, or the
+//! shake lane) and keeps
 //! that row's rules: no overlap with the row's other blocks, nothing before
 //! zero, at least one frame long.
 
@@ -11,6 +12,7 @@ use crate::{ClipId, Edge, Project, Time};
 enum Row {
     Zoom,
     Blur(u32),
+    Shake,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -26,15 +28,16 @@ impl Project {
     fn block_spans(&self) -> Vec<Span> {
         let zooms = self.zooms.iter().map(|z| Span { id: z.id, row: Row::Zoom, start: z.start, end: z.end() });
         let blurs = self.blurs.iter().map(|b| Span { id: b.id, row: Row::Blur(b.lane), start: b.start, end: b.end() });
-        zooms.chain(blurs).collect()
+        let shakes = self.shakes.iter().map(|b| Span { id: b.id, row: Row::Shake, start: b.start, end: b.end() });
+        zooms.chain(blurs).chain(shakes).collect()
     }
 
-    /// Whether `id` is a zoom or blur block.
+    /// Whether `id` is a zoom, blur or shake block.
     pub fn is_block(&self, id: ClipId) -> bool {
-        self.zoom(id).is_some() || self.blur(id).is_some()
+        self.zoom(id).is_some() || self.blur(id).is_some() || self.shake(id).is_some()
     }
 
-    /// The zoom and blur blocks among `ids`, in no particular order.
+    /// The zoom, blur and shake blocks among `ids`, in no particular order.
     pub fn blocks_in(&self, ids: impl IntoIterator<Item = ClipId>) -> Vec<ClipId> {
         ids.into_iter().filter(|&id| self.is_block(id)).collect()
     }
@@ -87,7 +90,11 @@ impl Project {
         for b in self.blurs.iter_mut().filter(|b| ids.contains(&b.id)) {
             b.start += delta;
         }
+        for b in self.shakes.iter_mut().filter(|b| ids.contains(&b.id)) {
+            b.start += delta;
+        }
         self.zooms.sort_by_key(|z| z.start);
+        self.shakes.sort_by_key(|z| z.start);
         self.blurs.sort_by_key(|b| (b.lane, b.start));
         true
     }
@@ -135,6 +142,9 @@ impl Project {
             } else if let Some(b) = self.blur(id) {
                 let to = at(b.start, b.end());
                 changed |= self.trim_blur(id, edge, to);
+            } else if let Some(b) = self.shake(id) {
+                let to = at(b.start, b.end());
+                changed |= self.trim_shake(id, edge, to);
             }
         }
         changed
@@ -164,7 +174,11 @@ mod tests {
     }
 
     fn span(p: &Project, id: crate::ClipId) -> (Time, Time) {
-        p.zoom(id).map(|z| (z.start, z.end())).or_else(|| p.blur(id).map(|b| (b.start, b.end()))).unwrap()
+        p.zoom(id)
+            .map(|z| (z.start, z.end()))
+            .or_else(|| p.blur(id).map(|b| (b.start, b.end())))
+            .or_else(|| span_of_shake(p, id))
+            .unwrap()
     }
 
     #[test]
@@ -198,6 +212,25 @@ mod tests {
         // Moving both zooms together has no zoom neighbour in the way.
         assert!(p.move_blocks(&[z1, z2], t(-3.0)));
         assert_eq!((span(&p, z1).0, span(&p, z2).0), (t(0.0), t(2.0)));
+    }
+
+    #[test]
+    fn shake_blocks_move_and_resize_with_the_others_in_their_own_row() {
+        let (mut p, [z1, _, b1, _, _]) = project();
+        let s1 = p.add_shake(t(0.0), t(1.0)).unwrap();
+        let s2 = p.add_shake(t(3.0), t(1.0)).unwrap();
+        assert!(p.is_block(s1));
+        assert_eq!(p.blocks_in([s1, s2, 999]).len(), 2);
+        // s1 (0-1) moves right with z1 and b1 until it meets s2 at 3.
+        assert_eq!(p.block_move_limit(&[s1, z1, b1], t(5.0)), t(2.0));
+        assert!(p.move_blocks(&[s1, z1, b1], t(1.0)));
+        assert_eq!(span(&p, s1), (t(1.0), t(2.0)));
+        assert!(p.trim_blocks(&[s1, s2], Edge::End, t(0.5)));
+        assert_eq!((span(&p, s1).1, span(&p, s2).1), (t(2.5), t(4.5)));
+    }
+
+    fn span_of_shake(p: &Project, id: crate::ClipId) -> Option<(Time, Time)> {
+        p.shake(id).map(|b| (b.start, b.end()))
     }
 
     #[test]

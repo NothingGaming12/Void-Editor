@@ -21,6 +21,7 @@ pub enum Icon {
     Trash,
     Zoom,
     Blur,
+    Shake,
     Transition,
     Text,
     Speech,
@@ -66,6 +67,7 @@ pub const ALL: &[Icon] = &[
     Icon::Trash,
     Icon::Zoom,
     Icon::Blur,
+    Icon::Shake,
     Icon::Transition,
     Icon::Text,
     Icon::Speech,
@@ -201,6 +203,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             // A droplet.
             arc(0.5, 0.58, 0.27, -0.08, 0.58);
             line(&[(0.24, 0.5), (0.5, 0.12), (0.76, 0.5)]);
+        }
+        Icon::Shake => {
+            // A frame with motion lines either side.
+            closed(&[(0.3, 0.26), (0.7, 0.26), (0.7, 0.74), (0.3, 0.74)]);
+            line(&[(0.16, 0.34), (0.16, 0.66)]);
+            line(&[(0.84, 0.34), (0.84, 0.66)]);
         }
         Icon::Transition => {
             // Two frames meeting on a diagonal.

@@ -258,6 +258,8 @@ impl Project {
             self.delete_zooms(&zooms);
             let blurs: Vec<_> = self.blurs.iter().filter(|z| z.start >= a && z.end() <= b).map(|z| z.id).collect();
             self.delete_blurs(&blurs);
+            let shakes: Vec<_> = self.shakes.iter().filter(|z| z.start >= a && z.end() <= b).map(|z| z.id).collect();
+            self.delete_shakes(&shakes);
             for m in self.markers.iter_mut().filter(|m| m.time > a && m.time < b) {
                 m.time = a;
             }
@@ -284,6 +286,7 @@ impl Project {
         }
         self.shift_zooms(from, delta);
         self.shift_blurs(from, delta);
+        self.shift_shakes(from, delta);
         self.shift_markers(from, delta);
         delta
     }

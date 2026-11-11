@@ -120,6 +120,8 @@ fn blended(
             crop: Default::default(),
             text: false,
             mix: mix.map(|m| (1, m)),
+            vignette: None,
+            glow: None,
         }
     }
     let layers: Vec<Layer> = match transition {
@@ -130,7 +132,7 @@ fn blended(
         None => vec![layer(1, a, None)],
     };
     let mut comp = Compositor::new();
-    comp.compose(device, queue, &layers, &[], FULL_FRAME, CANVAS, CANVAS[0], CANVAS[1]);
+    comp.compose(device, queue, &layers, &[], FULL_FRAME, CANVAS, CANVAS[0], CANVAS[1], None);
     displayed_rgb(&comp.read_output(device, queue).unwrap())
 }
 
@@ -238,10 +240,12 @@ fn previewed(
             crop: l.crop,
             text: false,
             mix: l.mix,
+            vignette: None,
+            glow: None,
         })
         .collect();
     let mut comp = Compositor::new();
-    comp.compose(device, queue, &drawn, &[], FULL_FRAME, CANVAS, CANVAS[0], CANVAS[1]);
+    comp.compose(device, queue, &drawn, &[], FULL_FRAME, CANVAS, CANVAS[0], CANVAS[1], None);
     (layers.len(), displayed_rgb(&comp.read_output(device, queue).unwrap()))
 }
 

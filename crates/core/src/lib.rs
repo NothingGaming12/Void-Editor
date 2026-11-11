@@ -12,6 +12,7 @@ pub mod effects;
 pub mod file;
 pub mod markers;
 pub mod project;
+pub mod shake;
 pub mod text;
 pub mod time;
 pub mod transition;
@@ -22,13 +23,17 @@ pub use captions::{CaptionItem, CaptionSetId};
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
 pub use effects::{
-    BlurBlock, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, MAX_BLUR_LANES, MIN_SHAPE_SIDE,
+    BlurBlock, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, Glow, MAX_BLUR_LANES,
+    MIN_SHAPE_SIDE, Vignette,
 };
 pub use file::{Fingerprint, ProjectFile};
 pub use markers::{Marker, MarkerId, chapter_stamp};
 pub use project::{
     Clip, ClipId, Crop, NO_SOURCE, Project, Source, SourceAudio, SourceId, SourceVideo, Speed, StreamRef, Track,
     TrackId, TrackKind, Transform, VideoHit, VideoKind,
+};
+pub use shake::{
+    DEFAULT_SHAKE_SECONDS, MAX_SHAKE_EDGE, MAX_SHAKE_HZ, MIN_SHAKE_HZ, ShakeBlock, ShakeId, ShakeView, cover_scale,
 };
 pub use text::{
     AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, Rgba, TextAlign, TextAnim, TextClip, TextFx,

@@ -19,7 +19,7 @@
 //! over the layers below: exactly `(1 − p)·A + p·B`, wherever each of them is.
 
 use crate::video::read_texture;
-use crate::{BlurPass, BlurRenderer, FULL_FRAME, Mix, OUTPUT_FORMAT, VideoRenderer, YuvImage};
+use crate::{BlurPass, BlurRenderer, FULL_FRAME, Mix, OUTPUT_FORMAT, ShakeRenderer, VideoRenderer, YuvImage};
 use std::collections::HashMap;
 
 /// One picture to composite.
@@ -45,6 +45,11 @@ pub struct Layer<'a> {
     /// the track id) and this side's weight ([`crate::transition_mix`]).
     /// Two consecutive layers of one group are blended as a pair.
     pub mix: Option<(u64, Mix)>,
+    /// The clip's vignette (in the layer shader).
+    pub vignette: Option<void_core::Vignette>,
+    /// The clip's glow: a bloom of its bright parts added over it
+    /// ([`BlurRenderer::glow`]).
+    pub glow: Option<void_core::Glow>,
 }
 
 /// Index of the first of the text layers on top of the picture (no footage
@@ -58,6 +63,8 @@ pub struct Compositor {
     renderers: HashMap<u64, VideoRenderer>,
     output: Option<(wgpu::Texture, wgpu::TextureView)>,
     blur: Option<BlurRenderer>,
+    /// The shake pass (created on the first shaken frame).
+    shake: Option<ShakeRenderer>,
     /// Where the two sides of a transition are summed, and the pass that
     /// draws the sum over the output (created on the first transition).
     pair: Option<PairBlend>,
@@ -182,8 +189,11 @@ impl Compositor {
     ///
     /// 1. the layers up to the topmost footage or overlay layer,
     /// 2. the blur passes that leave text alone (the default),
-    /// 3. the text layers above all footage, which therefore stay sharp,
-    /// 4. the passes of blocks set to blur text too.
+    /// 3. the shake (`shake`, the picture moved as one; see
+    ///    [`ShakeRenderer`]),
+    /// 4. the text layers above all footage, which therefore stay sharp and
+    ///    steady,
+    /// 5. the passes of blocks set to blur text too.
     ///
     /// Text *under* an overlay is part of the picture the overlay covers and
     /// is blurred with it (stacking order is never changed). `window` and
@@ -200,12 +210,16 @@ impl Compositor {
         canvas: [u32; 2],
         width: u32,
         height: u32,
+        shake: Option<void_core::ShakeView>,
     ) -> bool {
         let recreated = self.ensure_output(device, width, height);
         let (under, over): (Vec<BlurPass>, Vec<BlurPass>) = blurs.iter().copied().partition(|b| !b.text);
         let split = text_on_top(layers);
         self.draw_layers(device, queue, &layers[..split], window, true);
         self.apply_blurs(device, queue, window, canvas, &under);
+        if let (Some(view), Some((output, _))) = (shake, &self.output) {
+            self.shake.get_or_insert_with(|| ShakeRenderer::new(device)).apply(device, queue, output, &view);
+        }
         self.draw_layers(device, queue, &layers[split..], window, false);
         self.apply_blurs(device, queue, window, canvas, &over);
         self.forget_unused(layers);
@@ -256,6 +270,7 @@ impl Compositor {
                 // (the other has no picture): weighted straight over the output.
                 let mix = layer.mix.as_ref().map(|(_, m)| (m, window, false));
                 self.render_layer(device, queue, layer, &view, clear && i == 0 && layer.mix.is_none(), mix);
+                self.glow_layer(device, queue, layer, &view, [output.width(), output.height()], window);
                 i += 1;
                 continue;
             };
@@ -266,6 +281,7 @@ impl Compositor {
             for (n, side) in [layer, partner].into_iter().enumerate() {
                 let mix = side.mix.as_ref().map(|(_, m)| (m, window, true));
                 self.render_layer(device, queue, side, &scratch, n == 0, mix);
+                self.glow_layer(device, queue, side, &scratch, [output.width(), output.height()], window);
             }
             self.pair.as_ref().expect("pair exists").blit(device, queue, &view);
             i += 2;
@@ -292,9 +308,30 @@ impl Compositor {
             layer.opacity,
             layer.key.as_ref(),
             &layer.crop,
+            layer.vignette.as_ref(),
             clear,
             mix,
         );
+    }
+
+    /// A layer's glow: the layer drawn again (same placement, crop, key,
+    /// vignette and transition share) into the half-size glow texture, and
+    /// its bloom added over `target`, which is `size` pixels.
+    fn glow_layer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer: &Layer,
+        target: &wgpu::TextureView,
+        size: [u32; 2],
+        window: [f32; 4],
+    ) {
+        let Some(glow) = layer.glow.filter(|g| g.amount > 0.0) else { return };
+        let blur = self.blur.get_or_insert_with(|| BlurRenderer::new(device));
+        let source = blur.glow_source(device, queue, size);
+        let mix = layer.mix.as_ref().map(|(_, m)| (m, window, false));
+        self.render_layer(device, queue, layer, &source, false, mix);
+        self.blur.as_mut().expect("blur renderer exists").glow(device, queue, target, &glow, size, window[3]);
     }
 
     /// Get ready to blend transitions on these layer slots (the two

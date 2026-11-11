@@ -568,7 +568,10 @@ pub fn zoom(file: &Path, out: &Path) -> Result<()> {
 /// (both at once) and `blur-stack.void` (blur-heavy plus two more sub-lanes
 /// of overlapping blocks, so three blocks and nine regions are active at all
 /// times, with a caption on V2 throughout: the first two lanes leave the
-/// text sharp, the third blurs it too). For
+/// text sharp, the third blurs it too), `look.void` (vignette and the widest
+/// glow on the clip), `shake.void` (1.5 s shake blocks every 2 s) and
+/// `look-shake.void` (key.void with vignette and glow on both layers, the
+/// shakes and a caption on top). For
 /// `void-editor blur-heavy.void --bench-play 25`, `--bench-scrub` and
 /// `export-project`.
 pub fn effects(file: &Path, out: &Path) -> Result<()> {
@@ -702,7 +705,42 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
         p.set_transform(id, void_core::Transform { x: 0.0, y: 0.32, ..void_core::Transform::IDENTITY });
     }
     println!("blur-stack: {} sub-lanes", p.blur_lanes());
-    write(p, "blur-stack")
+    write(p, "blur-stack")?;
+
+    // Vignette, glow and shake.
+    let look = |p: &mut Project| {
+        let video: Vec<_> = p.tracks_of(void_core::TrackKind::Video).flat_map(|t| &t.clips).map(|c| c.id).collect();
+        p.set_vignette(&video, Some(void_core::Vignette { amount: 0.6, softness: 0.6 }));
+        // The widest radius: the most taps.
+        p.set_glow(&video, Some(void_core::Glow { threshold: 0.55, amount: 1.0, radius: 1.0 }));
+    };
+    let shakes = |p: &mut Project| {
+        // 1.5 s impacts every 2 s: shaking three quarters of the time.
+        for i in 0..(length / 2.0) as usize {
+            if let Some(id) = p.add_shake(secs(2.0 * i as f64 + 0.25), secs(1.5)) {
+                let mut b = p.shake(id).expect("just added").clone();
+                b.amount = 0.4 + 0.2 * (i % 4) as f32;
+                b.frequency = 6.0 + 4.0 * (i % 3) as f32;
+                p.set_shake(id, &b);
+            }
+        }
+    };
+    let (mut p, _) = base();
+    look(&mut p);
+    write(p, "look")?;
+    let (mut p, _) = base();
+    shakes(&mut p);
+    write(p, "shake")?;
+    // Both, on two layers (the keyed overlay glows too), with a caption on top.
+    let (mut p, id) = base();
+    keyed(&mut p, id);
+    look(&mut p);
+    shakes(&mut p);
+    let mut t = void_core::TextClip::new("Steady caption over the shake");
+    t.style.size = 64.0;
+    let text = p.add_text(t, Time::ZERO, secs(length), 1);
+    p.set_transform(text, void_core::Transform { x: 0.0, y: 0.32, ..void_core::Transform::IDENTITY });
+    write(p, "look-shake")
 }
 
 /// Crop benchmark projects from one clip (60 s from the 10 s mark, 60 fps

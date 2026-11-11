@@ -1,0 +1,236 @@
+// Void Editor project (https://github.com/NothingGaming12/Void-Editor).
+// Times are in flicks: 705600000 per second. Paths: `media` holds paths
+// relative to this file; `sources[].path` is the absolute path when saved.
+(
+  version: 14,
+  project: (
+    frame_rate: (
+      num: 60,
+      den: 1,
+    ),
+    width: 1920,
+    height: 1080,
+    sources: [
+      (
+        id: 3,
+        path: "/clips/testclip 60fps hevc.mp4",
+        name: "testclip 60fps hevc.mp4",
+        duration: 79674000235,
+        video: Some((
+          width: 1920,
+          height: 1080,
+          frame_rate: (
+            num: 60,
+            den: 1,
+          ),
+          codec: "hevc",
+          bit_rate: 6000392,
+          kind: Video,
+        )),
+        audio: [
+          (
+            stream: 1,
+            channels: 2,
+            sample_rate: 48000,
+            title: Some("OBS Audio Handler"),
+          ),
+        ],
+        fingerprint: Some((
+          size: 87090283,
+          mtime: 1792247276,
+          hash: 929550061536140073,
+        )),
+      ),
+    ],
+    tracks: [
+      (
+        id: 1,
+        kind: Video,
+        name: "V1",
+        clips: [
+          (
+            id: 5,
+            source: 3,
+            stream: Video,
+            start: 0,
+            source_in: 7056000000,
+            duration: 42336000000,
+            link: Some(4),
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+          ),
+        ],
+        volume_db: 0.0,
+        mute: false,
+        solo: false,
+      ),
+      (
+        id: 2,
+        kind: Audio,
+        name: "A1",
+        clips: [
+          (
+            id: 6,
+            source: 3,
+            stream: Audio(1),
+            start: 0,
+            source_in: 7056000000,
+            duration: 42336000000,
+            link: Some(4),
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+          ),
+        ],
+        volume_db: 0.0,
+        mute: false,
+        solo: false,
+      ),
+      (
+        id: 8,
+        kind: Video,
+        name: "V2",
+        clips: [
+          (
+            id: 9,
+            source: 3,
+            stream: Video,
+            start: 0,
+            source_in: 7056000000,
+            duration: 42336000000,
+            link: Some(7),
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+            transform: (
+              x: 0.2,
+              y: 0.15,
+              scale: 0.5,
+              opacity: 1.0,
+            ),
+            chroma_key: Some((
+              color: (0, 177, 64),
+              tolerance: 0.3,
+              softness: 0.1,
+              spill: 0.5,
+            )),
+          ),
+        ],
+        volume_db: 0.0,
+        mute: false,
+        solo: false,
+      ),
+      (
+        id: 10,
+        kind: Audio,
+        name: "A2",
+        clips: [
+          (
+            id: 11,
+            source: 3,
+            stream: Audio(1),
+            start: 0,
+            source_in: 7056000000,
+            duration: 42336000000,
+            link: Some(7),
+            gain_db: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+          ),
+        ],
+        volume_db: 0.0,
+        mute: false,
+        solo: false,
+      ),
+    ],
+    in_point: None,
+    out_point: None,
+    blurs: [
+      (
+        id: 12,
+        start: 1411200000,
+        duration: 3528000000,
+        kind: Gaussian,
+        strength: 0.5,
+        regions: [
+          (
+            shape: Rectangle,
+            rect: (0.1, 0.1, 0.3, 0.3),
+          ),
+        ],
+      ),
+      (
+        id: 13,
+        start: 7761600000,
+        duration: 3528000000,
+        kind: Mosaic,
+        strength: 0.5,
+        regions: [
+          (
+            shape: Ellipse,
+            rect: (0.5, 0.2, 0.3, 0.4),
+          ),
+        ],
+      ),
+      (
+        id: 14,
+        start: 14112000000,
+        duration: 3528000000,
+        kind: Gaussian,
+        strength: 1.0,
+        regions: [
+          (
+            shape: Ellipse,
+            rect: (0.3, 0.3, 0.4, 0.4),
+          ),
+          (
+            shape: Rectangle,
+            rect: (0.0, 0.8, 1.0, 0.2),
+          ),
+        ],
+      ),
+      (
+        id: 15,
+        start: 20462400000,
+        duration: 3528000000,
+        kind: Mosaic,
+        strength: 1.0,
+        regions: [
+          (
+            shape: Rectangle,
+            rect: (0.6, 0.6, 0.35, 0.35),
+          ),
+        ],
+      ),
+      (
+        id: 16,
+        start: 26812800000,
+        duration: 3528000000,
+        kind: Gaussian,
+        strength: 0.25,
+        regions: [
+          (
+            shape: Rectangle,
+            rect: (0.0, 0.0, 1.0, 1.0),
+          ),
+        ],
+      ),
+    ],
+    next_id: 17,
+  ),
+  media: [
+    (
+      source: 3,
+      relative: Some("../../../../../../clips/testclip 60fps hevc.mp4"),
+    ),
+  ],
+  view: (
+    playhead: 0,
+    px_per_sec: 20.0,
+    scroll: 0.0,
+    scroll_y: 0.0,
+  ),
+  export: None,
+  proxy_resolution: None,
+)

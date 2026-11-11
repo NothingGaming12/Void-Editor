@@ -9,16 +9,18 @@ mod color;
 mod compositor;
 mod headless;
 mod nv12;
+mod shake;
 mod video;
 
-pub use blur::{BlurPass, BlurRenderer};
+pub use blur::{BlurPass, BlurRenderer, glow_sigma};
 pub use color::ColorSpaceExt;
 pub use compositor::{Compositor, Layer};
 pub use headless::{displayed_rgb, headless_device};
 pub use nv12::Nv12Converter;
+pub use shake::ShakeRenderer;
 pub use video::{
     FULL_FRAME, Mix, VideoRenderer, WIPE_FEATHER_PX, YuvImage, crop_bounds, fit_rect, layer_rect, native_layer_rect,
-    native_rect, placed_rect, source_rect, transition_mix, zoom_window,
+    native_rect, placed_rect, source_rect, transition_mix, vignette_factor, zoom_window,
 };
 pub use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 

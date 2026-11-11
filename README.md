@@ -29,6 +29,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 7+ | Sound-effects browser (Sounds tab), audio controls first in the properties panel | in review |
 | 7+ | Remove silence (analyse audio, preview the cuts on the timeline, ripple them out) | in review |
 | 7+ | Text animation presets (In and Out), caption styles with word-by-word highlight (Shorts pop, Karaoke), saved styles | in review |
+| 7+ | Vignette and glow per clip, impact shake blocks on a shake lane; scroll bars no longer cover the panels | in review |
 | 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
 
 ## Features (today)
@@ -111,6 +112,8 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - Each side keeps its own speed, crop, position, scale and chroma key; zoom and blur apply to the blended picture. Ripple edits keep transitions; an edit that opens a gap at the cut, or removes either clip, removes the transition, and shortening a clip shortens it.
   - The default length is in the properties panel with nothing selected (**Transition length**). Text clips have fades instead.
   - **Fade in from black / fade out to black** on a video clip's free edge (no clip touching it): **Ctrl+D** with no cut around (the selected clips, else the clip under the playhead, at the edge nearer the playhead) or right-click near the edge. It is a box at the clip's edge; **drag its inner end** to change the length. The linked audio fades with it. The ends of transition and fade boxes snap to clip edges, the playhead and each other's ends (N toggles snapping).
+- **Vignette and glow.** Per video clip, in the **Effects** section of the properties panel. **Vignette** darkens the picture towards its edges (amount, softness), following the clip's crop. **Glow** adds a soft bloom around the bright parts (threshold, amount, radius); an overlay's glow spills onto the layers below. Both look the same in the preview and the export, and each drag is one undo step.
+- **Shake.** A shake lane sits under the blur lane. **J** adds a 1 s impact shake at the playhead (Edit > Add, or the tool bar). A block shakes the picture (footage, overlays and the blur under them; captions on top stay steady) with a smooth, slightly rotating motion that starts strong and dies out: set its **Amount**, **Frequency** and **Decay** in the properties panel. It zooms in just enough that no black edges show (**Edge fill** 100 %; 0 % never zooms). The motion is the same every time you play it and in the export. Drag blocks and their edges like zoom blocks, select several with Shift/Ctrl-click or a box, and ripple edits move them with the clips. No keyframes.
 - **Chroma key.** Per clip, in the properties panel: pick the colour (eyedropper on the preview), tolerance, softness and spill reduction. `Shift+K` toggles a green-screen key on the selected clips.
 - **Zoom.** A zoom lane sits above V1 with zoom blocks. A block zooms the whole composited picture (footage, overlays and text) in the preview and in export, with no keyframes.
   - **Z** adds a block: over the in/out marks if set, else over the selected clips, else 3 s at the playhead. A block that would overlap another is cut short; with no room at all you get a message.
@@ -186,6 +189,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead); with no cut, a fade from or to black at a free clip edge |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
 | B / Shift+K | Add blur block / chroma key on or off for the selected clips |
+| J | Add a shake block at the playhead |
 | N | Toggle snapping |
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |
