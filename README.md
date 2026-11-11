@@ -25,7 +25,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
 | 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech, black box blur, bleep, auto captions (in review) | done (text to speech, black box, bleep, captions in review) |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
-| 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs); Windows port | UI redesign in review; Windows port planned |
+| 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
 
 ## Features (today)
 
@@ -141,9 +141,11 @@ Options: `--fps N` sets the timeline frame rate (default 60). `--sw` forces soft
 
 ## Usage
 
+- **Tool bar (under the timeline):** split and delete; transitions, zoom and blur; text, text to speech, captions and bleep (hover a button for its shortcut); transport; snapping, proxies and scrub audio.
 - **Media list (left):** imported files. Drag one onto the timeline, or double-click it to append.
 - **Timeline (bottom):**
   - Drag on the ruler or empty space to scrub. Drag clips to move them, and drag clip edges to trim. Hold Ctrl while trimming for a ripple trim; hold Alt to move a clip without its linked audio.
+  - **Zoom and blur lanes:** Shift-click blocks, or drag a box from empty lane space, to select several (for example a blur in each sub-lane). Dragging one moves them all; dragging an edge resizes them all by the same amount, stopping where the first would hit a neighbour.
   - Wheel pans, Ctrl+wheel zooms, Shift+wheel scrolls tracks.
 - **Properties (right):** details of the selected clip.
 

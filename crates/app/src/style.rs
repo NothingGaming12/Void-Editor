@@ -41,6 +41,36 @@ pub const TEXT_BODY: f32 = 12.5;
 pub const TEXT_TITLE: f32 = 14.0;
 pub const TEXT_DISPLAY: f32 = 20.0;
 
+/// Grid-fit glyph stems horizontally as well as vertically. egui's default
+/// keeps the unhinted advance widths and only snaps vertically, which leaves
+/// vertical stems straddling two pixels: soft small text on a 1080p/1440p
+/// monitor. egui places glyphs from the shaper's advances anyway, so this
+/// changes sharpness, not layout.
+const HINTING: egui::epaint::text::HintingTarget =
+    egui::epaint::text::HintingTarget::Smooth(egui::epaint::text::SmoothHinting {
+        light: false,
+        symmetric_rendering: true,
+        preserve_linear_metrics: false,
+    });
+
+/// Glyph coverage to alpha. egui's dark-mode default (`2c - c^2`, about gamma
+/// 0.5) thickens light-on-dark text but smears dark text on light fills (the
+/// mauve primary buttons); linear makes light text thin and grey. 0.75 keeps
+/// both crisp (compared side by side on screenshots).
+pub const TEXT_GAMMA: f32 = 0.75;
+
+/// Text rendering: no sub-pixel binning (each glyph sits on whole pixels, so
+/// it is rasterized sharp instead of at a fractional offset) and
+/// [`TEXT_GAMMA`].
+pub fn text_options(base: egui::epaint::text::TextOptions) -> egui::epaint::text::TextOptions {
+    egui::epaint::text::TextOptions {
+        subpixel_binning: false,
+        font_hinting: true,
+        color_transfer_function: egui::epaint::FontColorTransferFunction::Gamma(TEXT_GAMMA),
+        ..base
+    }
+}
+
 /// Font family name of the semibold UI face.
 const SEMIBOLD: &str = "semibold";
 
@@ -59,7 +89,9 @@ pub fn mono(size: f32) -> FontId {
 pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let mut add = |name: &str, bytes: &'static [u8]| {
-        fonts.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
+        let mut data = egui::FontData::from_static(bytes);
+        data.tweak.hinting_target = HINTING;
+        fonts.font_data.insert(name.to_owned(), Arc::new(data));
     };
     add("Inter", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
     add("Inter SemiBold", include_bytes!("../assets/fonts/Inter-SemiBold.ttf"));
@@ -82,6 +114,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     let r = &theme.roles;
     let mut style = (*ctx.global_style()).clone();
     style.visuals = theme.visuals();
+    style.visuals.text_options = text_options(style.visuals.text_options);
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(TEXT_MICRO)),
         (TextStyle::Body, FontId::proportional(TEXT_BODY)),
@@ -150,6 +183,10 @@ mod tests {
         assert_eq!(f.families[&FontFamily::Name(SEMIBOLD.into())][0], "Inter SemiBold");
         assert_eq!(f.families[&FontFamily::Monospace][0], "JetBrains Mono");
         assert!(f.families[&FontFamily::Proportional].len() > 1);
+        // Crisp small text: grid-fitted both ways, whole-pixel glyphs, no smear on light fills.
+        for name in ["Inter", "Inter SemiBold", "JetBrains Mono"] {
+            assert_eq!(f.font_data[name].tweak.hinting_target, HINTING, "{name}");
+        }
         // Laying out text in every style must not panic on a missing family.
         let ctx = egui::Context::default();
         install_fonts(&ctx);
@@ -160,5 +197,11 @@ mod tests {
             ui.monospace("0:00");
         });
         out.textures_delta.clear(); // no renderer in tests
+        let o = ctx.global_style().visuals.text_options;
+        assert!(o.font_hinting && !o.subpixel_binning);
+        assert_eq!(o.color_transfer_function, egui::epaint::FontColorTransferFunction::Gamma(TEXT_GAMMA));
+        // The coverage curve sits between egui's dark default (thick) and linear (thin).
+        let half = o.color_transfer_function.alpha_from_coverage(0.5);
+        assert!(half > 0.5 && half < 0.75, "{half}");
     }
 }

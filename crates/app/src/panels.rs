@@ -63,7 +63,6 @@ fn media_thumb(ui: &mut egui::Ui, app: &EditorApp, s: &void_core::Source) {
 pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     use crate::icons::Icon;
     use crate::keymap::Action;
-    use crate::widgets::icon_button;
     let theme = app.theme.clone();
     ui.horizontal(|ui| {
         crate::widgets::panel_title(ui, &theme, "Media");
@@ -73,33 +72,6 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                 app.open_import_dialog();
             }
         });
-    });
-    // Things made in the app rather than imported.
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = crate::style::S2;
-        if icon_button(ui, &theme, Icon::Text, || tip(app, "Add a text clip at the playhead", Action::AddText))
-            .clicked()
-        {
-            app.add_text();
-        }
-        let speech = || tip(app, "Text to speech at the playhead", Action::TextToSpeech);
-        if icon_button(ui, &theme, Icon::Speech, speech).clicked() {
-            app.tts.open();
-        }
-        let captions = || tip(app, "Generate captions from an audio track", Action::GenerateCaptions);
-        if icon_button(ui, &theme, Icon::Captions, captions).clicked() {
-            app.open_captions();
-        }
-        let bleep = || {
-            format!(
-                "{}; {}",
-                tip(app, "Add a bleep tone at the playhead", Action::AddBleep),
-                tip(app, "bleep the selection", Action::BleepSelection)
-            )
-        };
-        if icon_button(ui, &theme, Icon::Bleep, bleep).clicked() {
-            app.bleep.open();
-        }
     });
     ui.add_space(crate::style::S2);
     let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
@@ -687,7 +659,17 @@ fn proxy_cache_bytes(app: &EditorApp, ui: &egui::Ui) -> u64 {
 }
 
 /// "Split at playhead (S)": a tooltip with the action's first key binding.
-fn tip(app: &EditorApp, text: &str, action: crate::keymap::Action) -> String {
+/// Tooltip of the Bleep button: both of its shortcuts.
+pub(crate) fn bleep_tip(app: &EditorApp) -> String {
+    use crate::keymap::Action;
+    format!(
+        "{}; {}",
+        tip(app, "Add a bleep tone at the playhead", Action::AddBleep),
+        tip(app, "bleep the selection", Action::BleepSelection)
+    )
+}
+
+pub(crate) fn tip(app: &EditorApp, text: &str, action: crate::keymap::Action) -> String {
     match app.keymap.bindings(action).first() {
         Some(b) => format!("{text} ({})", b.label()),
         None => text.to_string(),
@@ -888,7 +870,6 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         }
         gap(ui);
         let add = [
-            (Icon::Text, "Add text at the playhead", Action::AddText),
             (Icon::Transition, "Add a transition", Action::AddTransition),
             (Icon::Zoom, "Add a zoom block", Action::AddZoom),
             (Icon::Blur, "Add a blur block", Action::AddBlur),
@@ -897,6 +878,21 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
                 run = Some(action);
             }
+        }
+        gap(ui);
+        // Things made in the app rather than imported.
+        let make = [
+            (Icon::Text, "Add text at the playhead", Action::AddText),
+            (Icon::Speech, "Text to speech at the playhead", Action::TextToSpeech),
+            (Icon::Captions, "Generate captions from an audio track", Action::GenerateCaptions),
+        ];
+        for (icon, text, action) in make {
+            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
+                run = Some(action);
+            }
+        }
+        if icon_button(ui, &theme, Icon::Bleep, || bleep_tip(app)).clicked() {
+            run = Some(Action::AddBleep);
         }
     });
 

@@ -50,7 +50,7 @@ pub struct ExportDialog {
     folder: String,
     /// File name without extension; empty = the project's name.
     name: String,
-    simple: bool,
+    pub(crate) simple: bool,
     quality: Quality,
     /// `None` = match the project.
     size: Option<(u32, u32)>,
@@ -363,208 +363,196 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
     let mut start_now = false;
     let theme = app.theme.clone();
-    egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).default_width(460.0).show(
-        ctx,
-        |ui| {
-            let d = &mut app.export;
-            let dialogs = &app.dialogs;
-            let busy = d.busy();
-            crate::widgets::dialog_spacing(ui);
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    let was_simple = d.simple;
-                    crate::widgets::segmented(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
-                    if was_simple && !d.simple && d.bitrate.is_none() {
-                        // Advanced starts from what Simple was about to use.
-                        d.bitrate = Some((d.mbps(&d.output(&project)) * 4.0).round() / 4.0);
-                    }
-                });
-                ui.add_space(4.0);
-                egui::Grid::new("export-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
-
-                    label(ui, "Folder");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(270.0));
-                        if ui.button("Browse…").clicked() {
-                            let current = PathBuf::from(d.folder.trim());
-                            dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
-                                crate::file_dialog::pick_folder("Export to", Some(&current)).into_iter().collect()
-                            });
-                        }
-                    });
-                    ui.end_row();
-
-                    label(ui, "File name");
-                    ui.horizontal(|ui| {
-                        if d.name.trim().is_empty() {
-                            d.name = default_name.clone();
-                        }
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut d.name)
-                                .desired_width(270.0)
-                                .hint_text(default_name.clone()),
-                        );
-                        if edit.changed() {
-                            // The format supplies the extension; never keep a typed one.
-                            d.name = base_name(&d.name).to_string();
-                        }
-                        ui.label(RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint));
-                    });
-                    ui.end_row();
-
-                    label(ui, "Export");
-                    ui.horizontal(|ui| {
-                        crate::widgets::segmented(
-                            ui,
-                            &theme,
-                            &mut d.audio_only,
-                            &[(false, "Video"), (true, "Audio only")],
-                        );
-                    });
-                    ui.end_row();
-
-                    if d.audio_only {
-                        audio_only_rows(d, ui, &r);
-                    } else {
-                        video_rows(d, ui, &r, &project);
-                    }
-
-                    label(ui, "Range");
-                    let has_marks = marks.is_some();
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(has_marks, |ui| {
-                                ui.radio(d.use_marks && has_marks, "In to out").clicked().then(|| d.use_marks = true)
-                            })
-                            .response
-                            .on_disabled_hover_text(
-                                "Set in and out marks on the timeline (I and O) to export just that part.",
-                            );
-                            if ui.radio(!(d.use_marks && has_marks), "Whole timeline").clicked() {
-                                d.use_marks = false;
-                            }
-                        });
-                        if !has_marks {
-                            ui.label(
-                                RichText::new("No in/out marks set. Press I and O on the timeline to export a range.")
-                                    .size(crate::style::TEXT_SMALL)
-                                    .color(r.text_disabled),
-                            );
-                        }
-                    });
-                    ui.end_row();
-                });
-            });
-            ui.separator();
-
-            let (bytes, seconds) = d.estimate(&project, marks);
-            let detail = if d.audio_only {
-                String::new()
-            } else {
-                let p = d.output(&project);
-                format!(" · {}×{} @ {} fps", p.width, p.height, p.fps)
-            };
+    crate::widgets::dialog_window("Export", 460.0).open(&mut open).show(ctx, |ui| {
+        let d = &mut app.export;
+        let dialogs = &app.dialogs;
+        let busy = d.busy();
+        crate::widgets::dialog_spacing(ui);
+        ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("About {}", fmt_size(bytes)))
-                        .font(crate::style::semibold(crate::style::TEXT_BODY))
-                        .color(r.text),
-                );
-                ui.label(RichText::new(format!("· {}{detail}", fmt_len(seconds))).color(r.text_hint));
-            })
-            .response
-            .on_hover_text(
-                "Estimated from the bitrate and the length. Variable bitrate often comes out a little smaller.",
-            );
+                let was_simple = d.simple;
+                crate::widgets::segmented(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
+                if was_simple && !d.simple && d.bitrate.is_none() {
+                    // Advanced starts from what Simple was about to use.
+                    d.bitrate = Some((d.mbps(&d.output(&project)) * 4.0).round() / 4.0);
+                }
+            });
             ui.add_space(4.0);
+            egui::Grid::new("export-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
 
-            if let Some(job) = &d.job {
-                let p = job.progress.lock().clone();
-                match &p.phase {
-                    Phase::Done => {
+                label(ui, "Folder");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(270.0));
+                    if ui.button("Browse…").clicked() {
+                        let current = PathBuf::from(d.folder.trim());
+                        dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
+                            crate::file_dialog::pick_folder("Export to", Some(&current)).into_iter().collect()
+                        });
+                    }
+                });
+                ui.end_row();
+
+                label(ui, "File name");
+                ui.horizontal(|ui| {
+                    if d.name.trim().is_empty() {
+                        d.name = default_name.clone();
+                    }
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut d.name).desired_width(270.0).hint_text(default_name.clone()),
+                    );
+                    if edit.changed() {
+                        // The format supplies the extension; never keep a typed one.
+                        d.name = base_name(&d.name).to_string();
+                    }
+                    ui.label(RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint));
+                });
+                ui.end_row();
+
+                label(ui, "Export");
+                ui.horizontal(|ui| {
+                    crate::widgets::segmented(ui, &theme, &mut d.audio_only, &[(false, "Video"), (true, "Audio only")]);
+                });
+                ui.end_row();
+
+                if d.audio_only {
+                    audio_only_rows(d, ui, &r);
+                } else {
+                    video_rows(d, ui, &r, &project);
+                }
+
+                label(ui, "Range");
+                let has_marks = marks.is_some();
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(has_marks, |ui| {
+                            ui.radio(d.use_marks && has_marks, "In to out").clicked().then(|| d.use_marks = true)
+                        })
+                        .response
+                        .on_disabled_hover_text(
+                            "Set in and out marks on the timeline (I and O) to export just that part.",
+                        );
+                        if ui.radio(!(d.use_marks && has_marks), "Whole timeline").clicked() {
+                            d.use_marks = false;
+                        }
+                    });
+                    if !has_marks {
                         ui.label(
-                            RichText::new(format!("Exported to {}", job.settings.path.display())).color(r.proxy_ready),
+                            RichText::new("No in/out marks set. Press I and O on the timeline to export a range.")
+                                .size(crate::style::TEXT_SMALL)
+                                .color(r.text_disabled),
                         );
                     }
-                    Phase::Cancelled => {
-                        ui.label(RichText::new("Export cancelled (partial file removed).").color(r.text_hint));
-                    }
-                    Phase::Failed(e) => {
-                        ui.label(RichText::new("Export failed (no file written):").color(r.danger));
-                        ui.add(
-                            egui::Label::new(RichText::new(e).monospace().size(crate::style::TEXT_SMALL).color(r.text))
-                                .selectable(true),
-                        );
-                    }
-                    phase => {
-                        let text = match phase {
-                            Phase::Preparing => match p.reversing {
-                                Some(f) => format!("Rendering reversed clips… {:.0}%", f * 100.0),
-                                None => "Preparing…".to_string(),
-                            },
-                            Phase::Audio => "Mixing audio…".to_string(),
-                            Phase::Finishing => "Finishing file…".to_string(),
-                            _ => format!(
-                                "{}/{} frames · {:.0} fps{} · {}",
-                                p.frames_done,
-                                p.frames_total,
-                                p.fps(),
-                                p.eta().map(|e| format!(" · {}", fmt_eta(e))).unwrap_or_default(),
-                                p.encoder
-                            ),
-                        };
-                        ui.add(egui::ProgressBar::new(p.fraction()).show_percentage().fill(r.accent));
-                        ui.label(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint));
-                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    }
-                }
-            }
+                });
+                ui.end_row();
+            });
+        });
+        ui.separator();
 
-            // Buttons at the right (added right to left); notes fill the left.
-            crate::widgets::dialog_footer(ui, &theme, |ui| {
-                if busy {
-                    if ui.button("Cancel export").clicked()
-                        && let Some(j) = &d.job
-                    {
-                        j.cancel();
-                    }
-                    return;
-                }
-                if d.confirm_replace {
-                    if crate::widgets::danger_button(ui, &theme, "Replace").clicked() {
-                        d.confirm_replace = false;
-                        start_now = true;
-                    }
-                    if ui.button("Keep it").clicked() {
-                        d.confirm_replace = false;
-                    }
-                    ui.label(RichText::new("File exists. Replace it?").color(r.warning));
-                    return;
-                }
-                let problem = d.path_problem(&default_name);
-                let ready = problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0;
-                let export = ui.add_enabled_ui(ready, |ui| crate::widgets::primary_button(ui, &theme, "Export")).inner;
-                if export.clicked() {
-                    if d.path(&default_name).exists() {
-                        d.confirm_replace = true;
-                    } else {
-                        start_now = true;
-                    }
-                }
-                if let Some(p) = problem {
-                    ui.label(RichText::new(p).color(r.danger));
-                }
-                // Never export with clips silently missing.
-                if offline_count > 0 {
+        let (bytes, seconds) = d.estimate(&project, marks);
+        let detail = if d.audio_only {
+            String::new()
+        } else {
+            let p = d.output(&project);
+            format!(" · {}×{} @ {} fps", p.width, p.height, p.fps)
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("About {}", fmt_size(bytes)))
+                    .font(crate::style::semibold(crate::style::TEXT_BODY))
+                    .color(r.text),
+            );
+            ui.label(RichText::new(format!("· {}{detail}", fmt_len(seconds))).color(r.text_hint));
+        })
+        .response
+        .on_hover_text("Estimated from the bitrate and the length. Variable bitrate often comes out a little smaller.");
+        ui.add_space(4.0);
+
+        if let Some(job) = &d.job {
+            let p = job.progress.lock().clone();
+            match &p.phase {
+                Phase::Done => {
                     ui.label(
-                        RichText::new(format!("{offline_count} media file(s) offline: relink them before exporting."))
-                            .color(r.danger),
+                        RichText::new(format!("Exported to {}", job.settings.path.display())).color(r.proxy_ready),
                     );
                 }
-            });
-        },
-    );
+                Phase::Cancelled => {
+                    ui.label(RichText::new("Export cancelled (partial file removed).").color(r.text_hint));
+                }
+                Phase::Failed(e) => {
+                    ui.label(RichText::new("Export failed (no file written):").color(r.danger));
+                    ui.add(
+                        egui::Label::new(RichText::new(e).monospace().size(crate::style::TEXT_SMALL).color(r.text))
+                            .selectable(true),
+                    );
+                }
+                phase => {
+                    let text = match phase {
+                        Phase::Preparing => match p.reversing {
+                            Some(f) => format!("Rendering reversed clips… {:.0}%", f * 100.0),
+                            None => "Preparing…".to_string(),
+                        },
+                        Phase::Audio => "Mixing audio…".to_string(),
+                        Phase::Finishing => "Finishing file…".to_string(),
+                        _ => format!(
+                            "{}/{} frames · {:.0} fps{} · {}",
+                            p.frames_done,
+                            p.frames_total,
+                            p.fps(),
+                            p.eta().map(|e| format!(" · {}", fmt_eta(e))).unwrap_or_default(),
+                            p.encoder
+                        ),
+                    };
+                    ui.add(egui::ProgressBar::new(p.fraction()).show_percentage().fill(r.accent));
+                    ui.label(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+
+        // Buttons at the right (added right to left); notes fill the left.
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
+            if busy {
+                if ui.button("Cancel export").clicked()
+                    && let Some(j) = &d.job
+                {
+                    j.cancel();
+                }
+                return;
+            }
+            if d.confirm_replace {
+                if crate::widgets::danger_button(ui, &theme, "Replace").clicked() {
+                    d.confirm_replace = false;
+                    start_now = true;
+                }
+                if ui.button("Keep it").clicked() {
+                    d.confirm_replace = false;
+                }
+                ui.label(RichText::new("File exists. Replace it?").color(r.warning));
+                return;
+            }
+            let problem = d.path_problem(&default_name);
+            let ready = problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0;
+            let export = ui.add_enabled_ui(ready, |ui| crate::widgets::primary_button(ui, &theme, "Export")).inner;
+            if export.clicked() {
+                if d.path(&default_name).exists() {
+                    d.confirm_replace = true;
+                } else {
+                    start_now = true;
+                }
+            }
+            if let Some(p) = problem {
+                ui.label(RichText::new(p).color(r.danger));
+            }
+            // Never export with clips silently missing.
+            if offline_count > 0 {
+                ui.label(
+                    RichText::new(format!("{offline_count} media file(s) offline: relink them before exporting."))
+                        .color(r.danger),
+                );
+            }
+        });
+    });
     if start_now {
         start(&mut app.export, project.clone(), marks, &default_name, ctx);
         app.remember_export_settings();

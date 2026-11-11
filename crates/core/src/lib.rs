@@ -3,6 +3,7 @@
 //! This crate is deliberately free of media, GPU and GUI dependencies so the
 //! editing logic can be unit-tested in isolation.
 
+pub mod blocks;
 pub mod captions;
 pub mod color;
 pub mod edit;

@@ -91,33 +91,60 @@ pub const ALL: &[Icon] = &[
 ];
 
 /// Draw `icon` filling `rect` (square-ish) in `color`.
+///
+/// Drawn on the physical pixel grid so icons are crisp at any
+/// `pixels_per_point`: the square is snapped to whole pixels, the stroke is a
+/// whole number of pixels wide, straight lines sit where both their edges fall
+/// on pixel boundaries and filled shapes have their corners on pixel corners.
+/// Without this a 1.4 px stroke at a fractional position covered two or three
+/// pixels at partial strength and every icon looked soft.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    let s = rect.width().min(rect.height());
-    let r = Rect::from_center_size(rect.center(), Vec2::splat(s));
-    let p = |x: f32, y: f32| Pos2::new(r.left() + x * s, r.top() + y * s);
-    let stroke = Stroke::new((s / 10.0).max(1.3), color);
+    let ppp = painter.pixels_per_point();
+    let size = rect.width().min(rect.height());
+    let r = crate::pixels::snap_rect(Rect::from_center_size(rect.center(), Vec2::splat(size)), ppp);
+    let s = r.width();
+    let w_px = stroke_width_px(s, ppp);
+    let stroke = Stroke::new(w_px / ppp, color);
+    // Unit-square point, unsnapped (curves) and snapped for a stroke (straight lines) or a fill.
+    let raw = |x: f32, y: f32| Pos2::new(r.left() + x * s, r.top() + y * s);
+    let on_stroke = |x: f32, y: f32| {
+        let q = raw(x, y);
+        Pos2::new(crate::pixels::stroke_center(q.x, w_px, ppp), crate::pixels::stroke_center(q.y, w_px, ppp))
+    };
+    let on_grid = |x: f32, y: f32| {
+        let q = raw(x, y);
+        Pos2::new(crate::pixels::round(q.x, ppp), crate::pixels::round(q.y, ppp))
+    };
+    // A smooth polyline (not snapped point by point, which would make it jagged).
+    let curve = |pts: &[(f32, f32)]| {
+        painter.add(Shape::line(pts.iter().map(|&(x, y)| raw(x, y)).collect(), stroke));
+    };
     let line = |pts: &[(f32, f32)]| {
-        painter.add(Shape::line(pts.iter().map(|&(x, y)| p(x, y)).collect(), stroke));
+        painter.add(Shape::line(pts.iter().map(|&(x, y)| on_stroke(x, y)).collect(), stroke));
     };
     let closed = |pts: &[(f32, f32)]| {
-        painter.add(Shape::closed_line(pts.iter().map(|&(x, y)| p(x, y)).collect(), stroke));
+        painter.add(Shape::closed_line(pts.iter().map(|&(x, y)| on_stroke(x, y)).collect(), stroke));
     };
     let fill = |pts: &[(f32, f32)]| {
-        painter.add(Shape::convex_polygon(pts.iter().map(|&(x, y)| p(x, y)).collect(), color, Stroke::NONE));
+        painter.add(Shape::convex_polygon(pts.iter().map(|&(x, y)| on_grid(x, y)).collect(), color, Stroke::NONE));
     };
+    // Radius in whole pixels, so a ring's outermost rows and columns are crisp too.
+    let px_radius = |radius: f32| ((radius * s * ppp).round().max(1.0)) / ppp;
     // An arc of a circle at (cx, cy), angles in turns (0 = right, 0.25 = down).
     let arc = |cx: f32, cy: f32, radius: f32, from: f32, to: f32| {
-        let n = 12;
+        let c = on_stroke(cx, cy);
+        let rad = px_radius(radius);
+        let n = 16;
         let pts = (0..=n)
             .map(|i| {
                 let a = (from + (to - from) * i as f32 / n as f32) * std::f32::consts::TAU;
-                p(cx + radius * a.cos(), cy + radius * a.sin())
+                Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin())
             })
             .collect();
         painter.add(Shape::line(pts, stroke));
     };
-    let ring = |cx: f32, cy: f32, radius: f32| painter.circle_stroke(p(cx, cy), radius * s, stroke);
-    let dot = |cx: f32, cy: f32, radius: f32| painter.circle_filled(p(cx, cy), radius * s, color);
+    let ring = |cx: f32, cy: f32, radius: f32| painter.circle_stroke(on_stroke(cx, cy), px_radius(radius), stroke);
+    let dot = |cx: f32, cy: f32, radius: f32| painter.circle_filled(raw(cx, cy), radius * s, color);
     match icon {
         Icon::Play => fill(&[(0.26, 0.14), (0.84, 0.5), (0.26, 0.86)]),
         Icon::Pause => {
@@ -200,7 +227,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     (0.12 + 0.76 * x, 0.5 - 0.3 * (x * std::f32::consts::TAU).sin())
                 })
                 .collect();
-            line(&pts);
+            curve(&pts);
         }
         Icon::Snap => {
             // A horseshoe magnet, poles up.
@@ -296,6 +323,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 
+/// Stroke width in whole physical pixels for an icon `size` points square:
+/// about an eleventh of the icon (1 px for the 14 px toolbar icons at scale 1,
+/// 2 px at 1.25x to 2x), never thinner than one pixel. 2 px at scale 1 was
+/// compared on screenshots and filled in the small shapes (captions, trash).
+pub fn stroke_width_px(size: f32, ppp: f32) -> f32 {
+    (size * ppp / 11.0).round().max(1.0)
+}
+
 /// A small frameless icon button: highlights on hover, `hover` colours the icon then.
 pub fn button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, hover: Color32, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
@@ -310,6 +345,80 @@ pub fn button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, hover: Color32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shapes `paint` adds for `icon` at `rect` with `zoom` x scale.
+    fn shapes(icon: Icon, rect: Rect, zoom: f32) -> (Vec<egui::epaint::ClippedShape>, f32) {
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(zoom);
+        let mut result = (vec![], 0.0);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let painter = ui.painter().clone();
+                let layer = painter.layer_id();
+                let before = ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().count()));
+                paint(&painter, rect, icon, Color32::WHITE);
+                let added = ui.ctx().graphics(|g| {
+                    g.get(layer).map(|l| l.all_entries().skip(before).cloned().collect()).unwrap_or_default()
+                });
+                result = (added, painter.pixels_per_point());
+            });
+            out.textures_delta.clear();
+        }
+        result
+    }
+
+    fn px(v: f32, ppp: f32) -> f32 {
+        v * ppp
+    }
+
+    fn whole(v: f32) -> bool {
+        (v - v.round()).abs() < 0.01
+    }
+
+    /// At scale 1 and fractional scales, straight strokes are a whole number of
+    /// pixels wide with both edges on pixel boundaries, and fills have their
+    /// corners on pixel corners, wherever the button lands.
+    #[test]
+    fn icons_are_pixel_aligned_at_any_scale() {
+        for zoom in [1.0, 1.25, 1.5] {
+            for origin in [40.0, 40.3, 40.6] {
+                let rect = Rect::from_min_size(Pos2::new(origin, origin + 0.45), Vec2::splat(14.0));
+                // Plus: one vertical and one horizontal stroke.
+                let (plus, ppp) = shapes(Icon::Plus, rect, zoom);
+                assert!((ppp - zoom).abs() < 1e-4);
+                assert_eq!(plus.len(), 2);
+                for s in &plus {
+                    let egui::Shape::Path(path) = &s.shape else { panic!("{:?}", s.shape) };
+                    let w = px(path.stroke.width, ppp);
+                    assert!(whole(w) && w >= 1.0, "zoom {zoom}: stroke {w} px");
+                    let [a, b] = [path.points[0], path.points[1]];
+                    let across = if (a.x - b.x).abs() < 1e-4 { a.x } else { a.y };
+                    assert!(
+                        whole(px(across, ppp) - w / 2.0),
+                        "zoom {zoom} origin {origin}: edge at {}",
+                        px(across, ppp) - w / 2.0
+                    );
+                }
+                // Pause: two filled bars.
+                let (pause, ppp) = shapes(Icon::Pause, rect, zoom);
+                for s in &pause {
+                    let egui::Shape::Path(path) = &s.shape else { panic!("{:?}", s.shape) };
+                    for p in &path.points {
+                        assert!(whole(px(p.x, ppp)) && whole(px(p.y, ppp)), "zoom {zoom}: fill corner {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stroke_width_follows_icon_size_and_scale() {
+        assert_eq!(stroke_width_px(14.0, 1.0), 1.0);
+        assert_eq!(stroke_width_px(14.0, 1.25), 2.0);
+        assert_eq!(stroke_width_px(14.0, 2.0), 3.0);
+        assert_eq!(stroke_width_px(8.0, 1.0), 1.0);
+        assert_eq!(stroke_width_px(1.0, 1.0), 1.0);
+    }
 
     /// Every icon draws something, and stays inside its square (plus the stroke).
     #[test]

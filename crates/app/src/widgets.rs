@@ -287,6 +287,13 @@ pub fn key_cap(ui: &mut Ui, theme: &Theme, text: &str) {
     }
 }
 
+/// A non-modal dialog window that always fits its content: it shrinks again
+/// when the content gets smaller (the Export dialog's Advanced -> Simple),
+/// instead of keeping the largest size it ever had.
+pub fn dialog_window(title: &str, width: f32) -> egui::Window<'_> {
+    egui::Window::new(title).collapsible(false).resizable(false).auto_sized().min_width(width).max_width(width)
+}
+
 /// A modal dialog with the window frame (raised fill, outline, shadow, 12 px padding).
 pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style()))
@@ -312,7 +319,11 @@ pub fn dialog_footer<R>(ui: &mut Ui, theme: &Theme, buttons: impl FnOnce(&mut Ui
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
     ui.add_space(style::S6);
-    ui.with_layout(Layout::right_to_left(Align::Center), buttons).inner
+    // One row tall: a right-to-left layout straight in the dialog would centre
+    // the buttons in all the height left over, so a window that had been taller
+    // (Export: Advanced -> Simple) kept its size with the buttons in mid-air.
+    let row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), buttons).inner
 }
 
 #[cfg(test)]
@@ -382,5 +393,33 @@ mod tests {
         let at = origin.get() + Vec2::new(10.0, 10.0);
         click(&ctx, at, &mut show);
         assert!(primary && !toggle);
+    }
+
+    /// A dialog window shrinks back when its content does (Advanced -> Simple).
+    #[test]
+    fn dialog_windows_fit_their_content() {
+        let (ctx, theme) = context();
+        let height = |rows: usize| {
+            let mut rect = None;
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    rect = dialog_window("Export", 300.0)
+                        .show(ui.ctx(), |ui| {
+                            for i in 0..rows {
+                                ui.label(format!("row {i}"));
+                            }
+                            dialog_footer(ui, &theme, |ui| primary_button(ui, &theme, "Export"));
+                        })
+                        .map(|r| r.response.rect);
+                });
+                out.textures_delta.clear();
+            }
+            rect.expect("window shown").height()
+        };
+        let simple = height(5);
+        let advanced = height(20);
+        let simple_again = height(5);
+        assert!(advanced > simple + 100.0, "{simple} {advanced}");
+        assert!((simple_again - simple).abs() < 1.0, "kept the advanced size: {simple} -> {simple_again}");
     }
 }

@@ -24,7 +24,8 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const DEFAULT_FREQUENCY: f32 = 1000.0;
 pub const FREQUENCY_RANGE: std::ops::RangeInclusive<f32> = 100.0..=8000.0;
 pub const DEFAULT_SECONDS: f32 = 0.5;
-pub const SECONDS_RANGE: std::ops::RangeInclusive<f32> = 0.05..=10.0;
+/// Up to two minutes: long enough to cover a whole rant.
+pub const SECONDS_RANGE: std::ops::RangeInclusive<f32> = 0.05..=120.0;
 /// Quiet by default: a full-scale 1 kHz tone is painful.
 pub const DEFAULT_DB: f32 = -12.0;
 pub const DB_RANGE: std::ops::RangeInclusive<f32> = -40.0..=0.0;
@@ -473,6 +474,13 @@ mod tests {
 
     fn t(s: f64) -> Time {
         Time::from_seconds(s)
+    }
+
+    /// Bleeps go up to two minutes (a whole rant), in the dialog and properties.
+    #[test]
+    fn bleeps_can_be_two_minutes_long() {
+        assert_eq!(*SECONDS_RANGE.end(), 120.0);
+        assert_eq!(tone(1000.0, 120.0, -12.0).len(), 120 * SAMPLE_RATE as usize);
     }
 
     #[test]

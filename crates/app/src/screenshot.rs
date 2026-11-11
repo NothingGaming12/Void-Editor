@@ -1,0 +1,68 @@
+//! `--screenshot PATH [--screenshot-ui WHAT] [--zoom F]`: render the window,
+//! save one frame as a binary PPM and quit. Used to compare the UI before and
+//! after visual changes (text, icons) on the real renderer, at scale 1 and at
+//! a fractional scale (`--zoom 1.25` multiplies `pixels_per_point`).
+
+use crate::app::EditorApp;
+use std::path::PathBuf;
+
+/// Frames to let the UI settle (fonts, thumbnails, window size) before the shot.
+const SETTLE_FRAMES: u32 = 45;
+
+pub struct Shot {
+    pub path: PathBuf,
+    /// What to show: `main` (default), `new-project`, `export`,
+    /// `export-advanced`, `export-back` (Advanced then back to Simple),
+    /// `shortcuts`, `bleep`.
+    pub ui: String,
+    frame: u32,
+    requested: bool,
+}
+
+impl Shot {
+    pub fn new(path: PathBuf, ui: Option<String>) -> Self {
+        Self { path, ui: ui.unwrap_or_else(|| "main".into()), frame: 0, requested: false }
+    }
+}
+
+/// Called at the start of every frame while a shot is pending.
+pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(shot) = app.screenshot.as_mut() else { return };
+    shot.frame += 1;
+    let frame = shot.frame;
+    let ui = shot.ui.clone();
+    ctx.request_repaint();
+    if frame == 3 {
+        match ui.as_str() {
+            "new-project" => app.open_new_project_dialog(),
+            "export" | "export-advanced" | "export-back" => {
+                app.export.open = true;
+                app.export.simple = ui == "export";
+            }
+            "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
+            "bleep" => app.bleep.open(),
+            _ => {}
+        }
+    }
+    if frame == SETTLE_FRAMES / 2 && ui == "export-back" {
+        app.export.simple = true;
+    }
+    let Some(shot) = app.screenshot.as_mut() else { return };
+    if frame == SETTLE_FRAMES && !shot.requested {
+        shot.requested = true;
+        let path = shot.path.clone();
+        let ppp = ctx.pixels_per_point();
+        let done = ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+            let [w, h] = image.size;
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            ppm.extend(image.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]));
+            match std::fs::write(&path, ppm) {
+                Ok(()) => println!("screenshot: {} ({w}x{h}, {ppp} px per point)", path.display()),
+                Err(e) => eprintln!("screenshot: couldn't write {}: {e}", path.display()),
+            }
+            done.send_viewport_cmd(egui::ViewportCommand::Close);
+            done.request_repaint();
+        })));
+    }
+}
