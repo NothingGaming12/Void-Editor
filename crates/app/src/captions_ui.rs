@@ -12,7 +12,7 @@ use crate::app::EditorApp;
 use egui::RichText;
 use std::collections::BTreeSet;
 use void_captions::{CaptionJob, JobState, Model, ModelState, Request, model, plan::Scope};
-use void_core::{ClipId, Project, StreamRef, TextStyle, Time, TrackId, TrackKind, Transform};
+use void_core::{ClipId, Project, StreamRef, Time, TrackId, TrackKind, Transform};
 
 /// Language codes offered (`auto` lets whisper decide).
 pub const LANGUAGES: [(&str, &str); 13] = [
@@ -30,30 +30,6 @@ pub const LANGUAGES: [(&str, &str); 13] = [
     ("ko", "Korean"),
     ("zh", "Chinese"),
 ];
-
-/// The one default look of generated captions: bold, white, black outline,
-/// sized to the frame (about 5.5 % of the height in 16:9, 4.2 % in 9:16).
-pub fn default_style(project: &Project) -> TextStyle {
-    let vertical = project.height > project.width;
-    TextStyle {
-        size: (project.height as f32 * if vertical { 0.042 } else { 0.055 }).round(),
-        bold: true,
-        color: [255, 255, 255, 255],
-        outline_width: if vertical { 7.0 } else { 5.0 },
-        outline_color: [0, 0, 0, 255],
-        shadow_distance: 3.0,
-        shadow_blur: 6.0,
-        shadow_color: [0, 0, 0, 140],
-        max_width: 0.86,
-        ..TextStyle::default()
-    }
-}
-
-/// Where generated captions sit: the lower third (a little higher on a
-/// vertical frame, clear of the platform's own buttons).
-pub fn default_transform(project: &Project) -> Transform {
-    Transform { y: if project.height > project.width { 0.2 } else { 0.32 }, ..Transform::IDENTITY }
-}
 
 /// Which clips of the track to transcribe.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -113,6 +89,8 @@ pub struct CaptionsDialog {
     error: Option<String>,
     /// Edit every caption of a set together in the properties panel.
     pub edit_all: bool,
+    /// A caption set the new captions replace (Regenerate in the properties).
+    replace: Option<void_core::CaptionSetId>,
 }
 
 impl Default for CaptionsDialog {
@@ -128,6 +106,7 @@ impl Default for CaptionsDialog {
             installed: vec![],
             error: None,
             edit_all: true,
+            replace: None,
         }
     }
 }
@@ -163,6 +142,7 @@ impl EditorApp {
             .collect();
         let d = &mut self.captions;
         d.open = true;
+        d.replace = None;
         d.error = None;
         d.refresh_models();
         d.track = guess_track(&self.project, &self.selection);
@@ -181,20 +161,37 @@ impl EditorApp {
         };
     }
 
-    /// Add generated captions as one caption set (one undo step).
+    /// Transcribe again to replace a caption set (the properties panel's
+    /// Regenerate): the dialog opens with the replacement noted.
+    pub fn regenerate_captions(&mut self, set: void_core::CaptionSetId) {
+        self.open_captions();
+        self.captions.replace = Some(set);
+    }
+
+    /// Add generated captions as one caption set in the chosen style (one
+    /// undo step); with a set to replace, that set goes in the same step.
     pub fn add_captions(&mut self, items: Vec<void_core::CaptionItem>) {
-        let style = default_style(&self.project);
-        let transform = default_transform(&self.project);
+        let chosen = self.chosen_caption_style();
+        let style = chosen.style_for(self.project.height);
+        let transform = chosen.transform(Transform::IDENTITY);
+        let replace = self.captions.replace.take();
         let mut added = None;
-        self.edit("Add captions", |p| {
+        self.edit(if replace.is_some() { "Regenerate captions" } else { "Add captions" }, |p| {
+            if let Some(old) = replace {
+                p.remove_caption_set(old);
+            }
             added = p.add_caption_set(&items, &style, transform);
-            added.is_some()
+            if let Some((set, _)) = added {
+                p.apply_caption_style(set, &chosen);
+            }
+            added.is_some() || replace.is_some()
         });
         match added {
             Some((_, clips)) => {
                 self.status = Some(format!(
-                    "Added {} captions: select one to restyle them all together in the properties panel",
-                    clips.len()
+                    "Added {} captions in the {} style: pick another in the properties panel",
+                    clips.len(),
+                    chosen.name
                 ));
                 self.selection = clips.into_iter().collect();
             }
@@ -287,6 +284,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let marked = project.marked_range();
 
     let theme = app.theme.clone();
+    let style_entries = app.caption_style_entries();
+    let style_name = app.settings.caption_style.clone();
+    let mut style_pick = None;
     let d = &mut app.captions;
     let busy = d.running();
     let modal = crate::widgets::modal(ctx, egui::Id::unique("captions")).show(ctx, |ui| {
@@ -435,6 +435,15 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(RichText::new(format!("Folder: {}", model::models_dir().display())).color(r.text_hint));
         });
 
+        ui.add_space(6.0);
+        ui.label(RichText::new("Style").color(r.text_hint));
+        style_pick = crate::caption_styles_ui::gallery(ui, &theme, &style_entries, Some(&style_name), true);
+        if d.replace.is_some() {
+            ui.label(
+                RichText::new("The captions you are replacing are removed when this finishes.").color(r.text_hint),
+            );
+        }
+
         if let Some(job) = &d.job {
             let p = job.progress.lock().clone();
             ui.add_space(8.0);
@@ -494,6 +503,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         app.settings.caption_language = new_lang;
         app.settings.caption_gpu = gpu;
         app.settings.save();
+    }
+    match style_pick {
+        Some(crate::caption_styles_ui::Pick::Apply(s)) => {
+            app.settings.caption_style = s.name;
+            app.settings.save();
+        }
+        Some(crate::caption_styles_ui::Pick::Delete(name)) => app.delete_caption_style(&name),
+        None => {}
     }
     let d = &mut app.captions;
     if let Some(m) = start_download {
@@ -569,14 +586,12 @@ mod tests {
     }
 
     #[test]
-    fn default_style_follows_the_frame() {
-        let wide = default_style(&project(1920, 1080));
-        let tall = default_style(&project(1080, 1920));
-        assert_eq!(wide.size, 59.0);
-        assert_eq!(tall.size, 81.0);
-        assert!(wide.bold && wide.outline_width > 0.0 && wide.color == [255, 255, 255, 255]);
-        assert!(wide.max_width < 1.0);
-        assert!(default_transform(&project(1920, 1080)).y > default_transform(&project(1080, 1920)).y);
+    fn new_captions_get_the_chosen_style_scaled_to_the_frame() {
+        use void_core::{BuiltinCaptionStyle, CaptionStyle};
+        let wide = CaptionStyle::builtin(BuiltinCaptionStyle::Default, [1920, 1080]);
+        let tall = CaptionStyle::builtin(BuiltinCaptionStyle::Default, [1080, 1920]);
+        assert_eq!((wide.style_for(1080).size, tall.style_for(1920).size), (59.0, 81.0));
+        assert!(wide.transform(Transform::IDENTITY).y > tall.transform(Transform::IDENTITY).y);
     }
 
     #[test]

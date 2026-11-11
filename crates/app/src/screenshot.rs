@@ -55,6 +55,31 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.run(crate::keymap::Action::RemoveSilence, ctx);
             }
             "sounds" => app.show_sounds_for_screenshot(),
+            "caption-style" => {
+                // One word-timed caption, selected, in the Karaoke style.
+                use void_core::{BuiltinCaptionStyle, CaptionItem, CaptionStyle, CaptionWord, Time, Transform};
+                let t = Time::from_seconds;
+                let w = |from, to, a: f64, b: f64| CaptionWord { from, to, start: t(a), end: t(b) };
+                let items = [CaptionItem {
+                    start: t(1.0),
+                    duration: t(3.0),
+                    text: "Hello big world".into(),
+                    words: vec![w(0, 5, 0.0, 0.8), w(6, 9, 0.9, 1.6), w(10, 15, 1.7, 2.6)],
+                }];
+                let style =
+                    CaptionStyle::builtin(BuiltinCaptionStyle::Karaoke, [app.project.width, app.project.height]);
+                let mut ids = vec![];
+                app.edit("Add captions", |p| {
+                    let text = style.style_for(p.height);
+                    if let Some((set, clips)) = p.add_caption_set(&items, &text, Transform::IDENTITY) {
+                        p.apply_caption_style(set, &style);
+                        ids = clips;
+                    }
+                    true
+                });
+                app.selection = ids.into_iter().collect();
+                app.player.seek(t(2.2));
+            }
             "freeze" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));
                 app.run(crate::keymap::Action::FreezeFrame, ctx);

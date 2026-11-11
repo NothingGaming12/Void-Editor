@@ -72,7 +72,7 @@ cargo run --release -p void-bench -- export <files> [--codec hevc] [--preset sho
 cargo run --release -p void-bench -- project <files> [--long]         # save/load timing, round trip, export identity
 cargo run --release -p void-bench -- speed <file> --out DIR           # speed-<pct>.void + speed-mixed.void (speed benches)
 cargo run --release -- project.void [--bench-play 20 --bench-autosave] # open a project (autosave hitch bench)
-cargo run --release -- <file> --screenshot out.ppm [--screenshot-ui main|new-project|export|export-advanced|export-back|shortcuts|bleep|silence] [--zoom 1.25]  # save one frame and quit
+cargo run --release -- <file> --screenshot out.ppm [--screenshot-ui main|new-project|export|export-advanced|export-back|shortcuts|bleep|silence|caption-style] [--zoom 1.25]  # save one frame and quit
 ```
 App: `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]`. Files on the command line are imported and appended to the timeline. The project defaults to 1920×1080 @ 60 fps; `--fps` overrides the rate until project settings exist.
 

@@ -5,7 +5,7 @@
 
 use crate::app::EditorApp;
 use egui::{RichText, TextEdit};
-use void_core::{Clip, Edge, Project, Rgba, TextAlign, TextClip, Time};
+use void_core::{AnimKind, Clip, Edge, Highlight, Project, Rgba, TextAlign, TextAnim, TextClip, Time};
 
 /// Undo label of every text edit (they merge into one step per gesture).
 const LABEL: &str = "Edit text";
@@ -119,6 +119,10 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     );
     change.merge(Change::of_drag(&resp));
     let typing = resp.has_focus();
+    if tc.text != original.text {
+        // The word timings point into the old text.
+        tc.words.clear();
+    }
 
     ui.add_space(4.0);
     change.merge(font_picker(ui, &mut tc.style.family));
@@ -204,18 +208,92 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         });
     }
 
+    crate::widgets::section(ui, &theme, "Animation").on_hover_text(
+        "How the text arrives and leaves. Slides, pops and fades reuse one picture; typewriter and blur draw a few",
+    );
+    let mut previewed = None;
+    for (label, intro) in [("In", true), ("Out", false)] {
+        let a = if intro { &mut tc.anim_in } else { &mut tc.anim_out };
+        row(ui, label, hint, |ui| {
+            let mut seconds = a.seconds;
+            ui.add_enabled_ui(!a.is_none(), |ui| {
+                let resp = crate::widgets::field(
+                    ui,
+                    egui::DragValue::new(&mut seconds)
+                        .range(0.05..=TextAnim::MAX_SECONDS)
+                        .speed(0.01)
+                        .fixed_decimals(2)
+                        .suffix(" s"),
+                );
+                if resp.changed() {
+                    a.seconds = seconds;
+                    change.merge(Change::Live);
+                }
+                resp.on_hover_text("Length of the animation");
+            });
+            let mut kind = a.kind;
+            egui::ComboBox::from_id_salt(("text-anim", label)).width(110.0).selected_text(kind.label()).show_ui(
+                ui,
+                |ui| {
+                    for k in AnimKind::ALL {
+                        ui.selectable_value(&mut kind, k, k.label());
+                    }
+                },
+            );
+            if kind != a.kind {
+                a.kind = kind;
+                change.merge(Change::Done);
+                previewed = (kind != AnimKind::None).then_some(intro);
+            }
+        });
+    }
+    let mut regenerate = false;
+    if let Some(set) = set {
+        crate::widgets::section(ui, &theme, "Word highlight");
+        if tc.has_word_timing() {
+            row(ui, "Highlight", hint, |ui| {
+                let mut h = tc.style.highlight;
+                if crate::widgets::segmented(
+                    ui,
+                    &theme,
+                    &mut h,
+                    &[(Highlight::Fill, "Fill"), (Highlight::Word, "Word"), (Highlight::Off, "Off")],
+                ) {
+                    tc.style.highlight = h;
+                    change.merge(Change::Done);
+                }
+            });
+            row(ui, "Colour", hint, |ui| change.merge(color_button(ui, "highlight", &mut tc.style.highlight_color)));
+            crate::widgets::hint(ui, &theme, "Word: the spoken word. Fill: every word spoken so far.");
+        } else {
+            ui.label(
+                RichText::new(
+                    "These captions have no word timing (they were made before it was stored, or the clip is reversed), so word-by-word styles are off.",
+                )
+                .color(r.warning),
+            );
+            regenerate =
+                ui.button("Regenerate captions").on_hover_text("Transcribe again and replace this set").clicked();
+        }
+        let _ = set;
+    }
+
     // Apply what changed as one live edit; a gesture closes once the pointer
     // is up and no text is being typed.
     let mut edited: Option<Project> = None;
     if change != Change::None && tc != *original {
         let mut p = app.project.clone();
         let style_changed = tc.style != original.style;
-        let style = tc.style.clone();
+        let anims_changed = (tc.anim_in, tc.anim_out) != (original.anim_in, original.anim_out);
+        let (style, anims) = (tc.style.clone(), (tc.anim_in, tc.anim_out));
         p.set_text(clip.id, tc);
         // A generated caption: the look is shared by the whole set (its
         // words never are), so one gesture restyles every caption.
         if let Some(set) = set.filter(|_| app.captions.edit_all && style_changed) {
             p.set_caption_style(set, &style, None);
+        }
+        if let Some(set) = set.filter(|_| app.captions.edit_all && anims_changed) {
+            p.set_caption_anims(set, anims.0, anims.1);
         }
         edited = Some(p);
     }
@@ -228,6 +306,13 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         Some(p) => app.apply_live(LABEL, p, change == Change::Done),
         None if !typing && !ui.input(|i| i.pointer.any_down()) => app.finish_live(LABEL),
         None => {}
+    }
+    // Picking a preset plays it once in the preview.
+    if let Some(intro) = previewed {
+        app.preview_text_anim(clip.id, intro);
+    }
+    if regenerate && let Some(set) = set {
+        app.regenerate_captions(set);
     }
 }
 
@@ -259,6 +344,36 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
             .color(r.text)
             .font(crate::style::semibold(crate::style::TEXT_BODY)),
     );
+    let theme = app.theme.clone();
+    crate::widgets::section(ui, &theme, "Caption style");
+    let words_ok = app.project.caption_set_has_words(set);
+    if !words_ok {
+        ui.label(
+            RichText::new("No word timing in this set: Shorts pop and Karaoke are off until you regenerate it.")
+                .color(r.warning),
+        );
+    }
+    let entries = app.caption_style_entries();
+    let chosen = app.settings.caption_style.clone();
+    match crate::caption_styles_ui::gallery(ui, &theme, &entries, Some(&chosen), words_ok) {
+        Some(crate::caption_styles_ui::Pick::Apply(style)) => app.apply_caption_style(set, &style),
+        Some(crate::caption_styles_ui::Pick::Delete(name)) => app.delete_caption_style(&name),
+        None => {}
+    }
+    let name_id = ui.make_persistent_id("caption-style-name");
+    let mut name: String = ui.data_mut(|d| d.get_temp(name_id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        ui.add(TextEdit::singleline(&mut name).desired_width(110.0).hint_text("Name"));
+        if ui
+            .add_enabled(!name.trim().is_empty(), egui::Button::new("Save as style"))
+            .on_hover_text("Keep this caption's font, colours, position and animations as your own style")
+            .clicked()
+        {
+            app.save_caption_style(clip.id, &name);
+            name.clear();
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(name_id, name));
     ui.checkbox(&mut app.captions.edit_all, "Edit style for all captions together").on_hover_text(
         "On: font, size, colours and effects apply to every caption of the set as you change them. Each caption keeps its own words",
     );
