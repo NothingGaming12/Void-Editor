@@ -184,7 +184,6 @@ impl Theme {
         with_alpha(self.roles.accent, self.selection_alpha)
     }
 
-    #[allow(dead_code)]
     /// Quiet accent background: active toggles, selected rows, the active segment.
     pub fn accent_fill(&self) -> Color32 {
         mix(self.roles.panel, self.roles.accent, self.accent_fill_mix)

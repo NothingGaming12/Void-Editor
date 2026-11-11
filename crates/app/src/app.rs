@@ -1050,7 +1050,7 @@ impl EditorApp {
                     area.center(),
                     egui::Align2::CENTER_CENTER,
                     msg,
-                    egui::FontId::proportional(15.0),
+                    egui::FontId::proportional(crate::style::TEXT_TITLE),
                     r.text_hint,
                 );
             }
@@ -1058,23 +1058,30 @@ impl EditorApp {
         // Not full quality? Say so (proxy frames: scrubbing, or heavy sources in playback).
         if self.player.showing_proxy() {
             let label = format!("proxy {}", self.proxies.resolution().label());
-            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), r.text);
-            let pos = rect.right_top() + Vec2::new(-galley.size().x - 10.0, 8.0);
-            painter.rect_filled(
-                Rect::from_min_size(pos, galley.size()).expand(4.0),
-                3.0,
-                crate::theme::with_alpha(r.letterbox, 0.75),
+            let galley = painter.layout_no_wrap(label, crate::style::semibold(crate::style::TEXT_MICRO), r.text);
+            let pos = rect.right_top() + Vec2::new(-galley.size().x - 14.0, 10.0);
+            // A small tag: same fill, outline and radius as the other overlays.
+            let tag = Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(6.0, 3.0));
+            painter.rect_filled(tag, crate::style::RADIUS, crate::theme::with_alpha(r.letterbox, 0.8));
+            painter.rect_stroke(
+                tag,
+                crate::style::RADIUS,
+                egui::Stroke::new(1.0, crate::theme::with_alpha(r.proxy_building, 0.6)),
+                egui::StrokeKind::Inside,
             );
             painter.galley(pos, galley, r.proxy_building);
         }
         if self.show_stats {
             let text = self.stats_text();
-            let pos = area.left_top() + Vec2::new(6.0, 6.0);
-            let galley = painter.layout_no_wrap(text, egui::FontId::monospace(11.5), r.text);
-            painter.rect_filled(
-                Rect::from_min_size(pos, galley.size()).expand(6.0),
-                4.0,
-                crate::theme::with_alpha(r.letterbox, 0.8),
+            let pos = area.left_top() + Vec2::new(8.0, 8.0);
+            let galley = painter.layout_no_wrap(text, crate::style::mono(crate::style::TEXT_SMALL), r.text);
+            let panel = Rect::from_min_size(pos, galley.size()).expand(crate::style::S8);
+            painter.rect_filled(panel, crate::style::RADIUS, crate::theme::with_alpha(r.letterbox, 0.85));
+            painter.rect_stroke(
+                panel,
+                crate::style::RADIUS,
+                egui::Stroke::new(1.0, r.border_subtle),
+                egui::StrokeKind::Inside,
             );
             painter.galley(pos, galley, r.text);
         }

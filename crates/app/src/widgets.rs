@@ -1,8 +1,6 @@
 //! Shared widgets: one look for buttons, toggles, property rows, sections and
 //! dialog chrome, so panels and dialogs don't each invent their own.
 
-#![allow(dead_code)] // the shared set: later stages use the rest
-
 use crate::icons::{self, Icon};
 use crate::style;
 use crate::theme::Theme;
@@ -308,19 +306,6 @@ pub fn dialog_footer<R>(ui: &mut Ui, theme: &Theme, buttons: impl FnOnce(&mut Ui
     ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
     ui.add_space(style::S6);
     ui.with_layout(Layout::right_to_left(Align::Center), buttons).inner
-}
-
-/// A dialog field label, in the same fixed column for every row of a dialog.
-pub fn field_label(ui: &mut Ui, theme: &Theme, text: &str) {
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(style::LABEL_W + style::S12, ui.spacing().interact_size.y), Sense::hover());
-    ui.painter().text(
-        rect.left_center(),
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(style::TEXT_BODY),
-        theme.roles.text_secondary,
-    );
 }
 
 #[cfg(test)]
