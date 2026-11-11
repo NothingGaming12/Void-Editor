@@ -6,7 +6,9 @@ Void Editor is a personal tool for editing YouTube videos: long OBS recordings (
 
 ![Void Editor](docs/screenshot.png)
 
-<!-- More screenshots: add them to docs/ and link them here. -->
+![Captions dialog](docs/screenshot-captions.png)
+
+![Keyboard shortcuts](docs/screenshot-shortcuts.png)
 
 ## Status
 
@@ -23,7 +25,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
 | 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech, black box blur, bleep, auto captions (in review) | done (text to speech, black box, bleep, captions in review) |
 | 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
-| 9 | Polish, Windows port | planned |
+| 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs); Windows port | UI redesign in review; Windows port planned |
 
 ## Features (today)
 
