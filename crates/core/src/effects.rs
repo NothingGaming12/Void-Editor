@@ -1,5 +1,8 @@
-//! Effects for v1: a per-clip chroma key and blur blocks on the blur lane.
+//! Effects: per-clip chroma key, vignette and glow, and blur blocks on the blur lane.
 //!
+//! - [`Vignette`] darkens a video clip towards the edges of its (cropped)
+//!   picture and [`Glow`] adds a soft bloom around its bright parts; both are
+//!   evaluated by the shared compositor, so preview and export match.
 //! - [`ChromaKey`] is a property of a video clip: pixels near a key colour
 //!   become transparent, so the layers below show through. It is evaluated in
 //!   the layer shader, so preview and export share the one implementation.
@@ -59,6 +62,67 @@ impl Default for ChromaKey {
     fn default() -> Self {
         ChromaKey { color: Self::GREEN, tolerance: 0.3, softness: 0.1, spill: 0.5 }
     }
+}
+
+/// Darkens a clip's picture towards its edges (in the layer shader).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vignette {
+    /// How dark the corners get, 0 (no change) … 1 (black).
+    pub amount: f32,
+    /// Width of the falloff, 0 (only the corners) … 1 (from the centre).
+    pub softness: f32,
+}
+
+impl Vignette {
+    /// Clamp every parameter (hand-edited files, drags).
+    pub fn clamped(self) -> Vignette {
+        let d = Vignette::default();
+        Vignette { amount: unit(self.amount, d.amount), softness: unit(self.softness, d.softness) }
+    }
+}
+
+impl Default for Vignette {
+    fn default() -> Self {
+        Vignette { amount: 0.5, softness: 0.5 }
+    }
+}
+
+/// A soft bloom around the bright parts of a clip's picture: its pixels
+/// brighter than `threshold` are blurred and added on top of it.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Glow {
+    /// Luma above which a pixel glows, 0 … 1.
+    pub threshold: f32,
+    /// Strength of the added light, 0 … [`Glow::MAX_AMOUNT`].
+    pub amount: f32,
+    /// Size of the bloom, 0 … 1 (see `void_render`'s glow radius mapping).
+    pub radius: f32,
+}
+
+impl Glow {
+    pub const MAX_AMOUNT: f32 = 2.0;
+
+    /// Clamp every parameter (hand-edited files, drags).
+    pub fn clamped(self) -> Glow {
+        let d = Glow::default();
+        Glow {
+            threshold: unit(self.threshold, d.threshold),
+            amount: if self.amount.is_finite() { self.amount.clamp(0.0, Self::MAX_AMOUNT) } else { d.amount },
+            radius: unit(self.radius, d.radius),
+        }
+    }
+}
+
+impl Default for Glow {
+    fn default() -> Self {
+        Glow { threshold: 0.6, amount: 0.8, radius: 0.3 }
+    }
+}
+
+fn unit(x: f32, default: f32) -> f32 {
+    if x.is_finite() { x.clamp(0.0, 1.0) } else { default }
 }
 
 /// The outline of a blurred region.
@@ -297,6 +361,30 @@ impl Project {
         changed
     }
 
+    /// Set (or with `None` remove) the vignette of video clips. Text clips
+    /// and audio are skipped. Returns whether anything changed.
+    pub fn set_vignette(&mut self, ids: &[ClipId], vignette: Option<Vignette>) -> bool {
+        let vignette = vignette.map(Vignette::clamped);
+        self.set_on_video(ids, |c| std::mem::replace(&mut c.vignette, vignette) != vignette)
+    }
+
+    /// Set (or with `None` remove) the glow of video clips. Text clips and
+    /// audio are skipped. Returns whether anything changed.
+    pub fn set_glow(&mut self, ids: &[ClipId], glow: Option<Glow>) -> bool {
+        let glow = glow.map(Glow::clamped);
+        self.set_on_video(ids, |c| std::mem::replace(&mut c.glow, glow) != glow)
+    }
+
+    fn set_on_video(&mut self, ids: &[ClipId], mut f: impl FnMut(&mut crate::Clip) -> bool) -> bool {
+        let mut changed = false;
+        for t in self.tracks.iter_mut().filter(|t| t.kind == crate::TrackKind::Video) {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_text()) {
+                changed |= f(c);
+            }
+        }
+        changed
+    }
+
     fn effect_frame(&self) -> Time {
         Time::from_frame(1, self.frame_rate)
     }
@@ -465,6 +553,29 @@ mod tests {
         p.set_blur(id, &empty);
         assert_eq!(p.blur(id).unwrap().regions.len(), 1, "a block keeps a region");
         assert!(!p.set_blur(id, &p.blur(id).unwrap().clone()), "unchanged");
+    }
+
+    #[test]
+    fn vignette_and_glow_apply_to_video_clips_clamped_and_survive_splits() {
+        let mut p = Project::default();
+        let text = p.add_text(crate::TextClip::new("x"), secs(0.0), secs(1.0), 0);
+        assert!(!p.set_vignette(&[text], Some(Vignette::default())), "text is skipped");
+        assert!(!p.set_glow(&[text], Some(Glow::default())), "text is skipped");
+        let s = p.add_source(crate::project::tests::src(1, 10.0));
+        let ids = p.append_source(s);
+        assert!(p.set_vignette(&ids, Some(Vignette { amount: 2.0, softness: f32::NAN })));
+        assert!(p.set_glow(&ids, Some(Glow { threshold: -1.0, amount: 9.0, radius: 0.5 })));
+        let c = p.clip(ids[0]).unwrap().1;
+        assert_eq!(c.vignette, Some(Vignette { amount: 1.0, softness: 0.5 }), "clamped");
+        assert_eq!(c.glow, Some(Glow { threshold: 0.0, amount: Glow::MAX_AMOUNT, radius: 0.5 }));
+        assert!(p.clip(ids[1]).unwrap().1.vignette.is_none(), "audio is skipped");
+        assert!(!p.set_glow(&ids, Some(Glow { threshold: 0.0, amount: 2.0, radius: 0.5 })), "unchanged");
+        let right = p.split(&[ids[0]], secs(5.0));
+        let r = p.clip(right[0]).unwrap().1;
+        assert!(r.vignette.is_some() && r.glow.is_some(), "both halves keep them");
+        assert!(p.set_vignette(&[ids[0]], None));
+        assert!(p.set_glow(&[ids[0]], None));
+        assert!(p.clip(ids[0]).unwrap().1.glow.is_none());
     }
 
     #[test]

@@ -581,6 +581,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             if clip.stream == StreamRef::Video {
                 crate::crop_props::show(app, ui, clip);
                 crate::key_props::show(app, ui, clip);
+                crate::effects_props::show(app, ui, clip);
             }
             if let Some(params) = crate::bleep::clip_params(app, clip) {
                 crate::bleep::properties(app, ui, clip, params);

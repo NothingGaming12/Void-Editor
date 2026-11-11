@@ -45,6 +45,11 @@ pub struct Layer<'a> {
     /// the track id) and this side's weight ([`crate::transition_mix`]).
     /// Two consecutive layers of one group are blended as a pair.
     pub mix: Option<(u64, Mix)>,
+    /// The clip's vignette (in the layer shader).
+    pub vignette: Option<void_core::Vignette>,
+    /// The clip's glow: a bloom of its bright parts added over it
+    /// ([`BlurRenderer::glow`]).
+    pub glow: Option<void_core::Glow>,
 }
 
 /// Index of the first of the text layers on top of the picture (no footage
@@ -256,6 +261,7 @@ impl Compositor {
                 // (the other has no picture): weighted straight over the output.
                 let mix = layer.mix.as_ref().map(|(_, m)| (m, window, false));
                 self.render_layer(device, queue, layer, &view, clear && i == 0 && layer.mix.is_none(), mix);
+                self.glow_layer(device, queue, layer, &view, [output.width(), output.height()], window);
                 i += 1;
                 continue;
             };
@@ -266,6 +272,7 @@ impl Compositor {
             for (n, side) in [layer, partner].into_iter().enumerate() {
                 let mix = side.mix.as_ref().map(|(_, m)| (m, window, true));
                 self.render_layer(device, queue, side, &scratch, n == 0, mix);
+                self.glow_layer(device, queue, side, &scratch, [output.width(), output.height()], window);
             }
             self.pair.as_ref().expect("pair exists").blit(device, queue, &view);
             i += 2;
@@ -292,9 +299,30 @@ impl Compositor {
             layer.opacity,
             layer.key.as_ref(),
             &layer.crop,
+            layer.vignette.as_ref(),
             clear,
             mix,
         );
+    }
+
+    /// A layer's glow: the layer drawn again (same placement, crop, key,
+    /// vignette and transition share) into the half-size glow texture, and
+    /// its bloom added over `target`, which is `size` pixels.
+    fn glow_layer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer: &Layer,
+        target: &wgpu::TextureView,
+        size: [u32; 2],
+        window: [f32; 4],
+    ) {
+        let Some(glow) = layer.glow.filter(|g| g.amount > 0.0) else { return };
+        let blur = self.blur.get_or_insert_with(|| BlurRenderer::new(device));
+        let source = blur.glow_source(device, queue, size);
+        let mix = layer.mix.as_ref().map(|(_, m)| (m, window, false));
+        self.render_layer(device, queue, layer, &source, false, mix);
+        self.blur.as_mut().expect("blur renderer exists").glow(device, queue, target, &glow, size, window[3]);
     }
 
     /// Get ready to blend transitions on these layer slots (the two

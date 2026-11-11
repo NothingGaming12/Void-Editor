@@ -11,7 +11,7 @@ use void_core::{ChromaKey, Clip};
 const LABEL: &str = "Edit chroma key";
 
 /// A labelled percent field for a 0…1 value; `true` while it is being edited.
-fn percent(ui: &mut egui::Ui, label: &str, value: &mut f32, tip: &str, hint: egui::Color32) -> bool {
+pub fn percent(ui: &mut egui::Ui, label: &str, value: &mut f32, tip: &str, hint: egui::Color32) -> bool {
     ui.horizontal(|ui| {
         crate::widgets::row_label(ui, label, hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

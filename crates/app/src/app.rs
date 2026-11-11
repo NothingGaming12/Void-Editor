@@ -1247,6 +1247,8 @@ fn upload(
                 crop: l.crop,
                 text: l.native_size.is_some(),
                 mix: l.mix,
+                vignette: l.vignette.filter(|_| !unkeyed),
+                glow: l.glow.filter(|_| !unkeyed),
             }
         })
         .collect();

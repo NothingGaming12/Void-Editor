@@ -60,6 +60,8 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue)
             crop: Default::default(),
             text: true,
             mix: None,
+            vignette: None,
+            glow: None,
         })
         .collect();
     comp.draw(device, queue, &layers, W, H);

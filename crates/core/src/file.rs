@@ -38,7 +38,9 @@
 //! build would drop them on save, so it refuses v13. v14 = text animation
 //! presets, per-word caption timings and the word highlight style
 //! (`TextClip::{anim_in, anim_out, words}`, `TextStyle::highlight`); a v13 build
-//! would drop them on save, so it refuses v14.
+//! would drop them on save, so it refuses v14. v15 = per-clip `vignette` and
+//! `glow`, and the shake lane (`Project::shakes`); a v14 build would drop them
+//! on save, so it refuses v15.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -47,7 +49,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -619,6 +621,8 @@ mod v1 {
                             chroma_key: None,
                             crop: cur::Crop::NONE,
                             transition_in: None,
+                            vignette: None,
+                            glow: None,
                         })
                         .collect(),
                     volume_db: 0.0,

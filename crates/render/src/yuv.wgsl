@@ -26,6 +26,8 @@ struct Params {
     // Wipe mask: weight = smoothstep(0, 1, dot(uv, xy) + z), `uv` across the
     // output (the canvas-space edge and its feather are folded in on the CPU).
     wipe: vec4<f32>,
+    // Vignette: x amount (0..1), y softness (0..1), z 1 when on.
+    vignette: vec4<f32>,
 };
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>; // RGBA: the whole image
@@ -121,6 +123,24 @@ fn mixed(c: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(c.rgb * params.mix.y, c.a) * w;
 }
 
+// The clip's vignette: the premultiplied colour darkened towards the edges
+// of the visible (cropped) picture, alpha kept. `d` is 0 at the centre, 1 at
+// the middle of an edge and sqrt(2) in a corner; the falloff ends at the
+// corners and starts `softness` of the way in. Off: unchanged.
+fn vignetted(c: vec4<f32>, suv: vec2<f32>) -> vec4<f32> {
+    if params.vignette.z < 0.5 {
+        return c;
+    }
+    let lo = max(params.bounds.xy, vec2<f32>(0.0));
+    let hi = min(params.bounds.zw, vec2<f32>(1.0));
+    let half = max((hi - lo) * 0.5, vec2<f32>(1e-4));
+    let d = length((suv - (lo + hi) * 0.5) / half);
+    let outer = 1.41421356;
+    let inner = outer * (1.0 - max(params.vignette.y, 0.02));
+    let t = smoothstep(inner, outer, d);
+    return vec4<f32>(c.rgb * (1.0 - params.vignette.x * t), c.a);
+}
+
 @fragment
 fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
     let suv = params.crop.xy + in.uv * params.crop.zw;
@@ -130,7 +150,7 @@ fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
     }
     let y = textureSample(y_tex, samp, suv).r;
     let uv = textureSample(u_tex, samp, suv + params.chroma_offset.xy).rg;
-    return mixed(to_rgb(y, uv.x, uv.y) * cover, in.uv);
+    return mixed(vignetted(to_rgb(y, uv.x, uv.y) * cover, suv), in.uv);
 }
 
 @fragment
@@ -144,7 +164,7 @@ fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
     let c = suv + params.chroma_offset.xy;
     let u = textureSample(u_tex, samp, c).r;
     let v = textureSample(v_tex, samp, c).r;
-    return mixed(to_rgb(y, u, v) * cover, in.uv);
+    return mixed(vignetted(to_rgb(y, u, v) * cover, suv), in.uv);
 }
 
 // RGBA images: premultiplied alpha (converted at decode), times the layer opacity.
@@ -157,8 +177,8 @@ fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
     }
     let c = textureSample(y_tex, samp, suv);
     if params.key.w < 0.5 {
-        return mixed(c * params.chroma_offset.z * cover, in.uv);
+        return mixed(vignetted(c * params.chroma_offset.z * cover, suv), in.uv);
     }
     // Premultiplied in the texture: un-premultiply to key, then premultiply again.
-    return mixed(premultiply(c.rgb / max(c.a, 1e-4), c.a) * cover, in.uv);
+    return mixed(vignetted(premultiply(c.rgb / max(c.a, 1e-4), c.a) * cover, suv), in.uv);
 }

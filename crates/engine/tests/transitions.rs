@@ -120,6 +120,8 @@ fn blended(
             crop: Default::default(),
             text: false,
             mix: mix.map(|m| (1, m)),
+            vignette: None,
+            glow: None,
         }
     }
     let layers: Vec<Layer> = match transition {
@@ -238,6 +240,8 @@ fn previewed(
             crop: l.crop,
             text: false,
             mix: l.mix,
+            vignette: None,
+            glow: None,
         })
         .collect();
     let mut comp = Compositor::new();

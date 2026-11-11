@@ -1225,6 +1225,8 @@ fn composite_frame(
             crop: if native.is_some() { void_core::Crop::NONE } else { clip.crop },
             text: native.is_some(),
             mix: *mix,
+            vignette: if native.is_some() { None } else { clip.vignette },
+            glow: if native.is_some() { None } else { clip.glow },
         })
         .collect();
     // The blur lane: every block under this frame, in lane order,

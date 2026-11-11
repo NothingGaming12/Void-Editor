@@ -1,7 +1,7 @@
 //! Upload a YUV frame and convert it to an RGB output texture.
 
 use crate::{ColorSpaceExt, OUTPUT_FORMAT};
-use void_core::{ChromaKey, ColorSpace, Crop, PixelLayout, Transform};
+use void_core::{ChromaKey, ColorSpace, Crop, PixelLayout, Transform, Vignette};
 use wgpu::util::DeviceExt;
 
 /// A borrowed 8-bit image in CPU memory (4:2:0 YUV, or RGBA).
@@ -26,8 +26,8 @@ struct Planes {
 
 /// What the uniform buffer was last written for: colour space, size, crop,
 /// opacity bits, the chroma key (colour, tolerance, softness, spill bits) and
-/// the clip's crop edges.
-type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>, [u32; 4], [u32; 6]);
+/// the clip's crop edges, the transition share and the vignette.
+type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>, [u32; 4], [u32; 6], Option<[u32; 2]>);
 
 /// A layer's share of a transition: the weight its picture gets at each
 /// output pixel. The two layers of a transition are drawn with weights that
@@ -185,6 +185,7 @@ impl VideoRenderer {
                 &Crop::NONE,
                 &Mix::NONE,
                 FULL_FRAME,
+                None,
             )),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -254,7 +255,7 @@ impl VideoRenderer {
     ) -> bool {
         let recreated = self.ensure_output(device, out_w, out_h);
         let view = self.output.as_ref().map(|(_, v)| v.clone()).expect("output exists");
-        self.render(device, queue, img, 0, &view, crop, 1.0, None, &Crop::NONE, true, None);
+        self.render(device, queue, img, 0, &view, crop, 1.0, None, &Crop::NONE, None, true, None);
         recreated
     }
 
@@ -281,6 +282,7 @@ impl VideoRenderer {
         opacity: f32,
         key: Option<&ChromaKey>,
         edges: &Crop,
+        vignette: Option<&Vignette>,
         clear: bool,
         mix: Option<(&Mix, [f32; 4], bool)>,
     ) {
@@ -306,13 +308,14 @@ impl VideoRenderer {
             key_bits,
             edge_bits,
             mix_bits,
+            vignette.map(|v| [v.amount.to_bits(), v.softness.to_bits()]),
         );
         if self.params_key != Some(cache_key) {
             queue.write_buffer(
                 &self.params,
                 0,
                 bytemuck::cast_slice(&params_for(
-                    img.color, img.width, img.height, crop, opacity, key, edges, mix, window,
+                    img.color, img.width, img.height, crop, opacity, key, edges, mix, window, vignette,
                 )),
             );
             self.params_key = Some(cache_key);
@@ -640,7 +643,8 @@ fn params_for(
     edges: &Crop,
     mix: &Mix,
     window: [f32; 4],
-) -> [[f32; 4]; 10] {
+    vignette: Option<&Vignette>,
+) -> [[f32; 4]; 11] {
     let [mix0, mix1] = mix.rows(window);
     let [r, g, b] = color.yuv_to_rgb_rows();
     let [ox, oy] = color.chroma_offset_px();
@@ -662,7 +666,24 @@ fn params_for(
         crop_bounds(edges),
         mix0,
         mix1,
+        vignette.map_or([0.0; 4], |v| [v.amount, v.softness, 1.0, 0.0]),
     ]
+}
+
+/// What the vignette leaves of a pixel's colour (the shader's `vignetted`,
+/// for tests): `suv` in source texture coordinates, `bounds` from
+/// [`crop_bounds`].
+pub fn vignette_factor(v: &Vignette, suv: [f32; 2], bounds: [f32; 4]) -> f32 {
+    let lo = [bounds[0].max(0.0), bounds[1].max(0.0)];
+    let hi = [bounds[2].min(1.0), bounds[3].min(1.0)];
+    let half = [((hi[0] - lo[0]) * 0.5).max(1e-4), ((hi[1] - lo[1]) * 0.5).max(1e-4)];
+    let d = (((suv[0] - (lo[0] + hi[0]) * 0.5) / half[0]).powi(2)
+        + ((suv[1] - (lo[1] + hi[1]) * 0.5) / half[1]).powi(2))
+    .sqrt();
+    let outer = std::f32::consts::SQRT_2;
+    let inner = outer * (1.0 - v.softness.max(0.02));
+    let x = ((d - inner) / (outer - inner)).clamp(0.0, 1.0);
+    1.0 - v.amount * x * x * (3.0 - 2.0 * x)
 }
 
 /// The part of the source a cropped clip shows, as source texture

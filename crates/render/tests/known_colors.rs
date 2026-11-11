@@ -219,6 +219,8 @@ fn compositor_blends_layers() {
             crop: Default::default(),
             text: false,
             mix: None,
+            vignette: None,
+            glow: None,
         },
         Layer {
             slot: 2,
@@ -236,6 +238,8 @@ fn compositor_blends_layers() {
             crop: Default::default(),
             text: false,
             mix: None,
+            vignette: None,
+            glow: None,
         },
     ];
     let mut comp = Compositor::new();
@@ -259,6 +263,8 @@ fn compositor_blends_layers() {
             crop: Default::default(),
             text: false,
             mix: None,
+            vignette: None,
+            glow: None,
         },
         Layer {
             slot: 3,
@@ -276,6 +282,8 @@ fn compositor_blends_layers() {
             crop: Default::default(),
             text: false,
             mix: None,
+            vignette: None,
+            glow: None,
         },
     ];
     comp.draw(&device, &queue, &layers, W, H);

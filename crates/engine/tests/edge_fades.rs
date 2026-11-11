@@ -109,6 +109,8 @@ fn previewed(
             crop: l.crop,
             text: false,
             mix: l.mix,
+            vignette: None,
+            glow: None,
         })
         .collect();
     let mut comp = Compositor::new();

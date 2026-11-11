@@ -22,7 +22,8 @@ pub use captions::{CaptionItem, CaptionSetId};
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
 pub use effects::{
-    BlurBlock, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, MAX_BLUR_LANES, MIN_SHAPE_SIDE,
+    BlurBlock, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, Glow, MAX_BLUR_LANES,
+    MIN_SHAPE_SIDE, Vignette,
 };
 pub use file::{Fingerprint, ProjectFile};
 pub use markers::{Marker, MarkerId, chapter_stamp};
