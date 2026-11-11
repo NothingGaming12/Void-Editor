@@ -188,6 +188,8 @@ pub enum Purpose {
     FramePng(void_core::Time),
     /// Save the markers as a chapters text file there.
     Chapters,
+    /// Folder of the Sounds tab.
+    SoundsFolder,
     /// Relink this source to the chosen file.
     Locate(void_core::SourceId),
 }

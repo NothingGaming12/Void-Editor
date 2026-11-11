@@ -33,6 +33,10 @@ pub struct Settings {
     pub freeze_seconds: f64,
     /// Folder the Frame to PNG dialog starts in (the last one used).
     pub frame_folder: Option<PathBuf>,
+    /// Folder of the Sounds tab (sound-effects library).
+    pub sounds_folder: Option<PathBuf>,
+    /// Starred sounds, as absolute paths.
+    pub sound_favourites: Vec<String>,
     /// Export dialog: last folder, file name and every option. Kept here so a
     /// new project starts from them instead of a default path.
     pub export: void_core::file::ExportPrefs,
@@ -50,6 +54,8 @@ impl Default for Settings {
             caption_gpu: true,
             freeze_seconds: crate::frames::DEFAULT_HOLD_SECONDS,
             frame_folder: None,
+            sounds_folder: None,
+            sound_favourites: vec![],
             export: Default::default(),
         }
     }
@@ -128,5 +134,19 @@ mod tests {
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.export, s.export);
         assert_eq!(back.proxy_resolution(), s.proxy_resolution());
+    }
+
+    #[test]
+    fn sounds_folder_and_favourites_persist_and_old_files_load() {
+        let old: Settings = toml::from_str("image_seconds = 3.0").unwrap();
+        assert!(old.sounds_folder.is_none() && old.sound_favourites.is_empty());
+        let s = Settings {
+            sounds_folder: Some("/home/me/Sounds".into()),
+            sound_favourites: vec!["/home/me/Sounds/a b.wav".into(), "/home/me/Sounds/x/y.flac".into()],
+            ..Default::default()
+        };
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.sounds_folder, s.sounds_folder);
+        assert_eq!(back.sound_favourites, s.sound_favourites);
     }
 }

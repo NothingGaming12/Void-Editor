@@ -9,6 +9,7 @@ pub mod media_link;
 mod player;
 mod proxy;
 pub mod reverse;
+mod sounds;
 mod stats;
 mod text_layers;
 mod thumbs;
@@ -20,6 +21,10 @@ pub use audio_render::{MixLevels, TimelineAudio};
 pub use player::{Player, PlayerStats, ShownLayer};
 pub use proxy::{ProxyManager, ProxyResolution, ProxyStatus, fingerprint, playback_risk, proxy_path};
 pub use reverse::{ReverseManager, ReverseStatus};
+pub use sounds::{
+    Snapshot as SoundSnapshot, SoundEntry, SoundLibrary, cache_path as sound_cache_path,
+    decode_preview as decode_sound_preview, is_sound_file,
+};
 pub use text_layers::{PictureCache, TextPicture, TextPictures, render_picture, text_of};
 pub use thumbs::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail, ThumbnailWorker};
 pub use waveform::{Peaks, WaveformCache};

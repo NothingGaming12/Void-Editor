@@ -380,6 +380,7 @@ impl EditorApp {
             }
             Purpose::FramePng(at) => crate::frames::write_frame(self, &first, at, ctx),
             Purpose::Chapters => crate::markers_ui::write_chapters(self, &first),
+            Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
             Purpose::ProjectFolder => self.new_project.set_folder(&first),
             Purpose::Locate(source) => self.located(source, &first),
         }

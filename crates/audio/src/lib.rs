@@ -100,6 +100,11 @@ impl AudioOutput {
         sn.extend(samples.iter().copied());
     }
 
+    /// Samples of the current snippet still waiting to be played.
+    pub fn snippet_len(&self) -> usize {
+        self.shared.snippet.lock().len()
+    }
+
     pub fn set_playing(&self, playing: bool) {
         if playing {
             self.shared.snippet.lock().clear();

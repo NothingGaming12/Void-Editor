@@ -569,6 +569,30 @@ impl Player {
         }
     }
 
+    /// Preview a stereo clip (interleaved, already at [`Player::output_rate`])
+    /// through the audio-scrub snippet path. Unlike [`Player::play_preview`] it
+    /// does not touch playback or the clock; it is only audible while paused,
+    /// and starting playback silences it. Returns false while playing.
+    pub fn play_sound(&self, stereo: &[f32]) -> bool {
+        match &self.audio {
+            Some(a) if !self.playing => {
+                a.output.play_snippet(stereo);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a sound started with [`Player::play_sound`] is still sounding.
+    pub fn sound_playing(&self) -> bool {
+        !self.playing && self.audio.as_ref().is_some_and(|a| a.output.snippet_len() > 0)
+    }
+
+    /// Sample rate of the audio device, if there is one.
+    pub fn output_rate(&self) -> Option<u32> {
+        self.audio.as_ref().map(|a| a.output.sample_rate())
+    }
+
     /// Stop a preview started with [`Player::play_preview`].
     pub fn stop_preview(&self) {
         if let Some(a) = &self.audio {
