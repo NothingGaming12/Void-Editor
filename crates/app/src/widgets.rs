@@ -130,41 +130,67 @@ pub fn panel_title(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
 }
 
 /// Section header inside a panel: a hairline, then a semibold caption.
-pub fn section(ui: &mut Ui, theme: &Theme, title: &str) {
+pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
     ui.add_space(style::S6);
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
     ui.add_space(style::S2);
-    ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary));
+    ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary))
 }
 
-/// Section header with a control at the right (a Reset button).
-pub fn section_with<R>(ui: &mut Ui, theme: &Theme, title: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
+/// Section header with a control at the right (a Reset button); `tip` shows
+/// when hovering the title.
+pub fn section_with<R>(ui: &mut Ui, theme: &Theme, title: &str, tip: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(style::S6);
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
     ui.add_space(style::S2);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary));
+        let title =
+            ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary));
+        if !tip.is_empty() {
+            title.on_hover_text(tip);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), right).inner
     })
     .inner
 }
 
+/// A number field (or any widget drawn with button visuals) as a sunken well
+/// with a hairline border, so values read as fields and not as buttons.
+pub fn field(ui: &mut Ui, widget: impl egui::Widget) -> Response {
+    let saved = (ui.visuals().widgets.inactive, ui.spacing().interact_size.x);
+    let (well, edge) = (ui.visuals().extreme_bg_color, ui.visuals().widgets.noninteractive.bg_stroke);
+    let inactive = &mut ui.visuals_mut().widgets.inactive;
+    inactive.weak_bg_fill = well;
+    inactive.bg_fill = well;
+    inactive.bg_stroke = edge;
+    ui.spacing_mut().interact_size.x = 60.0;
+    let resp = ui.add(widget);
+    ui.visuals_mut().widgets.inactive = saved.0;
+    ui.spacing_mut().interact_size.x = saved.1;
+    resp
+}
+
+/// The label of a property row, in a fixed column (clipped if it is too long).
+pub fn row_label(ui: &mut Ui, label: &str, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(style::LABEL_W.min(ui.available_width() * 0.5), ui.spacing().interact_size.y),
+        Sense::hover(),
+    );
+    ui.painter().with_clip_rect(rect).text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(style::TEXT_BODY),
+        color,
+    );
+}
+
 /// A property row: the label in a fixed column, the control right-aligned.
 pub fn prop_row<R>(ui: &mut Ui, theme: &Theme, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(style::LABEL_W.min(ui.available_width() * 0.5), ui.spacing().interact_size.y),
-            Sense::hover(),
-        );
-        ui.painter().with_clip_rect(rect).text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(style::TEXT_BODY),
-            theme.roles.text_hint,
-        );
+        row_label(ui, label, theme.roles.text_hint);
         ui.with_layout(Layout::right_to_left(Align::Center), control).inner
     })
     .inner

@@ -4,12 +4,6 @@ use crate::app::EditorApp;
 use egui::{RichText, Sense};
 use void_core::{SourceId, StreamRef, Time};
 
-fn heading(ui: &mut egui::Ui, app: &EditorApp, text: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).size(12.0).color(app.theme.roles.text_secondary).strong());
-    ui.add_space(2.0);
-}
-
 fn fmt_duration(t: Time) -> String {
     let s = t.as_seconds().max(0.0) as u64;
     if s >= 3600 {
@@ -316,16 +310,17 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
     let r = app.theme.roles.clone();
     let ids: Vec<void_core::ClipId> =
         if app.selection.contains(&clip.id) { app.selection.iter().copied().collect() } else { vec![clip.id] };
-    ui.add_space(10.0);
+    crate::widgets::section(ui, &app.theme.clone(), "Speed");
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Speed").color(r.text_hint));
+        crate::widgets::row_label(ui, "Speed", r.text_hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let reset = ui.add_enabled(!clip.speed.is_normal(), egui::Button::new("100%").small());
             if reset.on_hover_text("Normal speed").clicked() {
                 app.set_speed(&ids, void_core::Speed::NORMAL);
             }
             let mut pct = clip.speed.as_f64() * 100.0;
-            let resp = ui.add(
+            let resp = crate::widgets::field(
+                ui,
                 egui::DragValue::new(&mut pct)
                     .range(void_core::Speed::MIN * 100.0..=void_core::Speed::MAX * 100.0)
                     .speed(1.0)
@@ -372,25 +367,26 @@ fn reverse_status(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
     let Some(need) = void_engine::reverse::clip_need(project, clip.id) else { return };
     match app.reverse.status(&need) {
         void_engine::ReverseStatus::Ready => {
-            ui.label(RichText::new("Reverse render ready").size(10.5).color(r.text_disabled));
+            ui.label(RichText::new("Reverse render ready").size(crate::style::TEXT_MICRO).color(r.text_disabled));
         }
         void_engine::ReverseStatus::Queued => {
             ui.label(
                 RichText::new("Preparing reverse (queued): a proxy frame or a hold shows meanwhile")
-                    .size(10.5)
+                    .size(crate::style::TEXT_MICRO)
                     .color(r.warning),
             );
         }
         void_engine::ReverseStatus::Building(f) => {
             ui.label(
                 RichText::new(format!("Preparing reverse {:.0}%: a proxy frame or a hold shows meanwhile", f * 100.0))
-                    .size(10.5)
+                    .size(crate::style::TEXT_MICRO)
                     .color(r.warning),
             );
         }
         void_engine::ReverseStatus::Failed(e) => {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Reverse render failed").size(10.5).color(r.danger)).on_hover_text(e);
+                ui.label(RichText::new("Reverse render failed").size(crate::style::TEXT_MICRO).color(r.danger))
+                    .on_hover_text(e);
                 if ui.small_button("Retry").clicked() {
                     app.reverse.retry();
                     app.reverse.request(project);
@@ -419,11 +415,8 @@ pub fn audio_targets(
 fn audio_section(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Project, targets: &[void_core::ClipId]) {
     let r = app.theme.roles.clone();
     let Some((_, clip)) = project.clip(targets[0]) else { return };
-    if targets.len() > 1 {
-        ui.add_space(4.0);
-    }
-    ui.add_space(10.0);
-    ui.label(RichText::new("Audio").color(r.text_hint));
+    crate::widgets::section(ui, &app.theme.clone(), "Audio")
+        .on_hover_text("Fades can also be dragged on the clip's top corners.");
     let (mut gain, mut fade_in, mut fade_out) =
         (clip.gain_db, clip.fade_in.as_seconds() as f32, clip.fade_out.as_seconds() as f32);
     let max_fade = clip.duration.as_seconds() as f32;
@@ -431,9 +424,9 @@ fn audio_section(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Pr
     // A labelled drag value; Some(done) when it changed (done = gesture over).
     let control = |ui: &mut egui::Ui, label: &str, dv: egui::DragValue| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(r.text_hint));
+            crate::widgets::row_label(ui, label, r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let resp = ui.add(dv);
+                let resp = crate::widgets::field(ui, dv);
                 (resp.changed() || resp.drag_stopped() || resp.lost_focus())
                     .then(|| !resp.dragged() && !resp.has_focus())
             })
@@ -476,7 +469,6 @@ fn audio_section(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Pr
         }
         edit = Some(("Fade out", p, done));
     }
-    ui.label(RichText::new("Fades can also be dragged on the clip's top corners.").size(10.5).color(r.text_disabled));
     if let Some((label, p, done)) = edit {
         app.apply_live(label, p, done);
     }
@@ -488,17 +480,11 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
 
 fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
-    heading(ui, app, "Properties");
-    ui.separator();
+    let theme = app.theme.clone();
+    crate::widgets::panel_title(ui, &theme, "Properties");
+    ui.add_space(crate::style::S2);
     let project = app.player.project().clone();
-    let row = |ui: &mut egui::Ui, k: &str, v: String| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(k).color(r.text_hint));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(v).color(r.text))
-            });
-        });
-    };
+    let row = |ui: &mut egui::Ui, k: &str, v: String| crate::widgets::value_row(ui, &theme, k, v);
     if let Some(z) = crate::zoom_ui::selected(&project, &app.selection).cloned() {
         crate::zoom_ui::properties(app, ui, &z);
         return;
@@ -515,15 +501,14 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
     let first = app.selection.iter().next().copied();
     if app.selection.len() > 1 {
         let n = app.selection.len();
-        ui.label(RichText::new(format!("{n} clips selected")).color(r.text_hint));
-        ui.add_space(4.0);
+        ui.label(RichText::new(format!("{n} clips selected")).size(crate::style::TEXT_SMALL).color(r.text_hint));
     }
     match first.and_then(|id| project.clip(id)) {
         Some((track, clip)) => {
             let source = project.source(clip.source);
             let title = if clip.is_text() { "Text" } else { source.map_or("missing", |s| s.name.as_str()) };
-            ui.label(RichText::new(title).color(r.text).strong());
-            ui.add_space(4.0);
+            ui.label(RichText::new(title).color(r.text).font(crate::style::semibold(crate::style::TEXT_BODY)));
+            crate::widgets::section(ui, &theme, "Clip");
             row(ui, "Track", track.name.clone());
             row(
                 ui,
@@ -551,17 +536,19 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 crate::text_props::show(app, ui, clip);
             }
             if matches!(clip.stream, StreamRef::Video | StreamRef::Text) {
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Transform").color(r.text_hint));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::widgets::section_with(
+                    ui,
+                    &theme,
+                    "Transform",
+                    "Drag on the preview to move; drag a corner to resize.",
+                    |ui| {
                         let reset = ui.add_enabled(!clip.transform.is_identity(), egui::Button::new("Reset").small());
                         if reset.on_hover_text("Fit the frame, centred, opaque").clicked() {
                             let id = clip.id;
                             app.edit("Reset transform", |p| p.set_transform(id, void_core::Transform::IDENTITY));
                         }
-                    });
-                });
+                    },
+                );
                 let t = clip.transform;
                 // Percent fields: position as % of the frame, scale and opacity as %.
                 let mut v = [t.x * 100.0, t.y * 100.0, t.scale * 100.0, t.opacity * 100.0];
@@ -574,9 +561,10 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 let mut live = None;
                 for (i, (label, range, speed)) in fields.into_iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).color(r.text_hint));
+                        crate::widgets::row_label(ui, label, r.text_hint);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let resp = ui.add(
+                            let resp = crate::widgets::field(
+                                ui,
                                 egui::DragValue::new(&mut v[i])
                                     .range(range)
                                     .speed(speed)
@@ -600,11 +588,6 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     p.set_transform(clip.id, nt);
                     app.apply_live("Transform", p, done);
                 }
-                ui.label(
-                    RichText::new("Drag on the preview to move; drag a corner to resize.")
-                        .size(10.5)
-                        .color(r.text_disabled),
-                );
             }
             if clip.stream == StreamRef::Video {
                 crate::crop_props::show(app, ui, clip);
@@ -619,10 +602,11 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             }
         }
         None => {
-            ui.label(RichText::new("Nothing selected").color(r.text_hint));
-            ui.add_space(8.0);
-            row(ui, "Project", format!("{}×{} @ {} fps", project.width, project.height, project.frame_rate));
+            ui.label(RichText::new("Nothing selected").size(crate::style::TEXT_SMALL).color(r.text_hint));
+            crate::widgets::section(ui, &theme, "Project");
+            row(ui, "Format", format!("{}×{} @ {} fps", project.width, project.height, project.frame_rate));
             row(ui, "Duration", project.duration().to_string());
+            ui.add_space(crate::style::S2);
             ui.horizontal(|ui| {
                 if ui.button("Project settings…").on_hover_text("Resolution and frame rate").clicked() {
                     app.new_project.open_settings(project.width, project.height, project.frame_rate);
@@ -632,11 +616,13 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     app.request(crate::session::Pending::Close, &ctx);
                 }
             });
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Image length").color(r.text_hint));
+            crate::widgets::section(ui, &theme, "Defaults");
+            crate::widgets::prop_row(ui, &theme, "Image length", |ui| {
                 let mut secs = app.settings.image_seconds;
-                let resp = ui.add(egui::DragValue::new(&mut secs).range(0.1..=3600.0).speed(0.1).suffix(" s"));
+                let resp = crate::widgets::field(
+                    ui,
+                    egui::DragValue::new(&mut secs).range(0.1..=3600.0).speed(0.1).suffix(" s"),
+                );
                 if resp.changed() {
                     app.settings.image_seconds = secs;
                 }
@@ -647,10 +633,10 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     "Length of still images when placed on the timeline (drag a clip's edge to change one)",
                 );
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Transition length").color(r.text_hint));
+            crate::widgets::prop_row(ui, &theme, "Transition", |ui| {
                 let mut secs = app.settings.transition_seconds;
-                let resp = ui.add(
+                let resp = crate::widgets::field(
+                    ui,
                     egui::DragValue::new(&mut secs)
                         .range(0.05..=void_core::MAX_TRANSITION_SECONDS)
                         .speed(0.01)
@@ -665,19 +651,15 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 }
                 resp.on_hover_text("Length of a new transition (Ctrl+D, or right-click a cut on the timeline)");
             });
-            ui.add_space(12.0);
-            ui.label(RichText::new("Proxy quality").color(r.text_hint));
+            crate::widgets::section(ui, &theme, "Proxy quality");
             let current = app.proxies.resolution();
             let mut chosen = current;
-            ui.horizontal(|ui| {
-                for res in void_engine::ProxyResolution::ALL {
-                    ui.selectable_value(&mut chosen, res, res.label());
-                }
-            });
-            ui.label(
-                RichText::new(format!("Used while scrubbing. Cache: {:.1} GB", app.proxies.cache_bytes() as f64 / 1e9))
-                    .size(10.5)
-                    .color(r.text_disabled),
+            let options = void_engine::ProxyResolution::ALL.map(|res| (res, res.label()));
+            crate::widgets::segmented(ui, &theme, &mut chosen, &options);
+            crate::widgets::hint(
+                ui,
+                &theme,
+                format!("Used while scrubbing. Cache: {:.1} GB", app.proxies.cache_bytes() as f64 / 1e9),
             );
             if chosen != current {
                 app.set_proxy_resolution(chosen);

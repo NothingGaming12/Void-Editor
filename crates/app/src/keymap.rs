@@ -339,7 +339,7 @@ impl Keymap {
                             egui::RichText::new(format!(
                                 "Remap in {path} ([bindings] action = [\"Ctrl+K\"]), then F5."
                             ))
-                            .size(11.0)
+                            .size(crate::style::TEXT_SMALL)
                             .color(r.text_hint),
                         );
                     },

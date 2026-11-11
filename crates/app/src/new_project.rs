@@ -196,9 +196,15 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 });
                 if d.res == RESOLUTIONS.len() {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut d.custom[0]).range(16..=8192).suffix(" px"));
+                        crate::widgets::field(
+                            ui,
+                            egui::DragValue::new(&mut d.custom[0]).range(16..=8192).suffix(" px"),
+                        );
                         ui.label("×");
-                        ui.add(egui::DragValue::new(&mut d.custom[1]).range(16..=8192).suffix(" px"));
+                        crate::widgets::field(
+                            ui,
+                            egui::DragValue::new(&mut d.custom[1]).range(16..=8192).suffix(" px"),
+                        );
                     });
                 }
             });
@@ -213,7 +219,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     ui.selectable_value(&mut d.fps, FRAME_RATES.len(), "Custom");
                 });
                 if d.fps == FRAME_RATES.len() {
-                    ui.add(egui::DragValue::new(&mut d.custom_fps).range(1..=240).suffix(" fps"));
+                    crate::widgets::field(ui, egui::DragValue::new(&mut d.custom_fps).range(1..=240).suffix(" fps"));
                 }
             });
             ui.end_row();
@@ -222,13 +228,17 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             && let Ok(spec) = d.spec()
         {
             ui.add_space(4.0);
-            ui.label(RichText::new(format!("Saved as {}", spec.path().display())).size(11.0).color(r.text_disabled));
+            ui.label(
+                RichText::new(format!("Saved as {}", spec.path().display()))
+                    .size(crate::style::TEXT_SMALL)
+                    .color(r.text_disabled),
+            );
         }
         if d.mode == Mode::Settings {
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Clips keep their timing; the preview and export use the new size and rate.")
-                    .size(11.0)
+                    .size(crate::style::TEXT_SMALL)
                     .color(r.text_disabled),
             );
         }

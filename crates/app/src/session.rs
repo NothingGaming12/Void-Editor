@@ -843,7 +843,7 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
                         ui.add(egui::Label::new(RichText::new(&issue.name).color(r.text)).truncate());
                         let why = if issue.replaced { "replaced by a different file at" } else { "was at" };
                         let path = issue.expected.display().to_string();
-                        ui.add(egui::Label::new(RichText::new(format!("{why} {path}")).size(11.0).color(r.text_hint)).truncate())
+                        ui.add(egui::Label::new(RichText::new(format!("{why} {path}")).size(crate::style::TEXT_SMALL).color(r.text_hint)).truncate())
                             .on_hover_text(path);
                     });
                     let button = ui.button("Locate…");
@@ -947,7 +947,7 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
                     let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
                     ui.label(
                         RichText::new(if exists { dir } else { format!("{dir} (missing)") })
-                            .size(11.0)
+                            .size(crate::style::TEXT_SMALL)
                             .color(r.text_hint),
                     );
                     if ui.small_button("×").on_hover_text("Remove from list").clicked() {

@@ -228,7 +228,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
 /// A labelled row, controls right-aligned.
 fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(hint));
+        crate::widgets::row_label(ui, label, hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
     })
     .inner
@@ -239,7 +239,7 @@ fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(
 pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     let r = app.theme.roles.clone();
     let project = app.player.project().clone();
-    ui.label(RichText::new("Zoom").color(r.text).strong());
+    ui.label(RichText::new("Zoom").color(r.text).font(crate::style::semibold(crate::style::TEXT_BODY)));
     ui.add_space(4.0);
     for (k, v) in
         [("Start", block.start.to_string()), ("End", block.end().to_string()), ("Duration", block.duration.to_string())]
@@ -256,7 +256,8 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
         }
     };
     row(ui, "Amount", r.text_hint, |ui| {
-        let resp = ui.add(
+        let resp = crate::widgets::field(
+            ui,
             egui::DragValue::new(&mut params.amount)
                 .range(MIN_ZOOM_AMOUNT..=MAX_ZOOM_AMOUNT)
                 .speed(0.01)
@@ -271,7 +272,8 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     let (mut ease_in, mut ease_out) = (secs(block.ease_in), secs(block.ease_out));
     let total = secs(block.duration);
     row(ui, "Ease in", r.text_hint, |ui| {
-        let resp = ui.add(
+        let resp = crate::widgets::field(
+            ui,
             egui::DragValue::new(&mut ease_in)
                 .range(0.0..=(total - ease_out).max(0.0))
                 .speed(0.02)
@@ -281,7 +283,8 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
         note(&resp.on_hover_text("Time to reach full zoom (a smooth curve)"));
     });
     row(ui, "Ease out", r.text_hint, |ui| {
-        let resp = ui.add(
+        let resp = crate::widgets::field(
+            ui,
             egui::DragValue::new(&mut ease_out)
                 .range(0.0..=(total - ease_in).max(0.0))
                 .speed(0.02)
@@ -296,8 +299,10 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     let mut focus = [block.focus[0] * 100.0, block.focus[1] * 100.0];
     for (i, label) in ["Focus X", "Focus Y"].into_iter().enumerate() {
         row(ui, label, r.text_hint, |ui| {
-            let resp = ui
-                .add(egui::DragValue::new(&mut focus[i]).range(0.0..=100.0).speed(0.25).fixed_decimals(1).suffix(" %"));
+            let resp = crate::widgets::field(
+                ui,
+                egui::DragValue::new(&mut focus[i]).range(0.0..=100.0).speed(0.25).fixed_decimals(1).suffix(" %"),
+            );
             note(&resp.on_hover_text("What the zoom centres on, as a position in the frame"));
         });
     }
@@ -326,7 +331,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     }
     ui.label(
         RichText::new("Drag the rectangle on the preview to move the focus, a corner to change the amount, or draw a new one. Delete removes the block.")
-            .size(10.5)
+            .size(crate::style::TEXT_MICRO)
             .color(r.text_disabled),
     );
 }

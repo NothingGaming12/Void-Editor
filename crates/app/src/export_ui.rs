@@ -443,7 +443,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         if !has_marks {
                             ui.label(
                                 RichText::new("No in/out marks set. Press I and O on the timeline to export a range.")
-                                    .size(11.0)
+                                    .size(crate::style::TEXT_SMALL)
                                     .color(r.text_disabled),
                             );
                         }
@@ -484,7 +484,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     Phase::Failed(e) => {
                         ui.label(RichText::new("Export failed (no file written):").color(r.danger));
                         ui.add(
-                            egui::Label::new(RichText::new(e).monospace().size(11.0).color(r.text)).selectable(true),
+                            egui::Label::new(RichText::new(e).monospace().size(crate::style::TEXT_SMALL).color(r.text))
+                                .selectable(true),
                         );
                     }
                     phase => {
@@ -598,7 +599,12 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
         ui.horizontal(|ui| {
             let preset = d.output(project);
             let mut mbps = d.mbps(&preset);
-            if ui.add(egui::DragValue::new(&mut mbps).range(1.0..=400.0).speed(0.25).suffix(" Mbit/s")).changed() {
+            if crate::widgets::field(
+                ui,
+                egui::DragValue::new(&mut mbps).range(1.0..=400.0).speed(0.25).suffix(" Mbit/s"),
+            )
+            .changed()
+            {
                 d.bitrate = Some(mbps);
             }
             ui.selectable_value(&mut d.rate_mode, RateMode::Vbr, "Variable")
@@ -694,7 +700,7 @@ fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, p
 fn audio_bitrate(d: &mut ExportDialog, ui: &mut egui::Ui, format: AudioFormat) {
     let Some((lo, hi)) = format.kbps_range() else { return };
     let mut kbps = d.audio_kbps.unwrap_or_else(|| format.default_kbps(1));
-    if ui.add(egui::DragValue::new(&mut kbps).range(lo..=hi).suffix(" kbit/s")).changed() {
+    if crate::widgets::field(ui, egui::DragValue::new(&mut kbps).range(lo..=hi).suffix(" kbit/s")).changed() {
         d.audio_kbps = Some(kbps);
     }
 }

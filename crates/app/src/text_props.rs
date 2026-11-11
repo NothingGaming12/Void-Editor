@@ -35,7 +35,7 @@ impl Change {
 /// A labelled row: the label on the left, controls right-aligned.
 fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(hint));
+        crate::widgets::row_label(ui, label, hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
     })
     .inner
@@ -60,7 +60,8 @@ fn color_button(ui: &mut egui::Ui, salt: &str, c: &mut Rgba) -> Change {
 }
 
 fn amount(ui: &mut egui::Ui, v: &mut f32, max: f32, suffix: &str, tip: &str) -> Change {
-    let resp = ui.add(egui::DragValue::new(v).range(0.0..=max).speed(0.25).max_decimals(1).suffix(suffix));
+    let resp =
+        crate::widgets::field(ui, egui::DragValue::new(v).range(0.0..=max).speed(0.25).max_decimals(1).suffix(suffix));
     let ch = Change::of_drag(&resp);
     resp.on_hover_text(tip);
     ch
@@ -111,7 +112,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     if let Some(set) = set {
         caption_set_controls(app, ui, clip, set);
     }
-    ui.add_space(8.0);
+    let theme = app.theme.clone();
+    crate::widgets::section(ui, &theme, "Text");
     let resp = ui.add(
         TextEdit::multiline(&mut tc.text).desired_rows(3).desired_width(f32::INFINITY).hint_text("Type some text"),
     );
@@ -122,7 +124,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     change.merge(font_picker(ui, &mut tc.style.family));
     let st = &mut tc.style;
     row(ui, "Size", hint, |ui| {
-        let resp = ui.add(
+        let resp = crate::widgets::field(
+            ui,
             egui::DragValue::new(&mut st.size)
                 .range(void_core::TextStyle::MIN_SIZE..=void_core::TextStyle::MAX_SIZE)
                 .speed(0.5)
@@ -148,7 +151,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     });
     row(ui, "Colour", hint, |ui| change.merge(color_button(ui, "fill", &mut st.color)));
 
-    ui.add_space(6.0);
+    crate::widgets::section(ui, &theme, "Effects");
     // Effects: a tick turns each on; its colour and amounts follow.
     let mut outline = st.outline_width > 0.0;
     let mut shadow = st.shadow_distance > 0.0;
@@ -183,14 +186,17 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         change.merge(Change::Done);
     }
 
-    ui.add_space(6.0);
+    crate::widgets::section(ui, &theme, "Fade")
+        .on_hover_text("Opacity ramps linearly (also draggable on the clip's top corners)");
     let max_fade = clip.duration.as_seconds() as f32;
     let (mut fade_in, mut fade_out) = (clip.fade_in.as_seconds() as f32, clip.fade_out.as_seconds() as f32);
     let mut fade_edit = None;
     for (label, value, edge) in [("Fade in", &mut fade_in, Edge::Start), ("Fade out", &mut fade_out, Edge::End)] {
         row(ui, label, hint, |ui| {
-            let resp =
-                ui.add(egui::DragValue::new(value).range(0.0..=max_fade).speed(0.02).fixed_decimals(2).suffix(" s"));
+            let resp = crate::widgets::field(
+                ui,
+                egui::DragValue::new(value).range(0.0..=max_fade).speed(0.02).fixed_decimals(2).suffix(" s"),
+            );
             if resp.changed() {
                 fade_edit = Some((edge, Time::from_seconds(*value as f64)));
             }
@@ -248,7 +254,11 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
     let r = app.theme.roles.clone();
     let members = app.project.caption_set_clips(set);
     ui.add_space(8.0);
-    ui.label(RichText::new(format!("Generated caption ({} in this set)", members.len())).color(r.text).strong());
+    ui.label(
+        RichText::new(format!("Generated caption ({} in this set)", members.len()))
+            .color(r.text)
+            .font(crate::style::semibold(crate::style::TEXT_BODY)),
+    );
     ui.checkbox(&mut app.captions.edit_all, "Edit style for all captions together").on_hover_text(
         "On: font, size, colours and effects apply to every caption of the set as you change them. Each caption keeps its own words",
     );

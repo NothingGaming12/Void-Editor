@@ -156,12 +156,12 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
     let video = placed.iter().find(|p| is_video(p));
     let shown = video.unwrap_or(first).transition;
     let title = if video.is_some() { "Transition" } else { "Audio crossfade" };
-    ui.label(RichText::new(title).color(r.text).strong());
+    ui.label(RichText::new(title).color(r.text).font(crate::style::semibold(crate::style::TEXT_BODY)));
     ui.add_space(6.0);
     let mut kind = shown.kind;
     if video.is_some() {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Type").color(r.text_hint));
+            crate::widgets::row_label(ui, "Type", r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::ComboBox::from_id_salt("transition-kind").selected_text(kind.label()).show_ui(ui, |ui| {
                     for k in TransitionKind::ALL {
@@ -179,9 +179,10 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
     let mut secs = shown.duration.as_seconds();
     let mut live = None;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Length").color(r.text_hint));
+        crate::widgets::row_label(ui, "Length", r.text_hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let resp = ui.add(
+            let resp = crate::widgets::field(
+                ui,
                 egui::DragValue::new(&mut secs)
                     .range(frame..=limit.as_seconds().max(frame))
                     .speed(0.01)
@@ -210,7 +211,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
     } else {
         "Both clips play across the cut, one fading out as the other fades in (equal power)."
     };
-    ui.label(RichText::new(note).size(10.5).color(r.text_disabled));
+    ui.label(RichText::new(note).size(crate::style::TEXT_MICRO).color(r.text_disabled));
 }
 
 #[cfg(test)]

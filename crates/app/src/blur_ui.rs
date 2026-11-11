@@ -253,7 +253,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
 /// A labelled row, controls right-aligned.
 fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).color(hint));
+        crate::widgets::row_label(ui, label, hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
     })
     .inner
@@ -263,7 +263,7 @@ fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(
 /// each gesture is one undo step; the rest are single edits.
 pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
     let r = app.theme.roles.clone();
-    ui.label(RichText::new("Blur").color(r.text).strong());
+    ui.label(RichText::new("Blur").color(r.text).font(crate::style::semibold(crate::style::TEXT_BODY)));
     ui.add_space(4.0);
     for (k, v) in
         [("Start", block.start.to_string()), ("End", block.end().to_string()), ("Duration", block.duration.to_string())]
@@ -291,8 +291,11 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
     if block.kind != BlurKind::BlackBox {
         let mut strength = block.strength * 100.0;
         let resp = row(ui, "Strength", r.text_hint, |ui| {
-            ui.add(egui::DragValue::new(&mut strength).range(0.0..=100.0).speed(0.5).fixed_decimals(0).suffix(" %"))
-                .on_hover_text("Blur radius, or the size of the mosaic squares")
+            crate::widgets::field(
+                ui,
+                egui::DragValue::new(&mut strength).range(0.0..=100.0).speed(0.5).fixed_decimals(0).suffix(" %"),
+            )
+            .on_hover_text("Blur radius, or the size of the mosaic squares")
         });
         if resp.changed() {
             let mut params = block.clone();
@@ -374,7 +377,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
         RichText::new(
             "Drag a region on the preview to move it, a corner to resize, or draw a new one. Delete removes the block.",
         )
-        .size(10.5)
+        .size(crate::style::TEXT_MICRO)
         .color(r.text_disabled),
     );
 }
