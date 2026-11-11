@@ -274,6 +274,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         return;
     }
     let r = app.theme.roles.clone();
+    let theme = app.theme.clone();
     let busy = app.tts.rendering.is_some();
     let previewing = app.tts.previewing();
     if previewing {
@@ -281,9 +282,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     }
     let (mut do_preview, mut do_add, mut cancel, mut stop) = (false, false, false, false);
     let d = &mut app.tts;
-    let modal = egui::Modal::new(egui::Id::unique("tts")).show(ctx, |ui| {
+    let modal = crate::widgets::modal(ctx, egui::Id::unique("tts")).show(ctx, |ui| {
         ui.set_width(440.0);
-        ui.label(RichText::new("Text to speech").strong().size(15.0).color(r.text));
+        crate::widgets::dialog_title(ui, &theme, "Text to speech");
+        crate::widgets::dialog_spacing(ui);
         ui.add_space(8.0);
         if d.available == Some(false) {
             ui.label(RichText::new("espeak-ng isn't installed.").color(r.warning));
@@ -322,19 +324,19 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         if let Some(e) = &d.error {
             ui.label(RichText::new(e).color(r.danger));
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
             let ok = problem.is_none() && !busy;
+            do_add = ui
+                .add_enabled_ui(ok, |ui| crate::widgets::primary_button(ui, &theme, "Add"))
+                .inner
+                .on_hover_text("Render to the project's media folder and place it at the playhead")
+                .clicked();
+            cancel = ui.button("Close").clicked();
             if previewing {
                 stop = ui.button("Stop").clicked();
             } else {
                 do_preview = ui.add_enabled(ok, egui::Button::new("Preview")).clicked();
             }
-            do_add = ui
-                .add_enabled(ok, egui::Button::new("Add"))
-                .on_hover_text("Render to the project's media folder and place it at the playhead")
-                .clicked();
-            cancel = ui.button("Close").clicked();
             if busy {
                 ui.spinner();
             }

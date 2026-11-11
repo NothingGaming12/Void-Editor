@@ -362,17 +362,18 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let offline_count = app.offline.len();
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
     let mut start_now = false;
+    let theme = app.theme.clone();
     egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).default_width(460.0).show(
         ctx,
         |ui| {
             let d = &mut app.export;
             let dialogs = &app.dialogs;
             let busy = d.busy();
+            crate::widgets::dialog_spacing(ui);
             ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal(|ui| {
                     let was_simple = d.simple;
-                    ui.selectable_value(&mut d.simple, true, "Simple");
-                    ui.selectable_value(&mut d.simple, false, "Advanced");
+                    crate::widgets::segmented(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
                     if was_simple && !d.simple && d.bitrate.is_none() {
                         // Advanced starts from what Simple was about to use.
                         d.bitrate = Some((d.mbps(&d.output(&project)) * 4.0).round() / 4.0);
@@ -414,8 +415,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
                     label(ui, "Export");
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut d.audio_only, false, "Video");
-                        ui.selectable_value(&mut d.audio_only, true, "Audio only");
+                        crate::widgets::segmented(
+                            ui,
+                            &theme,
+                            &mut d.audio_only,
+                            &[(false, "Video"), (true, "Audio only")],
+                        );
                     });
                     ui.end_row();
 
@@ -461,7 +466,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 format!(" · {}×{} @ {} fps", p.width, p.height, p.fps)
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("About {}", fmt_size(bytes))).strong().color(r.text));
+                ui.label(
+                    RichText::new(format!("About {}", fmt_size(bytes)))
+                        .font(crate::style::semibold(crate::style::TEXT_BODY))
+                        .color(r.text),
+                );
                 ui.label(RichText::new(format!("· {}{detail}", fmt_len(seconds))).color(r.text_hint));
             })
             .response
@@ -506,13 +515,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                             ),
                         };
                         ui.add(egui::ProgressBar::new(p.fraction()).show_percentage().fill(r.accent));
-                        ui.label(RichText::new(text).size(11.5).color(r.text_hint));
+                        ui.label(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint));
                         ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     }
                 }
             }
 
-            ui.horizontal(|ui| {
+            // Buttons at the right (added right to left); notes fill the left.
+            crate::widgets::dialog_footer(ui, &theme, |ui| {
                 if busy {
                     if ui.button("Cancel export").clicked()
                         && let Some(j) = &d.job
@@ -522,15 +532,28 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     return;
                 }
                 if d.confirm_replace {
-                    ui.label(RichText::new("File exists. Replace it?").color(r.warning));
-                    if ui.button("Replace").clicked() {
+                    if crate::widgets::danger_button(ui, &theme, "Replace").clicked() {
                         d.confirm_replace = false;
                         start_now = true;
                     }
                     if ui.button("Keep it").clicked() {
                         d.confirm_replace = false;
                     }
+                    ui.label(RichText::new("File exists. Replace it?").color(r.warning));
                     return;
+                }
+                let problem = d.path_problem(&default_name);
+                let ready = problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0;
+                let export = ui.add_enabled_ui(ready, |ui| crate::widgets::primary_button(ui, &theme, "Export")).inner;
+                if export.clicked() {
+                    if d.path(&default_name).exists() {
+                        d.confirm_replace = true;
+                    } else {
+                        start_now = true;
+                    }
+                }
+                if let Some(p) = problem {
+                    ui.label(RichText::new(p).color(r.danger));
                 }
                 // Never export with clips silently missing.
                 if offline_count > 0 {
@@ -538,18 +561,6 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         RichText::new(format!("{offline_count} media file(s) offline: relink them before exporting."))
                             .color(r.danger),
                     );
-                }
-                let problem = d.path_problem(&default_name);
-                if let Some(p) = problem {
-                    ui.label(RichText::new(p).color(r.danger));
-                }
-                let ready = problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0;
-                if ui.add_enabled(ready, egui::Button::new(RichText::new("Export").strong())).clicked() {
-                    if d.path(&default_name).exists() {
-                        d.confirm_replace = true;
-                    } else {
-                        start_now = true;
-                    }
                 }
             });
         },

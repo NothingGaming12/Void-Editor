@@ -248,9 +248,9 @@ pub fn remove_media_prompt(app: &mut EditorApp, ctx: &egui::Context) {
     let (name, clips) = (source.name.clone(), app.project.clips_using(id));
     let r = app.theme.roles.clone();
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("remove-media")).show(ctx, |ui| {
+    crate::widgets::modal(ctx, egui::Id::unique("remove-media")).show(ctx, |ui| {
         ui.set_max_width(400.0);
-        ui.label(RichText::new(format!("Remove “{name}”?")).strong());
+        crate::widgets::dialog_title(ui, &app.theme.clone(), &format!("Remove “{name}”?"));
         ui.label(
             RichText::new(format!(
                 "It's used by {clips} clip{} on the timeline. Removing the media removes those clips too (Ctrl+Z undoes it).",
@@ -260,8 +260,8 @@ pub fn remove_media_prompt(app: &mut EditorApp, ctx: &egui::Context) {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let remove = ui.button(RichText::new(format!("Remove media and its {clips} clips")).color(r.danger));
-            if remove.clicked() {
+            let label = format!("Remove media and its {clips} clips");
+            if crate::widgets::danger_button(ui, &app.theme.clone(), &label).clicked() {
                 choice = Some(true);
             }
             let cancel = ui.button("Cancel");
@@ -1065,9 +1065,9 @@ pub fn delete_track_prompt(app: &mut EditorApp, ctx: &egui::Context) {
     let (name, clips) = (track.name.clone(), track.clips.len());
     let r = app.theme.roles.clone();
     let mut choice = None;
-    egui::Modal::new(egui::Id::unique("delete-track")).show(ctx, |ui| {
+    crate::widgets::modal(ctx, egui::Id::unique("delete-track")).show(ctx, |ui| {
         ui.set_max_width(380.0);
-        ui.label(RichText::new(format!("Delete track {name}?")).strong());
+        crate::widgets::dialog_title(ui, &app.theme.clone(), &format!("Delete track {name}?"));
         ui.label(
             RichText::new(format!(
                 "It has {clips} clip{}; they're deleted with it (Ctrl+Z undoes it).",
@@ -1077,7 +1077,8 @@ pub fn delete_track_prompt(app: &mut EditorApp, ctx: &egui::Context) {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button(RichText::new(format!("Delete {name} and its clips")).color(r.danger)).clicked() {
+            if crate::widgets::danger_button(ui, &app.theme.clone(), &format!("Delete {name} and its clips")).clicked()
+            {
                 choice = Some(true);
             }
             let cancel = ui.button("Cancel");

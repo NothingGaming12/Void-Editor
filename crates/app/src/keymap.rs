@@ -313,23 +313,39 @@ impl Keymap {
                             for &a in Action::ALL {
                                 if a.group() != group {
                                     group = a.group();
-                                    ui.label(egui::RichText::new(group).strong().color(r.accent));
+                                    ui.label(
+                                        egui::RichText::new(group)
+                                            .font(crate::style::semibold(crate::style::TEXT_BODY))
+                                            .color(r.accent),
+                                    );
                                     ui.end_row();
                                 }
                                 ui.label(egui::RichText::new(a.label()).color(r.text));
-                                let keys: Vec<String> = self.bindings(a).iter().map(|b| b.label()).collect();
-                                ui.label(
-                                    egui::RichText::new(if keys.is_empty() { "—".into() } else { keys.join("   ") })
-                                        .monospace()
-                                        .color(r.text_secondary),
-                                );
+                                // Each binding as a key cap; a dash when the action has none.
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = crate::style::S4;
+                                    for b in self.bindings(a) {
+                                        crate::widgets::key_cap(ui, theme, &b.label());
+                                    }
+                                    if self.bindings(a).is_empty() {
+                                        ui.label(egui::RichText::new("—").color(r.text_disabled));
+                                    }
+                                });
                                 ui.end_row();
                             }
-                            ui.label(egui::RichText::new("Mouse").strong().color(r.accent));
+                            ui.label(
+                                egui::RichText::new("Mouse")
+                                    .font(crate::style::semibold(crate::style::TEXT_BODY))
+                                    .color(r.accent),
+                            );
                             ui.end_row();
                             for (gesture, what) in MOUSE {
                                 ui.label(egui::RichText::new(*what).color(r.text));
-                                ui.label(egui::RichText::new(*gesture).monospace().color(r.text_secondary));
+                                ui.label(
+                                    egui::RichText::new(*gesture)
+                                        .font(crate::style::mono(crate::style::TEXT_SMALL))
+                                        .color(r.text_secondary),
+                                );
                                 ui.end_row();
                             }
                         });

@@ -286,11 +286,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let sets = project.caption_sets().len();
     let marked = project.marked_range();
 
+    let theme = app.theme.clone();
     let d = &mut app.captions;
     let busy = d.running();
-    let modal = egui::Modal::new(egui::Id::unique("captions")).show(ctx, |ui| {
+    let modal = crate::widgets::modal(ctx, egui::Id::unique("captions")).show(ctx, |ui| {
         ui.set_width(520.0);
-        ui.label(RichText::new("Generate captions").strong().size(15.0).color(r.text));
+        crate::widgets::dialog_title(ui, &theme, "Generate captions");
+        crate::widgets::dialog_spacing(ui);
         ui.label(
             RichText::new("Transcribes one audio track on this computer (nothing is uploaded) into text clips.")
                 .color(r.text_hint),
@@ -460,14 +462,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 remove_all = ui.small_button("Remove them all").clicked();
             });
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
             if busy {
                 cancel_job = ui.button("Cancel").clicked();
             } else {
                 let ok = d.track.is_some() && d.is_installed(model_id);
                 generate = ui
-                    .add_enabled(ok, egui::Button::new("Generate"))
+                    .add_enabled_ui(ok, |ui| crate::widgets::primary_button(ui, &theme, "Generate"))
+                    .inner
                     .on_disabled_hover_text(if d.track.is_none() {
                         "Choose an audio track"
                     } else {

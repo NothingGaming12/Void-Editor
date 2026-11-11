@@ -282,6 +282,11 @@ pub fn key_cap(ui: &mut Ui, theme: &Theme, text: &str) {
     }
 }
 
+/// A modal dialog with the window frame (raised fill, outline, shadow, 12 px padding).
+pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+    egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style()))
+}
+
 /// Title line of a modal dialog (windows have their own title bar).
 pub fn dialog_title(ui: &mut Ui, theme: &Theme, title: &str) {
     ui.label(RichText::new(title).font(style::semibold(style::TEXT_TITLE)).color(theme.roles.text));
