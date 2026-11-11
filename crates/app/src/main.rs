@@ -6,6 +6,7 @@
 //!   [--bench-autosave]     (autosave every second while the bench runs)
 //! `void-editor project.void` opens a project.
 //!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
+//!   [--screenshot PATH.ppm [--screenshot-ui WHAT]] [--zoom F]  (see `screenshot`)
 //! Files given on the command line are imported and appended to the timeline.
 
 mod app;
@@ -22,7 +23,9 @@ mod key_props;
 mod keymap;
 mod new_project;
 mod panels;
+mod pixels;
 mod preview_handles;
+mod screenshot;
 mod session;
 mod settings;
 mod style;
@@ -53,6 +56,9 @@ fn main() -> Result<()> {
     let mut bench_autosave = false;
     let mut project = None;
     let mut proxy_res = None;
+    let mut screenshot = None;
+    let mut screenshot_ui = None;
+    let mut zoom = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let secs = |a: Option<String>| a.and_then(|s| s.parse().ok()).unwrap_or(10.0);
@@ -68,6 +74,9 @@ fn main() -> Result<()> {
             "--bench-scrub" => bench = Some(bench::Kind::Scrub(secs(args.next()))),
             "--bench-export" => bench_export = args.next().map(PathBuf::from),
             "--bench-autosave" => bench_autosave = true,
+            "--screenshot" => screenshot = args.next().map(PathBuf::from),
+            "--screenshot-ui" => screenshot_ui = args.next(),
+            "--zoom" => zoom = args.next().and_then(|s| s.parse::<f32>().ok()),
             _ if arg.ends_with(&format!(".{}", void_core::file::EXTENSION)) && project.is_none() => {
                 project = Some(PathBuf::from(arg))
             }
@@ -102,6 +111,14 @@ fn main() -> Result<()> {
                 app.use_proxies = !no_proxies;
                 app.bench_export = bench_export;
                 app.bench_autosave = bench_autosave;
+                app.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui));
+                if app.screenshot.is_some() {
+                    // A throwaway run: no recovery offer, no autosaves, no prompts.
+                    app.session.recovery.clear();
+                }
+                if let Some(z) = zoom {
+                    cc.egui_ctx.set_zoom_factor(z);
+                }
                 app
             }))
         }),

@@ -96,6 +96,8 @@ pub struct EditorApp {
     pub(crate) egui_ctx: egui::Context,
     /// `--bench-autosave`: autosave every second during the bench.
     pub bench_autosave: bool,
+    /// `--screenshot`: save one frame and quit.
+    pub screenshot: Option<crate::screenshot::Shot>,
     bench_last_autosave: Option<Instant>,
     /// File dialogs (run off the UI thread).
     pub dialogs: crate::file_dialog::Dialogs,
@@ -168,6 +170,7 @@ impl EditorApp {
             ui_frames: FrameTimer::default(),
             bench: bench.map(|(k, o)| Bench::new(k, o)),
             bench_export: None,
+            screenshot: None,
             max_audio_streams,
             fit_pending: false,
             session: crate::session::Session::new(),
@@ -822,6 +825,7 @@ impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
+        crate::screenshot::step(self, &ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
@@ -969,7 +973,8 @@ impl eframe::App for EditorApp {
             None => {}
         }
         crate::export_ui::show(self, &ctx);
-        let prompts = self.bench.is_none();
+        // Bench and screenshot runs quit without asking.
+        let prompts = self.bench.is_none() && self.screenshot.is_none();
         crate::new_project::show(self, &ctx);
         crate::tts::show(self, &ctx);
         crate::bleep::show(self, &ctx);
@@ -984,7 +989,7 @@ impl eframe::App for EditorApp {
                 self.session.touch();
                 self.autosave_now();
             }
-        } else {
+        } else if self.screenshot.is_none() {
             self.autosave_tick(&ctx);
         }
         let mut open = self.show_cheat_sheet;

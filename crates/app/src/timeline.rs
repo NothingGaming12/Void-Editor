@@ -48,8 +48,11 @@ pub enum TimelineAction {
 /// Waveforms show the top this-many dB of level.
 const WAVEFORM_RANGE_DB: f32 = 48.0;
 
-/// Fade handle size and grab distance (px).
+/// Fade handle grab distance (px).
 const FADE_HANDLE: f32 = 7.0;
+/// Drawn size of a fade handle (px): the size of the other small square
+/// handles, kept small so short clips (bleeps) aren't covered by them.
+const FADE_HANDLE_DRAW: f32 = 5.0;
 
 /// The mouse gesture in progress.
 enum Drag {
@@ -71,23 +74,39 @@ enum Drag {
         edge: Edge,
     },
     /// A zoom block (ids share the clip id space): move it along the zoom lane.
+    /// `group` = every selected zoom/blur block when the grabbed one is part of
+    /// a selection of several (they all move), else just `id`.
     ZoomMove {
         id: ClipId,
         grab: Time,
+        group: Vec<ClipId>,
     },
+    /// An edge of a zoom block; with a `group`, that edge of every block in it
+    /// moves by the same amount.
     ZoomTrim {
         id: ClipId,
         edge: Edge,
+        group: Vec<ClipId>,
     },
     /// A blur block (ids share the clip id space): move it along the blur
-    /// lane, and up or down between its sub-lanes.
+    /// lane, and up or down between its sub-lanes (alone only: a group keeps
+    /// its sub-lanes).
     BlurMove {
         id: ClipId,
         grab: Time,
+        group: Vec<ClipId>,
     },
     BlurTrim {
         id: ClipId,
         edge: Edge,
+        group: Vec<ClipId>,
+    },
+    /// A selection box dragged from empty space in the zoom or blur lane:
+    /// selects every block it touches (`keep` = the selection before it, kept
+    /// with Shift / Ctrl).
+    BoxSelect {
+        from: Pos2,
+        keep: Vec<ClipId>,
     },
     /// An end of a transition's box: its length, symmetric about the cut
     /// (`ids` = the transition and those of linked clips on the same cut).
@@ -108,6 +127,17 @@ enum Drag {
 fn transition_band(row: Rect) -> Rect {
     let h = (row.height() * 0.4).clamp(14.0, 24.0);
     Rect::from_min_max(Pos2::new(row.left(), row.bottom() - 1.0 - h), Pos2::new(row.right(), row.bottom() - 1.0))
+}
+
+/// The blocks a drag on block `id` acts on: every selected zoom/blur block
+/// when `id` is one of several selected, else `id` alone.
+fn block_group(project: &Project, selection: &BTreeSet<ClipId>, id: ClipId) -> Vec<ClipId> {
+    let mut group = project.blocks_in(selection.iter().copied());
+    if !group.contains(&id) {
+        group = vec![id];
+    }
+    group.sort();
+    group
 }
 
 /// Narrowest a transition's box is drawn (and grabbed), however short it is.
@@ -457,13 +487,20 @@ impl TimelineView {
                 }
                 _ if zoom.is_some() => {
                     let (id, edge, blur) = zoom.unwrap();
-                    *selection = [id].into_iter().collect();
+                    // Pressing a selected block keeps the selection (it moves
+                    // or resizes with it); Shift / Ctrl add the block to it.
+                    if modifiers.shift || modifiers.command {
+                        selection.insert(id);
+                    } else if !selection.contains(&id) {
+                        *selection = [id].into_iter().collect();
+                    }
+                    let group = block_group(base, selection, id);
                     let grab = self.time_at(lanes, p.x);
                     self.drag = match (edge, blur) {
-                        (Some(edge), false) => Drag::ZoomTrim { id, edge },
-                        (None, false) => Drag::ZoomMove { id, grab },
-                        (Some(edge), true) => Drag::BlurTrim { id, edge },
-                        (None, true) => Drag::BlurMove { id, grab },
+                        (Some(edge), false) => Drag::ZoomTrim { id, edge, group },
+                        (None, false) => Drag::ZoomMove { id, grab, group },
+                        (Some(edge), true) => Drag::BlurTrim { id, edge, group },
+                        (None, true) => Drag::BlurMove { id, grab, group },
                     };
                 }
                 Some(Hit { clip, fade: Some(edge), .. }) => {
@@ -489,6 +526,15 @@ impl TimelineView {
                         base.with_links(&selection.iter().copied().collect::<Vec<_>>())
                     };
                     self.drag = Drag::Move { ids, grab: self.time_at(lanes, p.x), row, kind };
+                }
+                None if lanes.contains(p) && base_layout.iter().any(|l| l.track.is_none() && l.rect.contains(p)) => {
+                    // Empty space in the zoom or blur lane: a selection box.
+                    let additive = modifiers.shift || modifiers.command;
+                    let keep = if additive { selection.iter().copied().collect() } else { vec![] };
+                    if !additive {
+                        selection.clear();
+                    }
+                    self.drag = Drag::BoxSelect { from: p, keep };
                 }
                 None if lanes.union(ruler).contains(p) => {
                     if lanes.contains(p) && !modifiers.shift {
@@ -563,6 +609,7 @@ impl TimelineView {
         // (start, end, blur lane?, sub-lane) of a refused zoom or blur block move.
         let mut invalid_zoom: Option<(Time, Time, bool, u32)> = None;
         let mut snap_line: Option<Time> = None;
+        let mut select_box: Option<Rect> = None;
         let released = !resp.dragged_by(egui::PointerButton::Primary) && !primary_started;
         match &self.drag {
             Drag::None => {}
@@ -645,7 +692,45 @@ impl TimelineView {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
-            Drag::ZoomTrim { id, edge } => {
+            Drag::ZoomTrim { id, edge, group } | Drag::BlurTrim { id, edge, group } if group.len() > 1 => {
+                // Every selected block's edge moves by the grabbed one's amount.
+                let at =
+                    base.zoom(*id).map(|z| (z.start, z.end())).or_else(|| base.blur(*id).map(|b| (b.start, b.end())));
+                if let (Some(p), Some((start, end))) = (pointer, at) {
+                    let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), group, playhead, snapping);
+                    snap_line = snapped;
+                    let from = if *edge == Edge::Start { start } else { end };
+                    let mut edited = base.clone();
+                    edited.trim_blocks(group, *edge, t - from);
+                    preview = Some(edited);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+            }
+            Drag::ZoomMove { id, grab, group } | Drag::BlurMove { id, grab, group } if group.len() > 1 => {
+                let span =
+                    base.zoom(*id).map(|z| (z.start, z.end())).or_else(|| base.blur(*id).map(|b| (b.start, b.end())));
+                if let (Some(p), Some(span)) = (pointer, span) {
+                    let raw = self.time_at(lanes, p.x) - *grab;
+                    let (delta, snapped) = self.snap_move(base, group, span, raw, playhead, snapping);
+                    snap_line = snapped;
+                    let mut edited = base.clone();
+                    // Moves the whole way when it fits, else up against the
+                    // nearest block in the way.
+                    if edited.move_blocks(group, delta) {
+                        preview = Some(edited);
+                    }
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+            }
+            Drag::BoxSelect { from, keep } => {
+                if let Some(p) = pointer {
+                    let rect = Rect::from_two_pos(*from, p);
+                    select_box = Some(rect);
+                    *selection = keep.iter().copied().collect();
+                    selection.extend(self.blocks_in_rect(base, &base_layout, lanes, rect));
+                }
+            }
+            Drag::ZoomTrim { id, edge, .. } => {
                 if let Some(p) = pointer {
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
                     snap_line = snapped;
@@ -655,7 +740,7 @@ impl TimelineView {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
-            Drag::ZoomMove { id, grab } | Drag::BlurMove { id, grab } => {
+            Drag::ZoomMove { id, grab, .. } | Drag::BlurMove { id, grab, .. } => {
                 let blur = matches!(self.drag, Drag::BlurMove { .. });
                 let span = if blur {
                     base.blur(*id).map(|b| (b.start, b.end()))
@@ -683,7 +768,7 @@ impl TimelineView {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
             }
-            Drag::BlurTrim { id, edge } => {
+            Drag::BlurTrim { id, edge, .. } => {
                 if let Some(p) = pointer {
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
                     snap_line = snapped;
@@ -745,6 +830,8 @@ impl TimelineView {
                 Drag::Trim { .. } => Some("Trim"),
                 Drag::Move { .. } => Some("Move"),
                 Drag::Fade { .. } => Some("Fade"),
+                Drag::ZoomMove { group, .. } | Drag::BlurMove { group, .. } if group.len() > 1 => Some("Move blocks"),
+                Drag::ZoomTrim { group, .. } | Drag::BlurTrim { group, .. } if group.len() > 1 => Some("Resize blocks"),
                 Drag::ZoomMove { .. } => Some("Move zoom"),
                 Drag::ZoomTrim { .. } => Some("Resize zoom"),
                 Drag::BlurMove { .. } => Some("Move blur"),
@@ -959,6 +1046,11 @@ impl TimelineView {
                 Pos2::new(self.x(lanes, e), row.bottom() - 1.0),
             );
             rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
+        }
+        if let Some(rect) = select_box {
+            let rect = rect.intersect(body);
+            rows_painter.rect_filled(rect, 0.0, crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.5));
+            rows_painter.rect_stroke(rect, 0.0, Stroke::new(1.0, r.accent), StrokeKind::Inside);
         }
         if let Some(t) = snap_line {
             let x = self.x(lanes, t);
@@ -1337,6 +1429,30 @@ impl TimelineView {
             }
         }
         None
+    }
+
+    /// Zoom and blur blocks whose drawn rectangles touch `rect` (a selection box).
+    fn blocks_in_rect(&self, project: &Project, layout: &[RowLayout], lanes: Rect, rect: Rect) -> Vec<ClipId> {
+        let mut found = vec![];
+        let span = |start: Time, end: Time, row: Rect| {
+            Rect::from_min_max(Pos2::new(self.x(lanes, start), row.top()), Pos2::new(self.x(lanes, end), row.bottom()))
+        };
+        for l in layout.iter().filter(|l| l.track.is_none()) {
+            if l.blur {
+                for b in &project.blurs {
+                    if span(b.start, b.end(), blur_lane_rect(l.rect, b.lane)).intersects(rect) {
+                        found.push(b.id);
+                    }
+                }
+            } else {
+                for z in &project.zooms {
+                    if span(z.start, z.end(), l.rect).intersects(rect) {
+                        found.push(z.id);
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// A move of the span `(start, end)` by `raw`, quantised to frames and
@@ -1779,8 +1895,9 @@ impl TimelineView {
                 (rect.left() + fade_px(clip.fade_in).max(FADE_HANDLE), clip.fade_in > Time::ZERO),
                 (rect.right() - fade_px(clip.fade_out).max(FADE_HANDLE), clip.fade_out > Time::ZERO),
             ] {
-                let handle = Rect::from_center_size(Pos2::new(x, top + 4.0), Vec2::splat(FADE_HANDLE));
-                painter.rect_filled(handle, 1.0, if active { r.text } else { r.widget_active });
+                let ppp = painter.pixels_per_point();
+                let handle = crate::pixels::square(Pos2::new(x, top + 4.0), FADE_HANDLE_DRAW, ppp);
+                painter.rect_filled(handle, 0.0, if active { r.text } else { r.widget_active });
             }
         }
 
@@ -1812,7 +1929,8 @@ impl TimelineView {
                 (true, true) => format!("{label}  reversed · preparing"),
             };
             // Clips with fade handles in their top corners start the label after the handle.
-            let inset = if matches!(kind, ClipKind::Audio | ClipKind::Text) { 2.0 * FADE_HANDLE + 1.0 } else { 5.0 };
+            let inset =
+                if matches!(kind, ClipKind::Audio | ClipKind::Text) { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
             let text_pos = Pos2::new(rect.left().max(lanes.left()) + inset, rect.top() + LABEL_H / 2.0);
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
                 text_pos,
@@ -1936,7 +2054,7 @@ fn ruler_label(secs: f64, show_frames: bool, fps: f64) -> String {
 #[cfg(test)]
 mod gesture_tests {
     use super::*;
-    use void_core::{Rational, Source, SourceVideo};
+    use void_core::{BlurKind, Rational, Source, SourceVideo};
 
     const W: f32 = 1200.0;
     const H: f32 = 400.0;
@@ -2417,5 +2535,64 @@ mod gesture_tests {
         assert_eq!(h.apply(act), "Resize blur");
         assert_eq!(h.project.blur(a).unwrap().end(), Time::from_seconds(12.0));
         assert_eq!(h.project.blur(b).unwrap().end(), Time::from_seconds(10.0));
+    }
+
+    /// Several blocks selected (a box across the three blur sub-lanes, or
+    /// Shift-click) move and resize together, one undo step per gesture, and
+    /// a resize stops where the first of them would run into a neighbour.
+    #[test]
+    fn selected_blocks_move_and_resize_together() {
+        // Three sub-lanes: blur row 52..118 (lanes at 63, 85, 107), V1 below.
+        const LANES: [f32; 3] = [63.0, 85.0, 107.0];
+        let secs = Time::from_seconds;
+        let mut h = Harness::new();
+        let ids: Vec<ClipId> = (0..3).map(|_| h.project.add_blur(secs(2.0), secs(4.0)).unwrap()).collect();
+        for (id, kind) in ids.iter().zip([BlurKind::Gaussian, BlurKind::Mosaic, BlurKind::BlackBox]) {
+            let mut b = h.project.blur(*id).unwrap().clone();
+            b.kind = kind;
+            h.project.set_blur(*id, &b);
+        }
+        let all: BTreeSet<ClipId> = ids.iter().copied().collect();
+        let spans = |h: &Harness| {
+            ids.iter()
+                .map(|id| {
+                    let b = h.project.blur(*id).unwrap();
+                    (b.lane, b.start.as_seconds(), b.end().as_seconds())
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // A box from empty zoom-lane space down across the sub-lanes selects all three.
+        let act = h.drag(pos(1.0, ZOOM_Y), pos(3.0, LANES[2]), egui::Modifiers::NONE);
+        assert!(act.is_none(), "selecting is not an edit");
+        assert_eq!(h.selection, all);
+
+        // Dragging one body moves all of them, each in its own sub-lane: one step.
+        let act = h.drag(pos(4.0, LANES[1]), pos(6.0, LANES[1]), egui::Modifiers::NONE);
+        assert_eq!(h.apply(act), "Move blocks");
+        assert_eq!(spans(&h), vec![(0, 4.0, 8.0), (1, 4.0, 8.0), (2, 4.0, 8.0)]);
+        assert_eq!(h.selection, all, "the selection survives the move");
+
+        // Dragging one end edge resizes them all by the same amount.
+        let act = h.drag(pos(8.0, LANES[0]) - Vec2::new(2.0, 0.0), pos(9.0, LANES[0]), egui::Modifiers::NONE);
+        assert_eq!(h.apply(act), "Resize blocks");
+        assert_eq!(spans(&h), vec![(0, 4.0, 9.0), (1, 4.0, 9.0), (2, 4.0, 9.0)]);
+
+        // Shift-click builds a selection too; clicking without Shift starts over.
+        h.click(pos(6.0, LANES[0]), egui::Modifiers::NONE);
+        assert_eq!(h.selection.len(), 1);
+        h.click(pos(6.0, LANES[2]), egui::Modifiers::SHIFT);
+        assert_eq!(h.selection, [ids[0], ids[2]].into_iter().collect());
+
+        // An unselected block at 10 s in the top sub-lane: growing the ends of
+        // the top two by 3 s stops at 10 for both; the unselected bottom one
+        // is left alone.
+        let other = h.project.add_blur(secs(10.0), secs(2.0)).unwrap();
+        assert_eq!(h.project.blur(other).unwrap().lane, 0);
+        h.click(pos(6.0, LANES[0]), egui::Modifiers::NONE);
+        h.click(pos(6.0, LANES[1]), egui::Modifiers::SHIFT);
+        let act = h.drag(pos(9.0, LANES[1]) - Vec2::new(2.0, 0.0), pos(12.0, LANES[1]), egui::Modifiers::NONE);
+        assert_eq!(h.apply(act), "Resize blocks");
+        assert_eq!(spans(&h), vec![(0, 4.0, 10.0), (1, 4.0, 10.0), (2, 4.0, 9.0)]);
     }
 }
