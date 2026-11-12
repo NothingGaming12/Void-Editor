@@ -975,6 +975,13 @@ No model or file-format change; decode, render and export untouched.
 - **One column, not two:** the longest labels (speed ramp, transitions, bleep: a sentence each) don't fit beside their key caps in two columns of the fixed 860 px window, so labels wrap in a 430 px column. Mouse-gesture rows stay read-only ("Mouse (fixed)").
 - **Tests:** `keymap::tests` (config strings round trip for every key, presses become bindings, only changed actions are written and read back, hand-edited files survive a save with comments, Replace / Swap, reset), `shortcuts_ui::tests` (a free combination is bound and saved, Esc / Backspace / Delete, conflict asks then Swap / Replace / Cancel give the right keymaps and files, reset buttons, search, the window captures the press through a real frame, fixed window size with and without a filter).
 
+## Fades and transitions in the properties panel (feat-keybinds-panel)
+No model or file-format change; every shortcut and menu entry (Ctrl+D, the cut menus, Delete) stays.
+- A selected **video or overlay clip** gets a **Fades and transitions** section (after Audio, `transition_ui::clip_rows`). Each end of the clip is, by `edge_slot`: a **free edge** -> **Fade in** / **Fade out** length field (seconds, 0 removes; `Project::set_edge_fade` with links, so the linked audio fades with the picture like Ctrl+D; applies to every selected footage clip with a free edge; a fade left on an edge that has since gained a neighbour still shows so it can be cleared); a **cut** -> **Cut in** / **Cut out** type dropdown (None, cross dissolve, dip to black, the four wipes: picking a type adds the transition at the default length, `settings.transition_seconds`, with the audio crossfade; None removes both) and **Length in / out** (live, clamped to the room by `transition_limit`). Inner cuts of a speed ramp offer nothing (`cut_before`).
+- A selected transition (timeline click) keeps its own panel (`transition_ui::properties`: type, length, Remove).
+- Edits are `RowChange` values (`apply` is a pure function `Project -> Project`), applied through `EditorApp::apply_row_change` (live drags become one undo step: "Fade in" / "Fade out" / "Transition" / "Transition type" / "Remove transition").
+- **Tests:** `transition_ui::tests::{edge_slots_are_cuts_free_edges_or_nothing, fade_rows_fade_the_free_edge_and_its_audio, cut_rows_add_change_and_remove_a_transition_with_its_audio, rows_report_nothing_until_edited}`.
+
 ## Phases
 0. Scaffold + FFmpeg/VAAPI spike + bench ✅
 1. Decode → GPU → window, smooth playback with audio sync, deeper benchmarks (proxy candidates) ✅

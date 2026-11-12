@@ -214,6 +214,204 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
     ui.label(RichText::new(note).size(crate::style::TEXT_MICRO).color(r.text_disabled));
 }
 
+/// Where a clip's start or end stands, for the properties panel.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EdgeSlot {
+    /// A cut to another clip; the transition belongs to `incoming` (the clip after the cut).
+    Cut { incoming: ClipId },
+    /// Nothing touches this edge: a fade from or to black fits.
+    Free,
+    /// Neither (the inner cut of a speed ramp, text).
+    Other,
+}
+
+/// What `edge` of footage clip `id` offers: a transition on its cut, a fade, or nothing.
+pub fn edge_slot(project: &Project, id: ClipId, edge: Edge) -> EdgeSlot {
+    let Some((track, clip)) = project.clip(id) else { return EdgeSlot::Other };
+    let incoming = match edge {
+        Edge::Start => project.cut_before(id).map(|_| id),
+        Edge::End => track
+            .clips
+            .iter()
+            .find(|c| c.start == clip.end() && c.id != id)
+            .filter(|c| project.cut_before(c.id) == Some(id))
+            .map(|c| c.id),
+    };
+    match incoming {
+        Some(incoming) => EdgeSlot::Cut { incoming },
+        None if project.edge_is_free(id, edge) => EdgeSlot::Free,
+        None => EdgeSlot::Other,
+    }
+}
+
+/// An edit the clip's fade / transition rows ask for.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum RowChange {
+    /// Fade from or to black of the selected clips' free `edge` (seconds; 0 removes).
+    Fade { edge: Edge, seconds: f64, done: bool },
+    /// Pick a transition type for the cut into `incoming` (`None` removes it).
+    CutKind { incoming: ClipId, kind: Option<TransitionKind> },
+    /// Length of the transition into `incoming` (seconds).
+    CutLength { incoming: ClipId, seconds: f64, done: bool },
+}
+
+impl RowChange {
+    /// Undo-step label.
+    pub fn label(&self) -> &'static str {
+        match self {
+            RowChange::Fade { edge: Edge::Start, .. } => "Fade in",
+            RowChange::Fade { edge: Edge::End, .. } => "Fade out",
+            RowChange::CutKind { kind: Some(_), .. } => "Transition type",
+            RowChange::CutKind { kind: None, .. } => "Remove transition",
+            RowChange::CutLength { .. } => LABEL,
+        }
+    }
+
+    /// Whether the gesture is over (a drag in progress isn't).
+    pub fn done(&self) -> bool {
+        match self {
+            RowChange::Fade { done, .. } | RowChange::CutLength { done, .. } => *done,
+            RowChange::CutKind { .. } => true,
+        }
+    }
+
+    /// The project with this change applied to `clips` (the selected footage
+    /// clips, for fades) and a new transition `default_len` long; `None` if
+    /// nothing changes. The linked audio follows the picture, as with Ctrl+D.
+    pub fn apply(&self, project: &Project, clips: &[ClipId], default_len: Time) -> Option<Project> {
+        let mut p = project.clone();
+        let changed = match *self {
+            RowChange::Fade { edge, seconds, .. } => {
+                let len = Time::from_seconds(seconds);
+                clips.iter().fold(false, |any, &id| p.set_edge_fade(id, edge, len, true) | any)
+            }
+            RowChange::CutKind { incoming, kind } => {
+                let current: Vec<TransitionId> =
+                    p.clip(incoming).and_then(|(_, c)| c.transition_in).map(|t| t.id).into_iter().collect();
+                let ids = p.with_linked_transitions(&current);
+                match (kind, ids.is_empty()) {
+                    (Some(kind), true) => !p.add_transition(incoming, kind, default_len, true).is_empty(),
+                    (Some(kind), false) => {
+                        let len =
+                            p.clip(incoming).and_then(|(_, c)| c.transition_in).map_or(default_len, |t| t.duration);
+                        p.set_transition(&ids, kind, len)
+                    }
+                    (None, _) => p.remove_transitions(&ids),
+                }
+            }
+            RowChange::CutLength { incoming, seconds, .. } => {
+                let t = p.clip(incoming).and_then(|(_, c)| c.transition_in)?;
+                let ids = p.with_linked_transitions(&[t.id]);
+                p.set_transition(&ids, t.kind, Time::from_seconds(seconds))
+            }
+        };
+        changed.then_some(p)
+    }
+}
+
+/// A labelled number field in a property row; `Some(done)` when it changed
+/// (`done` = the gesture is over).
+fn live_field(ui: &mut egui::Ui, r: &crate::theme::Roles, label: &str, dv: egui::DragValue, tip: &str) -> Option<bool> {
+    ui.horizontal(|ui| {
+        crate::widgets::row_label(ui, label, r.text_hint);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let resp = crate::widgets::field(ui, dv).on_hover_text(tip);
+            (resp.changed() || resp.drag_stopped() || resp.lost_focus()).then(|| !resp.dragged() && !resp.has_focus())
+        })
+        .inner
+    })
+    .inner
+}
+
+/// Draw the fade / transition rows of footage clip `id` and return what the
+/// user changed. Each end of the clip is a fade from or to black when nothing
+/// touches it, or a transition (type and length) when it is a cut.
+pub fn clip_rows(ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &Project, id: ClipId) -> Option<RowChange> {
+    let r = &theme.roles;
+    let (_, clip) = project.clip(id)?;
+    let mut change = None;
+    crate::widgets::section(ui, theme, "Fades and transitions")
+        .on_hover_text("A free clip edge fades from or to black; a cut takes a transition. The linked audio follows.");
+    for edge in [Edge::Start, Edge::End] {
+        let (start, name) = (edge == Edge::Start, if edge == Edge::Start { "in" } else { "out" });
+        match edge_slot(project, id, edge) {
+            EdgeSlot::Other => {}
+            slot => {
+                let current = if start { clip.fade_in } else { clip.fade_out };
+                // A fade left on an edge that has since gained a neighbour can still be cleared.
+                if slot == EdgeSlot::Free || current > Time::ZERO {
+                    let mut secs = current.as_seconds();
+                    let max = project.edge_fade_limit(id, edge).as_seconds().max(0.0);
+                    let label = if start { "Fade in" } else { "Fade out" };
+                    let tip = if start { "Fade in from black (0 = none)" } else { "Fade out to black (0 = none)" };
+                    let dv =
+                        egui::DragValue::new(&mut secs).range(0.0..=max).speed(0.02).fixed_decimals(2).suffix(" s");
+                    if let Some(done) = live_field(ui, r, label, dv, tip) {
+                        change = Some(RowChange::Fade { edge, seconds: secs, done });
+                    }
+                }
+                if let EdgeSlot::Cut { incoming } = slot {
+                    let current = project.clip(incoming).and_then(|(_, c)| c.transition_in);
+                    let mut kind = current.map(|t| t.kind);
+                    let picked = kind;
+                    ui.horizontal(|ui| {
+                        crate::widgets::row_label(ui, &format!("Cut {name}"), r.text_hint);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let text = kind.map_or("None", |k| k.label());
+                            egui::ComboBox::from_id_salt(("cut-kind", id, name)).selected_text(text).show_ui(
+                                ui,
+                                |ui| {
+                                    ui.selectable_value(&mut kind, None, "None");
+                                    for k in TransitionKind::ALL {
+                                        ui.selectable_value(&mut kind, Some(k), k.label());
+                                    }
+                                },
+                            );
+                        });
+                    });
+                    if kind != picked {
+                        change = Some(RowChange::CutKind { incoming, kind });
+                    }
+                    if let Some(t) = current {
+                        let limit = project.transition_limit(incoming).as_seconds();
+                        let frame = Time::from_frame(2, project.frame_rate).as_seconds();
+                        let mut secs = t.duration.as_seconds();
+                        let dv = egui::DragValue::new(&mut secs)
+                            .range(frame..=limit.max(frame))
+                            .speed(0.01)
+                            .fixed_decimals(2)
+                            .suffix(" s");
+                        let tip = "Total length, centred on the cut";
+                        if let Some(done) = live_field(ui, r, &format!("Length {name}"), dv, tip) {
+                            change = Some(RowChange::CutLength { incoming, seconds: secs, done });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    change
+}
+
+impl EditorApp {
+    /// Apply what [`clip_rows`] reported: fades go to every selected footage
+    /// clip, transitions to the one cut.
+    pub fn apply_row_change(&mut self, change: RowChange) {
+        let clips: Vec<ClipId> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|&id| self.project.clip(id).is_some_and(|(_, c)| c.stream == void_core::StreamRef::Video))
+            .collect();
+        let default = self.transition_length();
+        if let Some(p) = change.apply(&self.project, &clips, default) {
+            self.apply_live(change.label(), p, change.done());
+        } else if change.done() {
+            self.finish_live(change.label());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +510,92 @@ mod tests {
         // The bundled font has no arrows (see the export dialog's check).
         for k in TransitionKind::ALL {
             assert!(k.label().is_ascii(), "{}", k.label());
+        }
+    }
+
+    #[test]
+    fn edge_slots_are_cuts_free_edges_or_nothing() {
+        let (p, v1, v2, _) = project();
+        // V1: three clips cut at 10 s and 20 s.
+        assert_eq!(edge_slot(&p, v1[0], Edge::Start), EdgeSlot::Free);
+        assert_eq!(edge_slot(&p, v1[0], Edge::End), EdgeSlot::Cut { incoming: v1[1] });
+        assert_eq!(edge_slot(&p, v1[1], Edge::Start), EdgeSlot::Cut { incoming: v1[1] });
+        assert_eq!(edge_slot(&p, v1[1], Edge::End), EdgeSlot::Cut { incoming: v1[2] });
+        assert_eq!(edge_slot(&p, v1[2], Edge::End), EdgeSlot::Free);
+        assert_eq!(edge_slot(&p, v2[0], Edge::Start), EdgeSlot::Free);
+        assert_eq!(edge_slot(&p, 9999, Edge::Start), EdgeSlot::Other);
+    }
+
+    #[test]
+    fn fade_rows_fade_the_free_edge_and_its_audio() {
+        let (p, v1, _, a1) = project();
+        let change = RowChange::Fade { edge: Edge::Start, seconds: 1.0, done: true };
+        let q = change.apply(&p, &[v1[0]], secs(0.5)).expect("the first edge is free");
+        assert_eq!(q.clip(v1[0]).unwrap().1.fade_in, secs(1.0));
+        assert_eq!(q.clip(a1[0]).unwrap().1.fade_in, secs(1.0), "the linked audio fades with it");
+        // A cut edge refuses a fade; zero clears one that is there.
+        assert!(change.apply(&p, &[v1[1]], secs(0.5)).is_none());
+        let none = RowChange::Fade { edge: Edge::Start, seconds: 0.0, done: true };
+        assert_eq!(none.apply(&q, &[v1[0]], secs(0.5)).unwrap().clip(v1[0]).unwrap().1.fade_in, Time::ZERO);
+        // The end fade is limited by the other one.
+        let end = RowChange::Fade { edge: Edge::End, seconds: 100.0, done: true };
+        let r = end.apply(&q, &[v1[2]], secs(0.5)).unwrap();
+        assert_eq!(r.clip(v1[2]).unwrap().1.fade_out, secs(10.0));
+        // A drag in progress isn't an undo step yet.
+        assert!(!RowChange::Fade { edge: Edge::End, seconds: 1.0, done: false }.done());
+        assert_eq!(change.label(), "Fade in");
+    }
+
+    #[test]
+    fn cut_rows_add_change_and_remove_a_transition_with_its_audio() {
+        let (p, v1, _, a1) = project();
+        let tin = |p: &Project, id| p.clip(id).unwrap().1.transition_in;
+        let add = RowChange::CutKind { incoming: v1[1], kind: Some(TransitionKind::WipeLeft) };
+        let q = add.apply(&p, &[], secs(0.5)).expect("a cut with room");
+        assert_eq!(tin(&q, v1[1]).map(|t| (t.kind, t.duration)), Some((TransitionKind::WipeLeft, secs(0.5))));
+        assert!(tin(&q, a1[1]).is_some(), "the audio crossfade comes with it");
+        // Another type keeps the length; both sides follow.
+        let dip = RowChange::CutKind { incoming: v1[1], kind: Some(TransitionKind::DipToBlack) };
+        let r = dip.apply(&q, &[], secs(9.0)).unwrap();
+        assert_eq!(tin(&r, v1[1]).map(|t| (t.kind, t.duration)), Some((TransitionKind::DipToBlack, secs(0.5))));
+        assert_eq!(tin(&r, a1[1]).unwrap().duration, secs(0.5));
+        // Length edits both and clamps to the room.
+        let len = RowChange::CutLength { incoming: v1[1], seconds: 1.5, done: true };
+        let s = len.apply(&r, &[], secs(0.5)).unwrap();
+        assert_eq!((tin(&s, v1[1]).unwrap().duration, tin(&s, a1[1]).unwrap().duration), (secs(1.5), secs(1.5)));
+        // "None" removes the picture's and the audio's.
+        let none = RowChange::CutKind { incoming: v1[1], kind: None };
+        let t = none.apply(&s, &[], secs(0.5)).unwrap();
+        assert!(tin(&t, v1[1]).is_none() && tin(&t, a1[1]).is_none());
+        // Nothing to remove, or no cut to put one on.
+        assert!(none.apply(&p, &[], secs(0.5)).is_none());
+        assert!(
+            RowChange::CutKind { incoming: v1[0], kind: Some(TransitionKind::CrossDissolve) }
+                .apply(&p, &[], secs(0.5))
+                .is_none()
+        );
+        assert!(len.apply(&p, &[], secs(0.5)).is_none(), "no transition to resize");
+    }
+
+    /// The rows draw without a change until someone edits a field, and show
+    /// fades on free edges and transitions on cuts.
+    #[test]
+    fn rows_report_nothing_until_edited() {
+        let (mut p, v1, _, _) = project();
+        p.add_transition(v1[1], TransitionKind::CrossDissolve, secs(0.5), true);
+        let theme = crate::theme::Theme::load();
+        let ctx = egui::Context::default();
+        for id in v1 {
+            let mut seen = Some(RowChange::CutKind { incoming: 0, kind: None });
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                seen = clip_rows(ui, &theme, &p, id);
+            });
+            out.textures_delta.clear();
+            assert_eq!(seen, None, "clip {id}");
         }
     }
 }
