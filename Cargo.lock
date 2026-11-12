@@ -3337,6 +3337,8 @@ dependencies = [
  "lru",
  "parking_lot",
  "png",
+ "ron",
+ "serde",
  "void-audio",
  "void-core",
  "void-media",
