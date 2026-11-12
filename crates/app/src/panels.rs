@@ -524,6 +524,11 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             if !targets.is_empty() {
                 audio_section(app, ui, &project, &targets);
             }
+            if clip.stream == StreamRef::Video
+                && let Some(change) = crate::transition_ui::clip_rows(ui, &theme, &project, clip.id)
+            {
+                app.apply_row_change(change);
+            }
             if !project.is_still(clip) {
                 speed_controls(app, ui, &project, clip);
                 if let Some(id) = clip.ramp {

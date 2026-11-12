@@ -120,6 +120,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 - **Crop.** Per video or image clip: cut any of the four edges off the picture (fractions of the source frame). Drag the bar handles in the middle of each edge of the selected picture on the preview (the uncropped frame is outlined while you drag), or type **Left / Right / Top / Bottom** percentages in the properties panel (**Reset** shows the whole frame). The rest of the picture stays where it was, the cut parts show the layers below, and it works with move/scale, zoom, blur, chroma key and Shorts framing. Each drag is one undo step.
 - **Transitions.** Between two clips that touch on the same track: cross dissolve, dip to black, and wipes left / right / up / down (with a soft edge).
   - **Ctrl+D** adds a cross dissolve of the default length (0.5 s) to the cuts between the selected clips, or with none selected to the cut nearest the playhead. Right-click a cut on the timeline to pick the type directly. The linked audio on the same cut gets a crossfade of the same length (equal power, so the loudness stays even); audio cuts can also have a crossfade on their own.
+  - **Properties panel:** select a video or overlay clip and use *Fades and transitions*: Fade in / Fade out lengths on free edges, and on a cut the transition type (None, dissolve, dip, wipes) and its length, so Ctrl+D and the right-click menu are optional.
   - A transition is drawn as a box across the cut, along the bottom of the track. **Drag either end** to change its length (it stays centred on the cut and snaps to frames); click it to select it, **Delete** removes it. The properties panel has the type, the length and Remove. Right-click it to change the type.
   - The clips don't move and the timeline keeps its length: during the transition each clip plays a little of its footage from beyond the cut. Where a clip has none (it runs to the very start or end of its file) its edge frame is held and its audio is silent there.
   - Each side keeps its own speed, crop, position, scale and chroma key; zoom and blur apply to the blended picture. Ripple edits keep transitions; an edit that opens a gap at the cut, or removes either clip, removes the transition, and shortening a clip shortens it.
@@ -177,7 +178,7 @@ Options: `--fps N` sets the timeline frame rate (default 60). `--sw` forces soft
   - Wheel pans, Ctrl+wheel zooms, Shift+wheel scrolls tracks.
 - **Properties (right):** details of the selected clip.
 
-Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
+Common shortcuts. **Press F1 (or `?`) in the app for the full list:** search it by action or key, click a key cap and press a new combination to rebind it (Esc cancels, Backspace clears; a key already in use offers Swap / Replace / Cancel; Reset per action or Reset all). Changes are saved to `keymap.toml` at once.
 
 | Key | Action |
 |---|---|
@@ -227,7 +228,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | `~/.cache/void-editor/queue/` | Render queue: `index.ron` and one project snapshot per unfinished job. A job's snapshot goes when it finishes or is removed. |
 | `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |
 | `~/.cache/void-editor/proxies/` | Proxy cache. Per hour of 1080p120 footage it takes about 8–13 GB at 540p, **11–17 GB at 720p** and 19–37 GB at 1080p, depending on content. Safe to delete. Right-click a media item to rebuild or delete its proxy. |
-| `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]`. Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
+| `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]` (written for you by the F1 window, which keeps your comments; only actions that differ from the defaults are listed). Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
 
 Press **F5** to reload both without restarting.
 

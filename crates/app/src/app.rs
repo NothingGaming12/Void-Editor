@@ -43,6 +43,7 @@ pub struct EditorApp {
     pub(crate) history: History,
     pub snapping: bool,
     show_cheat_sheet: bool,
+    pub shortcuts: crate::shortcuts_ui::ShortcutsUi,
     /// The undo history window.
     pub show_history: bool,
     pub proxies: ProxyManager,
@@ -193,6 +194,7 @@ impl EditorApp {
             history: History::default(),
             snapping: true,
             show_cheat_sheet: false,
+            shortcuts: Default::default(),
             show_history: false,
             proxies: {
                 let ctx = cc.egui_ctx.clone();
@@ -948,7 +950,8 @@ impl EditorApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        // The shortcuts window is waiting for a key to bind: nothing else may react to it.
+        if ctx.egui_wants_keyboard_input() || self.shortcuts.capturing() {
             return;
         }
         let actions = ctx.input(|i| self.keymap.triggered(i));
@@ -1200,7 +1203,7 @@ impl eframe::App for EditorApp {
             self.autosave_tick(&ctx);
         }
         let mut open = self.show_cheat_sheet;
-        self.keymap.cheat_sheet(&ctx, &mut open, &self.theme);
+        self.shortcuts.show(&ctx, &mut open, &mut self.keymap, &self.theme);
         self.show_cheat_sheet = open;
         egui::Panel::bottom("transport")
             .exact_size(crate::style::TOOL_BAR_H)

@@ -2,8 +2,9 @@
 //!
 //! Every shortcut is an [`Action`] with an id (the key used in
 //! `~/.config/void-editor/keymap.toml`), a label and default bindings. The
-//! in-app cheat sheet (F1 / ?) is generated from the same table, so it can't
-//! drift from what the keys actually do.
+//! in-app shortcuts window (F1 / ?, `shortcuts_ui`) is generated from the same
+//! table, so it can't drift from what the keys actually do, and rebinding
+//! there writes this file.
 //!
 //! ```toml
 //! # ~/.config/void-editor/keymap.toml
@@ -11,6 +12,8 @@
 //! split = ["S", "Ctrl+K"]
 //! ripple_delete = ["Shift+Delete"]
 //! ```
+//! An action listed here replaces its default bindings (`[]` = unbound);
+//! actions not listed keep theirs.
 
 use egui::{Key, Modifiers};
 use serde::Deserialize;
@@ -192,6 +195,29 @@ impl Binding {
         Some(b)
     }
 
+    /// The binding for a key press, or `None` for keys that can't be bound.
+    /// Ctrl and the platform command key are the same modifier here.
+    pub fn from_press(key: Key, modifiers: Modifiers) -> Option<Self> {
+        // Keys that only exist to type text or are produced by modifiers alone.
+        if matches!(key, Key::Copy | Key::Cut | Key::Paste) {
+            return None;
+        }
+        Some(Binding { key, ctrl: modifiers.ctrl || modifiers.command, shift: modifiers.shift, alt: modifiers.alt })
+    }
+
+    /// The string written to keymap.toml: modifiers then egui's key *name*,
+    /// which [`Binding::parse`] reads back (`Ctrl+Shift+CloseBracket`).
+    pub fn config_string(self) -> String {
+        let mut s = String::new();
+        for (on, name) in [(self.ctrl, "Ctrl+"), (self.shift, "Shift+"), (self.alt, "Alt+")] {
+            if on {
+                s.push_str(name);
+            }
+        }
+        s.push_str(self.key.name());
+        s
+    }
+
     fn modifiers(self) -> Modifiers {
         Modifiers { alt: self.alt, ctrl: self.ctrl, shift: self.shift, mac_cmd: false, command: self.ctrl }
     }
@@ -222,6 +248,15 @@ struct KeymapFile {
     bindings: BTreeMap<String, Vec<String>>,
 }
 
+/// How to settle a key that another action already uses.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Resolve {
+    /// Take the key away from the other action.
+    Replace,
+    /// Give the other action the key this slot had before.
+    Swap,
+}
+
 pub struct Keymap {
     bindings: BTreeMap<Action, Vec<Binding>>,
 }
@@ -231,44 +266,181 @@ impl Keymap {
         dirs::config_dir().map(|d| d.join("void-editor").join("keymap.toml"))
     }
 
+    /// The built-in bindings only.
+    pub fn defaults() -> Self {
+        Self {
+            bindings: Action::ALL
+                .iter()
+                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).expect("valid default binding")).collect()))
+                .collect(),
+        }
+    }
+
+    /// Defaults, overridden per action by `text` (the contents of a keymap.toml).
+    /// Unknown actions and unparsable keys are logged and skipped.
+    pub fn from_toml(text: &str) -> Result<Self, String> {
+        let file = toml::from_str::<KeymapFile>(text).map_err(|e| e.to_string())?;
+        let mut km = Self::defaults();
+        for (id, keys) in file.bindings {
+            let Some(&action) = Action::ALL.iter().find(|a| a.id() == id) else {
+                log::error!("keymap: unknown action `{id}`");
+                continue;
+            };
+            let parsed: Vec<Binding> = keys
+                .iter()
+                .filter_map(|k| {
+                    Binding::parse(k).or_else(|| {
+                        log::error!("keymap: can't parse `{k}` for `{id}`");
+                        None
+                    })
+                })
+                .collect();
+            km.bindings.insert(action, parsed);
+        }
+        Ok(km)
+    }
+
     /// Defaults, overridden per action by the user's keymap.toml.
     pub fn load() -> Self {
-        let mut bindings: BTreeMap<Action, Vec<Binding>> = Action::ALL
-            .iter()
-            .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).expect("valid default binding")).collect()))
-            .collect();
+        let mut km = Self::defaults();
         if let Some(path) = Self::user_path().filter(|p| p.exists()) {
-            match std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|s| toml::from_str::<KeymapFile>(&s).map_err(|e| e.to_string()))
-            {
-                Ok(file) => {
-                    for (id, keys) in file.bindings {
-                        let Some(&action) = Action::ALL.iter().find(|a| a.id() == id) else {
-                            log::error!("keymap: unknown action `{id}`");
-                            continue;
-                        };
-                        let parsed: Vec<Binding> = keys
-                            .iter()
-                            .filter_map(|k| {
-                                Binding::parse(k).or_else(|| {
-                                    log::error!("keymap: can't parse `{k}` for `{id}`");
-                                    None
-                                })
-                            })
-                            .collect();
-                        bindings.insert(action, parsed);
-                    }
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Self::from_toml(&s)) {
+                Ok(loaded) => {
+                    km = loaded;
                     log::info!("keymap: loaded {}", path.display());
                 }
                 Err(e) => log::error!("keymap {}: {e}; using defaults", path.display()),
             }
         }
-        let km = Self { bindings };
         for (a, b, binding) in km.conflicts() {
             log::warn!("keymap: {} is bound to both `{}` and `{}`", binding.label(), a.id(), b.id());
         }
         km
+    }
+
+    /// Whether `action` has exactly its default bindings.
+    pub fn is_default(&self, action: Action) -> bool {
+        self.bindings(action)
+            == action.defaults().iter().map(|s| Binding::parse(s).expect("valid default binding")).collect::<Vec<_>>()
+    }
+
+    /// Whether every action has its default bindings.
+    pub fn all_default(&self) -> bool {
+        Action::ALL.iter().all(|&a| self.is_default(a))
+    }
+
+    /// Back to the defaults for one action. Another action that now shares a
+    /// default key is left alone (the conflict is logged at the next load).
+    pub fn reset(&mut self, action: Action) {
+        self.bindings.insert(action, Self::defaults().bindings.remove(&action).unwrap_or_default());
+    }
+
+    pub fn reset_all(&mut self) {
+        *self = Self::defaults();
+    }
+
+    /// The other actions that already use `binding`.
+    pub fn users_of(&self, binding: Binding, except: Action) -> Vec<Action> {
+        self.bindings.iter().filter(|(a, list)| **a != except && list.contains(&binding)).map(|(&a, _)| a).collect()
+    }
+
+    /// Put `binding` into `action`'s slot (`None` = add a new one), resolving
+    /// a clash with other actions as `how`: [`Resolve::Replace`] takes the key
+    /// away from them; [`Resolve::Swap`] gives them the binding the slot had
+    /// (or nothing, for a new slot). The action's own duplicate is dropped.
+    pub fn assign(&mut self, action: Action, slot: Option<usize>, binding: Binding, how: Resolve) {
+        let old = slot.and_then(|i| self.bindings(action).get(i).copied());
+        for other in self.users_of(binding, action) {
+            let list = self.bindings.entry(other).or_default();
+            let at = list.iter().position(|b| *b == binding).expect("user has the binding");
+            match (how, old) {
+                (Resolve::Swap, Some(old)) if !list.contains(&old) => list[at] = old,
+                _ => {
+                    list.remove(at);
+                }
+            }
+        }
+        let list = self.bindings.entry(action).or_default();
+        match slot.filter(|&i| i < list.len()) {
+            Some(i) => list[i] = binding,
+            None => list.push(binding),
+        }
+        // Keep the first occurrence of each binding (the slot just written may be a later one).
+        let written = binding;
+        let mut seen_written = false;
+        list.retain(|b| {
+            if *b == written {
+                let keep = !seen_written;
+                seen_written = true;
+                keep
+            } else {
+                true
+            }
+        });
+    }
+
+    #[cfg(test)]
+    fn set_for_test(&mut self, action: Action, list: Vec<Binding>) {
+        self.bindings.insert(action, list);
+    }
+
+    /// Remove the binding in `action`'s slot.
+    pub fn clear_slot(&mut self, action: Action, slot: usize) {
+        if let Some(list) = self.bindings.get_mut(&action)
+            && slot < list.len()
+        {
+            list.remove(slot);
+        }
+    }
+
+    /// keymap.toml with this keymap applied to `existing`: `[bindings]` lists
+    /// exactly the actions that differ from the defaults (a cleared action is
+    /// `[]`); everything else in the file (comments, other tables, keys for
+    /// actions this build doesn't know) is left as it was.
+    pub fn render_toml(&self, existing: &str) -> Result<String, String> {
+        let mut doc = existing.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
+        if !doc.contains_key("bindings") {
+            doc["bindings"] = toml_edit::table();
+        }
+        if doc["bindings"].is_inline_table() {
+            let item = std::mem::take(&mut doc["bindings"]);
+            doc["bindings"] = toml_edit::Item::Table(item.into_table().map_err(|_| "bad [bindings]")?);
+        }
+        let table = doc["bindings"].as_table_mut().ok_or("[bindings] is not a table")?;
+        for &action in Action::ALL {
+            if self.is_default(action) {
+                table.remove(action.id());
+            } else {
+                let mut array = toml_edit::Array::new();
+                for b in self.bindings(action) {
+                    array.push(b.config_string());
+                }
+                let mut new = toml_edit::Value::from(array);
+                match table.get_mut(action.id()) {
+                    // Keep the comment above a line that is being rewritten.
+                    Some(old) => {
+                        if let Some(v) = old.as_value() {
+                            *new.decor_mut() = v.decor().clone();
+                        }
+                        *old = toml_edit::Item::Value(new);
+                    }
+                    None => {
+                        table.insert(action.id(), toml_edit::Item::Value(new));
+                    }
+                }
+            }
+        }
+        Ok(doc.to_string())
+    }
+
+    /// Write the keymap to `path` (atomically; creates the folder), keeping the rest of an existing file.
+    pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
+        let existing = std::fs::read_to_string(path).unwrap_or_default();
+        let text = self.render_toml(&existing)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        void_core::file::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
     }
 
     fn conflicts(&self) -> Vec<(Action, Action, Binding)> {
@@ -310,138 +482,21 @@ impl Keymap {
         }
         out
     }
-
-    /// The cheat-sheet window.
-    pub fn cheat_sheet(&self, ctx: &egui::Context, open: &mut bool, theme: &crate::theme::Theme) {
-        let r = &theme.roles;
-        egui::Window::new("Keyboard shortcuts")
-            .open(open)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size(CHEAT_SHEET_SIZE)
-            .max_size(CHEAT_SHEET_SIZE)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(CHEAT_SHEET_SIZE.y).show(
-                    ui,
-                    |ui| {
-                        let mut group = "";
-                        egui::Grid::new("keys").num_columns(2).spacing([24.0, 4.0]).striped(false).show(ui, |ui| {
-                            for &a in Action::ALL {
-                                if a.group() != group {
-                                    group = a.group();
-                                    ui.label(
-                                        egui::RichText::new(group)
-                                            .font(crate::style::semibold(crate::style::TEXT_BODY))
-                                            .color(r.accent),
-                                    );
-                                    ui.end_row();
-                                }
-                                ui.label(egui::RichText::new(a.label()).color(r.text));
-                                // Each binding as a key cap; a dash when the action has none.
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = crate::style::S4;
-                                    for b in self.bindings(a) {
-                                        crate::widgets::key_cap(ui, theme, &b.label());
-                                    }
-                                    if self.bindings(a).is_empty() {
-                                        ui.label(egui::RichText::new("—").color(r.text_disabled));
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                            ui.label(
-                                egui::RichText::new("Mouse")
-                                    .font(crate::style::semibold(crate::style::TEXT_BODY))
-                                    .color(r.accent),
-                            );
-                            ui.end_row();
-                            for (gesture, what) in MOUSE {
-                                ui.label(egui::RichText::new(*what).color(r.text));
-                                ui.label(
-                                    egui::RichText::new(*gesture)
-                                        .font(crate::style::mono(crate::style::TEXT_SMALL))
-                                        .color(r.text_secondary),
-                                );
-                                ui.end_row();
-                            }
-                        });
-                        ui.add_space(8.0);
-                        let path = Self::user_path().map(|p| p.display().to_string()).unwrap_or_default();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Remap in {path} ([bindings] action = [\"Ctrl+K\"]), then F5."
-                            ))
-                            .size(crate::style::TEXT_SMALL)
-                            .color(r.text_hint),
-                        );
-                    },
-                );
-            });
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The shortcuts window has one fixed size whatever the screen does, so
-    /// its scroll area keeps working (resizing it used to break scrolling).
-    #[test]
-    fn cheat_sheet_has_a_fixed_size() {
-        let km = Keymap {
-            bindings: Action::ALL
-                .iter()
-                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect()))
-                .collect(),
-        };
-        let theme = crate::theme::Theme::load();
-        let ctx = egui::Context::default();
-        let mut open = true;
-        let mut sizes = vec![];
-        for h in [900.0, 900.0, 900.0, 700.0, 900.0] {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, h))),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| km.cheat_sheet(ui.ctx(), &mut open, &theme));
-            out.textures_delta.clear();
-            let rect = ctx
-                .memory(|m| {
-                    m.areas()
-                        .visible_layer_ids()
-                        .into_iter()
-                        .filter(|l| l.order == egui::Order::Middle)
-                        .filter_map(|l| m.area_rect(l.id))
-                        .next()
-                })
-                .expect("the window is shown");
-            sizes.push(rect.size());
-        }
-        let sizes = sizes.split_off(1);
-        let first = sizes[0];
-        assert!(sizes.iter().all(|s| (*s - first).length() < 1.0), "{sizes:?}");
-        assert!(first.y <= CHEAT_SHEET_SIZE.y + 60.0 && first.x <= CHEAT_SHEET_SIZE.x + 60.0, "{first:?}");
-    }
-
     #[test]
     fn all_defaults_parse_and_dont_conflict() {
-        let km = Keymap {
-            bindings: Action::ALL
-                .iter()
-                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect()))
-                .collect(),
-        };
+        let km = Keymap::defaults();
         assert!(km.conflicts().is_empty(), "{:?}", km.conflicts());
     }
 
     #[test]
     fn held_keys_repeat_only_navigation() {
-        let km = Keymap {
-            bindings: Action::ALL
-                .iter()
-                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).unwrap()).collect()))
-                .collect(),
-        };
+        let km = Keymap::defaults();
         let key = |key, repeat| egui::Event::Key {
             key,
             physical_key: None,
@@ -486,5 +541,116 @@ mod tests {
         assert_eq!(Binding::parse("Ctrl++").unwrap().key, Key::Plus);
         assert!(Binding::parse("Hyper+X").is_none());
         assert!(Binding::parse("Ctrl+Nope").is_none());
+    }
+
+    fn b(s: &str) -> Binding {
+        Binding::parse(s).unwrap()
+    }
+
+    /// What keymap.toml stores for a binding reads back as the same binding,
+    /// for every key egui knows and every modifier mix.
+    #[test]
+    fn config_strings_round_trip_for_every_key() {
+        for &key in Key::ALL {
+            for bits in 0..8 {
+                let binding = Binding { key, ctrl: bits & 1 != 0, shift: bits & 2 != 0, alt: bits & 4 != 0 };
+                let text = binding.config_string();
+                assert_eq!(Binding::parse(&text), Some(binding), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn presses_become_bindings() {
+        let press = |key, m: Modifiers| Binding::from_press(key, m).unwrap();
+        assert_eq!(press(Key::K, Modifiers::CTRL).label(), "Ctrl+K");
+        assert_eq!(press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT), b("Ctrl+Shift+Z"));
+        assert_eq!(press(Key::F5, Modifiers::NONE), b("F5"));
+        assert!(Binding::from_press(Key::Copy, Modifiers::NONE).is_none());
+    }
+
+    #[test]
+    fn only_changed_actions_are_written_and_read_back() {
+        let mut km = Keymap::defaults();
+        assert_eq!(km.render_toml("").unwrap().trim(), "[bindings]");
+        km.assign(Action::Split, None, b("Ctrl+Alt+S"), Resolve::Replace);
+        km.clear_slot(Action::Delete, 1);
+        km.assign(Action::SpeedUp, Some(0), b("Ctrl+Plus"), Resolve::Replace);
+        km.set_for_test(Action::Redo, vec![]);
+        let text = km.render_toml("").unwrap();
+        assert!(text.contains("split = [\"S\", \"Ctrl+K\", \"Ctrl+Alt+S\"]"), "{text}");
+        assert!(text.contains("delete = [\"Delete\"]"), "{text}");
+        assert!(text.contains("redo = []"), "{text}");
+        assert!(!text.contains("undo"), "{text}");
+        let back = Keymap::from_toml(&text).unwrap();
+        for &a in Action::ALL {
+            assert_eq!(back.bindings(a), km.bindings(a), "{}", a.id());
+        }
+        // Resetting an action drops its line again.
+        km.reset(Action::Split);
+        assert!(!km.render_toml(&text).unwrap().contains("split"));
+    }
+
+    /// Hand-edited files keep their comments, other tables, inline tables and
+    /// keys for actions this build doesn't know; only `[bindings]` entries of
+    /// known actions are rewritten.
+    #[test]
+    fn hand_edited_files_survive_a_save() {
+        let existing = "# my keys\n[bindings]\n# split on X\nsplit = [\"X\"]\nfuture_action = [\"F9\"]\nundo = [\"Ctrl+Z\"]\n\n[other]\nkeep = 1\n";
+        let km = Keymap::from_toml(existing).unwrap();
+        assert_eq!(km.bindings(Action::Split), &[b("X")]);
+        assert!(km.is_default(Action::Undo));
+        let out = km.render_toml(existing).unwrap();
+        assert!(out.contains("# my keys") && out.contains("# split on X"), "{out}");
+        assert!(out.contains("future_action = [\"F9\"]") && out.contains("keep = 1"), "{out}");
+        assert!(out.contains("split = [\"X\"]"), "{out}");
+        assert!(!out.contains("undo"), "a default binding is dropped: {out}");
+        let inline = "bindings = { split = [\"X\"] }\n";
+        let out = Keymap::from_toml(inline).unwrap().render_toml(inline).unwrap();
+        assert_eq!(Keymap::from_toml(&out).unwrap().bindings(Action::Split), &[b("X")], "{out}");
+        assert!(Keymap::from_toml("bindings = 3").is_err());
+    }
+
+    #[test]
+    fn replace_and_swap_settle_a_clash() {
+        // Replace: Undo's Ctrl+Z moves to Split; Undo is left with nothing.
+        let mut km = Keymap::defaults();
+        assert_eq!(km.users_of(b("Ctrl+Z"), Action::Split), vec![Action::Undo]);
+        km.assign(Action::Split, Some(0), b("Ctrl+Z"), Resolve::Replace);
+        assert_eq!(km.bindings(Action::Split), &[b("Ctrl+Z"), b("Ctrl+K")]);
+        assert!(km.bindings(Action::Undo).is_empty());
+        // Swap: Split's slot 0 was S, so Undo gets S where it had Ctrl+Z.
+        let mut km = Keymap::defaults();
+        km.assign(Action::Split, Some(0), b("Ctrl+Z"), Resolve::Swap);
+        assert_eq!(km.bindings(Action::Split), &[b("Ctrl+Z"), b("Ctrl+K")]);
+        assert_eq!(km.bindings(Action::Undo), &[b("S")]);
+        assert!(km.conflicts().is_empty());
+        // Swap into a new slot has nothing to give: the other action just loses the key.
+        let mut km = Keymap::defaults();
+        km.assign(Action::SpeedReset, None, b("Ctrl+Z"), Resolve::Swap);
+        assert_eq!(km.bindings(Action::SpeedReset), &[b("Ctrl+Z")]);
+        assert!(km.bindings(Action::Undo).is_empty());
+        // Adding a key the action already has doesn't duplicate it.
+        let mut km = Keymap::defaults();
+        km.assign(Action::Split, None, b("S"), Resolve::Replace);
+        assert_eq!(km.bindings(Action::Split), &[b("S"), b("Ctrl+K")]);
+        // A swap never gives the other action a key it already has.
+        let mut km = Keymap::defaults();
+        km.assign(Action::Redo, Some(0), b("Ctrl+Z"), Resolve::Swap);
+        assert_eq!(km.bindings(Action::Redo), &[b("Ctrl+Z"), b("Ctrl+Y")]);
+        assert_eq!(km.bindings(Action::Undo), &[b("Ctrl+Shift+Z")]);
+    }
+
+    #[test]
+    fn reset_restores_defaults() {
+        let mut km = Keymap::defaults();
+        assert!(km.all_default());
+        km.assign(Action::Split, Some(0), b("F9"), Resolve::Replace);
+        km.clear_slot(Action::Delete, 0);
+        assert!(!km.is_default(Action::Split) && !km.all_default());
+        km.reset(Action::Split);
+        assert!(km.is_default(Action::Split) && !km.is_default(Action::Delete));
+        km.reset_all();
+        assert!(km.all_default());
     }
 }
