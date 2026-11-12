@@ -147,7 +147,22 @@ fn need_of(project: &Project, orig: &Clip, extended: &Clip) -> Option<Need> {
     };
     let handles = extended.start != orig.start || extended.duration != orig.duration;
     let pad = if handles { HANDLE_PAD } else { Time::ZERO };
-    let (lo, hi) = (extended.source_in - pad, extended.source_end() + pad);
+    let (mut lo, mut hi) = (extended.source_in - pad, extended.source_end() + pad);
+    // The pieces of a speed ramp share one render of the whole ramp, so they
+    // stay one continuous stretch of one source after `rewrite` (and the
+    // player carries on through their cuts). Padded like a clip with handles,
+    // so a transition at either end usually fits the same render.
+    if let Some(ramp) = orig.ramp {
+        for c in project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.ramp == Some(ramp) && c.source == orig.source && c.stream == orig.stream && c.reverse)
+        {
+            lo = lo.min(c.source_in - HANDLE_PAD);
+            hi = hi.max(c.source_end() + HANDLE_PAD);
+        }
+    }
     aligned(src, part, lo, hi)
 }
 
@@ -911,6 +926,35 @@ mod tests {
             v.push(ids[0]);
         }
         (p, v)
+    }
+
+    #[test]
+    fn a_reversed_ramp_needs_one_render_and_plays_as_one_stretch() {
+        let (mut p, v) = project();
+        assert!(p.set_reverse(&[v[0]], true));
+        let params = void_core::RampParams::preset(void_core::RampPreset::SlowDip);
+        let id = p.add_ramp(v[0], params, secs(5.0), Time::ZERO, secs(10.0)).unwrap();
+        let ns = needs(&p);
+        assert_eq!(ns.len(), 2, "one render per stream for all the pieces: {ns:?}");
+        // With the renders ready, the pieces are forward clips of one
+        // render, still one continuous stretch (the engine plays through).
+        let ready: Vec<Ready> = ns
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Ready {
+                need: n.clone(),
+                path: format!("r{i}").into(),
+                id: SYNTH_BASE | i as u32,
+                width: 0,
+                height: 0,
+                bit_rate: 0,
+            })
+            .collect();
+        let r = rewrite(Arc::new(p.clone()), &ready);
+        for (_, pieces) in r.ramp_pieces(id) {
+            assert!(pieces.iter().all(|c| !c.reverse && is_synthetic(c.source)));
+            assert!(pieces.windows(2).all(|w| Project::continues(w[0], w[1])));
+        }
     }
 
     fn fake_ready(need: &Need) -> Ready {

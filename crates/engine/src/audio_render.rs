@@ -21,6 +21,15 @@
 //! [`TimelineAudio::enable_prefetch`], [`TimelineAudio::prefetch`] opens the
 //! readers of upcoming clips on a helper thread, seeked to the clip start
 //! with the first samples decoded, so a cut costs the realtime path nothing.
+//!
+//! Speed ramps ([`void_core::ramp`]) are runs of short clips of one stretch
+//! of the source, each at its own speed. They share one *chain* reader per
+//! track ([`ReaderKey::Ramp`]) that decodes the source once at 1× and keeps
+//! the recent input: at each piece the speed (and pitch mode) changes without
+//! a seek. The new speed restarts the stretcher on the kept input from the
+//! piece's exact source time, so sync is as exact as after a seek, and the
+//! first [`XFADE_SECONDS`] crossfade from the old speed's output (which runs
+//! on past the cut) so the change never clicks.
 
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -43,8 +52,45 @@ pub struct MixLevels {
     pub clipped: bool,
 }
 
+/// Which reader plays a clip: its own, or the chain of a speed ramp's
+/// pieces on one track.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum ReaderKey {
+    Clip(ClipId),
+    Ramp(void_core::RampId, void_core::TrackId),
+}
+
+fn reader_key(track: void_core::TrackId, clip: &Clip) -> ReaderKey {
+    match clip.ramp {
+        Some(r) => ReaderKey::Ramp(r, track),
+        None => ReaderKey::Clip(clip.id),
+    }
+}
+
+/// Crossfade from the old speed to the new one at a ramp piece (s).
+pub const XFADE_SECONDS: f64 = 0.008;
+/// Decoded input a chain reader keeps for restarting at a piece (s).
+const HISTORY_SECONDS: f64 = 1.0;
+
+/// State of a chain reader (see the module docs).
+struct Chain {
+    /// The latest decoded source samples at 1× (interleaved), oldest first.
+    history: VecDeque<f32>,
+    /// Source time of the first sample decoded since the last seek, and the
+    /// frames decoded since: the end of `history` is `base + decoded`.
+    base: Time,
+    decoded: u64,
+    /// Speed and keep-pitch the next read switches to.
+    pending: Option<(Speed, bool)>,
+    keep_pitch: bool,
+    /// The stretcher while playing at normal speed (passthrough), kept for reuse.
+    spare: Option<Stretcher>,
+}
+
 struct ClipReader {
     dec: AudioDecoder,
+    /// `Some` for a ramp's chain reader.
+    chain: Option<Chain>,
     /// File and stream the decoder reads: a clip can change both (reversing
     /// swaps in the reversed render), and its reader must follow.
     origin: (std::path::PathBuf, usize),
@@ -66,7 +112,7 @@ const PREROLL_SECONDS: f64 = 0.25;
 
 /// A reader to open on the helper thread.
 struct PrepareRequest {
-    clip: ClipId,
+    key: ReaderKey,
     path: PathBuf,
     name: String,
     stream: usize,
@@ -79,11 +125,11 @@ struct PrepareRequest {
 /// Helper thread that opens clip readers ahead of the playhead.
 struct Prefetcher {
     requests: Sender<PrepareRequest>,
-    ready: Receiver<(ClipId, Option<ClipReader>)>,
+    ready: Receiver<(ReaderKey, Option<ClipReader>)>,
     /// Requested and not yet returned.
-    pending: HashSet<ClipId>,
+    pending: HashSet<ReaderKey>,
     /// Failed to open; not requested again (the realtime path logs the error).
-    failed: HashSet<ClipId>,
+    failed: HashSet<ReaderKey>,
 }
 
 pub struct TimelineAudio {
@@ -91,7 +137,7 @@ pub struct TimelineAudio {
     rate: u32,
     /// Open decoders per clip. Kept across seeks; each re-seeks itself when
     /// asked for a position it isn't at.
-    readers: HashMap<ClipId, ClipReader>,
+    readers: HashMap<ReaderKey, ClipReader>,
     scratch: Vec<f32>,
     prefetcher: Option<Prefetcher>,
 }
@@ -113,7 +159,7 @@ impl TimelineAudio {
         let spawned = std::thread::Builder::new().name("audio-prefetch".into()).spawn(move || {
             for req in rx {
                 let reader = ClipReader::prepared(&req, rate);
-                if tx.send((req.clip, reader)).is_err() {
+                if tx.send((req.key, reader)).is_err() {
                     return;
                 }
             }
@@ -133,16 +179,20 @@ impl TimelineAudio {
         self.adopt_prefetched();
         let Some(pf) = &mut self.prefetcher else { return };
         let project = self.project.clone();
-        let tracks: Vec<_> = project.tracks_of(TrackKind::Audio).map(playing_clips).collect();
-        for clip in tracks.iter().flat_map(|t| t.iter()).filter(|c| c.start >= from && c.start < from + PREFETCH_AHEAD)
+        let tracks: Vec<_> = project.tracks_of(TrackKind::Audio).map(|t| (t.id, playing_clips(t))).collect();
+        for (track, clip) in tracks
+            .iter()
+            .flat_map(|(id, t)| t.iter().map(move |c| (*id, c)))
+            .filter(|(_, c)| c.start >= from && c.start < from + PREFETCH_AHEAD)
         {
             let StreamRef::Audio(stream) = clip.stream else { continue };
-            if self.readers.contains_key(&clip.id) || pf.pending.contains(&clip.id) || pf.failed.contains(&clip.id) {
+            let key = reader_key(track, clip);
+            if self.readers.contains_key(&key) || pf.pending.contains(&key) || pf.failed.contains(&key) {
                 continue;
             }
             let Some(source) = project.source(clip.source) else { continue };
             let req = PrepareRequest {
-                clip: clip.id,
+                key,
                 path: source.path.clone(),
                 name: source.name.clone(),
                 stream,
@@ -151,7 +201,7 @@ impl TimelineAudio {
                 keep_pitch: clip.keep_pitch,
             };
             if pf.requests.send(req).is_ok() {
-                pf.pending.insert(clip.id);
+                pf.pending.insert(key);
             }
         }
     }
@@ -203,6 +253,7 @@ impl TimelineAudio {
         let audible = mix::audible(&tracks.iter().map(|t| (t.mute, t.solo)).collect::<Vec<_>>());
 
         for (track, _) in tracks.iter().zip(&audible).filter(|(_, a)| **a) {
+            let track_id = track.id;
             let track_gain = mix::db_to_gain(track.volume_db);
             if track_gain == 0.0 {
                 continue;
@@ -236,14 +287,19 @@ impl TimelineAudio {
                 let rate = self.rate;
                 // A reader opened for another file or stream (the clip was
                 // reversed, or relinked) is not this clip's any more.
-                if self.readers.get(&clip.id).is_some_and(|r| r.origin != (source.path.clone(), stream)) {
-                    self.readers.remove(&clip.id);
+                let key = reader_key(track_id, clip);
+                if self.readers.get(&key).is_some_and(|r| r.origin != (source.path.clone(), stream)) {
+                    self.readers.remove(&key);
                 }
-                let reader = match self.readers.entry(clip.id) {
+                let reader = match self.readers.entry(key) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
                         match AudioDecoder::open(&source.path, Some(stream), rate, CHANNELS as u16) {
-                            Ok(dec) => e.insert(ClipReader::new(dec, (source.path.clone(), stream))),
+                            Ok(dec) => e.insert(ClipReader::new(
+                                dec,
+                                (source.path.clone(), stream),
+                                matches!(key, ReaderKey::Ramp(..)),
+                            )),
                             Err(err) => {
                                 log::warn!("audio {}: {err:#}", source.name);
                                 continue;
@@ -279,12 +335,12 @@ impl TimelineAudio {
         }
         // Wide enough to cover a clip extended over a transition.
         let window = Time(15 * TICKS_PER_SECOND);
-        let keep: Vec<ClipId> = self
+        let keep: HashSet<ReaderKey> = self
             .project
             .tracks_of(TrackKind::Audio)
-            .flat_map(|t| t.clips.iter())
-            .filter(|c| c.end() > around - window && c.start < around + window)
-            .map(|c| c.id)
+            .flat_map(|t| t.clips.iter().map(move |c| (t.id, c)))
+            .filter(|(_, c)| c.end() > around - window && c.start < around + window)
+            .map(|(t, c)| reader_key(t, c))
             .collect();
         self.readers.retain(|id, _| keep.contains(id));
     }
@@ -323,28 +379,46 @@ impl ClipReader {
             log::warn!("{e:#}");
             return None;
         }
-        let mut reader = ClipReader::new(dec, (req.path.clone(), req.stream));
-        reader.set_speed(req.speed, req.keep_pitch, rate);
+        let mut reader = ClipReader::new(dec, (req.path.clone(), req.stream), matches!(req.key, ReaderKey::Ramp(..)));
+        if reader.chain.is_some() {
+            reader.apply_mode(req.speed, req.keep_pitch, rate);
+        } else {
+            reader.set_speed(req.speed, req.keep_pitch, rate);
+        }
         reader.restart(req.at);
         reader.next = Some(req.at);
         let preroll = (PREROLL_SECONDS * rate as f64) as usize * CHANNELS;
-        reader.fill(preroll);
+        reader.fill(preroll, rate);
         Some(reader)
     }
 
-    fn new(dec: AudioDecoder, origin: (std::path::PathBuf, usize)) -> Self {
-        Self { dec, origin, next: None, buf: VecDeque::new(), eof: false, speed: Speed::NORMAL, stretch: None }
+    fn new(dec: AudioDecoder, origin: (std::path::PathBuf, usize), chain: bool) -> Self {
+        let chain = chain.then(|| Chain {
+            history: VecDeque::new(),
+            base: Time::ZERO,
+            decoded: 0,
+            pending: None,
+            keep_pitch: true,
+            spare: None,
+        });
+        Self { dec, chain, origin, next: None, buf: VecDeque::new(), eof: false, speed: Speed::NORMAL, stretch: None }
     }
 
-    /// Follow the clip's speed settings (they change with edits). A change
-    /// makes the next read seek.
+    /// Follow the clip's speed settings (they change with edits, and from
+    /// piece to piece of a ramp). A plain reader seeks on its next read; a
+    /// chain reader switches at its next read (see [`Self::read`]).
     fn configure(&mut self, clip: &Clip, rate: u32) {
+        if let Some(c) = &mut self.chain {
+            let want = (clip.speed, clip.keep_pitch);
+            c.pending = (want != (self.speed, c.keep_pitch)).then_some(want);
+            return;
+        }
         if self.set_speed(clip.speed, clip.keep_pitch, rate) {
             self.next = None;
         }
     }
 
-    /// Returns whether anything changed.
+    /// Returns whether anything changed (plain readers).
     fn set_speed(&mut self, speed: Speed, keep_pitch: bool, rate: u32) -> bool {
         let stretch = keep_pitch && !speed.is_normal();
         if speed == self.speed && stretch == self.stretch.is_some() {
@@ -357,6 +431,25 @@ impl ClipReader {
         true
     }
 
+    /// Chain readers: play at `speed` with the pitch kept or following it.
+    /// The decoder always runs at 1×; the stretcher does both (reset).
+    fn apply_mode(&mut self, speed: Speed, keep_pitch: bool, rate: u32) {
+        let c = self.chain.as_mut().expect("chain reader");
+        self.speed = speed;
+        c.keep_pitch = keep_pitch;
+        if speed.is_normal() {
+            if let Some(s) = self.stretch.take() {
+                c.spare = Some(s);
+            }
+            return;
+        }
+        let x = speed.as_f64();
+        let pitch = if keep_pitch { 1.0 } else { x };
+        let mut s = self.stretch.take().or_else(|| c.spare.take()).unwrap_or_else(|| Stretcher::new(rate, CHANNELS, x));
+        s.retune(x, pitch);
+        self.stretch = Some(s);
+    }
+
     /// Seek the decoder to source time `at` and drop everything buffered.
     fn restart(&mut self, at: Time) {
         if let Err(e) = self.dec.seek(at) {
@@ -367,10 +460,32 @@ impl ClipReader {
         if let Some(s) = &mut self.stretch {
             s.reset();
         }
+        if let Some(c) = &mut self.chain {
+            c.history.clear();
+            c.base = at;
+            c.decoded = 0;
+        }
+    }
+
+    /// The next decoded chunk; a chain reader also keeps it in its history.
+    fn next_input(dec: &mut AudioDecoder, chain: &mut Option<Chain>, rate: u32) -> Option<Vec<f32>> {
+        let samples = match dec.next_chunk() {
+            Ok(Some(c)) => c.samples,
+            Ok(None) | Err(_) => return None,
+        };
+        if let Some(c) = chain {
+            c.history.extend(samples.iter().copied());
+            let cap = (HISTORY_SECONDS * rate as f64) as usize * CHANNELS;
+            if c.history.len() > cap {
+                c.history.drain(..c.history.len() - cap);
+            }
+            c.decoded += (samples.len() / CHANNELS) as u64;
+        }
+        Some(samples)
     }
 
     /// Decode until `buf` holds at least `samples` output samples (or the stream ends).
-    fn fill(&mut self, samples: usize) {
+    fn fill(&mut self, samples: usize, rate: u32) {
         while self.buf.len() < samples {
             if let Some(s) = &mut self.stretch {
                 let want = (samples - self.buf.len()).div_ceil(CHANNELS);
@@ -380,18 +495,52 @@ impl ClipReader {
                 if s.drained() {
                     return;
                 }
-                match self.dec.next_chunk() {
-                    Ok(Some(c)) => s.push(&c.samples, false),
-                    Ok(None) | Err(_) => s.push(&[], true),
+                match Self::next_input(&mut self.dec, &mut self.chain, rate) {
+                    Some(c) => s.push(&c, false),
+                    None => s.push(&[], true),
                 }
                 continue;
             }
             if self.eof {
                 return;
             }
-            match self.dec.next_chunk() {
-                Ok(Some(c)) => self.buf.extend(c.samples),
-                Ok(None) | Err(_) => self.eof = true,
+            match Self::next_input(&mut self.dec, &mut self.chain, rate) {
+                Some(c) => self.buf.extend(c),
+                None => self.eof = true,
+            }
+        }
+    }
+
+    /// Chain readers, at a piece whose speed differs: carry on from source
+    /// time `at` at the new speed without seeking (see the module docs).
+    fn switch_in_place(&mut self, at: Time, mode: (Speed, bool), rate: u32) {
+        let xf = (XFADE_SECONDS * rate as f64).round() as usize;
+        // The old speed's output past the cut, to fade out of.
+        self.fill(xf * CHANNELS, rate);
+        let old: Vec<f32> = self.buf.iter().take(xf * CHANNELS).copied().collect();
+        let c = self.chain.as_ref().expect("chain reader");
+        let end = c.base + Time((c.decoded as i128 * TICKS_PER_SECOND as i128 / rate as i128) as i64);
+        let back = ((end - at).0 as i128 * rate as i128 + TICKS_PER_SECOND as i128 / 2) / TICKS_PER_SECOND as i128;
+        if at > end || back as usize * CHANNELS > c.history.len() {
+            // Not in the kept input (a jump): an ordinary seek.
+            self.apply_mode(mode.0, mode.1, rate);
+            self.restart(at);
+            return;
+        }
+        let replay: Vec<f32> = c.history.iter().skip(c.history.len() - back as usize * CHANNELS).copied().collect();
+        self.apply_mode(mode.0, mode.1, rate);
+        self.buf.clear();
+        match &mut self.stretch {
+            Some(s) => s.push(&replay, false),
+            None => self.buf.extend(replay),
+        }
+        self.fill(xf * CHANNELS, rate);
+        let n = (old.len() / CHANNELS).min(self.buf.len() / CHANNELS);
+        for i in 0..n {
+            let w = (i as f32 + 0.5) / n as f32;
+            for ch in 0..CHANNELS {
+                let j = i * CHANNELS + ch;
+                self.buf[j] = old[j] * (1.0 - w) + self.buf[j] * w;
             }
         }
     }
@@ -400,10 +549,17 @@ impl ClipReader {
     /// (zero-filled past the end). They cover `frames × speed` of source.
     fn read(&mut self, at: Time, frames: usize, rate: u32, out: &mut [f32]) {
         let tolerance = Time(2 * TICKS_PER_SECOND / 1000);
-        if self.next.is_none_or(|next| (at - next).0.abs() > tolerance.0) {
-            self.restart(at);
+        let aligned = self.next.is_some_and(|next| (at - next).0.abs() <= tolerance.0);
+        match self.chain.as_mut().and_then(|c| c.pending.take()) {
+            Some(mode) if aligned => self.switch_in_place(at, mode, rate),
+            Some(mode) => {
+                self.apply_mode(mode.0, mode.1, rate);
+                self.restart(at);
+            }
+            None if !aligned => self.restart(at),
+            None => {}
         }
-        self.fill(frames * CHANNELS);
+        self.fill(frames * CHANNELS, rate);
         let n = (frames * CHANNELS).min(self.buf.len());
         for (o, s) in out.iter_mut().zip(self.buf.drain(..n)) {
             *o = s;
