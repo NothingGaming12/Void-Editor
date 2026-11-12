@@ -249,11 +249,12 @@ impl Project {
     }
 
     /// The clip that could transition into clip `id`: the one on its track
-    /// ending exactly at its start.
+    /// ending exactly at its start. Not a cut between two pieces of a speed
+    /// ramp (a transition there would break the ramp up).
     pub fn cut_before(&self, id: ClipId) -> Option<ClipId> {
         let (track, _) = self.clip(id)?;
         let i = track.clips.iter().position(|c| c.id == id)?;
-        track.joined(i).map(|p| track.clips[p].id)
+        track.joined(i).filter(|&p| !Project::continues(&track.clips[p], &track.clips[i])).map(|p| track.clips[p].id)
     }
 
     /// Whether `edge` of footage clip `id` is a free edge that can take a
@@ -437,6 +438,7 @@ impl Project {
                 prev_in = fitted.unwrap_or(Time::ZERO);
             }
         }
+        self.fit_ramps();
     }
 }
 

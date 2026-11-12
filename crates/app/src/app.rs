@@ -72,6 +72,7 @@ pub struct EditorApp {
     pub silence: crate::silence_ui::SilenceDialog,
     /// The Freeze frame popup, and the frame being rendered for it or for Frame to PNG.
     pub freeze: crate::frames::FreezeDialog,
+    pub ramp: crate::ramp_ui::RampDialog,
     pub frame_job: Option<crate::frames::FrameJob>,
     /// Media item selected in the media list (Delete removes it).
     pub media_selected: Option<SourceId>,
@@ -202,6 +203,7 @@ impl EditorApp {
             anim_preview_until: None,
             silence: Default::default(),
             freeze: Default::default(),
+            ramp: Default::default(),
             frame_job: None,
             media_selected: None,
             pending_remove: None,
@@ -653,7 +655,7 @@ impl EditorApp {
     /// in the status line, or why it couldn't.
     pub fn set_speed(&mut self, ids: &[ClipId], speed: void_core::Speed) {
         let mut p = self.project.clone();
-        if p.set_speed(ids, speed) {
+        if set_speed_with_ramps(&mut p, ids, speed) {
             self.edit("Speed", |q| {
                 *q = p;
                 true
@@ -797,7 +799,12 @@ impl EditorApp {
             }
             Action::SpeedUp | Action::SpeedDown | Action::SpeedReset => {
                 let ids = self.speed_targets();
-                let Some(current) = ids.iter().find_map(|id| self.project.clip(*id)).map(|(_, c)| c.speed) else {
+                // A ramp steps its base speed (the speed outside the ramp).
+                let Some(current) = ids
+                    .iter()
+                    .find_map(|id| self.project.clip(*id))
+                    .map(|(_, c)| c.ramp.and_then(|r| self.project.ramp(r)).map_or(c.speed, |r| r.base))
+                else {
                     return;
                 };
                 let speed = match action {
@@ -863,6 +870,17 @@ impl EditorApp {
             }
             Action::Export => self.export.open = true,
             Action::FreezeFrame => crate::frames::open_freeze(self),
+            Action::SpeedRamp => crate::ramp_ui::open(self),
+            Action::RemoveRamp => {
+                let at = self.player.position();
+                let ramp = crate::ramp_ui::target(&self.project, &self.selection, at)
+                    .and_then(|id| self.project.ramp_of(id))
+                    .map(|r| r.id);
+                match ramp {
+                    Some(id) => crate::ramp_ui::remove(self, id),
+                    None => self.status = Some("No speed ramp on the selected clip".into()),
+                }
+            }
             Action::SaveFrame => crate::frames::save_frame(self),
             Action::AddMarker => crate::markers_ui::add(self),
             Action::NextMarker => crate::markers_ui::jump(self, true),
@@ -1108,6 +1126,7 @@ impl eframe::App for EditorApp {
         crate::captions_ui::show(self, &ctx);
         crate::silence_ui::show(self, &ctx);
         crate::frames::show(self, &ctx);
+        crate::ramp_ui::show(self, &ctx);
         crate::history_ui::show(self, &ctx);
         crate::frames::poll(self);
         crate::panels::remove_media_prompt(self, &ctx);
@@ -1374,4 +1393,22 @@ impl FrameTimer {
         };
         format!("UI work avg {wa:.2} max {wm:.2} ms · {interval}")
     }
+}
+
+/// Set the speed of `ids` (and their links): ordinary clips change speed, the
+/// pieces of a speed ramp change the ramp's base speed (the ramp is generated
+/// again around it). Returns whether anything changed.
+pub fn set_speed_with_ramps(p: &mut Project, ids: &[ClipId], speed: void_core::Speed) -> bool {
+    let ramps: std::collections::BTreeSet<void_core::RampId> =
+        ids.iter().filter_map(|&id| p.clip(id)?.1.ramp).collect();
+    let plain: Vec<ClipId> =
+        ids.iter().copied().filter(|&id| p.clip(id).is_some_and(|(_, c)| c.ramp.is_none())).collect();
+    let mut changed = false;
+    for r in ramps {
+        changed |= p.set_ramp_base(r, speed).is_ok();
+    }
+    if !plain.is_empty() {
+        changed |= p.set_speed(&plain, speed);
+    }
+    changed
 }

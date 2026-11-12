@@ -36,6 +36,8 @@ unsafe extern "C" {
     ) -> RubberBandState;
     fn rubberband_delete(state: RubberBandState);
     fn rubberband_reset(state: RubberBandState);
+    fn rubberband_set_time_ratio(state: RubberBandState, ratio: c_double);
+    fn rubberband_set_pitch_scale(state: RubberBandState, scale: c_double);
     fn rubberband_get_preferred_start_pad(state: RubberBandState) -> c_uint;
     fn rubberband_get_start_delay(state: RubberBandState) -> c_uint;
     fn rubberband_set_max_process_size(state: RubberBandState, samples: c_uint);
@@ -84,6 +86,20 @@ impl Stretcher {
 
     pub fn speed(&self) -> f64 {
         self.speed
+    }
+
+    /// Play at `speed` from now on, with the pitch scaled by `pitch` (1 =
+    /// kept; `speed` = follows the speed like a tape), and [`reset`](Self::reset).
+    /// Reuses the library instance (a new one costs an allocation of its
+    /// FFT tables); used at each piece of a speed ramp.
+    pub fn retune(&mut self, speed: f64, pitch: f64) {
+        self.speed = speed;
+        // SAFETY: valid state; real-time mode allows changing both at any time.
+        unsafe {
+            rubberband_set_time_ratio(self.state, 1.0 / speed);
+            rubberband_set_pitch_scale(self.state, pitch);
+        }
+        self.reset();
     }
 
     /// Forget all input (after a seek). The first output frame afterwards

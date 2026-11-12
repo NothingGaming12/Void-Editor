@@ -197,6 +197,16 @@ fn blur_lane_at(row: Rect, y: f32, count: u32) -> u32 {
     (((y - row.top()) / BLUR_LANE_H).floor().max(0.0) as u32).min(last)
 }
 
+/// Whether `edge` of `clip` is a cut inside a speed ramp (a piece carries on
+/// from or into a neighbour; see `Project::continues`).
+fn ramp_inner(track: &Track, clip: &Clip, edge: Edge) -> bool {
+    clip.ramp.is_some()
+        && track.clips.iter().any(|o| match edge {
+            Edge::Start => Project::continues(o, clip),
+            Edge::End => Project::continues(clip, o),
+        })
+}
+
 struct Hit {
     clip: ClipId,
     edge: Option<Edge>,
@@ -248,7 +258,7 @@ struct WaveKey {
 
 /// Most cached waveform meshes; past it the cache starts over (the clips on
 /// screen are rebuilt on the next frame).
-const WAVE_CACHE_MAX: usize = 96;
+const WAVE_CACHE_MAX: usize = 512;
 
 impl Default for TimelineView {
     fn default() -> Self {
@@ -529,11 +539,11 @@ impl TimelineView {
                     self.drag = Drag::Fade { clip, edge };
                 }
                 Some(Hit { clip, edge: Some(edge), .. }) => {
-                    *selection = base.with_links(&[clip]).into_iter().collect();
+                    *selection = base.with_ramps(&base.with_links(&[clip])).into_iter().collect();
                     self.drag = Drag::Trim { clip, edge, ripple: modifiers.command };
                 }
                 Some(Hit { clip, row, .. }) => {
-                    let group = if modifiers.alt { vec![clip] } else { base.with_links(&[clip]) };
+                    let group = if modifiers.alt { vec![clip] } else { base.with_ramps(&base.with_links(&[clip])) };
                     if !selection.contains(&clip) {
                         if !(modifiers.shift || modifiers.command) {
                             selection.clear();
@@ -600,7 +610,7 @@ impl TimelineView {
                     }
                 }
                 Some(Hit { clip, .. }) => {
-                    let group = if modifiers.alt { vec![clip] } else { base.with_links(&[clip]) };
+                    let group = if modifiers.alt { vec![clip] } else { base.with_ramps(&base.with_links(&[clip])) };
                     if modifiers.shift || modifiers.command {
                         if selection.contains(&clip) {
                             for id in group {
@@ -1274,10 +1284,10 @@ impl TimelineView {
                 }
                 let hx_in = x0 + (c.fade_in.as_seconds() as f32 * self.px_per_sec).max(FADE_HANDLE);
                 let hx_out = x1 - (c.fade_out.as_seconds() as f32 * self.px_per_sec).max(FADE_HANDLE);
-                if (p.x - hx_in).abs() <= FADE_HANDLE {
+                if (p.x - hx_in).abs() <= FADE_HANDLE && !ramp_inner(track, c, Edge::Start) {
                     return Some(Hit { clip: c.id, edge: None, fade: Some(Edge::Start), row });
                 }
-                if (p.x - hx_out).abs() <= FADE_HANDLE {
+                if (p.x - hx_out).abs() <= FADE_HANDLE && !ramp_inner(track, c, Edge::End) {
                     return Some(Hit { clip: c.id, edge: None, fade: Some(Edge::End), row });
                 }
             }
@@ -1288,10 +1298,12 @@ impl TimelineView {
             if x1 - x0 < 3.0 * EDGE_PX {
                 continue;
             }
-            if (p.x - x0).abs() <= EDGE_PX {
+            // The cuts inside a speed ramp are not edit points: trimming
+            // there would break the ramp up.
+            if (p.x - x0).abs() <= EDGE_PX && !ramp_inner(track, c, Edge::Start) {
                 return Some(Hit { clip: c.id, edge: Some(Edge::Start), fade: None, row });
             }
-            if (p.x - x1).abs() <= EDGE_PX {
+            if (p.x - x1).abs() <= EDGE_PX && !ramp_inner(track, c, Edge::End) {
                 return Some(Hit { clip: c.id, edge: Some(Edge::End), fade: None, row });
             }
         }
@@ -1948,8 +1960,22 @@ impl TimelineView {
             TrackKind::Video => ClipKind::Video,
             TrackKind::Audio => ClipKind::Audio,
         };
-        let radius = CornerRadius::same(3);
+        // A speed ramp's pieces draw as one clip: square inner corners, one
+        // label, outline and speed curve over the whole run (see `draw_ramp`).
+        let ramp = clip.ramp.map(|_| (!ramp_inner(track, clip, Edge::Start), !ramp_inner(track, clip, Edge::End)));
+        let radius = match ramp {
+            None => CornerRadius::same(3),
+            Some((first, last)) => {
+                let (l, r) = (if first { 3 } else { 0 }, if last { 3 } else { 0 });
+                CornerRadius { nw: l, sw: l, ne: r, se: r }
+            }
+        };
         painter.rect_filled(rect, radius, theme.clip_fill(kind));
+        // Left edge of the run the tiles line up with (the clip, or the ramp).
+        let run_left = match clip.ramp {
+            Some(id) => track.clips.iter().find(|c| c.ramp == Some(id)).map_or(rect.left(), |c| self.x(lanes, c.start)),
+            None => rect.left(),
+        };
 
         let source = project.source(clip.source);
         // Filmstrip: thumbnails tiled across the clip body below the label.
@@ -1960,12 +1986,15 @@ impl TimelineView {
             let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 1.0));
             let tile_w = body.height() * 16.0 / 9.0;
             let visible = body.intersect(lanes);
-            let first = ((visible.left() - body.left()) / tile_w).floor().max(0.0) as i64;
-            let last = ((visible.right() - body.left()) / tile_w).ceil() as i64;
+            let first = ((visible.left() - run_left) / tile_w).floor().max(0.0) as i64;
+            let last = ((visible.right() - run_left) / tile_w).ceil() as i64;
             let thumb_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
             for i in first..last {
-                let tx = body.left() + i as f32 * tile_w;
-                let at = clip.source_time(self.time_at(lanes, tx + tile_w / 2.0).min(clip.end()));
+                let tx = run_left + i as f32 * tile_w;
+                let centre = self.time_at(lanes, tx + tile_w / 2.0);
+                // Across a ramp, each tile shows the piece under its centre.
+                let shown = if clip.ramp.is_some() { track.clip_at(centre).unwrap_or(clip) } else { clip };
+                let at = shown.source_time(centre.clamp(shown.start, shown.end()));
                 if let Some(tex) = thumbs.nearest(source.id, at) {
                     let tile = Rect::from_min_size(Pos2::new(tx, body.top()), Vec2::new(tile_w, body.height()));
                     thumb_painter.image(
@@ -2081,18 +2110,22 @@ impl TimelineView {
                 }
                 painter.add(egui::Shape::line(line, curve));
             }
-            for (x, active) in [
-                (rect.left() + fade_px(clip.fade_in).max(FADE_HANDLE), clip.fade_in > Time::ZERO),
-                (rect.right() - fade_px(clip.fade_out).max(FADE_HANDLE), clip.fade_out > Time::ZERO),
+            let (first, last) = ramp.unwrap_or((true, true));
+            for (x, active, outer) in [
+                (rect.left() + fade_px(clip.fade_in).max(FADE_HANDLE), clip.fade_in > Time::ZERO, first),
+                (rect.right() - fade_px(clip.fade_out).max(FADE_HANDLE), clip.fade_out > Time::ZERO, last),
             ] {
+                if !outer {
+                    continue;
+                }
                 let ppp = painter.pixels_per_point();
                 let handle = crate::pixels::square(Pos2::new(x, top + 4.0), FADE_HANDLE_DRAW, ppp);
                 painter.rect_filled(handle, 0.0, if active { r.text } else { r.widget_active });
             }
         }
 
-        // The label, dark on the strip.
-        if rect.width() > 30.0 {
+        // The label, dark on the strip (a ramp's is drawn once, over the run).
+        if rect.width() > 30.0 && ramp.is_none() {
             let label = match (source, clip.stream) {
                 (_, StreamRef::Text) => {
                     match clip.text.as_ref().and_then(|t| t.text.lines().find(|l| !l.trim().is_empty())) {
@@ -2155,7 +2188,97 @@ impl TimelineView {
         } else {
             (1.0, r.clip_border)
         };
-        painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+        match ramp {
+            None => {
+                painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+            }
+            // The last piece (drawn after the others) draws the run's
+            // outline, label and curve.
+            Some((_, true)) => self.draw_ramp(painter, theme, project, lanes, lane, track, clip, kind, (width, color)),
+            Some(_) => {}
+        }
+    }
+
+    /// A speed ramp over its pieces on one track: one outline, the label
+    /// with the preset, and the speed curve (piece speeds on a log scale,
+    /// normal speed dashed).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ramp(
+        &self,
+        painter: &egui::Painter,
+        theme: &Theme,
+        project: &Project,
+        lanes: Rect,
+        lane: Rect,
+        track: &Track,
+        last: &Clip,
+        kind: ClipKind,
+        (width, color): (f32, egui::Color32),
+    ) {
+        let r = &theme.roles;
+        let Some(id) = last.ramp else { return };
+        let mut pieces: Vec<&Clip> = vec![last];
+        let mut at = track.clips.iter().position(|c| c.id == last.id).unwrap_or(0);
+        while at > 0 && Project::continues(&track.clips[at - 1], pieces[pieces.len() - 1]) {
+            at -= 1;
+            pieces.push(&track.clips[at]);
+        }
+        pieces.reverse();
+        let first = pieces[0];
+        let (x0, x1) = (self.x(lanes, first.start), self.x(lanes, last.end()));
+        let rect =
+            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
+        let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        // The curve, in the body below the label strip.
+        let body =
+            Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H + 3.0), rect.max - Vec2::new(0.0, 3.0));
+        let ramp = project.ramp(id);
+        let base = ramp.map_or(1.0, |r| r.base.as_f64());
+        let speeds = pieces.iter().map(|c| c.speed.as_f64()).chain([base]);
+        let (lo, hi) = speeds.fold((f64::MAX, f64::MIN), |(a, b), s| (a.min(s), b.max(s)));
+        let (lo, hi) = (lo.ln(), hi.ln().max(lo.ln() + 1e-6));
+        let y = |s: f64| body.bottom() - ((s.ln() - lo) / (hi - lo)) as f32 * body.height();
+        if body.height() > 6.0 && x1 - x0 > 12.0 {
+            let faint = Stroke::new(1.0, crate::theme::with_alpha(r.text, 0.35));
+            let yb = y(base);
+            let mut x = rect.left();
+            while x < rect.right() {
+                clipped.line_segment([Pos2::new(x, yb), Pos2::new((x + 4.0).min(rect.right()), yb)], faint);
+                x += 8.0;
+            }
+            let pts: Vec<Pos2> = pieces
+                .iter()
+                .flat_map(|c| {
+                    let (a, b) = (self.x(lanes, c.start), self.x(lanes, c.end()));
+                    [Pos2::new(a, y(c.speed.as_f64())), Pos2::new(b, y(c.speed.as_f64()))]
+                })
+                .filter(|p| p.x >= lanes.left() - 50.0 && p.x <= lanes.right() + 50.0)
+                .collect();
+            if pts.len() >= 2 {
+                clipped.add(egui::Shape::line(pts, Stroke::new(1.5, crate::theme::with_alpha(r.text, 0.85))));
+            }
+        }
+        if rect.width() > 30.0 {
+            let name = project.source(first.source).map_or("missing".to_string(), |s| match first.stream {
+                StreamRef::Audio(i) => {
+                    let n = s.audio.iter().position(|a| a.stream == i).map_or(0, |n| n + 1);
+                    format!("{} · audio {n}", s.name)
+                }
+                _ => s.name.clone(),
+            });
+            let what = ramp.map_or("Speed ramp".to_string(), |r| {
+                format!("{} {}", r.params.preset.label(), r.params.target.label())
+            });
+            let inset = if kind == ClipKind::Audio { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
+            clipped.text(
+                Pos2::new(rect.left().max(lanes.left()) + inset, rect.top() + LABEL_H / 2.0),
+                Align2::LEFT_CENTER,
+                format!("{name}  {what}"),
+                FontId::proportional(crate::style::TEXT_MICRO),
+                r.on_accent,
+            );
+        }
+        painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(width, color), StrokeKind::Inside);
     }
 
     /// Mute / solo toggles and a volume control in an audio track's header.
@@ -2506,6 +2629,39 @@ mod gesture_tests {
         assert!(h.selection.contains(&v1[0]));
         // Resizing never touches the transitions or the clips of other tracks.
         assert!(h.project.transitions().is_empty());
+    }
+
+    #[test]
+    fn a_click_selects_the_whole_ramp_and_its_inner_cuts_do_not_trim() {
+        let mut h = Harness::new();
+        let v1: Vec<ClipId> =
+            h.project.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
+        let params = void_core::RampParams {
+            ramp_seconds: 1.0,
+            hold_seconds: 2.0,
+            target: void_core::Speed::from_f64(0.5),
+            ..void_core::RampParams::preset(void_core::RampPreset::SlowDip)
+        };
+        let id =
+            h.project.add_ramp(v1[0], params, Time::from_seconds(5.0), Time::ZERO, Time::from_seconds(10.0)).unwrap();
+        h.player.set_project(std::sync::Arc::new(h.project.clone()));
+        let all: BTreeSet<ClipId> =
+            h.project.ramp_pieces(id).iter().flat_map(|(_, v)| v.iter().map(|c| c.id)).collect();
+        assert!(all.len() > 20, "pieces on V1 and A1");
+        let hold = h.project.tracks[0].clips.iter().find(|c| c.speed == params.target).unwrap().clone();
+        let (h0, h1) = (hold.start.as_seconds() as f32, hold.end().as_seconds() as f32);
+        // A click in the hold selects every piece of the ramp, picture and sound.
+        h.click(pos((h0 + h1) / 2.0, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.selection, all);
+        // The hold's edges are cuts inside the ramp: dragging there is no trim.
+        let a = h.drag(pos(h1, V1_Y), pos(h1 - 0.5, V1_Y), egui::Modifiers::NONE);
+        assert_ne!(h.apply(a), "Trim");
+        assert!(h.project.ramp(id).is_some(), "the ramp is still whole");
+        // The ramp's outer end still trims, and the ramp stays.
+        let end = h.project.ramp_pieces(id)[0].1.last().unwrap().end().as_seconds() as f32;
+        let a = h.drag(pos(end, V1_Y), pos(end - 1.0, V1_Y), egui::Modifiers::NONE);
+        assert_eq!(h.apply(a), "Trim");
+        assert!(h.project.ramp(id).is_some());
     }
 
     #[test]

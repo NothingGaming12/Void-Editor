@@ -406,7 +406,7 @@ impl Worker {
     /// seek per frame) and otherwise holds its first picture.
     fn playback_target(&self, hit: &void_core::VideoHit<'_>) -> (Media, Time) {
         if !hit.clip.reverse {
-            return (self.playback_media(hit.source, hit.clip.speed), hit.source_time);
+            return (self.playback_media(hit.source, self.project.play_speed(hit.clip)), hit.source_time);
         }
         let media = self.media(hit.source, false);
         let st = if media.key.1 { hit.source_time } else { hit.source.held(hit.clip.source_time(hit.clip.start)) };
@@ -531,30 +531,39 @@ impl Worker {
         let hit = project.top_video_at(t);
         let clip = hit.as_ref().map(|h| h.clip.id);
         let entering = clip != self.play_clip;
+        // A cut between two pieces of a speed ramp carries on in the same
+        // stretch of the same source: the decoder just keeps going, so it is
+        // not a clip entry (no measurement restart, no entry bitrate check).
+        let continuing = entering
+            && match (self.play_clip.and_then(|id| project.clip(id)), &hit) {
+                (Some((_, prev)), Some(h)) => Project::continues(prev, h.clip),
+                _ => false,
+            };
         // Check the bitrate ahead on clip entry, and once per second while
         // playing (a long clip can run into a heavy stretch).
         let per_second = (fps.as_f64().round() as i64).max(1);
         if entering {
             self.play_clip = clip;
-            // Take over the pre-rolled decoder, if it was for this clip.
-            if let Some(p) = self.preroll.take().filter(|p| Some(p.clip) == clip)
-                && let Some(own) = p.own
+            // Take over the pre-rolled decoder, if it was for this clip (a
+            // pre-roll for a later cut stays: ramp pieces pass on the way).
+            if self.preroll.as_ref().is_some_and(|p| Some(p.clip) == clip)
+                && let Some(own) = self.preroll.take().and_then(|p| p.own.map(|o| (p.key, o)))
             {
-                self.decoders.insert(p.key, own);
+                self.decoders.insert(own.0, own.1);
             }
         }
         if let Some(hit) = &hit
             && !hit.clip.reverse
-            && (entering || self.play_frame % per_second == 0)
+            && ((entering && !continuing) || self.play_frame % per_second == 0)
         {
-            self.check_bitrate(hit.source, hit.clip.speed, hit.source_time, hit.clip.end() - t, true)?;
+            self.check_bitrate(hit.source, project.play_speed(hit.clip), hit.source_time, hit.clip.end() - t, true)?;
         }
         if entering {
-            if let Some(hit) = hit.as_ref().filter(|h| !h.clip.reverse) {
+            if let Some(hit) = hit.as_ref().filter(|h| !h.clip.reverse && !continuing) {
                 // Measure the new clip on its own (cuts can move between very
                 // different bitrates), minus its entry seek. Not on catch-up
                 // seeks: those must not keep restarting the measurement.
-                let key = self.playback_media(hit.source, hit.clip.speed).key;
+                let key = self.playback_media(hit.source, project.play_speed(hit.clip)).key;
                 if let Some(d) = self.decoders.get_mut(&key) {
                     d.perf = (0, 0, usize::MAX);
                     d.warmup = d.warmup.max(SEEK_WARMUP);
@@ -579,11 +588,11 @@ impl Worker {
         let budget = Time::from_frame(1, fps).as_seconds() * 1e6;
         let us = start.elapsed().as_micros() as u64;
         self.stats.record_play(us, budget as u64);
-        if let Some(hit) = self.project.clone().top_video_at(t) {
-            let speed = hit.clip.speed;
+        if let Some(hit) = project.top_video_at(t) {
+            let speed = project.play_speed(hit.clip);
             let media = self.playback_media(hit.source, speed);
             // The policy describes the source at normal speed.
-            if speed.is_normal() && !hit.clip.reverse {
+            if hit.clip.speed.is_normal() && speed.is_normal() && !hit.clip.reverse {
                 self.adapt_decoder(&media, us, budget)?;
             }
             let reason = if hit.clip.reverse {
@@ -674,10 +683,12 @@ impl Worker {
     }
 
     /// The next cut within [`PREROLL_AHEAD`] of `t`: the first frame time
-    /// where a different clip is on top, with that clip.
+    /// where a different clip is on top, with that clip. Cuts between the
+    /// pieces of a speed ramp ([`Project::continues`]) are not cuts here: the
+    /// decoder playing the ramp carries on through them.
     fn next_cut(&self, t: Time) -> Option<(Time, void_core::ClipId)> {
         let fps = self.project.frame_rate;
-        let current = self.project.top_video_at(t).map(|h| h.clip.id);
+        let mut current = self.project.top_video_at(t).map(|h| h.clip);
         let mut edges: Vec<Time> = self
             .project
             .tracks_of(void_core::TrackKind::Video)
@@ -686,16 +697,22 @@ impl Worker {
             .filter(|&e| e > t && e <= t + PREROLL_AHEAD)
             .collect();
         edges.sort();
-        edges.into_iter().find_map(|e| {
+        edges.dedup();
+        for e in edges {
             // First timeline frame at or after the edge.
             let mut frame = e.to_frame(fps);
             if Time::from_frame(frame, fps) < e {
                 frame += 1;
             }
             let at = Time::from_frame(frame, fps);
-            let hit = self.project.top_video_at(at)?;
-            (Some(hit.clip.id) != current).then_some((at, hit.clip.id))
-        })
+            let Some(hit) = self.project.top_video_at(at) else { continue };
+            match current {
+                Some(c) if c.id == hit.clip.id => {}
+                Some(c) if Project::continues(c, hit.clip) => current = Some(hit.clip),
+                _ => return Some((at, hit.clip.id)),
+            }
+        }
+        None
     }
 
     /// One step of pre-rolling the next clip (open, seek, or decode one
@@ -711,9 +728,10 @@ impl Worker {
         if next.clip.reverse {
             return Ok(false); // not rendered yet: nothing to position
         }
-        let current_key = project.top_video_at(t).map(|h| self.playback_media(h.source, h.clip.speed).key);
+        let current_key =
+            project.top_video_at(t).map(|h| self.playback_media(h.source, project.play_speed(h.clip)).key);
         if self.preroll.as_ref().is_none_or(|p| p.clip != clip_id) {
-            let media = self.playback_media(next.source, next.clip.speed);
+            let media = self.playback_media(next.source, project.play_speed(next.clip));
             // Recorded first, so a failure below marks it done instead of
             // being retried every step.
             self.preroll = Some(Preroll {
@@ -726,7 +744,8 @@ impl Worker {
             });
             // A different media's shared decoder is idle and may be reopened.
             let same_media = Some(media.key) == current_key;
-            self.check_bitrate(next.source, next.clip.speed, next.source_time, next.clip.end() - at, !same_media)?;
+            let speed = project.play_speed(next.clip);
+            self.check_bitrate(next.source, speed, next.source_time, next.clip.end() - at, !same_media)?;
             if same_media {
                 let accel = self.initial_accel(&media);
                 let dec = VideoDecoder::open(&media.path, accel)?;
@@ -750,7 +769,7 @@ impl Worker {
         let d = match &mut p.own {
             Some(d) => d,
             None => {
-                let media = self.playback_media(next.source, next.clip.speed);
+                let media = self.playback_media(next.source, project.play_speed(next.clip));
                 self.decoder(&media)?
             }
         };

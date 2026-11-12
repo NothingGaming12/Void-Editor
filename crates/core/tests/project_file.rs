@@ -9,7 +9,7 @@ use void_core::{
     Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
     TextClip, Time, TrackKind,
 };
-use void_core::{Glow, Highlight, TextAnim, Transform, Vignette};
+use void_core::{Glow, Highlight, RampParams, RampPreset, TextAnim, Transform, Vignette};
 
 fn secs(s: f64) -> Time {
     Time::from_seconds(s)
@@ -670,6 +670,31 @@ fn version_14_file_migrates() {
     let back = file::from_str(&text).unwrap().project;
     assert_eq!(back, p);
     assert_eq!(back.shake(shake), p.shake(shake), "the shake block, with its id (its seed)");
+    assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
+}
+
+#[test]
+fn version_15_file_migrates() {
+    // Saved by the v15 build (main at 546af7d, `void-bench speed`
+    // speed-mixed, paths rewritten to `/clips/`): clips at seven speeds,
+    // some resampled, no ramps, which load as plain clips.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v15.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert!(clips.iter().any(|c| !c.speed.is_normal()) && clips.iter().any(|c| !c.keep_pitch));
+    assert!(clips.iter().all(|c| c.ramp.is_none()) && f.project.ramps.is_empty());
+    // A ramp on one of its clips saves and loads back with its pieces.
+    let mut p = f.project.clone();
+    let v = p.tracks[0].clips[0].clone();
+    let mid = v.start + Time(v.duration.0 / 2);
+    let id = p.add_ramp(v.id, RampParams::preset(RampPreset::HitSlow), mid, v.start, v.end()).unwrap();
+    let text = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
+    assert!(text.contains(&format!("version: {}", file::VERSION)));
+    let back = file::from_str(&text).unwrap().project;
+    assert_eq!(back, p);
+    assert_eq!(back.ramp(id), p.ramp(id));
+    assert!(back.ramp_pieces(id).iter().all(|(_, v)| v.len() > 2));
     assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
 }
 

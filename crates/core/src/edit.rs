@@ -486,7 +486,14 @@ impl Project {
     /// picture reversed under forward audio, or the other way round).
     pub fn set_reverse_only(&mut self, ids: &[ClipId], reverse: bool) -> bool {
         let mut changed = false;
-        for &id in ids {
+        // A speed ramp turns round as a whole (see `set_ramp_reverse`).
+        let ramps: BTreeSet<crate::RampId> = ids.iter().filter_map(|&id| self.clip(id)?.1.ramp).collect();
+        for r in ramps {
+            changed |= self.set_ramp_reverse(r, reverse).is_ok();
+        }
+        let ids: Vec<ClipId> =
+            ids.iter().copied().filter(|&id| self.clip(id).is_some_and(|(_, c)| c.ramp.is_none())).collect();
+        for &id in &ids {
             if self.clip(id).is_some_and(|(_, c)| self.is_still(c)) {
                 continue;
             }
@@ -640,7 +647,7 @@ pub const MIN_GAIN_DB: f32 = -60.0;
 pub const MAX_GAIN_DB: f32 = 12.0;
 
 /// Shrink fades proportionally if they no longer fit the clip.
-fn clamp_fades(c: &mut Clip) {
+pub(crate) fn clamp_fades(c: &mut Clip) {
     let total = c.fade_in + c.fade_out;
     if total > c.duration && total > Time::ZERO {
         let scale = c.duration.0 as f64 / total.0 as f64;

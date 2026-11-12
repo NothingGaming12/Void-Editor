@@ -40,7 +40,9 @@
 //! (`TextClip::{anim_in, anim_out, words}`, `TextStyle::highlight`); a v13 build
 //! would drop them on save, so it refuses v14. v15 = per-clip `vignette` and
 //! `glow`, and the shake lane (`Project::shakes`); a v14 build would drop them
-//! on save, so it refuses v15.
+//! on save, so it refuses v15. v16 = speed ramps (`Project::ramps`,
+//! `Clip::ramp`); a v15 build would play the pieces right but drop the ramp
+//! grouping on save, so it refuses v16.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -49,7 +51,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -367,7 +369,9 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // `BlurKind::BlackBox` variant; v11 → v12 only added `TextClip::caption_set`
         // (absent = an ordinary text clip); v12 → v13 only added `Project::markers`
         // (absent when empty); v13 → v14 only added text animation presets, word
-        // timings and the highlight style (all defaulted). All parse with the current structs.
+        // timings and the highlight style (all defaulted); v14 → v15 only added vignette,
+        // glow and the shake lane; v15 → v16 only added speed ramps (`Project::ramps`,
+        // `Clip::ramp`, absent by default). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
@@ -623,6 +627,7 @@ mod v1 {
                             transition_in: None,
                             vignette: None,
                             glow: None,
+                            ramp: None,
                         })
                         .collect(),
                     volume_db: 0.0,

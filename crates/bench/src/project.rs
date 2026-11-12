@@ -427,6 +427,95 @@ pub fn speed(file: &Path, out: &Path) -> Result<()> {
     write(p, "speed-mixed")
 }
 
+/// Speed-ramp benchmark projects: `void-bench ramps <clip> --out DIR`
+/// writes, for 60 and 120 fps timelines, `ramps-plain-<fps>.void` (10 shots
+/// of 6 s of the clip back to back), `ramps-many-<fps>.void` (the same shots
+/// with two ramps of every preset, one per shot) and
+/// `ramps-pieces-<fps>.void`: the same pieces with the ramp grouping removed
+/// and saved as version 15, so the previous build plays exactly the same cuts
+/// and speeds (as plain clips) for a before/after comparison.
+pub fn ramps(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{RampParams, RampPreset, Speed, ramp_window};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let write = |f: ProjectFile, name: &str, version: Option<u32>| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut text = file::to_string(&f);
+        if let Some(v) = version {
+            text = text.replacen(&format!("version: {}", file::VERSION), &format!("version: {v}"), 1);
+        }
+        file::write_atomic(&path, text.as_bytes())?;
+        println!(
+            "wrote {} ({:.1} s, {} ramps)",
+            path.display(),
+            f.project.duration().as_seconds(),
+            f.project.ramps.len()
+        );
+        Ok(())
+    };
+    let presets = [
+        (RampPreset::SlowDip, 0.3),
+        (RampPreset::SpeedUp, 3.0),
+        (RampPreset::EaseIn, 0.3),
+        (RampPreset::EaseOut, 0.4),
+        (RampPreset::HitSlow, 0.2),
+        (RampPreset::SlowDip, 0.5),
+        (RampPreset::SpeedUp, 2.0),
+        (RampPreset::EaseIn, 0.5),
+        (RampPreset::EaseOut, 0.25),
+        (RampPreset::HitSlow, 0.3),
+    ];
+    let room = (src.duration.as_seconds() - 8.0).max(6.0);
+    for fps in [60i64, 120] {
+        let mut p = Project::new(void_core::Rational::new(fps, 1), 1920, 1080);
+        let id = p.add_source(src.clone());
+        let mut shots = vec![];
+        let mut at = Time::ZERO;
+        for i in 0..presets.len() {
+            let ids = p.place_source(id, at);
+            let from = 2.0 + (i as f64 * 7.0) % (room - 6.0).max(1.0);
+            for t in &mut p.tracks {
+                for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                    c.source_in = Time::from_seconds(from);
+                    c.duration = Time::from_seconds(6.0);
+                }
+            }
+            shots.push(ids[0]);
+            at = p.duration();
+        }
+        let mut path = out.join(format!("ramps-plain-{fps}.void"));
+        let mut f = ProjectFile::new(p.clone());
+        f.set_relative_paths(&path);
+        write(f, &format!("ramps-plain-{fps}"), None)?;
+        let frame = Time::from_frame(1, p.frame_rate);
+        for (&shot, (preset, target)) in shots.iter().zip(presets) {
+            let clip = p.clip(shot).unwrap().1.clone();
+            let mid = clip.start + Time(clip.duration.0 / 2);
+            let (a, lo, hi) = ramp_window(&clip, preset, mid, None, frame);
+            let params = RampParams { target: Speed::from_f64(target), ..RampParams::preset(preset) };
+            if let Err(e) = p.add_ramp(shot, params, a, lo, hi) {
+                bail!("{preset:?} on shot {shot}: {}", e.message());
+            }
+        }
+        path = out.join(format!("ramps-many-{fps}.void"));
+        let mut f = ProjectFile::new(p.clone());
+        f.set_relative_paths(&path);
+        write(f, &format!("ramps-many-{fps}"), None)?;
+        let mut flat = p.clone();
+        flat.ramps.clear();
+        for t in &mut flat.tracks {
+            for c in &mut t.clips {
+                c.ramp = None;
+            }
+        }
+        path = out.join(format!("ramps-pieces-{fps}.void"));
+        let mut f = ProjectFile::new(flat);
+        f.set_relative_paths(&path);
+        write(f, &format!("ramps-pieces-{fps}"), Some(15))?;
+    }
+    Ok(())
+}
+
 /// Export a saved project (whole timeline, project size and rate) and report
 /// the speed: `void-bench export-project file.void --out out.mp4`.
 pub fn export_project(path: &Path, out: &Path) -> Result<()> {

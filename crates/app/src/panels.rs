@@ -298,11 +298,13 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
     ui.horizontal(|ui| {
         crate::widgets::row_label(ui, "Speed", r.text_hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let reset = ui.add_enabled(!clip.speed.is_normal(), egui::Button::new("100%").small());
+            // A ramp's pieces show (and change) the speed outside the ramp.
+            let shown = clip.ramp.and_then(|r| project.ramp(r)).map_or(clip.speed, |r| r.base);
+            let reset = ui.add_enabled(!shown.is_normal(), egui::Button::new("100%").small());
             if reset.on_hover_text("Normal speed").clicked() {
                 app.set_speed(&ids, void_core::Speed::NORMAL);
             }
-            let mut pct = clip.speed.as_f64() * 100.0;
+            let mut pct = shown.as_f64() * 100.0;
             let resp = crate::widgets::field(
                 ui,
                 egui::DragValue::new(&mut pct)
@@ -316,7 +318,7 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
                 let done = !resp.dragged() && !resp.has_focus();
                 let speed = void_core::Speed::from_f64(pct / 100.0);
                 let mut p = project.clone();
-                if !p.set_speed(&ids, speed) && clip.speed != speed {
+                if !crate::app::set_speed_with_ramps(&mut p, &ids, speed) && shown != speed {
                     app.status = Some(format!("Speed {}: no room, it would overlap another clip", speed.label()));
                 }
                 app.apply_live("Speed", p, done);
@@ -524,6 +526,16 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             }
             if !project.is_still(clip) {
                 speed_controls(app, ui, &project, clip);
+                if let Some(id) = clip.ramp {
+                    crate::ramp_ui::properties(app, ui, &project, id);
+                } else if !clip.is_text()
+                    && ui
+                        .button("Speed ramp…")
+                        .on_hover_text("Ease the speed in and out inside this clip (Shift+R)")
+                        .clicked()
+                {
+                    crate::ramp_ui::open(app);
+                }
             }
             if clip.is_text() {
                 crate::text_props::show(app, ui, clip);
@@ -799,6 +811,8 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                             Some((Action::SpeedDown, "Slower")),
                             Some((Action::SpeedReset, "Normal speed")),
                             Some((Action::ToggleKeepPitch, "Keep pitch on / off")),
+                            Some((Action::SpeedRamp, "Speed ramp…")),
+                            Some((Action::RemoveRamp, "Remove speed ramp")),
                             None,
                             Some((Action::ToggleReverse, "Reverse on / off")),
                             Some((Action::ToggleReverseAlone, "Reverse this clip only")),

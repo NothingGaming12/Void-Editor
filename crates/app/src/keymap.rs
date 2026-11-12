@@ -68,6 +68,8 @@ actions! {
     SpeedUp,         "speed_up",          "Editing",  "Faster (clip speed up a step)",    ["Ctrl+CloseBracket"];
     SpeedDown,       "speed_down",        "Editing",  "Slower (clip speed down a step)",  ["Ctrl+OpenBracket"];
     SpeedReset,      "speed_reset",       "Editing",  "Normal speed (100%)",              [];
+    SpeedRamp,       "speed_ramp",        "Editing",  "Speed ramp (dialog: slow-mo dip, speed-up, ease in / out, hit-slow) on the selected clip or the in/out range", ["Shift+R"];
+    RemoveRamp,      "remove_ramp",       "Editing",  "Remove the speed ramp of the selected clip", [];
     ToggleKeepPitch, "toggle_keep_pitch", "Editing",  "Keep pitch on / off (sped-up audio)", [];
     ToggleReverse,   "toggle_reverse",    "Editing",  "Reverse clip on / off (selection, else the clip under the playhead)", ["Ctrl+R"];
     ToggleReverseAlone, "toggle_reverse_alone", "Editing", "Reverse only the selected clip, not its linked audio / video", ["Ctrl+Alt+R"];
