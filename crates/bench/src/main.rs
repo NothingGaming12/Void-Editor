@@ -126,6 +126,10 @@ fn main() -> Result<()> {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-transitions"));
             return project::transitions(&opts.files, &out);
         }
+        "color" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-color"));
+            return project::color(&opts.files[0], &out);
+        }
         "crop" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-crop"));
             return project::crop(&opts.files[0], &out);

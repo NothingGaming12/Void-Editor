@@ -92,6 +92,9 @@ actions! {
     ToggleZoomEditView, "toggle_zoom_edit_view", "Zoom", "Edit focus on the unzoomed frame / review the zoom", ["Shift+Z"];
     AddBlur,         "add_blur",          "Effects",  "Add blur block (marked range, else selected clips, else 3 s at playhead)", ["B"];
     AddShake,        "add_shake",         "Effects",  "Add shake block (impact) at the playhead", ["J"];
+    CopyColor,       "copy_color",        "Effects",  "Copy the color correction of the selected clip", ["Ctrl+Alt+C"];
+    PasteColor,      "paste_color",       "Effects",  "Paste the copied color correction onto the selected clips", ["Ctrl+Alt+V"];
+    ToggleColorBypass, "toggle_color_bypass", "Effects", "Before / after: preview without color correction", ["Shift+G"];
     ToggleChromaKey, "toggle_chroma_key", "Effects",  "Chroma key on / off for the selected clips (green screen)", ["Shift+K"];
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];

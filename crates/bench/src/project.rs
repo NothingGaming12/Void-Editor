@@ -832,6 +832,97 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     write(p, "look-shake")
 }
 
+/// Colour benchmark projects from one clip (60 s from the 10 s mark), at 60
+/// and 120 fps timelines: `color-plain-<fps>.void` (no grade: the baseline),
+/// `color-all-<fps>.void` (every colour control active plus a 33-point LUT,
+/// with crop, vignette and glow on top) and `color-two-<fps>.void` (the same
+/// grade on two layers: V2 is a scaled copy). Also writes `look.cube`. For
+/// `void-editor color-all-60.void --bench-play 25`.
+pub fn color(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{ColorGrade, Crop, Fingerprint, Glow, LutUse, Transform, Vignette};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let secs = |s: f64| Time::from_seconds(s);
+    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    // A 33-point LUT: a gentle teal and orange split with a lifted black.
+    let cube_path = out.join("look.cube");
+    let n = 33;
+    let mut text = format!("TITLE \"bench look\"\nLUT_3D_SIZE {n}\n");
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let (r, g, b) = (r as f32 / 32.0, g as f32 / 32.0, b as f32 / 32.0);
+                let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let o = [r + 0.10 * (l - 0.4), g + 0.02 * (l - 0.5), b - 0.12 * (l - 0.4)]
+                    .map(|v| (0.03 + 0.95 * v).clamp(0.0, 1.0));
+                text += &format!("{} {} {}\n", o[0], o[1], o[2]);
+            }
+        }
+    }
+    std::fs::write(&cube_path, text)?;
+    let fingerprint = Fingerprint::of(&cube_path).ok();
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!("wrote {} ({:.1} s)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+    for fps in [60i64, 120] {
+        let base = || {
+            let mut p = Project::new(void_core::Rational::new(fps, 1), 1920, 1080);
+            let id = p.add_source(src.clone());
+            let ids = p.place_source(id, Time::ZERO);
+            for t in &mut p.tracks {
+                for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                    c.source_in = secs(10.0);
+                    c.duration = secs(length);
+                }
+            }
+            (p, id, ids)
+        };
+        let grade = |lut| ColorGrade {
+            exposure: 0.35,
+            contrast: 0.25,
+            saturation: 0.3,
+            vibrance: 0.4,
+            temperature: 0.2,
+            tint: -0.15,
+            highlights: -0.3,
+            shadows: 0.3,
+            lut: Some(LutUse { id: lut, intensity: 0.8 }),
+        };
+        let all = |p: &mut Project, ids: &[u64]| {
+            let lut = p.add_lut("bench look", cube_path.clone(), fingerprint);
+            p.set_color(ids, Some(grade(lut)));
+            p.set_crop(ids, Crop { left: 0.03, right: 0.03, ..Crop::NONE });
+            p.set_vignette(ids, Some(Vignette { amount: 0.4, softness: 0.6 }));
+            p.set_glow(ids, Some(Glow { threshold: 0.6, amount: 0.6, radius: 0.5 }));
+        };
+        let (p, ..) = base();
+        write(p, &format!("color-plain-{fps}"))?;
+        let (mut p, _, ids) = base();
+        all(&mut p, &ids);
+        write(p, &format!("color-all-{fps}"))?;
+        let (mut p, id, ids) = base();
+        let second = p.place_source_at(id, Time::ZERO, 1);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| second.contains(&c.id)) {
+                c.source_in = secs(10.0);
+                c.duration = secs(length);
+            }
+        }
+        for c in p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).filter(|c| second.contains(&c.id)) {
+            c.transform = Transform { x: 0.2, y: -0.15, scale: 0.5, opacity: 1.0 };
+        }
+        let video: Vec<u64> = ids.iter().chain(&second).copied().collect();
+        all(&mut p, &video);
+        write(p, &format!("color-two-{fps}"))?;
+    }
+    Ok(())
+}
+
 /// Crop benchmark projects from one clip (60 s from the 10 s mark, 60 fps
 /// timeline): `crop.void` (the clip with its top and bottom 12 % cut off,
 /// letterbox style), `crop-cam.void` (the clip full frame on V1 and a second

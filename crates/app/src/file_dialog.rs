@@ -190,6 +190,10 @@ pub enum Purpose {
     Chapters,
     /// Folder of the Sounds tab.
     SoundsFolder,
+    /// Import the chosen `.cube` LUT.
+    ImportLut,
+    /// Point this LUT at the chosen file.
+    LocateLut(void_core::LutId),
     /// Relink this source to the chosen file.
     Locate(void_core::SourceId),
 }

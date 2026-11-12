@@ -160,6 +160,9 @@ pub struct Clip {
     /// The speed ramp this clip is a piece of ([`crate::ramp`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp: Option<crate::ramp::RampId>,
+    /// Colour correction and LUT (video and image clips); `None` = neutral.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<crate::grade::ColorGrade>,
 }
 
 fn yes() -> bool {
@@ -469,6 +472,9 @@ pub struct Project {
     /// Speed ramps, sorted by id; their pieces carry [`Clip::ramp`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ramps: Vec<crate::ramp::SpeedRamp>,
+    /// 3D LUT files that clips refer to ([`Clip::color`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub luts: Vec<crate::grade::LutEntry>,
     next_id: u64,
 }
 
@@ -493,6 +499,7 @@ impl Project {
             shakes: vec![],
             markers: vec![],
             ramps: vec![],
+            luts: vec![],
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -542,10 +549,12 @@ impl Project {
         max = self.shakes.iter().fold(max, |m, b| m.max(b.id));
         max = self.markers.iter().fold(max, |m, k| m.max(k.id));
         max = self.ramps.iter().fold(max, |m, r| m.max(r.id));
+        max = self.luts.iter().fold(max, |m, l| m.max(l.id));
         for r in &mut self.ramps {
             r.params = r.params.clamped();
             r.base = r.base.checked();
         }
+        self.repair_grades();
         self.fit_markers();
         self.fit_zooms();
         self.fit_blurs();
@@ -792,6 +801,7 @@ impl Project {
             vignette: None,
             glow: None,
             ramp: None,
+            color: None,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id

@@ -1227,6 +1227,7 @@ fn composite_frame(
             mix: *mix,
             vignette: if native.is_some() { None } else { clip.vignette },
             glow: if native.is_some() { None } else { clip.glow },
+            grade: if native.is_some() { None } else { crate::grade_of(&project.luts, clip) },
         })
         .collect();
     // The blur lane: every block under this frame, in lane order,

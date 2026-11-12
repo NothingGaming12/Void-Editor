@@ -103,6 +103,11 @@ pub struct EditorApp {
     /// The blur regions the preview texture was last drawn with.
     drawn_blurs: Vec<void_render::BlurPass>,
     drawn_unkeyed: bool,
+    /// Preview only: show the picture without colour grades (before / after).
+    pub(crate) grade_bypass: bool,
+    /// The grade Copy color took (Paste color puts it on the selection).
+    pub(crate) color_clipboard: Option<void_core::ColorGrade>,
+    drawn_bypass: bool,
     /// Track waiting for "delete it and its clips?" confirmation.
     pub pending_track_delete: Option<void_core::TrackId>,
     /// Frame rate of new untitled projects (`--fps`, default 60).
@@ -234,6 +239,9 @@ impl EditorApp {
             drawn_shake: None,
             drawn_blurs: vec![],
             drawn_unkeyed: false,
+            grade_bypass: false,
+            color_clipboard: None,
+            drawn_bypass: false,
             default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
             offline: vec![],
             egui_ctx: cc.egui_ctx.clone(),
@@ -658,7 +666,7 @@ impl EditorApp {
 
     /// Clips a speed change applies to: the selection, or else the topmost
     /// video clip under the playhead (with its links).
-    fn speed_targets(&self) -> Vec<ClipId> {
+    pub(crate) fn speed_targets(&self) -> Vec<ClipId> {
         if !self.selection.is_empty() {
             return self.selection.iter().copied().collect();
         }
@@ -808,6 +816,9 @@ impl EditorApp {
             Action::AddShake => self.add_shake(),
             Action::AddTransition => self.add_transition(),
             Action::ToggleChromaKey => self.toggle_chroma_key(),
+            Action::CopyColor => self.copy_color(),
+            Action::PasteColor => self.paste_color(),
+            Action::ToggleColorBypass => self.toggle_color_bypass(),
             Action::ToggleZoomEditView => {
                 self.zoom_edit_view = !self.zoom_edit_view;
                 self.zoom_drag = None;
@@ -1072,10 +1083,12 @@ impl eframe::App for EditorApp {
             || shake != self.drawn_shake
             || blurs != self.drawn_blurs
             || unkeyed != self.drawn_unkeyed
+            || self.grade_bypass != self.drawn_bypass
         {
             self.drawn_zoom = zoom;
             self.drawn_shake = shake;
             self.drawn_unkeyed = unkeyed;
+            self.drawn_bypass = self.grade_bypass;
             let (w, h) = (self.project.width, self.project.height);
             let shown = self.player.layers();
             upload(
@@ -1087,6 +1100,7 @@ impl eframe::App for EditorApp {
                 shake.filter(|_| !unkeyed),
                 &blurs,
                 unkeyed,
+                self.grade_bypass,
                 w,
                 h,
             );
@@ -1337,6 +1351,7 @@ fn upload(
     shake: Option<void_core::ShakeView>,
     blurs: &[void_render::BlurPass],
     unkeyed: bool,
+    grade_off: bool,
     width: u32,
     height: u32,
 ) {
@@ -1371,6 +1386,7 @@ fn upload(
                 mix: l.mix,
                 vignette: l.vignette.filter(|_| !unkeyed),
                 glow: l.glow.filter(|_| !unkeyed),
+                grade: l.grade.clone().filter(|_| !unkeyed && !grade_off),
             }
         })
         .collect();

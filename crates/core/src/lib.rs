@@ -10,6 +10,8 @@ pub mod color;
 pub mod edit;
 pub mod effects;
 pub mod file;
+pub mod grade;
+pub mod lut;
 pub mod markers;
 pub mod project;
 pub mod ramp;
@@ -28,6 +30,7 @@ pub use effects::{
     MIN_SHAPE_SIDE, Vignette,
 };
 pub use file::{Fingerprint, ProjectFile};
+pub use grade::{ColorGrade, LutEntry, LutId, LutUse};
 pub use markers::{Marker, MarkerId, chapter_stamp};
 pub use project::{
     Clip, ClipId, Crop, NO_SOURCE, Project, Source, SourceAudio, SourceId, SourceVideo, Speed, StreamRef, Track,

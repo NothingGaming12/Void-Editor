@@ -5,11 +5,11 @@ use void_core::file::{self, ExportPrefs, ViewState};
 use void_core::{
     AnimKind, BlurKind, BlurRegion, BlurShape, BuiltinCaptionStyle, CaptionItem, CaptionStyle, CaptionWord, ChromaKey,
 };
+use void_core::{ColorGrade, Glow, Highlight, LutUse, RampParams, RampPreset, TextAnim, Transform, Vignette};
 use void_core::{
     Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
     TextClip, Time, TrackKind,
 };
-use void_core::{Glow, Highlight, RampParams, RampPreset, TextAnim, Transform, Vignette};
 
 fn secs(s: f64) -> Time {
     Time::from_seconds(s)
@@ -739,4 +739,43 @@ fn markers_follow_ripple_edits() {
     // And back; an edit before every marker moves all but the one at 0.
     p.shift_after(secs(50.0), secs(-5.0), &[]);
     assert_eq!(times(&p), vec![secs(0.0), secs(61.5), secs(90.0)]);
+}
+
+#[test]
+fn version_16_file_migrates() {
+    // Saved by the real v16 build (main at bdc54cc): `void-bench speed`
+    // speed-mixed with a hit-slow ramp on the first clip and a vignette on
+    // the last. No colour grades, no LUTs.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v16.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(!f.project.ramps.is_empty() && f.project.luts.is_empty());
+    let clips: Vec<_> = f.project.tracks.iter().flat_map(|t| &t.clips).collect();
+    assert!(clips.iter().all(|c| c.color.is_none()));
+    assert!(clips.iter().any(|c| c.vignette.is_some()));
+    // Grading a clip and adding a LUT saves and loads back exactly; ids continue.
+    let mut p = f.project.clone();
+    let id = p.tracks[0].clips[0].id;
+    let lut = p.add_lut("look", "/luts/look.cube".into(), None);
+    assert_eq!(p.add_lut("look", "/luts/look.cube".into(), None), lut, "same file, same entry");
+    let g = ColorGrade {
+        exposure: 0.5,
+        temperature: -0.25,
+        lut: Some(LutUse { id: lut, intensity: 0.6 }),
+        ..Default::default()
+    };
+    assert!(p.set_color(&[id], Some(g)));
+    assert!(!p.set_color(&[id], Some(g)), "same grade changes nothing");
+    let back = file::from_str(&file::to_string(&ProjectFile { project: p.clone(), ..f.clone() })).unwrap().project;
+    assert_eq!(back, p);
+    assert_eq!(back.clip(id).unwrap().1.color, Some(g));
+    // A neutral grade is stored as none; a dangling LUT reference is dropped on load.
+    assert!(p.set_color(&[id], Some(ColorGrade::default())));
+    assert!(p.clip(id).unwrap().1.color.is_none());
+    let mut q = p.clone();
+    q.set_color(&[id], Some(ColorGrade { lut: Some(LutUse { id: 999_999, intensity: 1.0 }), ..g }));
+    q.repair();
+    let c = q.clip(id).unwrap().1.color.unwrap();
+    assert!(c.lut.is_none() && c.exposure == 0.5);
+    assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
 }

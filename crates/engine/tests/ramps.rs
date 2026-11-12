@@ -519,6 +519,7 @@ fn export_matches_the_preview_through_a_ramp() {
                 text: false,
                 mix: l.mix,
                 vignette: None,
+                grade: None,
                 glow: None,
             })
             .collect();

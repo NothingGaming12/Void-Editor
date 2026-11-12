@@ -1042,6 +1042,18 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_grade_survives_the_reverse_rewrite() {
+        let (mut p, v) = project();
+        let grade = void_core::ColorGrade { exposure: 0.5, saturation: -0.3, ..Default::default() };
+        p.set_color(&v[..1], Some(grade));
+        p.set_reverse(&v[..1], true);
+        let ready: Vec<Ready> = needs(&p).iter().map(fake_ready).collect();
+        let q = rewrite(Arc::new(p), &ready);
+        let c = q.clip(v[0]).unwrap().1;
+        assert!(!c.reverse && c.color == Some(grade), "the synthetic forward clip keeps its grade");
+    }
+
+    #[test]
     fn splits_and_trims_reuse_the_render() {
         let (mut p, v) = project();
         p.set_reverse(&v[..1], true);

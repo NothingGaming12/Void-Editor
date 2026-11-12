@@ -597,6 +597,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             if clip.stream == StreamRef::Video {
                 crate::crop_props::show(app, ui, clip);
                 crate::key_props::show(app, ui, clip);
+                crate::color_props::show(app, ui, clip);
                 crate::effects_props::show(app, ui, clip);
             }
             if let Some(params) = crate::bleep::clip_params(app, clip) {
@@ -764,6 +765,11 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::RippleTrimEnd, "Ripple-trim end to playhead")),
                         Some((Action::Delete, "Delete")),
                         Some((Action::RippleDelete, "Ripple delete")),
+                        None,
+                        Some((Action::CopyColor, "Copy color")),
+                        Some((Action::PasteColor, "Paste color")),
+                        Some((Action::ToggleColorBypass, "Color before / after")),
+                        None,
                         Some((Action::RemoveSilence, "Remove silence…")),
                         None,
                         Some((Action::SelectAll, "Select all")),

@@ -28,6 +28,15 @@ struct Params {
     wipe: vec4<f32>,
     // Vignette: x amount (0..1), y softness (0..1), z 1 when on.
     vignette: vec4<f32>,
+    // Colour grade: x exposure (stops), y contrast, z saturation, w vibrance.
+    grade0: vec4<f32>,
+    // x temperature, y tint, z highlights, w shadows.
+    grade1: vec4<f32>,
+    // x LUT intensity, y 1 when a LUT applies, z 1 when the sliders apply, w LUT size.
+    grade2: vec4<f32>,
+    // The LUT's input domain: xyz minimum, and xyz 1 / (max - min).
+    lut_min: vec4<f32>,
+    lut_scale: vec4<f32>,
 };
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>; // RGBA: the whole image
@@ -35,6 +44,10 @@ struct Params {
 @group(0) @binding(2) var v_tex: texture_2d<f32>; // planar only
 @group(0) @binding(3) var samp: sampler;
 @group(0) @binding(4) var<uniform> params: Params;
+@group(0) @binding(5) var lut_tex: texture_3d<f32>; // the clip's LUT (1x1x1 stand-in when none)
+
+// Where the pixel being shaded is (for the grade's dither).
+var<private> frag_pos: vec2<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -89,11 +102,64 @@ fn key_pixel(rgb: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(c, keep);
 }
 
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+const GAMMA: f32 = 2.4;
+
+// Whether the clip has a colour grade (sliders or LUT).
+fn grading() -> bool {
+    return params.grade2.y > 0.5 || params.grade2.z > 0.5;
+}
+
+// Integer hash of the pixel position, 0..1 (deterministic: same in preview and export).
+fn hash2(p: vec2<u32>) -> f32 {
+    var h = p.x * 1597334677u ^ p.y * 3812015801u;
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 3266489917u;
+    h = h ^ (h >> 16u);
+    return f32(h) * (1.0 / 4294967296.0);
+}
+
+// The clip's colour grade (`void_core::grade`, whose `ColorGrade::apply` is the CPU twin):
+// linear-light white balance, exposure, shadows and highlights; gamma-space
+// contrast, saturation and vibrance; clamp; the LUT; then a triangular
+// dither of one 8-bit step, so stretched gradients don't band.
+fn graded(rgb: vec3<f32>) -> vec3<f32> {
+    var c = rgb;
+    if params.grade2.z > 0.5 {
+        var lin = pow(max(c, vec3<f32>(0.0)), vec3<f32>(GAMMA));
+        let t = params.grade1.x;
+        let n = params.grade1.y;
+        let gains = vec3<f32>(1.0 + 0.3 * t + 0.1 * n, 1.0 - 0.2 * n, 1.0 - 0.3 * t + 0.1 * n);
+        lin = lin * gains / dot(gains, LUMA) * exp2(params.grade0.x);
+        let p = pow(max(dot(lin, LUMA), 0.0), 1.0 / GAMMA);
+        let stops = 1.5 * (params.grade1.w * (1.0 - smoothstep(0.0, 0.5, p)) + params.grade1.z * smoothstep(0.5, 1.0, p));
+        c = pow(max(lin * exp2(stops), vec3<f32>(0.0)), vec3<f32>(1.0 / GAMMA));
+        c = vec3<f32>(0.5) + (c - vec3<f32>(0.5)) * (1.0 + params.grade0.y);
+        let l = dot(c, LUMA);
+        let spread = clamp(max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)), 0.0, 1.0);
+        let s = (1.0 + params.grade0.z) * (1.0 + params.grade0.w * (1.0 - spread));
+        c = clamp(vec3<f32>(l) + (c - vec3<f32>(l)) * s, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    if params.grade2.y > 0.5 {
+        let size = params.grade2.w;
+        let u = clamp((c - params.lut_min.xyz) * params.lut_scale.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+        let coord = u * ((size - 1.0) / size) + vec3<f32>(0.5 / size);
+        let looked = textureSampleLevel(lut_tex, samp, coord, 0.0).rgb;
+        c = mix(c, looked, params.grade2.x);
+    }
+    let q = vec2<u32>(frag_pos);
+    let noise = hash2(q) + hash2(q + vec2<u32>(7919u, 104729u)) - 1.0;
+    return clamp(c + vec3<f32>(noise / 255.0), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // Premultiplied output: keyed, then times the layer opacity (`alpha` is the
 // pixel's own opacity, 1 for video).
 fn premultiply(rgb: vec3<f32>, alpha: f32) -> vec4<f32> {
     let k = key_pixel(rgb);
     let a = params.chroma_offset.z * alpha * k.a;
+    if grading() {
+        return vec4<f32>(graded(k.rgb) * a, a);
+    }
     return vec4<f32>(k.rgb * a, a);
 }
 
@@ -143,6 +209,7 @@ fn vignetted(c: vec4<f32>, suv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
+    frag_pos = in.pos.xy;
     let suv = params.crop.xy + in.uv * params.crop.zw;
     let cover = crop_coverage(suv, fwidth(suv));
     if outside(suv) || cover <= 0.0 {
@@ -155,6 +222,7 @@ fn fs_nv12(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
+    frag_pos = in.pos.xy;
     let suv = params.crop.xy + in.uv * params.crop.zw;
     let cover = crop_coverage(suv, fwidth(suv));
     if outside(suv) || cover <= 0.0 {
@@ -170,13 +238,14 @@ fn fs_planar(in: VsOut) -> @location(0) vec4<f32> {
 // RGBA images: premultiplied alpha (converted at decode), times the layer opacity.
 @fragment
 fn fs_rgba(in: VsOut) -> @location(0) vec4<f32> {
+    frag_pos = in.pos.xy;
     let suv = params.crop.xy + in.uv * params.crop.zw;
     let cover = crop_coverage(suv, fwidth(suv));
     if outside(suv) || cover <= 0.0 {
         return vec4<f32>(0.0);
     }
     let c = textureSample(y_tex, samp, suv);
-    if params.key.w < 0.5 {
+    if params.key.w < 0.5 && !grading() {
         return mixed(vignetted(c * params.chroma_offset.z * cover, suv), in.uv);
     }
     // Premultiplied in the texture: un-premultiply to key, then premultiply again.

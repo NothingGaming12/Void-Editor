@@ -383,6 +383,8 @@ impl EditorApp {
             Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
             Purpose::ProjectFolder => self.new_project.set_folder(&first),
             Purpose::Locate(source) => self.located(source, &first),
+            Purpose::ImportLut => self.import_lut(&first),
+            Purpose::LocateLut(id) => self.locate_lut(id, &first),
         }
     }
 
@@ -582,6 +584,7 @@ impl EditorApp {
         self.proxy_changes = None;
         self.reverse.reset();
         self.reverse_changes = None;
+        self.color_clipboard = None;
         let ctx = self.egui_ctx.clone();
         self.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
         self.thumbs = Default::default();

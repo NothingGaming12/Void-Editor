@@ -61,6 +61,9 @@ pub fn resolve_media(f: &mut ProjectFile, project_path: Option<&Path>) -> (Vec<M
             }
         }
     }
+    if f.project.resolve_luts(project_path) {
+        changed = true;
+    }
     (issues, changed)
 }
 

@@ -47,6 +47,8 @@ pub struct Layer<'a> {
     pub mix: Option<(u64, Mix)>,
     /// The clip's vignette (in the layer shader).
     pub vignette: Option<void_core::Vignette>,
+    /// The clip's colour grade (in the layer shader).
+    pub grade: Option<crate::Grade>,
     /// The clip's glow: a bloom of its bright parts added over it
     /// ([`BlurRenderer::glow`]).
     pub glow: Option<void_core::Glow>,
@@ -309,6 +311,7 @@ impl Compositor {
             layer.key.as_ref(),
             &layer.crop,
             layer.vignette.as_ref(),
+            layer.grade.as_ref(),
             clear,
             mix,
         );
