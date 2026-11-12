@@ -973,6 +973,13 @@ No model or file-format change; decode, render and export untouched.
 - **Conflicts:** a combination another action uses opens a warning box with **Swap** (the other action gets the key this slot had; with a new slot it just loses the key), **Replace** (the other action loses it) and **Cancel**; nothing changes until answered (`Keymap::assign(action, slot, binding, Resolve)`). Re-pressing a slot's own key is a no-op; an action never holds the same key twice. **Reset** (per action, shown only when it differs) and **Reset all**.
 - **Saved at once to `keymap.toml`, same format** (`[bindings] id = ["Ctrl+K"]`). `Keymap::render_toml(existing)` uses `toml_edit` (new direct dependency, already in the lock file): it lists only the actions that differ from the defaults (a cleared one is `[]`), and leaves comments, other tables and keys of unknown actions as they were; an inline `bindings = {..}` table is accepted. Keys are written by egui's key name (`Binding::config_string`, e.g. `Ctrl+CloseBracket`), which `Binding::parse` reads back (tested for every `egui::Key` and modifier mix). Written atomically (`write_atomic`). F5 reloads the file as before.
 - **One column, not two:** the longest labels (speed ramp, transitions, bleep: a sentence each) don't fit beside their key caps in two columns of the fixed 860 px window, so labels wrap in a 430 px column. Mouse-gesture rows stay read-only ("Mouse (fixed)").
+- **Results** (120 Hz display, 60 fps timeline, CBR 80 clip, `--bench-play 20 --bench-start 0`, `origin/main` (def4e5c) and this branch back to back; both windows closed, neither new panel drawn): every run **LATE 0, skipped 0, queue min 33**, 0 UI frames over 20 ms.
+
+  | | UI work p50 / p95 / max | Decode max | Underruns |
+  |---|---|---|---|
+  | main (2 runs) | 0.31-0.36 / 0.77-0.82 / 1.12-4.06 ms | 16.1-18.8 ms | 0 |
+  | branch (5 runs) | 0.29-0.37 / 0.77-0.82 / 1.03-2.90 ms | 14.8-15.6 ms | 0 in 4 runs, 1 in one (not reproduced in three more; the F1 window is closed and does no work then) |
+
 - **Tests:** `keymap::tests` (config strings round trip for every key, presses become bindings, only changed actions are written and read back, hand-edited files survive a save with comments, Replace / Swap, reset), `shortcuts_ui::tests` (a free combination is bound and saved, Esc / Backspace / Delete, conflict asks then Swap / Replace / Cancel give the right keymaps and files, reset buttons, search, the window captures the press through a real frame, fixed window size with and without a filter).
 
 ## Fades and transitions in the properties panel (feat-keybinds-panel)
