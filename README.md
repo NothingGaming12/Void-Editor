@@ -30,6 +30,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 7+ | Remove silence (analyse audio, preview the cuts on the timeline, ripple them out) | in review |
 | 7+ | Text animation presets (In and Out), caption styles with word-by-word highlight (Shorts pop, Karaoke), saved styles | in review |
 | 7+ | Vignette and glow per clip, impact shake blocks on a shake lane; scroll bars no longer cover the panels | in review |
+| 7+ | Speed ramps from presets (slow-mo dip, speed-up, ease in / out, hit-slow) with a curve preview | in review |
 | 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
 
 ## Features (today)
@@ -88,6 +89,10 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - **Keep pitch** (on by default, per clip and its linked audio) time-stretches the audio with [Rubber Band](https://breakfastquay.com/rubberband/) so voices sound normal. Turn it off for a resampled, tape-style speed change where the pitch follows the speed. Preview and export use the same audio code, so they sound the same.
   - Clips faster than 200% play from their proxy (decoding the original costs speed × as much); when you stop, the full-quality frame replaces it as usual. Export always uses the originals.
   - The timeline shows the speed on the clip ("200%"; "· resampled" when keep pitch is off).
+- **Speed ramps.** **Shift+R** (Clip menu, or **Speed ramp…** in the properties panel) eases the speed inside a clip, with no keyframes. Pick a preset: **Slow-mo dip** (normal, slow, normal), **Speed-up** (normal, fast, normal), **Ease in** (slows into the end), **Ease out** (starts slow), **Hit-slow** (snaps to slow at the hit, holds, eases back). Each has a ramp length, a target speed and a hold length, and the dialog draws the curve and says how much longer or shorter the clip gets.
+  - The ramp goes on the selected clip (or the clip under the playhead), inside the in/out range when it lies on the clip. The dip, speed-up and hit-slow are placed at the playhead (or the marked range). A shape that doesn't fit is shortened.
+  - It is made of short pieces (about 50 ms each, whole frames) at eased constant speeds and plays as one clip: the picture and the audio carry on through the pieces with no seek, and keep-pitch audio changes speed without clicks. Later clips ripple, and adding a ramp is one undo step.
+  - On the timeline the ramp is one clip with its speed curve drawn on it. A click selects all of it (picture and sound). **Shift+R** on it edits it; **Remove** in the properties (or the Clip menu) puts back one plain clip. The Speed field and **Ctrl+] / Ctrl+[** change the speed outside the ramp, and reversing turns the whole ramp round. Moving a piece away or trimming inside a ramp turns it into plain clips that keep their speeds.
 - **Blur.** A blur lane under the zoom lane holds blur blocks. Each block blurs rectangles and ellipses you place on the preview (Gaussian, mosaic or a solid black box; strength adjustable except for the black box), for its time range only. Blocks can overlap: they stack into sub-lanes and apply top lane first (drag a block up or down to reorder). Captions on top of the picture stay sharp unless the block's "Blur text too" is on. Shapes follow the picture under a zoom. Press `B` to add one.
 - **Reverse.** Play a clip backwards, with its linked audio: **Ctrl+R** (selected clips, else the clip under the playhead) or the **Reverse** checkbox in the properties panel. The linked audio turns with the picture, as one undo step; **Ctrl+Alt+R** (or Alt on the checkbox) reverses just that clip.
   - Long-GOP footage can't be decoded backwards in real time, so the part of the source the clip uses (plus the handles of its transitions) is rendered once in the background to an all-intra file with the frames reversed (the audio to a reversed FLAC), in `~/.cache/void-editor/reverse/`. The clip says "reversed · preparing" until it is ready; meanwhile it plays from its proxy and the sound is silent. After that it plays and scrubs like any clip, and the render survives restarts.
@@ -180,6 +185,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | Shift+F | Freeze frame (hold the frame under the playhead) |
 | Ctrl+Shift+P | Save the frame under the playhead as a PNG |
 | Ctrl+] / Ctrl+[ | Clip speed faster / slower |
+| Shift+R | Speed ramp dialog (slow-mo dip, speed-up, ease in / out, hit-slow) |
 | Ctrl+R / Ctrl+Alt+R | Reverse the clip on / off, with its linked audio / that clip only |
 | Shift+T | Text to speech (espeak-ng) at the playhead |
 | Ctrl+Shift+B | Bleep dialog: a generated tone at the playhead |
