@@ -18,6 +18,7 @@
 //! pivot stays put on screen while zooming, which reads as a natural push-in.
 
 use crate::Time;
+use crate::camera::FocusMotion;
 use crate::edit::Edge;
 use crate::project::Project;
 use serde::{Deserialize, Serialize};
@@ -44,15 +45,29 @@ pub struct ZoomBlock {
     /// Time to reach full zoom, and to leave it (`ease_in + ease_out <= duration`).
     pub ease_in: Time,
     pub ease_out: Time,
-    /// What the zoom centres on, as fractions of the frame (0…1, y down).
+    /// What the zoom centres on, as fractions of the frame (0…1, y down),
+    /// when it has no [`ZoomBlock::motion`].
     pub focus: [f32; 2],
+    /// A moving focus (camera follow): a glide or a recorded path. `None` =
+    /// the fixed `focus`. See [`crate::camera`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<FocusMotion>,
 }
 
 impl ZoomBlock {
     /// A block with default amount, ease and focus (the frame centre).
     pub fn new(id: ZoomId, start: Time, duration: Time) -> Self {
         let ease = Time::from_seconds(DEFAULT_ZOOM_EASE_SECONDS).min(Time(duration.0 / 2));
-        Self { id, start, duration, amount: DEFAULT_ZOOM_AMOUNT, ease_in: ease, ease_out: ease, focus: [0.5, 0.5] }
+        Self {
+            id,
+            start,
+            duration,
+            amount: DEFAULT_ZOOM_AMOUNT,
+            ease_in: ease,
+            ease_out: ease,
+            focus: [0.5, 0.5],
+            motion: None,
+        }
     }
 
     pub fn end(&self) -> Time {
@@ -72,6 +87,7 @@ impl ZoomBlock {
         }
         self.ease_in = self.ease_in.max(Time::ZERO).min(self.duration);
         self.ease_out = self.ease_out.max(Time::ZERO).min(self.duration - self.ease_in);
+        self.clamp_motion();
         self
     }
 
@@ -88,8 +104,8 @@ impl ZoomBlock {
     }
 
     /// The window of the canvas shown at full zoom (normalised `[x, y, w, h]`),
-    /// centred on the focus and kept inside the frame. This is the rectangle
-    /// the focus marker draws on the preview.
+    /// centred on the fixed `focus` and kept inside the frame. A block with
+    /// motion has one per time: [`ZoomBlock::focus_rect_at`].
     pub fn focus_rect(&self) -> [f32; 4] {
         view_at(self.amount.clamp(MIN_ZOOM_AMOUNT, MAX_ZOOM_AMOUNT), self.focus, 1.0)
     }
@@ -99,7 +115,7 @@ impl ZoomBlock {
     pub fn view(&self, t: Time) -> Option<[f32; 4]> {
         let e = self.progress(t);
         (e > 0.0 && self.amount > 1.0)
-            .then(|| view_at(self.amount.clamp(MIN_ZOOM_AMOUNT, MAX_ZOOM_AMOUNT), self.focus, e))
+            .then(|| view_at(self.amount.clamp(MIN_ZOOM_AMOUNT, MAX_ZOOM_AMOUNT), self.focus_at(t), e))
     }
 
     /// The focus point and amount for a rectangle dragged on the frame: the
@@ -111,7 +127,7 @@ impl ZoomBlock {
 }
 
 /// The window at zoom progress `e` (0…1) for a block of `amount` and `focus`.
-fn view_at(amount: f32, focus: [f32; 2], e: f32) -> [f32; 4] {
+pub(crate) fn view_at(amount: f32, focus: [f32; 2], e: f32) -> [f32; 4] {
     let zoom = amount.powf(e);
     let size = 1.0 / zoom;
     if amount <= 1.0 + 1e-6 {
@@ -171,7 +187,7 @@ impl Project {
         Some(id)
     }
 
-    /// Set a block's amount, eases and focus from `params` (clamped); its
+    /// Set a block's amount, eases, focus and motion from `params` (clamped); its
     /// id and position are kept. Returns whether anything changed.
     pub fn set_zoom(&mut self, id: ZoomId, params: &ZoomBlock) -> bool {
         let Some(z) = self.zooms.iter_mut().find(|z| z.id == id) else { return false };
@@ -180,6 +196,7 @@ impl Project {
             ease_in: params.ease_in,
             ease_out: params.ease_out,
             focus: params.focus,
+            motion: params.motion.clone(),
             ..z.clone()
         }
         .clamped();
@@ -221,8 +238,10 @@ impl Project {
             return false;
         }
         let z = self.zooms.iter_mut().find(|z| z.id == id).unwrap();
+        let moved = start - z.start;
         z.start = start;
         z.duration = end - start;
+        z.rebase(moved);
         *z = z.clone().clamped();
         true
     }
@@ -260,8 +279,10 @@ impl Project {
         let mut kept: Vec<ZoomBlock> = Vec::with_capacity(self.zooms.len());
         for mut z in std::mem::take(&mut self.zooms) {
             if z.start < end {
+                let cut = end - z.start;
                 z.duration = z.end() - end;
                 z.start = end;
+                z.rebase(cut);
             }
             if z.duration >= frame {
                 end = z.end();

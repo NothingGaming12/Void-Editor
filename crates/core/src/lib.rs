@@ -4,6 +4,7 @@
 //! editing logic can be unit-tested in isolation.
 
 pub mod blocks;
+pub mod camera;
 pub mod caption_style;
 pub mod captions;
 pub mod color;
@@ -21,6 +22,7 @@ pub mod time;
 pub mod transition;
 pub mod zoom;
 
+pub use camera::{FocusMotion, FocusPath, FocusPoint, Recorder};
 pub use caption_style::{Builtin as BuiltinCaptionStyle, CaptionStyle};
 pub use captions::{CaptionItem, CaptionSetId};
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
