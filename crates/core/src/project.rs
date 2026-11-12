@@ -157,6 +157,9 @@ pub struct Clip {
     /// Soft bloom around the bright parts of the picture; video clips only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<Glow>,
+    /// The speed ramp this clip is a piece of ([`crate::ramp`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<crate::ramp::RampId>,
 }
 
 fn yes() -> bool {
@@ -463,6 +466,9 @@ pub struct Project {
     /// Markers / chapters, sorted by time, one per time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// Speed ramps, sorted by id; their pieces carry [`Clip::ramp`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ramps: Vec<crate::ramp::SpeedRamp>,
     next_id: u64,
 }
 
@@ -486,6 +492,7 @@ impl Project {
             blurs: vec![],
             shakes: vec![],
             markers: vec![],
+            ramps: vec![],
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -515,7 +522,11 @@ impl Project {
             max = max.max(t.id as u64);
             t.clips.sort_by_key(|c| c.start);
             for c in &mut t.clips {
-                max = max.max(c.id).max(c.link.unwrap_or(0)).max(c.transition_in.map_or(0, |t| t.id));
+                max = max
+                    .max(c.id)
+                    .max(c.link.unwrap_or(0))
+                    .max(c.transition_in.map_or(0, |t| t.id))
+                    .max(c.ramp.unwrap_or(0));
                 c.speed = c.speed.checked();
                 c.chroma_key = c.chroma_key.map(ChromaKey::clamped);
                 c.vignette = c.vignette.map(Vignette::clamped);
@@ -530,6 +541,11 @@ impl Project {
         max = self.blurs.iter().fold(max, |m, b| m.max(b.id));
         max = self.shakes.iter().fold(max, |m, b| m.max(b.id));
         max = self.markers.iter().fold(max, |m, k| m.max(k.id));
+        max = self.ramps.iter().fold(max, |m, r| m.max(r.id));
+        for r in &mut self.ramps {
+            r.params = r.params.clamped();
+            r.base = r.base.checked();
+        }
         self.fit_markers();
         self.fit_zooms();
         self.fit_blurs();
@@ -775,6 +791,7 @@ impl Project {
             transition_in: None,
             vignette: None,
             glow: None,
+            ramp: None,
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id

@@ -640,7 +640,7 @@ pub const MIN_GAIN_DB: f32 = -60.0;
 pub const MAX_GAIN_DB: f32 = 12.0;
 
 /// Shrink fades proportionally if they no longer fit the clip.
-fn clamp_fades(c: &mut Clip) {
+pub(crate) fn clamp_fades(c: &mut Clip) {
     let total = c.fade_in + c.fade_out;
     if total > c.duration && total > Time::ZERO {
         let scale = c.duration.0 as f64 / total.0 as f64;

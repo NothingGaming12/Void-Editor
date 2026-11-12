@@ -12,6 +12,7 @@ pub mod effects;
 pub mod file;
 pub mod markers;
 pub mod project;
+pub mod ramp;
 pub mod shake;
 pub mod text;
 pub mod time;
@@ -32,6 +33,7 @@ pub use project::{
     Clip, ClipId, Crop, NO_SOURCE, Project, Source, SourceAudio, SourceId, SourceVideo, Speed, StreamRef, Track,
     TrackId, TrackKind, Transform, VideoHit, VideoKind,
 };
+pub use ramp::{RampError, RampId, RampParams, RampPreset, SpeedRamp, ramp_window};
 pub use shake::{
     DEFAULT_SHAKE_SECONDS, MAX_SHAKE_EDGE, MAX_SHAKE_HZ, MIN_SHAKE_HZ, ShakeBlock, ShakeId, ShakeView, cover_scale,
 };

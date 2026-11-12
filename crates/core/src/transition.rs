@@ -437,6 +437,7 @@ impl Project {
                 prev_in = fitted.unwrap_or(Time::ZERO);
             }
         }
+        self.fit_ramps();
     }
 }
 
