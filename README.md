@@ -177,7 +177,7 @@ Options: `--fps N` sets the timeline frame rate (default 60). `--sw` forces soft
   - Wheel pans, Ctrl+wheel zooms, Shift+wheel scrolls tracks.
 - **Properties (right):** details of the selected clip.
 
-Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
+Common shortcuts. **Press F1 (or `?`) in the app for the full list:** search it by action or key, click a key cap and press a new combination to rebind it (Esc cancels, Backspace clears; a key already in use offers Swap / Replace / Cancel; Reset per action or Reset all). Changes are saved to `keymap.toml` at once.
 
 | Key | Action |
 |---|---|
@@ -227,7 +227,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list.**
 | `~/.cache/void-editor/queue/` | Render queue: `index.ron` and one project snapshot per unfinished job. A job's snapshot goes when it finishes or is removed. |
 | `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |
 | `~/.cache/void-editor/proxies/` | Proxy cache. Per hour of 1080p120 footage it takes about 8–13 GB at 540p, **11–17 GB at 720p** and 19–37 GB at 1080p, depending on content. Safe to delete. Right-click a media item to rebuild or delete its proxy. |
-| `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]`. Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
+| `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]` (written for you by the F1 window, which keeps your comments; only actions that differ from the defaults are listed). Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
 
 Press **F5** to reload both without restarting.
 

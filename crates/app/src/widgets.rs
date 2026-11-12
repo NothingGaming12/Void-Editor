@@ -274,19 +274,6 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T,
     changed
 }
 
-/// A keyboard shortcut drawn as a key cap ("Ctrl+K").
-pub fn key_cap(ui: &mut Ui, theme: &Theme, text: &str) {
-    let r = &theme.roles;
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), style::mono(style::TEXT_MICRO), r.text_secondary);
-    let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(2.0 * style::S4, style::S4), Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        p.rect_filled(rect, style::RADIUS_SMALL, r.widget);
-        p.rect_stroke(rect, style::RADIUS_SMALL, Stroke::new(1.0, r.border), StrokeKind::Inside);
-        p.galley(rect.center() - galley.size() / 2.0, galley, r.text_secondary);
-    }
-}
-
 /// A non-modal dialog window that always fits its content: it shrinks again
 /// when the content gets smaller (the Export dialog's Advanced -> Simple),
 /// instead of keeping the largest size it ever had.
