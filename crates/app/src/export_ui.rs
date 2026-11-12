@@ -15,6 +15,7 @@ use void_core::file::ExportPrefs;
 use void_engine::export::{
     self, AudioFormat, Codec, Container, ExportJob, ExportSettings, Framing, Phase, Preset, Quality, RateMode,
 };
+use void_engine::queue::with_suffix;
 
 /// Output sizes offered besides "Match project": (label, width, height).
 pub const SIZES: &[(&str, u32, u32)] = &[
@@ -72,9 +73,45 @@ pub struct ExportDialog {
     crop: bool,
     offset: f32,
     software_fallback: bool,
-    /// Waiting for "replace existing file?" confirmation.
-    confirm_replace: bool,
+    /// Also export the other aspect as a second queued job.
+    pub(crate) dual: bool,
+    /// Crop window offset of the second version, -1..1.
+    pub(crate) dual_offset: f32,
+    /// Size of the second version; `None` = [`other_aspect_size`].
+    dual_size: Option<(u32, u32)>,
+    /// Mbit/s of the second version in Advanced; `None` = the default.
+    dual_bitrate: Option<f32>,
+    /// Waiting for "replace existing file?" confirmation, and for what.
+    confirm_replace: Option<Start>,
     pub job: Option<ExportJob>,
+}
+
+/// What a confirmed export does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// Run now in the dialog (one file).
+    Now,
+    /// Add the job (and the second version, if on) to the queue.
+    Queue,
+}
+
+/// Size of the second version when the user hasn't picked one: 1080×1920
+/// beside a wide output, 1920×1080 beside a vertical one.
+pub fn other_aspect_size(output: (u32, u32)) -> (u32, u32) {
+    if output.0 >= output.1 { (1080, 1920) } else { (1920, 1080) }
+}
+
+/// Sizes offered for the second version: (label, width, height).
+const DUAL_SIZES_VERTICAL: &[(&str, u32, u32)] =
+    &[("1080×1920", 1080, 1920), ("720×1280", 720, 1280), ("540×960", 540, 960)];
+const DUAL_SIZES_WIDE: &[(&str, u32, u32)] =
+    &[("1920×1080", 1920, 1080), ("1280×720", 1280, 720), ("3840×2160", 3840, 2160)];
+
+/// The crop window (normalised source rectangle) a version of `project` at
+/// `out` size shows with the centre-crop at `offset`. This is exactly what
+/// export draws ([`export::framing_rect`]).
+pub fn crop_window(project: &void_core::Project, out: (u32, u32), offset: f32) -> [f32; 4] {
+    export::framing_rect(project.width, project.height, out.0, out.1, Framing::Crop { offset })
 }
 
 impl Default for ExportDialog {
@@ -102,7 +139,11 @@ impl Default for ExportDialog {
             crop: true,
             offset: 0.0,
             software_fallback: true,
-            confirm_replace: false,
+            dual: false,
+            dual_offset: 0.0,
+            dual_size: None,
+            dual_bitrate: None,
+            confirm_replace: None,
             job: None,
         }
     }
@@ -157,6 +198,10 @@ impl ExportDialog {
             audio_only: self.audio_only,
             audio_format: self.audio_format.key().into(),
             chapters: self.chapters,
+            dual: self.dual,
+            dual_offset: self.dual_offset,
+            dual_resolution: self.dual_size.map_or(String::new(), |(w, h)| format!("{w}x{h}")),
+            dual_bitrate_mbps: self.dual_bitrate,
         }
     }
 
@@ -196,6 +241,10 @@ impl ExportDialog {
         self.audio_only = p.audio_only;
         self.audio_format = AudioFormat::parse(&p.audio_format).unwrap_or(AudioFormat::Mp3);
         self.chapters = p.chapters;
+        self.dual = p.dual;
+        self.dual_offset = p.dual_offset.clamp(-1.0, 1.0);
+        self.dual_size = p.dual_resolution.split_once('x').and_then(|(w, h)| w.parse().ok().zip(h.parse().ok()));
+        self.dual_bitrate = p.dual_bitrate_mbps;
     }
 
     /// File extension for what is being exported.
@@ -235,10 +284,65 @@ impl ExportDialog {
 
     /// Video bitrate in Mbit/s as it will be encoded.
     fn mbps(&self, preset: &Preset) -> f32 {
+        self.mbps_with(preset, self.bitrate)
+    }
+
+    /// Like [`Self::mbps`] with another Advanced bitrate (the second version's).
+    fn mbps_with(&self, preset: &Preset, custom: Option<f32>) -> f32 {
         // Simple mode always encodes H.264.
         let codec = if self.simple { Codec::H264 } else { self.codec };
         let default = preset.default_kbps(codec) as f32 / 1000.0;
-        if self.simple { default * self.quality.video_scale() as f32 } else { self.bitrate.unwrap_or(default) }
+        if self.simple { default * self.quality.video_scale() as f32 } else { custom.unwrap_or(default) }
+    }
+
+    /// Size of the main output for `project`.
+    fn output_size(&self, project: &void_core::Project) -> (u32, u32) {
+        let p = self.output(project);
+        (p.width, p.height)
+    }
+
+    /// Size of the second version.
+    fn second_size(&self, project: &void_core::Project) -> (u32, u32) {
+        self.dual_size.unwrap_or_else(|| other_aspect_size(self.output_size(project)))
+    }
+
+    /// File-name suffix of the second version.
+    fn second_suffix(&self, project: &void_core::Project) -> &'static str {
+        if self.output_size(project).0 >= self.output_size(project).1 { "-vertical" } else { "-landscape" }
+    }
+
+    /// The second version: the same range, codec and audio as the main one,
+    /// the other aspect at [`Self::second_size`] with the centre crop at
+    /// `dual_offset`, a bitrate that follows its size, and `<name>-vertical`
+    /// (or `-landscape`) as the file name. `None` without video or the option.
+    pub fn second_settings(
+        &self,
+        project: &void_core::Project,
+        marks: Option<(void_core::Time, void_core::Time)>,
+        default_name: &str,
+    ) -> Option<ExportSettings> {
+        if !self.dual || self.audio_only {
+            return None;
+        }
+        let mut s = self.settings(project, marks, default_name);
+        let (w, h) = self.second_size(project);
+        s.preset = Preset::matching(w, h, s.preset.fps);
+        s.bitrate_kbps = (self.mbps_with(&s.preset, self.dual_bitrate) * 1000.0).round() as u32;
+        s.framing = Framing::Crop { offset: self.dual_offset };
+        s.path = with_suffix(&s.path, self.second_suffix(project));
+        Some(s)
+    }
+
+    /// Every job one click makes: the main export, then the second version.
+    pub fn jobs(
+        &self,
+        project: &void_core::Project,
+        marks: Option<(void_core::Time, void_core::Time)>,
+        default_name: &str,
+    ) -> Vec<ExportSettings> {
+        let mut jobs = vec![self.settings(project, marks, default_name)];
+        jobs.extend(self.second_settings(project, marks, default_name));
+        jobs
     }
 
     /// The engine settings the form stands for.
@@ -365,8 +469,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let project = app.player.project().clone();
     let marks = project.marked_range();
     let offline_count = app.offline.len();
+    let queue_busy = app.queue.running();
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
-    let mut start_now = false;
+    let mut start_now: Option<Start> = None;
     let theme = app.theme.clone();
     crate::widgets::dialog_window("Export", 460.0).open(&mut open).show(ctx, |ui| {
         let d = &mut app.export;
@@ -525,34 +630,58 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
         // Buttons at the right (added right to left); notes fill the left.
         crate::widgets::dialog_footer(ui, &theme, |ui| {
+            let problem = d.path_problem(&default_name);
+            let ready = problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0;
+            let jobs = d.jobs(&project, marks, &default_name);
+            let any_exists = jobs.iter().any(|j| j.path.exists());
+            let two = jobs.len() > 1;
+            let ask = |action: Start, d: &mut ExportDialog| {
+                if any_exists {
+                    d.confirm_replace = Some(action);
+                    None
+                } else {
+                    Some(action)
+                }
+            };
+            if let Some(action) = d.confirm_replace {
+                if crate::widgets::danger_button(ui, &theme, "Replace").clicked() {
+                    d.confirm_replace = None;
+                    start_now = Some(action);
+                }
+                if ui.button("Keep it").clicked() {
+                    d.confirm_replace = None;
+                }
+                let text = if two { "A file exists. Replace it?" } else { "File exists. Replace it?" };
+                ui.label(RichText::new(text).color(r.warning));
+                return;
+            }
+            let queue = ui.add_enabled_ui(ready, |ui| ui.button("Add to queue")).inner.on_hover_text(
+                "Snapshot the project and these settings as a job. Jobs run one at a time in the background, \
+                     so you can keep editing.",
+            );
             if busy {
                 if ui.button("Cancel export").clicked()
                     && let Some(j) = &d.job
                 {
                     j.cancel();
                 }
+                if queue.clicked() {
+                    start_now = ask(Start::Queue, d);
+                }
                 return;
             }
-            if d.confirm_replace {
-                if crate::widgets::danger_button(ui, &theme, "Replace").clicked() {
-                    d.confirm_replace = false;
-                    start_now = true;
-                }
-                if ui.button("Keep it").clicked() {
-                    d.confirm_replace = false;
-                }
-                ui.label(RichText::new("File exists. Replace it?").color(r.warning));
-                return;
-            }
-            let problem = d.path_problem(&default_name);
-            let ready = problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0;
-            let export = ui.add_enabled_ui(ready, |ui| crate::widgets::primary_button(ui, &theme, "Export")).inner;
+            // A second version always goes through the queue (two files).
+            let plain_blocked = queue_busy && !two;
+            let export = ui
+                .add_enabled_ui(ready && !plain_blocked, |ui| crate::widgets::primary_button(ui, &theme, "Export"))
+                .inner
+                .on_hover_text(if two { "Queues both files and starts them one after the other." } else { "" })
+                .on_disabled_hover_text("A queued export is running. Use Add to queue.");
             if export.clicked() {
-                if d.path(&default_name).exists() {
-                    d.confirm_replace = true;
-                } else {
-                    start_now = true;
-                }
+                start_now = ask(if two { Start::Queue } else { Start::Now }, d);
+            }
+            if queue.clicked() {
+                start_now = ask(Start::Queue, d);
             }
             if let Some(p) = problem {
                 ui.label(RichText::new(p).color(r.danger));
@@ -566,9 +695,17 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             }
         });
     });
-    if start_now {
-        start(&mut app.export, project.clone(), marks, &default_name, ctx);
-        app.remember_export_settings();
+    match start_now {
+        Some(Start::Now) => {
+            start(&mut app.export, project.clone(), marks, &default_name, ctx);
+            app.remember_export_settings();
+        }
+        Some(Start::Queue) => {
+            enqueue(app, &project, marks, &default_name);
+            app.remember_export_settings();
+            open = false;
+        }
+        None => {}
     }
     if !open {
         app.export.open = false; // export keeps running; progress shows in the transport bar
@@ -672,6 +809,120 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
         });
         ui.end_row();
     }
+
+    second_version_rows(d, ui, r, project);
+}
+
+/// "Also export a vertical 9:16 version" and its own settings: size, bitrate,
+/// the crop window's offset with a preview of what it keeps.
+fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, project: &void_core::Project) {
+    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
+    let main = d.output_size(project);
+    let (to_vertical, name) = (main.0 >= main.1, d.second_suffix(project));
+    label(ui, "Second version");
+    ui.checkbox(
+        &mut d.dual,
+        if to_vertical { "Also export a vertical 9:16 version" } else { "Also export a 16:9 version" },
+    )
+    .on_hover_text(format!(
+        "Queues a second file next to the first, named like it with {name} added, cropped to the other shape."
+    ));
+    ui.end_row();
+    if !d.dual {
+        return;
+    }
+    let (w, h) = d.second_size(project);
+    label(ui, "Size");
+    ui.horizontal(|ui| {
+        let sizes = if to_vertical { DUAL_SIZES_VERTICAL } else { DUAL_SIZES_WIDE };
+        let before = d.dual_size;
+        let current = format!("{w}×{h}");
+        egui::ComboBox::from_id_salt("dual-size").selected_text(current).show_ui(ui, |ui| {
+            for (name, sw, sh) in sizes {
+                ui.selectable_value(&mut d.dual_size, Some((*sw, *sh)), *name);
+            }
+        });
+        if d.dual_size != before {
+            d.dual_bitrate = None;
+        }
+        if !d.simple {
+            let preset = Preset::matching(w, h, d.output(project).fps);
+            let mut mbps = d.mbps_with(&preset, d.dual_bitrate);
+            if crate::widgets::field(
+                ui,
+                egui::DragValue::new(&mut mbps).range(1.0..=400.0).speed(0.25).suffix(" Mbit/s"),
+            )
+            .changed()
+            {
+                d.dual_bitrate = Some(mbps);
+            }
+        }
+    });
+    ui.end_row();
+
+    label(ui, "Crop window");
+    ui.horizontal(|ui| {
+        ui.set_min_height(CROP_BOX.y + 10.0);
+        crop_preview(ui, r, project, (w, h), d.dual_offset);
+        ui.vertical(|ui| {
+            let side = if project.width as f32 / project.height as f32 > w as f32 / h as f32 {
+                "left to right"
+            } else {
+                "top to bottom"
+            };
+            ui.add(egui::Slider::new(&mut d.dual_offset, -1.0..=1.0).text(side));
+            let win = crop_window(project, (w, h), d.dual_offset);
+            ui.label(
+                RichText::new(format!(
+                    "Keeps {:.0}×{:.0} of {}×{}",
+                    win[2] * project.width as f32,
+                    win[3] * project.height as f32,
+                    project.width,
+                    project.height
+                ))
+                .size(crate::style::TEXT_SMALL)
+                .color(r.text_hint),
+            );
+        });
+    });
+    ui.end_row();
+}
+
+/// Size of the crop preview's box.
+const CROP_BOX: egui::Vec2 = egui::vec2(120.0, 68.0);
+
+/// The project frame with the second version's crop window lit and the rest dimmed.
+fn crop_preview(
+    ui: &mut egui::Ui,
+    r: &crate::theme::Roles,
+    project: &void_core::Project,
+    out: (u32, u32),
+    offset: f32,
+) {
+    const BOX: egui::Vec2 = CROP_BOX;
+    let ar = project.width as f32 / project.height.max(1) as f32;
+    let size = if ar >= BOX.x / BOX.y { egui::vec2(BOX.x, BOX.x / ar) } else { egui::vec2(BOX.y * ar, BOX.y) };
+    let (rect, _) = ui.allocate_exact_size(BOX, egui::Sense::hover());
+    let frame = egui::Rect::from_center_size(rect.center(), size);
+    let win = crop_window(project, out, offset);
+    let lit = egui::Rect::from_min_size(
+        frame.min + egui::vec2(win[0] * frame.width(), win[1] * frame.height()),
+        egui::vec2(win[2] * frame.width(), win[3] * frame.height()),
+    );
+    let p = ui.painter();
+    p.rect_filled(frame, 2.0, r.lanes);
+    let dim = r.letterbox.gamma_multiply(0.75);
+    let bars = [
+        egui::Rect::from_min_max(frame.min, egui::pos2(lit.left(), frame.bottom())),
+        egui::Rect::from_min_max(egui::pos2(lit.right(), frame.top()), frame.max),
+        egui::Rect::from_min_max(egui::pos2(lit.left(), frame.top()), egui::pos2(lit.right(), lit.top())),
+        egui::Rect::from_min_max(egui::pos2(lit.left(), lit.bottom()), egui::pos2(lit.right(), frame.bottom())),
+    ];
+    for b in bars {
+        p.rect_filled(b, 0.0, dim);
+    }
+    p.rect_stroke(lit, 1.0, egui::Stroke::new(1.5, r.accent), egui::StrokeKind::Inside);
+    p.rect_stroke(frame, 2.0, egui::Stroke::new(1.0, r.border), egui::StrokeKind::Inside);
 }
 
 /// Resolution and frame rate dropdowns.
@@ -768,6 +1019,27 @@ pub fn start_bench(d: &mut ExportDialog, project: Arc<void_core::Project>, path:
     start(d, project, None, "", ctx);
 }
 
+/// `--bench-export` through the render queue (`VOID_BENCH_QUEUE=1`): the same
+/// defaults as [`start_bench`], run from a snapshot by a throw-away queue.
+pub fn start_bench_queued(
+    d: &mut ExportDialog,
+    queue: &mut void_engine::queue::RenderQueue,
+    project: &void_core::Project,
+    path: PathBuf,
+) {
+    *d = ExportDialog::default();
+    d.use_marks = false;
+    if let Some(dir) = path.parent() {
+        d.set_folder(dir);
+    }
+    d.name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let _ = std::fs::remove_file(d.path(""));
+    queue.resume();
+    if let Err(e) = queue.add(project, "bench", d.settings(project, None, ""), false) {
+        log::error!("bench queue: {e}");
+    }
+}
+
 /// Write the chapters next to `output` (same name, `.txt`). A failure is
 /// logged, not fatal: the export itself matters more.
 fn write_chapters(output: &Path, project: &void_core::Project, marks: Option<(void_core::Time, void_core::Time)>) {
@@ -778,6 +1050,39 @@ fn write_chapters(output: &Path, project: &void_core::Project, marks: Option<(vo
     let path = output.with_extension("txt");
     if let Err(e) = std::fs::write(&path, text) {
         log::warn!("couldn't write chapters to {}: {e}", path.display());
+    }
+}
+
+/// Queue the dialog's job (and the second version, if on) with a snapshot of
+/// `project`. Failures go to the status line; the first job writes the chapters.
+pub fn enqueue(
+    app: &mut EditorApp,
+    project: &void_core::Project,
+    marks: Option<(void_core::Time, void_core::Time)>,
+    default_name: &str,
+) {
+    let jobs = app.export.jobs(project, marks, default_name);
+    let chapters = app.export.chapters && !project.markers.is_empty();
+    let name = if app.session.path.is_some() { app.session.name() } else { "Untitled".to_string() };
+    let mut added = 0;
+    for (i, settings) in jobs.into_iter().enumerate() {
+        match app.queue.add(project, &name, settings, chapters && i == 0) {
+            Ok(_) => added += 1,
+            Err(e) => {
+                app.status = Some(e);
+                break;
+            }
+        }
+    }
+    if added > 0 {
+        app.status = Some(match added {
+            1 => "Added 1 export to the queue".to_string(),
+            n => format!("Added {n} exports to the queue"),
+        });
+    }
+    // Restored jobs wait for a decision: show them.
+    if app.queue.held() {
+        app.show_queue = true;
     }
 }
 
@@ -1056,5 +1361,102 @@ mod tests {
         for (_, w, h) in SIZES {
             assert!(w % 2 == 0 && h % 2 == 0, "{w}x{h}: NV12 needs even sizes");
         }
+    }
+
+    fn dual_dialog() -> ExportDialog {
+        let mut d = ExportDialog::default();
+        d.dual = true;
+        d
+    }
+
+    #[test]
+    fn second_version_is_the_other_aspect_with_its_own_name_and_bitrate() {
+        let p = project(); // 1920x1080 @ 60
+        let mut d = dual_dialog();
+        d.folder = "/v".into();
+        let jobs = d.jobs(&p, None, "clip");
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].path.file_name().unwrap(), "clip.mp4");
+        assert_eq!((jobs[0].preset.width, jobs[0].preset.height), (1920, 1080));
+        assert_eq!(jobs[1].path.file_name().unwrap(), "clip-vertical.mp4");
+        assert_eq!((jobs[1].preset.width, jobs[1].preset.height, jobs[1].preset.fps), (1080, 1920, 60));
+        // 1080x1920 has the pixels of 1080p: the same default bitrate.
+        assert_eq!(jobs[1].bitrate_kbps, jobs[0].bitrate_kbps);
+        assert_eq!(jobs[1].framing, Framing::Crop { offset: 0.0 });
+        // Same codec, range and audio as the main file.
+        assert_eq!(
+            (jobs[1].codec, jobs[1].audio_format, jobs[1].range),
+            (jobs[0].codec, jobs[0].audio_format, jobs[0].range)
+        );
+        // Its own size and offset; the main file is untouched.
+        d.dual_size = Some((720, 1280));
+        d.dual_offset = -0.5;
+        let jobs = d.jobs(&p, None, "clip");
+        assert_eq!((jobs[1].preset.width, jobs[1].preset.height), (720, 1280));
+        assert!(jobs[1].bitrate_kbps < jobs[0].bitrate_kbps / 2 + 1000);
+        assert_eq!(jobs[1].framing, Framing::Crop { offset: -0.5 });
+        assert_eq!(jobs[0].framing, ExportDialog::default().settings(&p, None, "clip").framing);
+        // Advanced: its own bitrate.
+        d.simple = false;
+        d.dual_bitrate = Some(9.0);
+        assert_eq!(d.jobs(&p, None, "clip")[1].bitrate_kbps, 9000);
+    }
+
+    #[test]
+    fn the_reverse_direction_for_vertical_projects_and_no_second_job_without_the_option() {
+        let mut p = project();
+        p.width = 1080;
+        p.height = 1920;
+        let d = dual_dialog();
+        let jobs = d.jobs(&p, None, "clip");
+        assert_eq!((jobs[0].preset.width, jobs[0].preset.height), (1080, 1920));
+        assert_eq!((jobs[1].preset.width, jobs[1].preset.height), (1920, 1080));
+        assert_eq!(jobs[1].path.file_name().unwrap(), "clip-landscape.mp4");
+        assert_eq!(ExportDialog::default().jobs(&p, None, "clip").len(), 1);
+        let mut audio = dual_dialog();
+        audio.audio_only = true;
+        assert_eq!(audio.jobs(&p, None, "clip").len(), 1, "audio has no picture to crop");
+    }
+
+    #[test]
+    fn crop_windows_follow_the_offset_and_match_what_export_draws() {
+        let p = project(); // 16:9 into 9:16
+        let win = |off| crop_window(&p, (1080, 1920), off);
+        let centre = win(0.0);
+        // 9:16 out of 16:9 keeps 31.6 % of the width, all of the height, centred.
+        let w = (9.0f32 / 16.0) / (16.0 / 9.0);
+        assert!((centre[2] - w).abs() < 1e-5 && (centre[3] - 1.0).abs() < 1e-6);
+        assert!((centre[0] - (1.0 - w) / 2.0).abs() < 1e-5);
+        assert!(win(-1.0)[0].abs() < 1e-6, "left edge");
+        assert!((win(1.0)[0] + w - 1.0).abs() < 1e-5, "right edge");
+        assert!(win(0.5)[0] > centre[0] && win(-0.5)[0] < centre[0]);
+        // The window is the very rectangle the export's framing uses.
+        assert_eq!(win(0.3), export::framing_rect(1920, 1080, 1080, 1920, Framing::Crop { offset: 0.3 }));
+        // A vertical project into 16:9 slides vertically instead.
+        let mut v = project();
+        v.width = 1080;
+        v.height = 1920;
+        let w = crop_window(&v, (1920, 1080), -1.0);
+        assert!(w[0].abs() < 1e-6 && w[1].abs() < 1e-6 && (w[2] - 1.0).abs() < 1e-6 && w[3] < 0.4);
+        // Offsets past the ends are clamped.
+        assert_eq!(win(5.0), win(1.0));
+    }
+
+    #[test]
+    fn the_second_version_survives_prefs() {
+        let mut d = dual_dialog();
+        d.dual_offset = 0.4;
+        d.dual_size = Some((720, 1280));
+        d.dual_bitrate = Some(7.5);
+        let prefs = d.prefs();
+        let text = toml::to_string(&prefs).unwrap();
+        let mut back = ExportDialog::default();
+        back.apply_prefs(&toml::from_str(&text).unwrap());
+        assert!(back.dual && back.dual_size == Some((720, 1280)) && back.dual_bitrate == Some(7.5));
+        assert!((back.dual_offset - 0.4).abs() < 1e-6);
+        // Older files have none of it.
+        let mut old = ExportDialog::default();
+        old.apply_prefs(&toml::from_str("path = \"/tmp/x.mp4\"").unwrap());
+        assert!(!old.dual && old.dual_size.is_none());
     }
 }

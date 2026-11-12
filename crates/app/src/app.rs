@@ -31,6 +31,10 @@ pub struct EditorApp {
     /// Meter display state: smoothed level and peak hold per channel, clip light.
     pub meter: crate::panels::MeterState,
     pub export: crate::export_ui::ExportDialog,
+    /// Background exports, one at a time (see `void_engine::queue`).
+    pub queue: void_engine::queue::RenderQueue,
+    /// The render queue window.
+    pub show_queue: bool,
     renderer: Compositor,
     texture: Option<egui::TextureId>,
     pub timeline: TimelineView,
@@ -152,6 +156,14 @@ impl EditorApp {
         let player = Player::new(accel, move || ctx.request_repaint())?;
         let ctx = cc.egui_ctx.clone();
         let thumb_worker = ThumbnailWorker::new(move || ctx.request_repaint());
+        // Benches use a scratch queue so they never touch the user's jobs.
+        let queue_dir = if bench_queue() {
+            std::env::temp_dir().join(format!("void-bench-queue-{}", std::process::id()))
+        } else {
+            void_engine::queue::default_dir()
+        };
+        let queue = void_engine::queue::RenderQueue::open(&queue_dir);
+        let queue_held = queue.held();
         let mut app = Self {
             theme,
             player,
@@ -165,6 +177,9 @@ impl EditorApp {
             live_before: None,
             meter: Default::default(),
             export: crate::export_ui::ExportDialog::from_prefs(&settings.export),
+            queue,
+            // Jobs left unfinished by the last session ask what to do.
+            show_queue: bench.is_none() && std::env::args().all(|a| a != "--screenshot") && queue_held,
             renderer: Compositor::new(),
             texture: None,
             timeline: TimelineView::default(),
@@ -836,6 +851,7 @@ impl EditorApp {
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
             Action::ToggleHistory => self.show_history = !self.show_history,
+            Action::ToggleQueue => self.show_queue = !self.show_queue,
             Action::SelectAll => {
                 self.selection = self.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
             }
@@ -937,6 +953,8 @@ impl eframe::App for EditorApp {
         // autosave isn't needed for recovery.
         self.session.shutdown();
         self.remember_export_settings();
+        // A running queued export stops (partial file removed) and stays queued.
+        self.queue.shutdown(std::time::Duration::from_secs(5));
         // Never leave a partial export behind (cleanup_stale is the backstop).
         if let Some(job) = &self.export.job
             && !job.finished()
@@ -1011,12 +1029,32 @@ impl eframe::App for EditorApp {
                     drop(p);
                     job.cancel_and_wait(std::time::Duration::from_secs(5));
                 }
+                if let Some(j) = self.queue.jobs().iter().find(|j| j.status == void_engine::queue::JobStatus::Running) {
+                    let p = j.progress.as_ref().map(|p| p.lock().clone());
+                    if let Some(p) = p {
+                        println!(
+                            "  queued export during bench: {:?}, {}/{} frames, {:.0} frames/s, encoder {}",
+                            p.phase,
+                            p.frames_done,
+                            p.frames_total,
+                            p.fps(),
+                            p.encoder
+                        );
+                    }
+                }
+                if bench_queue() {
+                    self.queue.cancel_all_and_clear(std::time::Duration::from_secs(5));
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if b.is_started()
                 && let Some(path) = self.bench_export.take()
             {
                 let project = self.player.project().clone();
-                crate::export_ui::start_bench(&mut self.export, project, path, &ctx);
+                if bench_queue() {
+                    crate::export_ui::start_bench_queued(&mut self.export, &mut self.queue, &project, path);
+                } else {
+                    crate::export_ui::start_bench(&mut self.export, project, path, &ctx);
+                }
             }
             ctx.request_repaint();
         }
@@ -1117,7 +1155,12 @@ impl eframe::App for EditorApp {
             Some(TimelineAction::Live { label, project, done }) => self.apply_live(label, project, done),
             None => {}
         }
+        if (self.bench.is_none() || bench_queue()) && self.screenshot.is_none() {
+            let wake = ctx.clone();
+            self.queue.update(self.export.busy(), move || wake.request_repaint());
+        }
         crate::export_ui::show(self, &ctx);
+        crate::queue_ui::show(self, &ctx);
         // Bench and screenshot runs quit without asking.
         let prompts = self.bench.is_none() && self.screenshot.is_none();
         crate::new_project::show(self, &ctx);
@@ -1411,4 +1454,10 @@ pub fn set_speed_with_ramps(p: &mut Project, ids: &[ClipId], speed: void_core::S
         changed |= p.set_speed(&plain, speed);
     }
     changed
+}
+
+/// `VOID_BENCH_QUEUE=1` makes `--bench-export` go through the render queue
+/// (to measure playback while a queued job runs) instead of the dialog's job.
+fn bench_queue() -> bool {
+    std::env::var_os("VOID_BENCH_QUEUE").is_some()
 }

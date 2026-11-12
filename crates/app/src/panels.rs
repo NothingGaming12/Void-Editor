@@ -837,6 +837,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::ToggleAudioScrub, "Audio while scrubbing on / off")),
                         Some((Action::ToggleZoomEditView, "Zoom: edit focus / review")),
                         None,
+                        Some((Action::ToggleQueue, "Render queue…")),
                         Some((Action::ToggleStats, "Performance overlay")),
                         Some((Action::ResetStats, "Reset performance counters")),
                         Some((Action::ReloadTheme, "Reload theme and keymap")),
@@ -1017,6 +1018,16 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.label(small(format!("{}×{} · {} fps", p.width, p.height, p.frame_rate), r.text_hint));
             if let Some(line) = proxy_summary(app) {
                 ui.label(small(line, r.proxy_building));
+            }
+            if let Some(line) = app.queue.chip() {
+                // Compact: the window has the details.
+                let color = if app.queue.held() { r.warning } else { r.accent };
+                if ui.link(small(line, color)).on_hover_text("Show the render queue").clicked() {
+                    app.show_queue = !app.show_queue;
+                }
+                if app.queue.running() {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                }
             }
             if let Some(line) = crate::export_ui::status_line(app) {
                 if ui.link(small(line, r.accent)).on_hover_text("Show export").clicked() {

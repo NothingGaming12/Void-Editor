@@ -12,7 +12,7 @@ const SETTLE_FRAMES: u32 = 45;
 pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
-    /// `export-advanced`, `export-back` (Advanced then back to Simple),
+    /// `export-advanced`, `export-dual`, `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it).
     pub ui: String,
@@ -39,6 +39,23 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             "export" | "export-advanced" | "export-back" => {
                 app.export.open = true;
                 app.export.simple = ui == "export";
+            }
+            "export-dual" => {
+                app.export.open = true;
+                app.export.simple = false;
+                app.export.dual = true;
+                app.export.dual_offset = 0.4;
+            }
+            "queue" => {
+                // A scratch queue: the real one lives in the user's cache.
+                let dir = std::env::temp_dir().join(format!("void-queue-shot-{}", std::process::id()));
+                app.queue = void_engine::queue::RenderQueue::open(&dir);
+                let project = app.project.clone();
+                for name in ["clip.mp4", "clip-vertical.mp4"] {
+                    let s = void_engine::export::ExportSettings { path: dir.join(name), ..Default::default() };
+                    let _ = app.queue.add(&project, "Episode 12", s, false);
+                }
+                app.show_queue = true;
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
             "bleep" => app.bleep.open(),

@@ -146,6 +146,10 @@ fn complex_project_round_trips_exactly() {
         audio_only: true,
         audio_format: "flac".into(),
         chapters: true,
+        dual: true,
+        dual_offset: 0.4,
+        dual_resolution: "720x1280".into(),
+        dual_bitrate_mbps: Some(9.0),
     });
     f.proxy_resolution = Some("540p".into());
     let text = file::to_string(&f);
