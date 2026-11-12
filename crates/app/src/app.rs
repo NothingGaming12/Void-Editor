@@ -87,6 +87,8 @@ pub struct EditorApp {
     pub transform_drag: Option<crate::preview_handles::TransformDrag>,
     /// A zoom block's focus rectangle being dragged on the preview.
     pub zoom_drag: Option<crate::zoom_ui::FocusDrag>,
+    /// A camera take being recorded (`R` with a zoom block selected).
+    pub camera: Option<crate::camera_ui::Take>,
     /// A blur region being dragged on the preview.
     pub blur_drag: Option<crate::blur_ui::RegionDrag>,
     /// The region of the selected blur block being edited.
@@ -232,6 +234,7 @@ impl EditorApp {
             pending_track_delete: None,
             transform_drag: None,
             zoom_drag: None,
+            camera: None,
             blur_drag: None,
             blur_region: 0,
             eyedropper: None,
@@ -459,7 +462,7 @@ impl EditorApp {
 
     /// The playhead snapped to a timeline frame: the time the zoom is
     /// evaluated at (the export evaluates it at each output frame).
-    fn zoom_time(&self) -> Time {
+    pub(crate) fn zoom_time(&self) -> Time {
         let fps = self.project.frame_rate;
         Time::from_frame(self.player.position().to_frame(fps), fps)
     }
@@ -467,7 +470,9 @@ impl EditorApp {
     /// The window of the canvas the preview shows now (`None` = the whole
     /// frame). The focus editor and "edit focus" mode show the whole frame.
     pub(crate) fn zoom_view(&self) -> Option<[f32; 4]> {
-        if crate::zoom_ui::editing(self) {
+        // Recording a camera path shows the whole frame: the pointer must not
+        // move the picture it points at.
+        if crate::zoom_ui::editing(self) || self.camera.is_some() {
             return None;
         }
         self.project.zoom_view_at(self.zoom_time())
@@ -477,7 +482,7 @@ impl EditorApp {
     /// focus and blur-region editors show the picture unshaken, so their
     /// handles line up with it.
     pub(crate) fn shake_view(&self) -> Option<void_core::ShakeView> {
-        if crate::zoom_ui::editing(self) || crate::blur_ui::editing(self) {
+        if crate::zoom_ui::editing(self) || crate::blur_ui::editing(self) || self.camera.is_some() {
             return None;
         }
         self.project.shake_view_at(self.zoom_time(), self.project.width as f32 / self.project.height.max(1) as f32)
@@ -731,7 +736,16 @@ impl EditorApp {
         let fps = self.player.frame_rate();
         let second = (fps.num / fps.den).max(1);
         let at = self.player.position();
+        // While a camera take records, the record key, Space and Esc stop it
+        // and every other action waits.
+        if self.camera.is_some() {
+            if matches!(action, Action::RecordCamera | Action::PlayPause | Action::Deselect) {
+                crate::camera_ui::stop(self, true);
+            }
+            return;
+        }
         match action {
+            Action::RecordCamera => crate::camera_ui::start(self),
             Action::PlayPause => self.player.toggle(),
             Action::StepBack => self.player.step(-1),
             Action::StepForward => self.player.step(1),
@@ -997,6 +1011,7 @@ impl eframe::App for EditorApp {
             }
         }
         self.handle_keys(&ctx);
+        crate::camera_ui::step(self, &ctx);
         self.step_anim_preview();
         if let Some((purpose, paths)) = self.dialogs.poll() {
             self.on_dialog(purpose, paths, &ctx);

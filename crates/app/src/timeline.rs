@@ -1646,7 +1646,11 @@ impl TimelineView {
             painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
                 Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 3.0),
                 Align2::LEFT_TOP,
-                format!("{:.1}×", z.amount),
+                match &z.motion {
+                    None => format!("{:.1}×", z.amount),
+                    Some(void_core::FocusMotion::Glide { .. }) => format!("{:.1}× · glide", z.amount),
+                    Some(void_core::FocusMotion::Path(_)) => format!("{:.1}× · path", z.amount),
+                },
                 FontId::proportional(11.0),
                 r.text,
             );

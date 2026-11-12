@@ -13,6 +13,7 @@ mod app;
 mod bench;
 mod bleep;
 mod blur_ui;
+mod camera_ui;
 mod caption_styles_ui;
 mod captions_ui;
 mod color_props;

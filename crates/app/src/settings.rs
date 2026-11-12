@@ -52,6 +52,8 @@ pub struct Settings {
     pub export: void_core::file::ExportPrefs,
     /// Speed ramp dialog: the last ramp applied (preset and numbers).
     pub ramp: void_core::RampParams,
+    /// Camera recording speed, percent of real time (100, 50 or 25).
+    pub camera_rate: u32,
 }
 
 impl Default for Settings {
@@ -76,6 +78,7 @@ impl Default for Settings {
             sound_favourites: vec![],
             export: Default::default(),
             ramp: Default::default(),
+            camera_rate: 100,
         }
     }
 }

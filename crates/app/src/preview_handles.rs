@@ -199,6 +199,11 @@ fn eyedropper(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
 
 /// Handle interaction and draw handles over the preview picture `canvas`.
 pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
+    // Recording a camera take: the pointer is the focus.
+    if app.camera.is_some() {
+        crate::camera_ui::overlay(app, ui, screen);
+        return;
+    }
     // A selected zoom block turns the paused preview into the focus editor.
     if crate::zoom_ui::editing(app) {
         crate::zoom_ui::focus_marker(app, ui, screen);

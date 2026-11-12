@@ -801,6 +801,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                             Some((Action::AddText, "Text")),
                             Some((Action::AddTransition, "Transition")),
                             Some((Action::AddZoom, "Zoom block")),
+                            Some((Action::RecordCamera, "Record camera")),
                             Some((Action::AddBlur, "Blur block")),
                             Some((Action::AddShake, "Shake block")),
                             None,
