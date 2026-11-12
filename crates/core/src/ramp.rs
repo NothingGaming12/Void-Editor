@@ -152,6 +152,14 @@ impl RampParams {
         (anchor, total)
     }
 
+    /// How much longer (positive) or shorter the clip gets when the whole
+    /// shape fits (seconds): the shape's length against playing the same
+    /// source at the base speed.
+    pub fn timeline_change(&self, base: Speed) -> f64 {
+        let (_, source) = self.anchor_and_span(base);
+        self.shape_seconds(base) - source / base.as_f64()
+    }
+
     /// Timeline length of the shape (seconds).
     pub fn shape_seconds(&self, base: Speed) -> f64 {
         self.segments(base).iter().map(|s| s.seconds).sum()
@@ -435,6 +443,26 @@ impl Project {
             return Err(RampError::TooShort);
         }
         self.regenerate(id, SpeedRamp { base, ..ramp })
+    }
+
+    /// Play ramp `id` backwards (or forwards again), with all its pieces: the
+    /// pieces are merged, reversed together and generated again, so the ramp
+    /// keeps its shape around the same source moment.
+    pub fn set_ramp_reverse(&mut self, id: RampId, reverse: bool) -> Result<(), RampError> {
+        let ramp = self.ramp(id).ok_or(RampError::NoClip)?.clone();
+        if self.ramp_pieces(id).iter().all(|(_, v)| v.iter().all(|c| c.reverse == reverse)) {
+            return Err(RampError::TooShort);
+        }
+        let mut next = self.clone();
+        let lead = next.merge_ramp(id)?;
+        for g in next.with_links(&[lead]) {
+            if let Some(c) = next.clip_mut(g) {
+                c.reverse = reverse;
+            }
+        }
+        next.generate(lead, ramp)?;
+        *self = next;
+        Ok(())
     }
 
     /// Remove ramp `id`: its pieces become one clip at the base speed again.

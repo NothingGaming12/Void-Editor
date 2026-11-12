@@ -13,7 +13,8 @@ pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-back` (Advanced then back to Simple),
-    /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`).
+    /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
+    /// `speed-ramp` (a dip on the first clip, then the dialog editing it).
     pub ui: String,
     frame: u32,
     requested: bool,
@@ -79,6 +80,14 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 });
                 app.selection = ids.into_iter().collect();
                 app.player.seek(t(2.2));
+            }
+            "speed-ramp" => {
+                app.player.seek(void_core::Time::from_seconds(3.0));
+                app.selection.clear();
+                crate::ramp_ui::open(app);
+                crate::ramp_ui::apply_now(app);
+                app.player.seek(void_core::Time::from_seconds(3.0));
+                crate::ramp_ui::open(app);
             }
             "freeze" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));

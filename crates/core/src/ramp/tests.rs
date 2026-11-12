@@ -274,3 +274,22 @@ fn a_new_ramp_on_a_ramped_clip_replaces_it() {
     check_run(&p, b);
     assert!(p.ramp_of(v).is_some_and(|r| r.id == b));
 }
+
+#[test]
+fn reversing_a_ramp_turns_it_round_whole() {
+    let (mut p, v) = project(60);
+    let id = p.add_ramp(v, RampParams::preset(RampPreset::SlowDip), secs(5.0), Time::ZERO, secs(10.0)).unwrap();
+    let audio = pieces(&p, TrackKind::Audio)[3].id;
+    assert!(p.set_reverse(&[audio], true), "any piece reverses the whole ramp");
+    let id2 = p.ramp_of(v).unwrap().id;
+    assert_eq!(id2, id, "the same ramp");
+    check_run(&p, id);
+    assert!(p.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.ramp == Some(id)).all(|c| c.reverse));
+    // The slow part stays on the same source moment.
+    let slow = pieces(&p, TrackKind::Video).into_iter().find(|c| c.speed == Speed::from_f64(0.3)).unwrap();
+    let mid = slow.source_time(slow.start + Time(slow.duration.0 / 2));
+    assert!((mid - secs(5.0)).as_seconds().abs() < 0.05, "{mid}");
+    assert!(p.set_reverse(&[v], false));
+    check_run(&p, id);
+    assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| !c.reverse));
+}

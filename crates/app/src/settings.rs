@@ -48,6 +48,8 @@ pub struct Settings {
     /// Export dialog: last folder, file name and every option. Kept here so a
     /// new project starts from them instead of a default path.
     pub export: void_core::file::ExportPrefs,
+    /// Speed ramp dialog: the last ramp applied (preset and numbers).
+    pub ramp: void_core::RampParams,
 }
 
 impl Default for Settings {
@@ -70,6 +72,7 @@ impl Default for Settings {
             sounds_folder: None,
             sound_favourites: vec![],
             export: Default::default(),
+            ramp: Default::default(),
         }
     }
 }
