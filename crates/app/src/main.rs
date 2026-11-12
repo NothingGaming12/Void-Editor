@@ -30,6 +30,7 @@ mod new_project;
 mod panels;
 mod pixels;
 mod preview_handles;
+mod queue_ui;
 mod ramp_ui;
 mod screenshot;
 mod session;

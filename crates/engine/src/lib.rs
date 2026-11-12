@@ -8,6 +8,7 @@ pub mod export;
 pub mod media_link;
 mod player;
 mod proxy;
+pub mod queue;
 pub mod reverse;
 pub mod silence;
 mod sounds;

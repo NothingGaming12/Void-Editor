@@ -96,6 +96,7 @@ actions! {
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];
     ZoomIn,          "zoom_in",           "View",     "Zoom timeline in",                 ["Equals", "Plus"];
     ZoomOut,         "zoom_out",          "View",     "Zoom timeline out",                ["Minus"];
+    ToggleQueue,     "toggle_queue",      "View",     "Render queue window",              [];
     ZoomFit,         "zoom_fit",          "View",     "Fit timeline",                     ["Backslash"];
     CheatSheet,      "cheat_sheet",       "View",     "Keyboard shortcuts",               ["F1", "Shift+Questionmark", "Questionmark"];
     ToggleStats,     "toggle_stats",      "View",     "Performance overlay",              ["F3"];

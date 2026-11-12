@@ -19,6 +19,8 @@ lru.workspace = true
 dirs.workspace = true
 wgpu.workspace = true
 png.workspace = true
+serde.workspace = true
+ron.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

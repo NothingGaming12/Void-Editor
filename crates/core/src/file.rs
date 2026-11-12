@@ -200,6 +200,15 @@ pub struct ExportPrefs {
     pub audio_format: String,
     /// Also write the markers as YouTube chapters next to the export (`.txt`).
     pub chapters: bool,
+    /// Also export the other aspect (vertical from a wide project and the
+    /// reverse) as a second job.
+    pub dual: bool,
+    /// Offset of the second version's crop window, -1..1.
+    pub dual_offset: f32,
+    /// "auto" (empty) or "<w>x<h>" for the second version.
+    pub dual_resolution: String,
+    /// Mbit/s of the second version in Advanced; `None` = the size's default.
+    pub dual_bitrate_mbps: Option<f32>,
 }
 
 impl Default for ExportPrefs {
@@ -225,6 +234,10 @@ impl Default for ExportPrefs {
             audio_only: false,
             audio_format: "mp3".into(),
             chapters: false,
+            dual: false,
+            dual_offset: 0.0,
+            dual_resolution: String::new(),
+            dual_bitrate_mbps: None,
         }
     }
 }
