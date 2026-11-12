@@ -147,3 +147,18 @@ pub fn video_kind(codec: &str, frame_count: i64) -> VideoKind {
         _ => VideoKind::Video,
     }
 }
+
+/// A clip's colour grade for the compositor, with its LUT loaded (once; see
+/// `void_core::lut::load_cached`). `None` when the clip has no correction.
+/// A LUT whose file is missing or unreadable is left out, so the clip
+/// still plays with its sliders. Preview and export both call this.
+pub fn grade_of(luts: &[void_core::LutEntry], clip: &void_core::Clip) -> Option<void_render::Grade> {
+    let params = clip.color?;
+    let lut = params
+        .lut
+        .filter(|_| params.has_lut())
+        .and_then(|u| luts.iter().find(|l| l.id == u.id))
+        .and_then(|l| void_core::lut::load_cached(&l.path));
+    let grade = void_render::Grade { params, lut };
+    grade.is_active().then_some(grade)
+}

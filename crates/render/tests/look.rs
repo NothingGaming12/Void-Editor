@@ -31,6 +31,7 @@ fn layer(slot: u64, data: &[u8]) -> Layer<'_> {
         text: false,
         mix: None,
         vignette: None,
+        grade: None,
         glow: None,
     }
 }

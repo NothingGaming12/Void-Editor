@@ -133,6 +133,8 @@ pub struct ShownLayer {
     /// The clip's vignette and glow (never on text).
     pub vignette: Option<void_core::Vignette>,
     pub glow: Option<void_core::Glow>,
+    /// The clip's colour grade with its LUT loaded (never on text).
+    pub grade: Option<void_render::Grade>,
     /// One side of a transition: the group and weight for
     /// `void_render::Layer::mix`.
     pub mix: Option<(u64, void_render::Mix)>,
@@ -146,6 +148,7 @@ fn layer_of(
     clip: Option<&void_core::Clip>,
     mix: Option<(u64, void_render::Mix)>,
     at: Time,
+    luts: &[void_core::LutEntry],
 ) -> ShownLayer {
     // Fades from and to black at a clip's free edges (`Project::set_edge_fade`)
     // are linear opacity ramps, as on text; export applies the same factor.
@@ -161,6 +164,7 @@ fn layer_of(
         crop: clip.map_or(void_core::Crop::NONE, |c| c.crop),
         vignette: clip.and_then(|c| c.vignette),
         glow: clip.and_then(|c| c.glow),
+        grade: clip.and_then(|c| crate::grade_of(luts, c)),
         mix,
     }
 }
@@ -797,6 +801,7 @@ impl Player {
                         crop: void_core::Crop::NONE,
                         vignette: None,
                         glow: None,
+                        grade: None,
                         mix: None,
                     }]);
                 }
@@ -808,7 +813,7 @@ impl Player {
                 let frame = shown.frame.clone()?;
                 let clip = track.clip_at(shown.time);
                 let at = if clip.is_some_and(|c| c.contains(frame_time)) { frame_time } else { shown.time };
-                Some(vec![layer_of(track.id, 0, frame, clip, None, at)])
+                Some(vec![layer_of(track.id, 0, frame, clip, None, at, &self.project.luts)])
             })
             .flatten()
             .collect()
@@ -838,7 +843,9 @@ impl Player {
         let canvas = [self.project.width, self.project.height];
         let layers: Vec<ShownLayer> = crate::transitions::parts(playable, lanes, at, canvas)
             .into_iter()
-            .filter_map(|p| Some(layer_of(track, p.sub, frame_of(p.sub)?.1, Some(p.clip), p.mix, at)))
+            .filter_map(|p| {
+                Some(layer_of(track, p.sub, frame_of(p.sub)?.1, Some(p.clip), p.mix, at, &self.project.luts))
+            })
             .collect();
         if !layers.is_empty() {
             return layers;
@@ -850,7 +857,15 @@ impl Player {
             .max_by_key(|(_, (time, _))| *time)
             .map(|(sub, (time, frame))| {
                 let clip = crate::transitions::clip_at(&lanes[sub], time);
-                layer_of(track, sub, frame, clip.and_then(|c| playable.clips.iter().find(|o| o.id == c.id)), None, at)
+                layer_of(
+                    track,
+                    sub,
+                    frame,
+                    clip.and_then(|c| playable.clips.iter().find(|o| o.id == c.id)),
+                    None,
+                    at,
+                    &self.project.luts,
+                )
             })
             .into_iter()
             .collect()

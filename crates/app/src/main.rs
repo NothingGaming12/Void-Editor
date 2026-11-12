@@ -15,6 +15,7 @@ mod bleep;
 mod blur_ui;
 mod caption_styles_ui;
 mod captions_ui;
+mod color_props;
 mod crop_props;
 mod effects_props;
 mod export_ui;

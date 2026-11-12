@@ -31,6 +31,7 @@ fn layer(slot: u64, data: &[u8], mix: Option<Mix>) -> Layer<'_> {
         text: false,
         mix: mix.map(|m| (7, m)),
         vignette: None,
+        grade: None,
         glow: None,
     }
 }

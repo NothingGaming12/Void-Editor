@@ -43,6 +43,8 @@ pub struct Settings {
     pub frame_folder: Option<PathBuf>,
     /// Folder of the Sounds tab (sound-effects library).
     pub sounds_folder: Option<PathBuf>,
+    /// Folder the LUT import dialog starts in (the last one used).
+    pub lut_folder: Option<PathBuf>,
     /// Starred sounds, as absolute paths.
     pub sound_favourites: Vec<String>,
     /// Export dialog: last folder, file name and every option. Kept here so a
@@ -70,6 +72,7 @@ impl Default for Settings {
             freeze_seconds: crate::frames::DEFAULT_HOLD_SECONDS,
             frame_folder: None,
             sounds_folder: None,
+            lut_folder: None,
             sound_favourites: vec![],
             export: Default::default(),
             ramp: Default::default(),

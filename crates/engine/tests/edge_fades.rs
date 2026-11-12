@@ -110,6 +110,7 @@ fn previewed(
             text: false,
             mix: l.mix,
             vignette: None,
+            grade: None,
             glow: None,
         })
         .collect();

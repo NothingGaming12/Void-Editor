@@ -62,6 +62,7 @@ fn draw_quadrants(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Que
         text: false,
         mix: None,
         vignette: None,
+        grade: None,
         glow: None,
     };
     let mut comp = Compositor::new();
@@ -158,6 +159,7 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue,
         text: true,
         mix: None,
         vignette: None,
+        grade: None,
         glow: None,
     };
     let mut comp = Compositor::new();

@@ -1,7 +1,9 @@
 //! Upload a YUV frame and convert it to an RGB output texture.
 
 use crate::{ColorSpaceExt, OUTPUT_FORMAT};
-use void_core::{ChromaKey, ColorSpace, Crop, PixelLayout, Transform, Vignette};
+use std::sync::Arc;
+use void_core::lut::Cube;
+use void_core::{ChromaKey, ColorGrade, ColorSpace, Crop, PixelLayout, Transform, Vignette};
 use wgpu::util::DeviceExt;
 
 /// A borrowed 8-bit image in CPU memory (4:2:0 YUV, or RGBA).
@@ -15,6 +17,9 @@ pub struct YuvImage<'a> {
 }
 
 struct Planes {
+    views: [wgpu::TextureView; 3],
+    /// `VideoRenderer::lut_gen` the bind group was made for.
+    lut_gen: u64,
     width: u32,
     height: u32,
     layout: PixelLayout,
@@ -24,10 +29,50 @@ struct Planes {
     bind_group: wgpu::BindGroup,
 }
 
-/// What the uniform buffer was last written for: colour space, size, crop,
-/// opacity bits, the chroma key (colour, tolerance, softness, spill bits) and
-/// the clip's crop edges, the transition share and the vignette.
-type ParamsKey = (ColorSpace, u32, u32, [u32; 4], u32, Option<[u32; 4]>, [u32; 4], [u32; 6], Option<[u32; 2]>);
+/// The uniform block: one `vec4` per row (see `yuv.wgsl`'s `Params`).
+type ParamRows = [[f32; 4]; 16];
+
+/// A clip's colour correction as the renderer wants it: the sliders and the
+/// LUT's samples (shared, parsed once; see `void_core::lut::load_cached`).
+#[derive(Clone, Debug)]
+pub struct Grade {
+    pub params: ColorGrade,
+    pub lut: Option<Arc<Cube>>,
+}
+
+impl Grade {
+    /// The LUT, when it changes anything.
+    fn active_lut(&self) -> Option<&Arc<Cube>> {
+        self.lut.as_ref().filter(|_| self.params.has_lut())
+    }
+
+    /// Whether the shader has anything to do for this grade.
+    pub fn is_active(&self) -> bool {
+        !self.params.sliders_neutral() || self.active_lut().is_some()
+    }
+}
+
+/// Half-precision bits of `v` (round to nearest, ties up), for the LUT texture.
+fn f16_bits(v: f32) -> u16 {
+    let v = if v.is_finite() { v.clamp(-65000.0, 65000.0) } else { 0.0 };
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let e = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    let man = b & 0x7f_ffff;
+    if e >= 31 {
+        return sign | 0x7bff;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = man | 0x80_0000;
+        let shift = (14 - e) as u32;
+        return sign | ((m >> shift) + ((m >> (shift - 1)) & 1)) as u16;
+    }
+    let h = ((e as u32) << 10 | man >> 13) + ((man >> 12) & 1);
+    sign | h as u16
+}
 
 /// A layer's share of a transition: the weight its picture gets at each
 /// output pixel. The two layers of a transition are drawn with weights that
@@ -114,7 +159,14 @@ pub struct VideoRenderer {
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
-    params_key: Option<ParamsKey>,
+    /// What the uniform buffer holds now.
+    params_rows: Option<ParamRows>,
+    /// The LUT texture in use (the cube it was made from keeps its address
+    /// from being reused), and a counter that changes with it.
+    lut: Option<(Arc<Cube>, wgpu::TextureView)>,
+    lut_gen: u64,
+    /// A 1×1×1 stand-in bound while there is no LUT.
+    no_lut: wgpu::TextureView,
     /// Plane textures for recently seen frame sizes (proxy + original), newest first.
     planes: Vec<Planes>,
     /// `frame_id` of the picture in `planes[0]` (0 = unknown, always upload).
@@ -141,6 +193,16 @@ impl VideoRenderer {
                 tex_entry(0),
                 tex_entry(1),
                 tex_entry(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -186,10 +248,26 @@ impl VideoRenderer {
                 &Mix::NONE,
                 FULL_FRAME,
                 None,
+                None,
             )),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let no_lut = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no lut"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         Self {
+            lut: None,
+            lut_gen: 0,
+            no_lut,
             nv12: pipeline("fs_nv12"),
             planar: pipeline("fs_planar"),
             rgba: pipeline("fs_rgba"),
@@ -199,7 +277,7 @@ impl VideoRenderer {
             layout,
             sampler,
             params,
-            params_key: None,
+            params_rows: None,
             planes: Vec::new(),
             uploaded: 0,
             output: None,
@@ -255,7 +333,7 @@ impl VideoRenderer {
     ) -> bool {
         let recreated = self.ensure_output(device, out_w, out_h);
         let view = self.output.as_ref().map(|(_, v)| v.clone()).expect("output exists");
-        self.render(device, queue, img, 0, &view, crop, 1.0, None, &Crop::NONE, None, true, None);
+        self.render(device, queue, img, 0, &view, crop, 1.0, None, &Crop::NONE, None, None, true, None);
         recreated
     }
 
@@ -283,42 +361,27 @@ impl VideoRenderer {
         key: Option<&ChromaKey>,
         edges: &Crop,
         vignette: Option<&Vignette>,
+        grade: Option<&Grade>,
         clear: bool,
         mix: Option<(&Mix, [f32; 4], bool)>,
     ) {
         let (mix, window, additive) = mix.map_or((&Mix::NONE, FULL_FRAME, false), |(m, w, a)| (m, w, a));
-        let [m0, m1] = mix.rows(window);
-        let mix_bits = [m0[0], m0[1], m0[2], m1[0], m1[1], m1[2]].map(f32::to_bits);
-        let key_bits = key.map(|k| {
-            let [r, g, b] = k.color;
-            [
-                r as u32 | (g as u32) << 8 | (b as u32) << 16,
-                k.tolerance.to_bits(),
-                k.softness.to_bits(),
-                k.spill.to_bits(),
-            ]
-        });
-        let edge_bits = [edges.left, edges.top, edges.right, edges.bottom].map(f32::to_bits);
-        let cache_key = (
-            img.color,
-            img.width,
-            img.height,
-            crop.map(f32::to_bits),
-            opacity.to_bits(),
-            key_bits,
-            edge_bits,
-            mix_bits,
-            vignette.map(|v| [v.amount.to_bits(), v.softness.to_bits()]),
-        );
-        if self.params_key != Some(cache_key) {
-            queue.write_buffer(
-                &self.params,
-                0,
-                bytemuck::cast_slice(&params_for(
-                    img.color, img.width, img.height, crop, opacity, key, edges, mix, window, vignette,
-                )),
-            );
-            self.params_key = Some(cache_key);
+        let rows =
+            params_for(img.color, img.width, img.height, crop, opacity, key, edges, mix, window, vignette, grade);
+        if self.params_rows != Some(rows) {
+            queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&rows));
+            self.params_rows = Some(rows);
+        }
+        // The LUT texture, made when the clip's LUT changes.
+        let wanted = grade.and_then(Grade::active_lut);
+        let same = match (&self.lut, wanted) {
+            (None, None) => true,
+            (Some((have, _)), Some(want)) => Arc::ptr_eq(have, want),
+            _ => false,
+        };
+        if !same {
+            self.lut = wanted.map(|cube| (cube.clone(), lut_texture(device, queue, cube)));
+            self.lut_gen += 1;
         }
         match self.planes.iter().position(|p| p.width == img.width && p.height == img.height && p.layout == img.layout)
         {
@@ -337,6 +400,12 @@ impl VideoRenderer {
         }
         if additive {
             self.prepare_additive(device);
+        }
+        if self.planes[0].lut_gen != self.lut_gen {
+            let lut_view = self.lut.as_ref().map_or(&self.no_lut, |(_, v)| v);
+            let group = self.make_bind_group(device, &self.planes[0].views, lut_view);
+            self.planes[0].bind_group = group;
+            self.planes[0].lut_gen = self.lut_gen;
         }
         let planes = &self.planes[0];
 
@@ -457,6 +526,26 @@ impl VideoRenderer {
         true
     }
 
+    fn make_bind_group(
+        &self,
+        device: &wgpu::Device,
+        views: &[wgpu::TextureView; 3],
+        lut: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("yuv"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&views[0]) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[1]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[2]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: self.params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(lut) },
+            ],
+        })
+    }
+
     fn create_planes(&self, device: &wgpu::Device, img: &YuvImage) -> Planes {
         let (cw, ch) = (img.width.div_ceil(2), img.height.div_ceil(2));
         let tex = |label, w, h, format| {
@@ -487,18 +576,19 @@ impl VideoRenderer {
             }
         };
         let views = [&y, &u, &v].map(|t| t.create_view(&Default::default()));
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("yuv"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&views[0]) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[1]) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[2]) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: self.params.as_entire_binding() },
-            ],
-        });
-        Planes { width: img.width, height: img.height, layout: img.layout, y, u, v, bind_group }
+        let lut_view = self.lut.as_ref().map_or(&self.no_lut, |(_, v)| v);
+        let bind_group = self.make_bind_group(device, &views, lut_view);
+        Planes {
+            views,
+            lut_gen: self.lut_gen,
+            width: img.width,
+            height: img.height,
+            layout: img.layout,
+            y,
+            u,
+            v,
+            bind_group,
+        }
     }
 }
 
@@ -644,8 +734,10 @@ fn params_for(
     mix: &Mix,
     window: [f32; 4],
     vignette: Option<&Vignette>,
-) -> [[f32; 4]; 11] {
+    grade: Option<&Grade>,
+) -> ParamRows {
     let [mix0, mix1] = mix.rows(window);
+    let grade_rows = grade_rows(grade);
     let [r, g, b] = color.yuv_to_rgb_rows();
     let [ox, oy] = color.chroma_offset_px();
     let (key_color, key_params) = match key {
@@ -667,7 +759,63 @@ fn params_for(
         mix0,
         mix1,
         vignette.map_or([0.0; 4], |v| [v.amount, v.softness, 1.0, 0.0]),
+        grade_rows[0],
+        grade_rows[1],
+        grade_rows[2],
+        grade_rows[3],
+        grade_rows[4],
     ]
+}
+
+/// The five uniform rows of a clip's grade (all zero = off).
+fn grade_rows(grade: Option<&Grade>) -> [[f32; 4]; 5] {
+    let Some(g) = grade else { return [[0.0; 4]; 5] };
+    let p = &g.params;
+    let sliders = !p.sliders_neutral();
+    let (mut lut_on, mut size) = (0.0, 1.0);
+    let (mut dmin, mut dscale) = ([0.0; 4], [1.0, 1.0, 1.0, 0.0]);
+    if let Some(c) = g.active_lut() {
+        lut_on = 1.0;
+        size = c.size as f32;
+        dmin = [c.domain_min[0], c.domain_min[1], c.domain_min[2], 0.0];
+        let inv = |i: usize| 1.0 / (c.domain_max[i] - c.domain_min[i]);
+        dscale = [inv(0), inv(1), inv(2), 0.0];
+    }
+    [
+        [p.exposure, p.contrast, p.saturation, p.vibrance],
+        [p.temperature, p.tint, p.highlights, p.shadows],
+        [p.lut.map_or(0.0, |l| l.intensity), lut_on, if sliders { 1.0 } else { 0.0 }, size],
+        dmin,
+        dscale,
+    ]
+}
+
+/// The LUT as a 3D texture (RGBA half floats, red fastest).
+fn lut_texture(device: &wgpu::Device, queue: &wgpu::Queue, cube: &Cube) -> wgpu::TextureView {
+    let n = cube.size as u32;
+    let mut bytes = Vec::with_capacity(cube.data.len() * 8);
+    for c in &cube.data {
+        for v in [c[0], c[1], c[2], 1.0] {
+            bytes.extend_from_slice(&f16_bits(v).to_le_bytes());
+        }
+    }
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("lut"),
+                size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &bytes,
+        )
+        .create_view(&Default::default())
 }
 
 /// What the vignette leaves of a pixel's colour (the shader's `vignetted`,

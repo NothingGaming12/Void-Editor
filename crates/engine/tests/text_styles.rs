@@ -73,6 +73,7 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue)
             text: true,
             mix: None,
             vignette: None,
+            grade: None,
             glow: None,
         });
     }

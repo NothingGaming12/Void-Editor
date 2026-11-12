@@ -220,6 +220,7 @@ fn compositor_blends_layers() {
             text: false,
             mix: None,
             vignette: None,
+            grade: None,
             glow: None,
         },
         Layer {
@@ -239,6 +240,7 @@ fn compositor_blends_layers() {
             text: false,
             mix: None,
             vignette: None,
+            grade: None,
             glow: None,
         },
     ];
@@ -264,6 +266,7 @@ fn compositor_blends_layers() {
             text: false,
             mix: None,
             vignette: None,
+            grade: None,
             glow: None,
         },
         Layer {
@@ -283,6 +286,7 @@ fn compositor_blends_layers() {
             text: false,
             mix: None,
             vignette: None,
+            grade: None,
             glow: None,
         },
     ];

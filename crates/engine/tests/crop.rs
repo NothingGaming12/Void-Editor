@@ -88,6 +88,7 @@ fn preview(p: &Project, png: &Path, t: Time, framing: Framing, device: &wgpu::De
         text: false,
         mix: None,
         vignette: None,
+        grade: None,
         glow: None,
     };
     let blurs = BlurPass::of_blocks(p.blurs_at(t));

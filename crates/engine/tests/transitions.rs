@@ -121,6 +121,7 @@ fn blended(
             text: false,
             mix: mix.map(|m| (1, m)),
             vignette: None,
+            grade: None,
             glow: None,
         }
     }
@@ -241,6 +242,7 @@ fn previewed(
             text: false,
             mix: l.mix,
             vignette: None,
+            grade: None,
             glow: None,
         })
         .collect();

@@ -293,3 +293,24 @@ fn reversing_a_ramp_turns_it_round_whole() {
     check_run(&p, id);
     assert!(p.tracks.iter().flat_map(|t| &t.clips).all(|c| !c.reverse));
 }
+
+#[test]
+fn every_piece_of_a_ramp_keeps_the_colour_grade_and_removing_it_restores_it() {
+    let (mut p, v) = project(60);
+    let grade = crate::ColorGrade { exposure: 0.4, contrast: 0.2, ..Default::default() };
+    assert!(p.set_color(&[v], Some(grade)));
+    let c = p.clip(v).unwrap().1.clone();
+    let (a, lo, hi) = ramp_window(&c, RampPreset::SlowDip, secs(5.0), None, secs(1.0 / 60.0));
+    let id = p.add_ramp(v, RampParams::preset(RampPreset::SlowDip), a, lo, hi).unwrap();
+    let vs = pieces(&p, TrackKind::Video);
+    assert!(vs.len() > 3 && vs.iter().all(|c| c.color == Some(grade)), "the grade rides on every piece");
+    // Grading the whole ramp afterwards reaches every piece.
+    let ids: Vec<_> = vs.iter().map(|c| c.id).collect();
+    let other = crate::ColorGrade { saturation: 0.5, ..Default::default() };
+    assert!(p.set_color(&ids, Some(other)));
+    assert!(pieces(&p, TrackKind::Video).iter().all(|c| c.color == Some(other)));
+    // Removing the ramp merges the pieces back into one clip with the grade.
+    assert!(p.remove_ramp(id));
+    let merged = p.clip(v).unwrap().1;
+    assert_eq!(merged.color, Some(other));
+}

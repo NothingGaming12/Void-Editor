@@ -42,7 +42,9 @@
 //! `glow`, and the shake lane (`Project::shakes`); a v14 build would drop them
 //! on save, so it refuses v15. v16 = speed ramps (`Project::ramps`,
 //! `Clip::ramp`); a v15 build would play the pieces right but drop the ramp
-//! grouping on save, so it refuses v16.
+//! grouping on save, so it refuses v16. v17 = per-clip colour correction
+//! (`Clip::color`) and the project's LUT files (`Project::luts`); a v16 build would
+//! drop them on save and show the clips ungraded, so it refuses v17.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -51,7 +53,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -293,6 +295,9 @@ impl ProjectFile {
             .iter()
             .map(|s| MediaRef { source: s.id, relative: relative_path(dir, &s.path) })
             .collect();
+        for l in &mut self.project.luts {
+            l.relative = relative_path(dir, &l.path);
+        }
     }
 
     /// Candidate locations for a source's file, in order of preference: next
@@ -384,7 +389,8 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // (absent when empty); v13 → v14 only added text animation presets, word
         // timings and the highlight style (all defaulted); v14 → v15 only added vignette,
         // glow and the shake lane; v15 → v16 only added speed ramps (`Project::ramps`,
-        // `Clip::ramp`, absent by default). All parse with the current structs.
+        // `Clip::ramp`, absent by default); v16 → v17 only added `Clip::color` and
+        // `Project::luts` (absent by default). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
@@ -641,6 +647,7 @@ mod v1 {
                             vignette: None,
                             glow: None,
                             ramp: None,
+                            color: None,
                         })
                         .collect(),
                     volume_db: 0.0,
