@@ -566,7 +566,10 @@ pub fn export_project(path: &Path, out: &Path) -> Result<()> {
 /// with six 5 s zoom blocks of different amounts, focus points and eases),
 /// `zoom-many.void` (a 1.5 s block every 2 s, 29 in all, so the picture is
 /// zoomed or easing nearly all the time) and `zoom-text.void` (the same as
-/// few, with captions over it that zoom along). For
+/// few, with captions over it that zoom along), `zoom-path.void` (camera
+/// follow: six 8 s blocks with a recorded, jittery hand-held path each, the
+/// camera moving all the time) and `zoom-glide.void` (the same blocks as
+/// start-to-end glides). For
 /// `void-editor zoom-few.void --bench-play 40` and `export-project`.
 pub fn zoom(file: &Path, out: &Path) -> Result<()> {
     use void_core::{TextClip, ZoomBlock};
@@ -645,7 +648,74 @@ pub fn zoom(file: &Path, out: &Path) -> Result<()> {
         let id = p.add_text(t, secs(1.0 + 17.0 * i as f64), secs(14.0), 1);
         p.set_transform(id, void_core::Transform { x: 0.0, y: 0.3, scale: 1.0, opacity: 1.0 });
     }
-    write(p, "zoom-text")
+    write(p, "zoom-text")?;
+
+    // Camera follow: six 8 s blocks with a recorded path each (a wandering,
+    // jittery hand-held track recorded through `Recorder` at 60 fps, as the
+    // app records), varied smoothing, nudge and movement scale; then the
+    // same blocks as glides.
+    let path_blocks = |p: &mut Project, glide: bool| {
+        let fps = p.frame_rate;
+        for i in 0..6 {
+            let Some(id) = p.add_zoom(secs(1.0 + 9.5 * i as f64), secs(8.0)) else { continue };
+            let mut z = p.zoom(id).expect("just added").clone();
+            z.amount = 1.5 + 0.5 * (i % 4) as f32;
+            if glide {
+                let a = i as f32 / 6.0;
+                z.motion = Some(void_core::FocusMotion::Glide { from: [0.2 + 0.1 * a, 0.3], to: [0.8 - 0.1 * a, 0.7] });
+            } else {
+                let mut rec = void_core::Recorder::new((z.start, z.end()), fps);
+                let mut n = 0i64;
+                let mut seed = 0x9e37_79b9u32.wrapping_mul(i as u32 + 1);
+                while Time::from_frame(n, fps) < z.duration {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    let jitter = (seed >> 16) as f32 / 65_536.0 - 0.5;
+                    let s = n as f32 / 60.0;
+                    let f = [
+                        0.5 + 0.3 * (s * (0.7 + 0.2 * i as f32)).sin() + 0.01 * jitter,
+                        0.5 + 0.2 * (s * 1.3).cos() - 0.008 * jitter,
+                    ];
+                    rec.sample(z.start + Time::from_frame(n, fps), f);
+                    n += 1;
+                }
+                z.apply_take((z.start, z.end()), rec.samples(), fps);
+                if let Some(void_core::FocusMotion::Path(path)) = &mut z.motion {
+                    path.smoothing = [0.0, 0.2, 0.35, 0.5, 0.8, 1.0][i];
+                    path.offset = [0.02 * (i % 3) as f32, -0.01 * (i % 2) as f32];
+                    path.scale = [1.0, 0.8, 1.2, 1.0, 0.5, 1.5][i];
+                }
+            }
+            p.set_zoom(id, &z);
+        }
+    };
+    let mut p = base();
+    path_blocks(&mut p, false);
+    // What sampling the camera costs per frame (the preview does it once per
+    // UI frame, the export once per output frame).
+    let frames = (length * 60.0) as i64;
+    let started = std::time::Instant::now();
+    let mut moving = 0;
+    for n in 0..frames {
+        moving += p.zoom_view_at(Time::from_frame(n, p.frame_rate)).is_some() as usize;
+    }
+    let per = started.elapsed().as_secs_f64() / frames as f64;
+    let points: usize = p
+        .zooms
+        .iter()
+        .map(|z| match &z.motion {
+            Some(void_core::FocusMotion::Path(path)) => path.points.len(),
+            _ => 0,
+        })
+        .sum();
+    println!(
+        "camera paths: {points} points in {} blocks; zoom_view_at {:.2} µs per frame ({moving} of {frames} frames zoomed)",
+        p.zooms.len(),
+        per * 1e6
+    );
+    write(p, "zoom-path")?;
+    let mut p = base();
+    path_blocks(&mut p, true);
+    write(p, "zoom-glide")
 }
 
 /// Write effect benchmark projects into `out`: `blur-few.void` (one 60 s clip

@@ -32,6 +32,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 7+ | Vignette and glow per clip, impact shake blocks on a shake lane; scroll bars no longer cover the panels | in review |
 | 7+ | Speed ramps from presets (slow-mo dip, speed-up, ease in / out, hit-slow) with a curve preview | in review |
 | 7+ | Per-clip colour correction (exposure, contrast, saturation, vibrance, temperature, tint, highlights, shadows), `.cube` 3D LUTs, copy / paste color and a before / after toggle | in review |
+| 7+ | Camera follow: zoom blocks whose focus moves, recorded live with the mouse (at 100, 50 or 25 % speed) or as a start-to-end glide, with smoothing, nudge and movement scale; no keyframes | in review |
 | 6+ | Render queue (background exports that survive edits and restarts) and a second 9:16 / 16:9 export in one click | in review |
 | 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
 
@@ -135,6 +136,12 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - The properties panel has the **amount** (1× to 4×), **ease in** and **ease out** (a smooth curve; the timeline block draws it) and the **focus** X/Y.
   - **Focus on the preview:** while a block is selected and playback is paused, the preview shows the whole frame with the focus rectangle (the part of the picture the zoom fills the frame with). Drag inside it to move the focus, drag a corner to change the amount, or drag anywhere else to draw a new rectangle; a click puts the focus there. Untick **Edit focus on the unzoomed frame** (or press **Shift+Z**) to review the zoomed result instead. Playing always shows the result.
   - The zoom scales every layer straight from its source (not a stretched snapshot), and the export draws text at the nearest whole multiple of the zoom so captions stay sharp.
+  - **Camera follow** (no keyframes): the block's **Focus** switch is *Fixed*, *Start to end* or *Recorded*.
+    - **Record camera** (**R**, or the button in the properties): the block plays and the focus follows your mouse over the preview, which shows the whole frame with the camera's rectangle under the pointer. Pick **100 %, 50 % or 25 %** speed first: the slower speeds play silently in slow motion so fast action is easy to track. Hold R and let go to stop, or tap it and tap again (Space or Esc stop too); it stops by itself at the end of the block. The take is one undo step.
+    - With in/out marks inside the block, recording replays only that part and replaces just that piece of the path, blended into the rest.
+    - The path is simplified and smoothed automatically; afterwards **Smoothing** (0 = exactly as recorded), **Offset X / Y** (nudge the whole path; or drag its rectangle on the preview) and **Movement** (how far it moves: 50 % half as far, 0 % stands still) change it without recording again. You never edit single points.
+    - **Start to end**: the camera zooms in on point A, glides smoothly to point B, and zooms out from there. Drag A and B on the preview (a click moves the one nearer the playhead), or type them.
+    - The paused preview draws the camera's whole path; the timeline block says "path" or "glide". Preview and export use the same function per frame, so the export matches. Crop, Shorts framing, blur regions and shake all follow the moving camera.
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -205,6 +212,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list:** search it 
 | Shift+B | Bleep selection: mute the in/out range (or the selected audio) and put a bleep over it |
 | Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead); with no cut, a fade from or to black at a free clip edge |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
+| R | Record camera: the selected zoom block's focus follows the mouse while it plays (hold and release, or press again, to stop) |
 | B / Shift+K | Add blur block / chroma key on or off for the selected clips |
 | J | Add a shake block at the playhead |
 | N | Toggle snapping |

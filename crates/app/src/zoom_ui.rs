@@ -375,8 +375,9 @@ pub fn with_mode(block: &ZoomBlock, mode: Mode, t: Time) -> ZoomBlock {
     b
 }
 
-/// The camera part of the zoom properties: the focus mode and live recording.
-fn camera_section(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
+/// The camera section's head: the focus mode switch. Returns whether the
+/// mode changed (an undo step already made; the rest of the panel waits a frame).
+fn mode_switch(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) -> bool {
     let theme = app.theme.clone();
     crate::widgets::section(ui, &theme, "Camera follow");
     let mode = mode_of(block);
@@ -385,15 +386,26 @@ fn camera_section(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     if mode == Mode::Path {
         options.push((Mode::Path, "Recorded"));
     }
-    row(ui, "Focus", theme.roles.text_hint, |ui| crate::widgets::segmented(ui, &theme, &mut pick, &options));
-    if pick != mode {
-        let (id, params) = (block.id, with_mode(block, pick, app.zoom_time()));
-        app.edit("Camera mode", |p| p.set_zoom(id, &params));
+    ui.horizontal(|ui| {
+        crate::widgets::row_label(ui, "Focus", theme.roles.text_hint);
+        crate::widgets::segmented(ui, &theme, &mut pick, &options);
+    });
+    if pick == mode {
+        return false;
     }
+    let (id, params) = (block.id, with_mode(block, pick, app.zoom_time()));
+    app.edit("Camera mode", |p| p.set_zoom(id, &params));
+    true
+}
+
+/// Live recording: the speed switch and the Record camera button.
+fn record_controls(app: &mut EditorApp, ui: &mut egui::Ui) {
+    let theme = app.theme.clone();
+    ui.add_space(crate::style::S6);
     let mut rate = app.settings.camera_rate;
-    let rates: Vec<(u32, &str)> = vec![(100, "100%"), (50, "50%"), (25, "25%")];
-    row(ui, "Speed", theme.roles.text_hint, |ui| {
-        crate::widgets::segmented(ui, &theme, &mut rate, &rates);
+    ui.horizontal(|ui| {
+        crate::widgets::row_label(ui, "Record at", theme.roles.text_hint);
+        crate::widgets::segmented(ui, &theme, &mut rate, &[(100, "100%"), (50, "50%"), (25, "25%")]);
     });
     if rate != app.settings.camera_rate {
         app.settings.camera_rate = rate;
@@ -406,8 +418,9 @@ fn camera_section(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     };
     if crate::widgets::primary_button(ui, &theme, &label)
         .on_hover_text(
-            "Plays the block (from the in/out marks if they sit inside it) while the focus follows the mouse on the preview. \
-             Hold the key and release it to stop, or press it again. 50% and 25% play slower and silent, for fast action.",
+            "Plays the block (only the in/out part when the marks sit inside it) while the focus follows the mouse on \
+             the preview. Hold the key and release it to stop, or press it again. 50% and 25% play slower and silent, \
+             for fast action.",
         )
         .clicked()
     {
@@ -416,7 +429,7 @@ fn camera_section(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     crate::widgets::hint(
         ui,
         &theme,
-        "Lower speeds make fast action easier to follow; the path is smoothed afterwards.",
+        "Slower speeds make fast action easier to follow; the path is smoothed afterwards.",
     );
 }
 
@@ -491,6 +504,9 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     params.ease_in = Time::from_seconds(ease_in as f64);
     params.ease_out = Time::from_seconds(ease_out as f64);
 
+    if mode_switch(app, ui, block) {
+        return;
+    }
     let pct = |ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
         crate::widgets::field(ui, egui::DragValue::new(v).range(range).speed(0.25).fixed_decimals(1).suffix(" %"))
     };
@@ -586,7 +602,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
         }
     });
 
-    camera_section(app, ui, block);
+    record_controls(app, ui);
     ui.add_space(6.0);
     let resp = ui
         .checkbox(&mut app.zoom_edit_view, RichText::new("Edit focus on the unzoomed frame").color(r.text))

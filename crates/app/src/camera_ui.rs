@@ -42,6 +42,10 @@ pub struct Take {
     audio_scrub: bool,
     /// The last pointer position over the preview (frame fractions).
     pointer: Option<[f32; 2]>,
+    /// The player has shown a picture from before the range since the take
+    /// started. Until then the picture on screen may be a stale one from where
+    /// the playhead was (possibly inside the range), which must not be sampled.
+    primed: bool,
 }
 
 /// What a take records on `block`: the in/out marks where they overlap it
@@ -66,6 +70,13 @@ pub fn preroll_start(range: (Time, Time), rate: u32) -> Time {
 /// The playhead of a reduced-speed take `elapsed` seconds after it started.
 pub fn driven_time(from: Time, rate: u32, elapsed: f64) -> Time {
     from + Time::from_seconds(elapsed * rate as f64 / 100.0)
+}
+
+/// Whether a picture of time `shown` proves the pre-roll seek has landed: it
+/// is from before the recorded range (or its very first frame, when the range
+/// starts at zero and there is no pre-roll).
+pub fn primed(shown: Time, range: (Time, Time)) -> bool {
+    shown <= range.0
 }
 
 /// Start a take on the selected zoom block.
@@ -95,6 +106,7 @@ pub fn start(app: &mut EditorApp) {
         held: true,
         audio_scrub,
         pointer: None,
+        primed: false,
     });
     let part = if range == (block.start, block.end()) { "the block" } else { "the marked part of the block" };
     app.status = Some(format!(
@@ -128,7 +140,8 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         done |= t >= end + Time::from_seconds(0.25);
     }
     let shown = app.player.shown_time().unwrap_or(app.player.position());
-    done |= take.recorder.finished(shown) && elapsed > 0.1;
+    take.primed |= primed(shown, take.recorder.range);
+    done |= take.primed && take.recorder.finished(shown);
     if done {
         stop(app, true);
     }
@@ -187,7 +200,10 @@ pub fn overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
     if pos.is_some() {
         take.pointer = pos;
     }
-    if let Some(p) = take.pointer {
+    take.primed |= primed(shown, take.recorder.range);
+    if let Some(p) = take.pointer
+        && take.primed
+    {
         take.recorder.sample(shown, p);
     }
     let roles = &app.theme.roles;
@@ -259,5 +275,16 @@ mod tests {
         assert_eq!(preroll_start((secs(0.2), secs(1.0)), 100), Time::ZERO);
         assert_eq!(driven_time(secs(9.75), 25, 4.0), secs(10.75));
         assert_eq!(driven_time(secs(9.5), 50, 2.0), secs(10.5));
+    }
+
+    #[test]
+    fn a_stale_picture_inside_the_range_is_not_sampled() {
+        let range = (secs(10.0), secs(14.0));
+        // The playhead sat at 12 s when R was pressed: that picture is still up.
+        assert!(!primed(secs(12.0), range));
+        // The pre-roll picture has arrived.
+        assert!(primed(secs(9.0), range));
+        assert!(primed(secs(10.0), range));
+        assert!(primed(Time::ZERO, (Time::ZERO, secs(2.0))));
     }
 }
