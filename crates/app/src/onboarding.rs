@@ -1,0 +1,353 @@
+//! First-run welcome flow: pick a keyboard preset, a short tour of the main
+//! areas with highlights, then where to find settings, shortcuts and help.
+//! Skippable at every step (Esc or Skip), never modal: it only draws a dim
+//! with a hole over the area being explained and a card beside it, so a
+//! project can be opened, files dropped and the window used meanwhile.
+//! Help > Replay welcome tour shows it again.
+
+use crate::app::EditorApp;
+use crate::keymap_presets::Preset;
+use egui::{Align2, Pos2, Rect, Vec2};
+
+/// Panel rectangles of the last frame, for the tour's highlights.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TourRects {
+    pub media: Option<Rect>,
+    pub preview: Option<Rect>,
+    pub timeline: Option<Rect>,
+    pub properties: Option<Rect>,
+    pub export: Option<Rect>,
+}
+
+/// Which area a tour step explains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Media,
+    Preview,
+    Timeline,
+    Properties,
+    Export,
+}
+
+/// One screen of the flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Keys,
+    Tour(Area),
+    Last,
+}
+
+/// The screens in order.
+pub const STEPS: [Step; 7] = [
+    Step::Keys,
+    Step::Tour(Area::Media),
+    Step::Tour(Area::Preview),
+    Step::Tour(Area::Timeline),
+    Step::Tour(Area::Properties),
+    Step::Tour(Area::Export),
+    Step::Last,
+];
+
+impl Area {
+    pub fn title(self) -> &'static str {
+        match self {
+            Area::Media => "Media panel",
+            Area::Preview => "Preview",
+            Area::Timeline => "Timeline",
+            Area::Properties => "Properties",
+            Area::Export => "Export",
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Area::Media => {
+                "Your footage lives here. Import with Ctrl+I or drop files on the window, then drag a clip onto the \
+                 timeline (or double-click it to append). Proxies for smooth scrubbing build in the background."
+            }
+            Area::Preview => {
+                "What you see is what exports. Space plays, the arrow keys step by a frame, and you can click a layer \
+                 to move or scale it. Smart guides snap it to the frame."
+            }
+            Area::Timeline => {
+                "Tracks for video and audio, with the zoom, blur and shake lanes on top. S splits at the playhead, \
+                 drag clip edges to trim, Shift+Delete ripple-deletes, and N toggles snapping."
+            }
+            Area::Properties => {
+                "Settings for whatever is selected: a clip, a text or shape, an effect block. With nothing selected it \
+                 shows the project's own settings."
+            }
+            Area::Export => {
+                "Ctrl+M opens Export: pick a size and frame rate, or fit under a size limit such as 10 MB. Exports run \
+                 in the background and never freeze the editor."
+            }
+        }
+    }
+}
+
+/// The welcome flow's state.
+#[derive(Clone, Debug, Default)]
+pub struct Onboarding {
+    pub open: bool,
+    /// Index into [`STEPS`].
+    pub step: usize,
+    /// Highlighted keyboard preset.
+    pub pick: Preset,
+    /// The last screen's "check for updates" box.
+    pub updates: bool,
+    pub rects: TourRects,
+}
+
+/// Whether to start the flow when the program starts: a first run, i.e. it was
+/// never finished or skipped and the user has no keymap.toml or stored
+/// keyboard choice (existing users upgrading are not interrupted; Help >
+/// Replay welcome tour is always there).
+pub fn should_start(onboarding_done: bool, keymap_file_exists: bool, keymap_choice_stored: bool) -> bool {
+    !onboarding_done && !keymap_file_exists && !keymap_choice_stored
+}
+
+impl Onboarding {
+    /// Start (or restart) the flow at the first screen.
+    pub fn start(&mut self, current: Preset, updates: bool) {
+        self.open = true;
+        self.step = 0;
+        self.pick = current;
+        self.updates = updates;
+    }
+
+    pub fn current(&self) -> Step {
+        STEPS[self.step.min(STEPS.len() - 1)]
+    }
+
+    /// Next screen; false on the last one.
+    pub fn next(&mut self) -> bool {
+        if self.step + 1 < STEPS.len() {
+            self.step += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn back(&mut self) {
+        self.step = self.step.saturating_sub(1);
+    }
+}
+
+/// How a frame of the flow ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    None,
+    Next,
+    Back,
+    Skip,
+    Done,
+}
+
+/// Where the card goes for `area`: a point and which corner sits on it.
+fn card_anchor(area: Area, r: Rect) -> (Pos2, Align2) {
+    match area {
+        Area::Media => (Pos2::new(r.right() + 12.0, r.top() + 40.0), Align2::LEFT_TOP),
+        Area::Preview => (Pos2::new(r.center().x, r.top() + 24.0), Align2::CENTER_TOP),
+        Area::Timeline => (Pos2::new(r.center().x, r.top() - 12.0), Align2::CENTER_BOTTOM),
+        Area::Properties => (Pos2::new(r.left() - 12.0, r.top() + 40.0), Align2::RIGHT_TOP),
+        Area::Export => (Pos2::new(r.right(), r.bottom() + 12.0), Align2::RIGHT_TOP),
+    }
+}
+
+fn area_rect(rects: &TourRects, a: Area) -> Option<Rect> {
+    match a {
+        Area::Media => rects.media,
+        Area::Preview => rects.preview,
+        Area::Timeline => rects.timeline,
+        Area::Properties => rects.properties,
+        Area::Export => rects.export,
+    }
+}
+
+/// Dim everything but `hole`, outline it in the accent colour. Painting only:
+/// the dim takes no input.
+fn highlight(ctx: &egui::Context, theme: &crate::theme::Theme, hole: Rect) {
+    let screen = ctx.content_rect();
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("tour-dim")));
+    let dim = theme.roles.letterbox.gamma_multiply(0.62);
+    let hole = hole.intersect(screen);
+    for r in [
+        Rect::from_min_max(screen.min, Pos2::new(screen.max.x, hole.min.y)),
+        Rect::from_min_max(Pos2::new(screen.min.x, hole.max.y), screen.max),
+        Rect::from_min_max(Pos2::new(screen.min.x, hole.min.y), Pos2::new(hole.min.x, hole.max.y)),
+        Rect::from_min_max(Pos2::new(hole.max.x, hole.min.y), Pos2::new(screen.max.x, hole.max.y)),
+    ] {
+        p.rect_filled(r, 0.0, dim);
+    }
+    p.rect_stroke(hole.shrink(1.0), 2.0, egui::Stroke::new(2.0, theme.roles.accent), egui::StrokeKind::Inside);
+}
+
+/// Draw the flow (call every frame; cheap when closed).
+pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
+    if !app.onboarding.open {
+        return;
+    }
+    let theme = app.theme.clone();
+    let r = theme.roles.clone();
+    let step = app.onboarding.current();
+    let mut outcome = Outcome::None;
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        outcome = Outcome::Skip;
+    }
+
+    let rect = match step {
+        Step::Tour(a) => area_rect(&app.onboarding.rects, a),
+        _ => None,
+    };
+    if let Some(rect) = rect {
+        highlight(ctx, &theme, rect);
+    }
+    let title = match step {
+        Step::Keys => "Welcome to Void Editor".to_string(),
+        Step::Tour(a) => a.title().to_string(),
+        Step::Last => "You're all set".to_string(),
+    };
+    let mut window = crate::widgets::dialog_window(&title, 440.0).order(egui::Order::Tooltip);
+    window = match (step, rect) {
+        (Step::Tour(a), Some(rect)) => {
+            let (pos, pivot) = card_anchor(a, rect);
+            window.pivot(pivot).fixed_pos(pos)
+        }
+        _ => window.anchor(Align2::CENTER_CENTER, Vec2::ZERO),
+    };
+    window.show(ctx, |ui| {
+        crate::widgets::dialog_spacing(ui);
+        ui.set_width(420.0);
+        let small = |t: &str| egui::RichText::new(t.to_string()).size(crate::style::TEXT_SMALL).color(r.text_hint);
+        match step {
+            Step::Keys => {
+                ui.label(small(
+                    "A quick start in three short steps. First: which editor's keyboard shortcuts do you want? You \
+                     can change this any time in Preferences > Keyboard.",
+                ));
+                ui.add_space(crate::style::S4);
+                for p in Preset::ALL {
+                    let on = app.onboarding.pick == p;
+                    if ui.radio(on, egui::RichText::new(p.name()).color(r.text)).clicked() {
+                        app.onboarding.pick = p;
+                    }
+                    ui.indent(p.id(), |ui| {
+                        ui.label(small(p.blurb()));
+                    });
+                }
+            }
+            Step::Tour(a) => {
+                ui.add(egui::Label::new(egui::RichText::new(a.text()).color(r.text_secondary)).wrap());
+                if rect.is_none() {
+                    ui.label(small("(The highlighted area is not on screen right now.)"));
+                }
+            }
+            Step::Last => {
+                ui.add(egui::Label::new(egui::RichText::new("Three places to know:").color(r.text_secondary)).wrap());
+                ui.horizontal(|ui| {
+                    if ui.link("Preferences").clicked() {
+                        app.prefs.open_at(crate::prefs_ui::Section::General);
+                    }
+                    ui.label(small("(Ctrl+,) every setting, searchable"));
+                });
+                ui.horizontal(|ui| {
+                    if ui.link("Keyboard shortcuts").clicked() {
+                        app.show_cheat_sheet = true;
+                    }
+                    ui.label(small("(F1) the full list, rebind in place"));
+                });
+                ui.label(small("Help menu: Replay welcome tour, Report a bug, Keyboard presets."));
+                ui.add_space(crate::style::S6);
+                ui.checkbox(&mut app.onboarding.updates, "Check for new versions once a day");
+                ui.label(small(
+                    "One request to GitHub for the latest release. It sends nothing about you or your computer \
+                     (GitHub sees your IP address, like any web request). It never downloads or installs anything. \
+                     Nothing else is ever sent automatically. See Preferences > Privacy.",
+                ));
+            }
+        }
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
+            let last = step == Step::Last;
+            let go = crate::widgets::primary_button(ui, &theme, if last { "Done" } else { "Next" });
+            if go.clicked() || (ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                outcome = if last { Outcome::Done } else { Outcome::Next };
+            }
+            if app.onboarding.step > 0 && ui.button("Back").clicked() {
+                outcome = Outcome::Back;
+            }
+            if !last && ui.button("Skip").clicked() {
+                outcome = Outcome::Skip;
+            }
+            ui.label(small(&format!("{} / {}", app.onboarding.step + 1, STEPS.len())));
+        });
+    });
+
+    match outcome {
+        Outcome::None => {}
+        Outcome::Back => app.onboarding.back(),
+        Outcome::Next => {
+            if step == Step::Keys && app.onboarding.pick != app.keymap.preset() {
+                app.keymap.set_preset(app.onboarding.pick, true);
+                app.shortcuts.save(&app.keymap);
+            }
+            app.onboarding.next();
+        }
+        Outcome::Skip | Outcome::Done => finish(app),
+    }
+}
+
+/// Close the flow for good: remember it, and keep the update choice.
+pub fn finish(app: &mut EditorApp) {
+    app.onboarding.open = false;
+    app.settings.onboarding_done = true;
+    app.settings.keymap_choice_stored = true;
+    app.settings.update_check = app.onboarding.updates;
+    app.settings.save();
+    app.status = Some("Welcome tour: Help > Replay welcome tour shows it again".into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flow_starts_only_on_a_first_run() {
+        assert!(should_start(false, false, false));
+        assert!(!should_start(true, false, false), "finished or skipped once");
+        assert!(!should_start(false, true, false), "existing users with their own keys");
+        assert!(!should_start(false, false, true), "answered the old keyboard question");
+    }
+
+    #[test]
+    fn steps_walk_forward_and_back_within_the_flow() {
+        let mut o = Onboarding::default();
+        o.start(Preset::Premiere, false);
+        assert!(o.open && o.pick == Preset::Premiere && o.current() == Step::Keys);
+        o.back();
+        assert_eq!(o.step, 0, "no step before the first");
+        let mut n = 0;
+        while o.next() {
+            n += 1;
+        }
+        assert_eq!(n, STEPS.len() - 1);
+        assert_eq!(o.current(), Step::Last);
+        assert!(!o.next());
+        o.back();
+        assert_eq!(o.current(), Step::Tour(Area::Export));
+        // The tour names every main area once, in screen order.
+        let areas: Vec<_> = STEPS.iter().filter_map(|s| if let Step::Tour(a) = s { Some(*a) } else { None }).collect();
+        assert_eq!(areas, [Area::Media, Area::Preview, Area::Timeline, Area::Properties, Area::Export]);
+        assert!(areas.iter().all(|a| !a.title().is_empty() && !a.text().contains(['→', '←', '↑', '↓'])));
+    }
+
+    #[test]
+    fn cards_sit_beside_their_area() {
+        let r = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 300.0));
+        assert_eq!(card_anchor(Area::Media, r).1, Align2::LEFT_TOP);
+        assert!(card_anchor(Area::Media, r).0.x > r.right());
+        assert!(card_anchor(Area::Properties, r).0.x < r.left());
+        assert!(card_anchor(Area::Timeline, r).0.y < r.top());
+        assert_eq!(card_anchor(Area::Export, r).1, Align2::RIGHT_TOP);
+    }
+}

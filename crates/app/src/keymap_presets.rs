@@ -161,13 +161,6 @@ impl Preset {
     }
 }
 
-/// Whether to show the welcome dialog: only on a first run, i.e. there is
-/// no keymap.toml (existing users with their own keys are never asked) and
-/// no choice stored in settings.toml.
-pub fn should_ask(keymap_file_exists: bool, choice_stored: bool) -> bool {
-    !keymap_file_exists && !choice_stored
-}
-
 /// The welcome dialog's state: which preset is highlighted.
 #[derive(Clone, Debug, Default)]
 pub struct Welcome {
@@ -286,13 +279,5 @@ mod tests {
         let void = Keymap::for_preset(Preset::Void);
         assert_eq!(void.bindings(Action::AddShake), &[b("J")]);
         assert!(void.bindings(Action::Play).is_empty() && void.bindings(Action::Pause).is_empty());
-    }
-
-    #[test]
-    fn first_run_asks_only_without_a_keymap_and_without_a_stored_choice() {
-        assert!(should_ask(false, false));
-        assert!(!should_ask(true, false), "existing users keep their keymap.toml");
-        assert!(!should_ask(false, true), "asked once");
-        assert!(!should_ask(true, true));
     }
 }

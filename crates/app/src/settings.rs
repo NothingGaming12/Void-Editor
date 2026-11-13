@@ -74,6 +74,22 @@ pub struct Settings {
     /// (or skipped); the preset itself lives in keymap.toml.
     pub keymap_choice_stored: bool,
 
+    // ---- Onboarding, updates and reports (see `onboarding`, `update`, `crash`) ----
+    /// The first-run welcome flow was finished or skipped.
+    pub onboarding_done: bool,
+    /// Ask GitHub once a day whether a newer release exists (the only
+    /// automatic network request; Preferences > Privacy).
+    pub update_check: bool,
+    /// Unix time of the last completed check (0 = never).
+    pub update_last_check: u64,
+    /// Tag and page of the newest release the last check found (empty = none).
+    pub update_latest: String,
+    pub update_latest_url: String,
+    /// The release tag whose notice was dismissed.
+    pub update_dismissed: String,
+    /// Offer to report a crash at the next start (off: "Don't ask again").
+    pub crash_ask: bool,
+
     // ---- Preferences window (all defaulted, so older files load) ----
     /// Size and frame rate of new projects (untitled ones and the New Project dialog).
     pub project_width: u32,
@@ -155,6 +171,13 @@ impl Default for Settings {
             camera_countdown: crate::camera_ui::DEFAULT_COUNTDOWN,
             smart_guides: true,
             keymap_choice_stored: false,
+            onboarding_done: false,
+            update_check: true,
+            update_last_check: 0,
+            update_latest: String::new(),
+            update_latest_url: String::new(),
+            update_dismissed: String::new(),
+            crash_ask: true,
             project_width: 1920,
             project_height: 1080,
             project_fps: 60,
@@ -343,6 +366,31 @@ mod tests {
         let s = Settings { smart_guides: false, ..Default::default() };
         let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.smart_guides);
+    }
+
+    #[test]
+    fn onboarding_updates_and_crash_prompts_persist_with_safe_defaults() {
+        let d = Settings::default();
+        assert!(!d.onboarding_done, "a fresh install shows the welcome flow");
+        assert!(d.update_check && d.crash_ask, "both default on, both can be switched off");
+        assert_eq!(d.update_last_check, 0);
+        // Files from before these settings load with the defaults.
+        let old: Settings = toml::from_str("camera_rate = 50").unwrap();
+        assert!(!old.onboarding_done && old.update_check && old.crash_ask && old.update_latest.is_empty());
+        let s = Settings {
+            onboarding_done: true,
+            update_check: false,
+            update_last_check: 1_700_000_000,
+            update_latest: "v0.2.0".into(),
+            update_latest_url: "https://github.com/NothingGaming12/Void-Editor/releases/tag/v0.2.0".into(),
+            update_dismissed: "v0.2.0".into(),
+            crash_ask: false,
+            ..Default::default()
+        };
+        let back: Settings = toml::from_str(&s.to_toml()).unwrap();
+        assert!(back.onboarding_done && !back.update_check && !back.crash_ask);
+        assert_eq!((back.update_last_check, back.update_latest.as_str()), (1_700_000_000, "v0.2.0"));
+        assert_eq!(back.update_dismissed, "v0.2.0");
     }
 
     /// Keys a newer build (or a hand edit) wrote survive a load and save,

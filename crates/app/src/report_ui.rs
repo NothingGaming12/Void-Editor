@@ -1,0 +1,267 @@
+//! The "Report a bug" dialog and the "crashed last time" dialog.
+//!
+//! Both show the exact report text in an editable box. **Nothing is sent by
+//! the program**: "Open GitHub issue" opens the browser on a prefilled
+//! new-issue page (the user reviews and submits it there) and "Copy report"
+//! puts the text on the clipboard.
+
+use crate::app::EditorApp;
+use crate::report::{self, Kind, Redactor, ReportInput, SysInfo};
+use std::path::PathBuf;
+
+/// State of both dialogs (only one is open at a time).
+#[derive(Default)]
+pub struct ReportDialog {
+    pub open: bool,
+    kind: Option<Kind>,
+    /// The report, as edited.
+    pub text: String,
+    /// The crash file a crash dialog shows.
+    crash_file: Option<PathBuf>,
+    /// The link last built and the text it was built from (hash).
+    link: Option<(u64, report::IssueLink)>,
+}
+
+fn hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// A fresh bug report: the facts and the last log lines, redacted.
+pub fn bug_report_text() -> String {
+    let input = ReportInput {
+        description: String::new(),
+        sys: SysInfo::gather(),
+        crash: None,
+        log: report::recent_log(report::REPORT_LOG_LINES),
+    };
+    report::assemble(&input, &Redactor::system())
+}
+
+impl ReportDialog {
+    /// Help > Report a bug.
+    pub fn open_bug(&mut self) {
+        self.open = true;
+        self.kind = Some(Kind::Bug);
+        self.text = bug_report_text();
+        self.crash_file = None;
+        self.link = None;
+    }
+
+    /// The crash file from the last run (the newest unseen one).
+    pub fn open_crash(&mut self, file: PathBuf) -> bool {
+        let Ok(text) = std::fs::read_to_string(&file) else { return false };
+        self.open = true;
+        self.kind = Some(Kind::Crash);
+        self.text = text;
+        self.crash_file = Some(file);
+        self.link = None;
+        true
+    }
+
+    fn kind(&self) -> Kind {
+        self.kind.unwrap_or(Kind::Bug)
+    }
+
+    /// The prefilled issue link for the current text (cached per text).
+    fn link(&mut self) -> &report::IssueLink {
+        let h = hash(&self.text);
+        if self.link.as_ref().is_none_or(|(k, _)| *k != h) {
+            let title = report::title_for(self.kind(), &self.text);
+            self.link = Some((h, report::issue_url(&title, &self.text)));
+        }
+        &self.link.as_ref().unwrap().1
+    }
+}
+
+/// At start-up: offer the crash report of the last run, if there is a new one
+/// and the user hasn't switched the question off. Reads one small folder.
+pub fn offer_last_crash(app: &mut EditorApp) {
+    if !app.settings.crash_ask {
+        return;
+    }
+    let Some(dir) = crate::crash::dir() else { return };
+    let pending = crate::crash::pending(&dir);
+    if let Some(newest) = pending.first()
+        && !app.report.open_crash(newest.clone())
+    {
+        crate::crash::mark_seen(newest);
+    }
+}
+
+/// Draw the dialog (call every frame; cheap when closed).
+pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
+    if !app.report.open {
+        return;
+    }
+    let theme = app.theme.clone();
+    let r = theme.roles.clone();
+    let crash = app.report.kind() == Kind::Crash;
+    let title = if crash { "Void Editor crashed last time" } else { "Report a bug" };
+    let (mut open_issue, mut copy, mut reset, mut dismiss, mut never, mut folder) =
+        (false, false, false, false, false, false);
+    let mut keep_open = true;
+    let link = app.report.link().clone();
+    let crash_dir = app.report.crash_file.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let mut text = std::mem::take(&mut app.report.text);
+    crate::widgets::dialog_window(title, 680.0).open(&mut keep_open).show(ctx, |ui| {
+        crate::widgets::dialog_spacing(ui);
+        ui.set_width(660.0);
+        let hint = |t: String| egui::RichText::new(t).size(crate::style::TEXT_SMALL).color(r.text_hint);
+        let intro = if crash {
+            "Sorry about that. This report was written on your computer when the crash happened. Nothing has been sent."
+        } else {
+            "This report is built on your computer from the facts below and the last log lines."
+        };
+        ui.add(egui::Label::new(hint(intro.into())).wrap());
+        ui.add(
+            egui::Label::new(hint(
+                "Void Editor never sends it: you choose below, and the text below is exactly what goes. Edit it or \
+                 delete any part you don't want to share. Your home folder and user name are already hidden."
+                    .into(),
+            ))
+            .wrap(),
+        );
+        ui.add_space(crate::style::S4);
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut text)
+                    .font(crate::style::mono(crate::style::TEXT_SMALL))
+                    .desired_rows(16)
+                    .desired_width(f32::INFINITY)
+                    .lock_focus(true),
+            );
+        });
+        if link.truncated {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Too long for a web link: \"Open GitHub issue\" will carry the start of the report and the \
+                         newest log lines (the cut is noted in it), and the full report goes to your clipboard so you \
+                         can paste it into the issue.",
+                    )
+                    .size(crate::style::TEXT_SMALL)
+                    .color(r.warning),
+                )
+                .wrap(),
+            );
+        }
+        crate::widgets::dialog_footer(ui, &theme, |ui| {
+            if crate::widgets::primary_button(ui, &theme, "Open GitHub issue").clicked() {
+                open_issue = true;
+            }
+            if ui.button("Copy report").clicked() {
+                copy = true;
+            }
+            if link.truncated && ui.button("Copy full report").clicked() {
+                copy = true;
+            }
+            if crash {
+                if ui
+                    .button("Don't ask again")
+                    .on_hover_text("Crash files are still written; this only stops this prompt")
+                    .clicked()
+                {
+                    never = true;
+                }
+                if ui.button("Dismiss").clicked() {
+                    dismiss = true;
+                }
+                if crash_dir.is_some() && ui.small_button("Open folder").clicked() {
+                    folder = true;
+                }
+            } else {
+                if ui.button("Close").clicked() {
+                    dismiss = true;
+                }
+                if ui.button("Start over").on_hover_text("Rebuild the report, discarding your edits").clicked() {
+                    reset = true;
+                }
+            }
+        });
+    });
+    app.report.text = text;
+    if open_issue {
+        let link = app.report.link().clone();
+        app.opener.open_url(&link.url);
+        if link.truncated {
+            crate::opener::copy_text(ctx, app.report.text.clone());
+            app.status = Some("Opened the issue page; the full report is on your clipboard".into());
+        } else {
+            app.status = Some("Opened the issue page. Review it in the browser before submitting.".into());
+        }
+    }
+    if copy {
+        crate::opener::copy_text(ctx, app.report.text.clone());
+        app.status = Some("Report copied to the clipboard".into());
+    }
+    if folder && let Some(d) = app.report.crash_file.as_ref().and_then(|p| p.parent()) {
+        app.opener.open_folder(d);
+    }
+    if reset {
+        app.report.open_bug();
+    }
+    if never {
+        app.settings.crash_ask = false;
+        app.settings.save();
+    }
+    if !keep_open || dismiss || never {
+        if crash && let Some(dir) = crate::crash::dir() {
+            // Seen: not offered again (the files stay until they age out).
+            crate::crash::mark_all_seen(&dir);
+        }
+        app.report.open = false;
+        app.report.crash_file = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bug_report_shows_the_facts_and_an_editable_description() {
+        let t = bug_report_text();
+        assert!(t.starts_with("## What happened"));
+        assert!(t.contains(report::DESCRIPTION_HINT));
+        assert!(t.contains(&format!("Void Editor: {}", env!("CARGO_PKG_VERSION"))));
+        for h in ["## Environment", "- OS:", "- GPU:", "- Hardware backends:", report::LOG_HEADING] {
+            assert!(t.contains(h), "{h}");
+        }
+        if let Some(home) = dirs::home_dir() {
+            let home = home.to_string_lossy().to_string();
+            if home.len() > 1 {
+                assert!(!t.contains(&home), "the home folder is hidden by default");
+            }
+        }
+    }
+
+    #[test]
+    fn the_link_follows_the_edited_text_and_is_cached_per_text() {
+        let mut d = ReportDialog::default();
+        d.open_bug();
+        d.text = "## What happened\n\nIt crashed when I exported\n\n## Environment\n".into();
+        let a = d.link().clone();
+        assert!(a.url.contains("It%20crashed%20when%20I%20exported") && !a.truncated);
+        d.text.push_str(&"line\n".repeat(5000));
+        let b = d.link().clone();
+        assert!(b.truncated && b.url.len() <= report::MAX_URL);
+        d.text = "short".into();
+        assert!(!d.link().truncated);
+    }
+
+    #[test]
+    fn a_crash_dialog_loads_the_file_and_a_missing_file_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("void-report-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("crash-1.txt");
+        std::fs::write(&f, "## What happened\n\nVoid Editor crashed.\n").unwrap();
+        let mut d = ReportDialog::default();
+        assert!(d.open_crash(f) && d.open && d.kind() == Kind::Crash && d.text.contains("crashed"));
+        assert!(!ReportDialog::default().open_crash(dir.join("nope.txt")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

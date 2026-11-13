@@ -51,11 +51,12 @@ pub enum Section {
     Sounds,
     Storage,
     Appearance,
+    Privacy,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 12] = [
         Section::General,
         Section::Playback,
         Section::Editing,
@@ -66,6 +67,7 @@ impl Section {
         Section::Sounds,
         Section::Storage,
         Section::Appearance,
+        Section::Privacy,
         Section::About,
     ];
 
@@ -81,6 +83,7 @@ impl Section {
             Section::Sounds => "Sounds",
             Section::Storage => "Storage",
             Section::Appearance => "Appearance",
+            Section::Privacy => "Privacy",
             Section::About => "About",
         }
     }
@@ -407,6 +410,28 @@ pub const ITEMS: &[Item] = &[
     row(S::Appearance, "ui_scale", "Interface scale", "Size of the whole interface", "ui scale zoom size dpi hidpi"),
     row(S::Appearance, "font_scale", "Text size", "Size of body text, buttons and numbers", "font text size"),
     row(S::Appearance, "compact", "Compact mode", "Tighter spacing in panels and lists", "compact dense spacing"),
+    // Privacy
+    row(
+        S::Privacy,
+        "update_check",
+        "Check for updates",
+        "Once a day, one request to GitHub for the latest release. Off: Void Editor makes no automatic network request at all",
+        "update updates new version release github network internet privacy automatic",
+    ),
+    row(
+        S::Privacy,
+        "crash_ask",
+        "Offer to report crashes",
+        "After a crash, show the report at the next start. Nothing is ever sent by the program",
+        "crash report panic bug privacy ask prompt",
+    ),
+    block(row(
+        S::Privacy,
+        "privacy",
+        "What Void Editor sends",
+        "",
+        "privacy network telemetry analytics data sent ip github update check now last checked bug report crash redact",
+    )),
     // About
     block(row(
         S::About,
@@ -486,6 +511,8 @@ plain_fields!(
     ui_scale,
     font_scale,
     compact,
+    update_check,
+    crash_ask,
 );
 
 /// The export preferences' field behind an `export_*` key, as a string.
@@ -1435,6 +1462,8 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "compact" => toggle(app, ui, &ctx, s.compact, "Compact spacing", |s, v| s.compact = v),
+        "update_check" => toggle(app, ui, &ctx, s.update_check, "Check once a day", |s, v| s.update_check = v),
+        "crash_ask" => toggle(app, ui, &ctx, s.crash_ask, "Ask at the next start", |s, v| s.crash_ask = v),
         _ => {}
     }
 }
@@ -1489,6 +1518,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
         }
         "caption_models" => models(app, ui, theme),
         "hw_detect" => hardware(app, ui, theme),
+        "privacy" => privacy(app, ui, theme),
         "about" => about(app, ui, theme),
         key => cache_row(app, ui, theme, item, key),
     }
@@ -1805,6 +1835,88 @@ fn clear_cache(app: &mut EditorApp, key: &str) {
     app.prefs.sizes_stale = true;
 }
 
+/// Privacy: what is sent (one optional request), what is not, and the update
+/// check's "Check now", "Last checked" and notice.
+fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+    let r = &theme.roles;
+    let text = |ui: &mut egui::Ui, t: &str| {
+        ui.add(egui::Label::new(RichText::new(t).size(crate::style::TEXT_SMALL).color(r.text_secondary)).wrap());
+    };
+    crate::widgets::section(ui, theme, "Nothing about you is collected");
+    text(
+        ui,
+        "Void Editor has no analytics, no telemetry, no accounts and no embedded tokens or webhooks. It never \
+         uploads your projects, footage, file names or settings. The only thing it can ever do on its own is the \
+         update check below, and you can turn that off.",
+    );
+    crate::widgets::section(ui, theme, "The update check (the one automatic request)");
+    text(
+        ui,
+        &format!(
+            "When it is on, at most once a day a background thread makes one HTTPS GET to GitHub's \"latest release\" \
+         page for this project (api.github.com/repos/NothingGaming12/Void-Editor/releases/latest) and compares the \
+         version. The request carries no id and no system information, only the program name and version \
+         (void-editor/{}) as the User-Agent that GitHub requires. Like any web request it shows your IP \
+         address to GitHub. It never downloads or installs anything: a newer release only shows a notice with a link \
+         that opens the release page in your browser. Being offline, having no releases yet or being rate limited \
+         is ignored silently.",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    let now = crate::update::unix_now();
+    ui.horizontal(|ui| {
+        let checking = app.updates.checking();
+        if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+            app.update_status = None;
+            let ctx = ui.ctx().clone();
+            app.updates.check_now(&ctx);
+        }
+        if checking {
+            ui.spinner();
+            ui.label(RichText::new("Asking GitHub…").color(r.text_hint));
+        }
+    });
+    crate::widgets::value_row(ui, theme, "Last checked", crate::update::ago(app.settings.update_last_check, now));
+    if let Some(s) = &app.update_status {
+        ui.label(RichText::new(s.as_str()).size(crate::style::TEXT_SMALL).color(r.text_hint));
+    }
+    if let Some(release) = crate::update::notice(&app.settings) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Version {} is available.", release.tag)).color(r.accent));
+            if ui.button("Open release page").on_hover_text(release.url.as_str()).clicked() {
+                app.opener.open_url(&release.url);
+            }
+        });
+    }
+    crate::widgets::section(ui, theme, "Bug and crash reports");
+    text(
+        ui,
+        "Help > Report a bug builds a report on your computer: version, commit, OS and kernel, GPU and driver, the \
+         hardware backends found and the last log lines, plus your own words. You see the exact text and can edit or \
+         delete any part. Then you choose: open a prefilled GitHub issue in your browser (you submit it there), or \
+         copy the text. The program never sends it. After a crash, a similar report is written to the folder below and \
+         offered at the next start. Your home folder and user name are replaced in the text by default.",
+    );
+    ui.horizontal(|ui| {
+        if ui.button("Report a bug…").clicked() {
+            app.report.open_bug();
+        }
+        let dir = crate::crash::dir();
+        let open = ui.add_enabled(dir.as_ref().is_some_and(|d| d.is_dir()), egui::Button::new("Open crash folder"));
+        if open.clicked()
+            && let Some(d) = dir
+        {
+            app.opener.open_folder(&d);
+        }
+    });
+    crate::widgets::section(ui, theme, "Other network use");
+    text(
+        ui,
+        "Whisper caption models are downloaded from Hugging Face only when you click Download, with your system's \
+         curl. Links in About and the release page open in your browser only when you click them.",
+    );
+}
+
 /// About: version, licence, GPU / decoder / FFmpeg, links and folders.
 fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
@@ -1957,6 +2069,8 @@ mod tests {
         s.ui_scale = 1.5;
         s.font_scale = 1.2;
         s.compact = true;
+        s.update_check = false;
+        s.crash_ask = false;
         s.export.simple = false;
         s.export.quality = "high".into();
         s.export.resolution = "1080x1920".into();

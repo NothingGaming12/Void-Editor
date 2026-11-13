@@ -40,6 +40,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 7+ | Shapes and callouts: rectangle, rounded rectangle, ellipse, line, arrow and a spotlight highlight box drawn over the video, with fill, outline, shadow, In/Out animations (fade, pop, slide, wipe draw) and saved styles; edited directly on the preview | in review |
 | 6+ | Fit under a size limit: Discord 10 MB, 25 MB, 50 MB, 500 MB or a custom size; the export picks its bitrate, audio bitrate, frame rate and resolution to fit, checks the real file and re-encodes smaller if needed | in review |
 | 9 | Hardware backends: one layer for VAAPI, NVIDIA (experimental: NVDEC decode, NVENC encode) and software, detected at start-up and cached, with Auto / VAAPI / NVIDIA / Software choices for decoding and encoding, fallbacks, and AV1 export | in review |
+| 9 | First-run welcome tour, daily update check (opt-out), Help > Report a bug and local crash reports; nothing is ever sent automatically except the update check (see [Privacy](#privacy)) | in review |
 | 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
 
 ## Features (today)
@@ -246,15 +247,34 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list**, searchable
 | File | Purpose |
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
-| `~/.config/void-editor/settings.toml` | Everything in **Preferences** (Ctrl+,), plus the dialogs' last choices: `proxy_resolution = "720p"`, `image_seconds`, `transition_seconds`, `fade_seconds`, `project_width` / `project_height` / `project_fps` (new projects), `autosave_seconds`, `recent_projects`, `decoder` (`auto` / `software`), `audio_device`, `audio_scrub`, `use_proxies`, `snapping`, `smart_guides`, `delete_ripples`, `export_encoder` (`auto` / `vaapi` / `software`), `queue_restore` (`ask` / `resume` / `discard`), `caption_models_folder`, `accent`, `ui_scale`, `font_scale`, `compact`, and an `[export]` table with the export dialog's folder, file name and options. Every key is optional; keys the program doesn't know are kept when it saves. Changing the proxy resolution deletes proxies at other resolutions and regenerates them. |
+| `~/.config/void-editor/settings.toml` | Everything in **Preferences** (Ctrl+,), plus the dialogs' last choices: `proxy_resolution = "720p"`, `image_seconds`, `transition_seconds`, `fade_seconds`, `project_width` / `project_height` / `project_fps` (new projects), `autosave_seconds`, `recent_projects`, `decoder` (`auto` / `software`), `audio_device`, `audio_scrub`, `use_proxies`, `snapping`, `smart_guides`, `delete_ripples`, `export_encoder` (`auto` / `vaapi` / `software`), `queue_restore` (`ask` / `resume` / `discard`), `caption_models_folder`, `accent`, `ui_scale`, `font_scale`, `compact`, `update_check` (daily update check, default on), `crash_ask`, `onboarding_done`, and an `[export]` table with the export dialog's folder, file name and options. Every key is optional; keys the program doesn't know are kept when it saves. Changing the proxy resolution deletes proxies at other resolutions and regenerates them. |
 | `~/.local/share/void-editor/autosave/` | Autosaves of open projects (one per window). Deleted after a save or a clean exit; whatever is left after a crash is offered for restore at the next start. |
 | `~/.local/share/void-editor/recent.txt` | The recent projects list. |
+| `~/.local/share/void-editor/crashes/` | Crash reports written by the panic hook (newest five kept). Never sent; see [Privacy](#privacy). |
 | `~/.cache/void-editor/queue/` | Render queue: `index.ron` and one project snapshot per unfinished job. A job's snapshot goes when it finishes or is removed. |
 | `~/.cache/void-editor/peaks/` | Waveform peak files (~0.7 MB per audio stream per hour). Safe to delete. |
 | `~/.cache/void-editor/proxies/` | Proxy cache. Per hour of 1080p120 footage it takes about 8–13 GB at 540p, **11–17 GB at 720p** and 19–37 GB at 1080p, depending on content. Safe to delete. Right-click a media item to rebuild or delete its proxy. |
 | `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]` (written for you by the F1 window, which keeps your comments; only actions that differ from the defaults are listed). Action ids are listed in [`crates/app/src/keymap.rs`](crates/app/src/keymap.rs). |
 
 Press **F5** to reload both without restarting.
+
+## Privacy
+
+Void Editor collects nothing about you. There is no analytics, no telemetry, no account, and no embedded webhook, token or key. Your projects, footage, file names and settings are never uploaded.
+
+**The one automatic network request** is the update check, on by default:
+
+- At most once a day, in the background, it makes **one HTTPS GET** to `https://api.github.com/repos/NothingGaming12/Void-Editor/releases/latest` (done with the system `curl`) and compares the release tag with the running version.
+- It sends **no id and no system information**. The `User-Agent` is `void-editor/<version>`, which GitHub requires. Like any web request, it shows your **IP address to GitHub**.
+- It **never downloads or installs anything**. If a newer release exists, the status bar shows a small notice with the version; clicking it opens the release page in your browser.
+- Being offline, a repository with no releases (404), rate limits and timeouts are ignored silently.
+- **Turn it off** in Preferences > Privacy ("Check for updates"), on the last screen of the welcome tour, or with `update_check = false` in `settings.toml`. Preferences > Privacy also has **Check now** and shows when it last ran.
+
+**Bug reports are built locally and never sent by the program.** Help > Report a bug shows the exact text (version, commit, OS and kernel, GPU and driver, detected hardware backends, the last log lines, and your own words) in an editable box. Edit or delete anything, then choose **Open GitHub issue** (a prefilled new-issue page in your browser; you submit it there; a long log is shortened to fit the link and the note says so) or **Copy report**. Your home folder and user name are replaced by `~` and `<user>` by default.
+
+**Crash reports stay on your computer.** On a crash, a report file (backtrace, version, OS, GPU, recent log lines, redacted the same way) is written to `~/.local/share/void-editor/crashes/` (the newest five are kept). The next start offers it in the same preview with the same two buttons, plus Dismiss and Don't ask again.
+
+The only other network use is downloading a Whisper caption model, when you click Download.
 
 ## Hardware notes
 

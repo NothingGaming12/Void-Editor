@@ -122,6 +122,8 @@ actions! {
     ResetStats,      "reset_stats",       "View",     "Reset performance counters",       ["Shift+F3"];
     ReloadTheme,     "reload_theme",      "View",     "Reload theme and keymap",          ["F5"];
     KeymapPresets,   "keymap_presets",    "View",     "Choose a keyboard preset (Void, Premiere, Resolve, Kdenlive, Shotcut, CapCut, Final Cut)", [];
+    WelcomeTour,     "welcome_tour",      "Help",     "Replay the welcome tour", [];
+    ReportBug,       "report_bug",        "Help",     "Report a bug (builds a report on your computer; nothing is sent)", [];
     NewProject,      "new_project",       "File",     "New project…",                     ["Ctrl+N"];
     OpenProject,     "open_project",      "File",     "Open project…",                    ["Ctrl+O"];
     CloseProject,    "close_project",     "File",     "Close project", [];

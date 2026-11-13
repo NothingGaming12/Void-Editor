@@ -17,6 +17,7 @@ mod camera_ui;
 mod caption_styles_ui;
 mod captions_ui;
 mod color_props;
+mod crash;
 mod crop_props;
 mod effects_props;
 mod export_ui;
@@ -32,6 +33,7 @@ mod keymap;
 mod keymap_presets;
 mod markers_ui;
 mod new_project;
+mod onboarding;
 mod opener;
 mod panels;
 mod pixels;
@@ -39,6 +41,8 @@ mod prefs_ui;
 mod preview_handles;
 mod queue_ui;
 mod ramp_ui;
+mod report;
+mod report_ui;
 mod screenshot;
 mod session;
 mod settings;
@@ -55,6 +59,7 @@ mod thumbs;
 mod timeline;
 mod transition_ui;
 mod tts;
+mod update;
 mod widgets;
 mod zoom_ui;
 
@@ -63,7 +68,9 @@ use std::path::PathBuf;
 use void_media::HwAccel;
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu=warn,naga=warn")).init();
+    // The logger also keeps the last lines for bug reports; the hook writes a crash report (never sent).
+    report::init_logging();
+    crash::install();
 
     let mut files = vec![];
     let mut accel = HwAccel::platform_default();
