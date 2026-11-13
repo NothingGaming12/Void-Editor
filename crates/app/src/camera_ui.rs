@@ -26,6 +26,56 @@ pub const PREROLL_SECONDS: f64 = 1.0;
 pub const HOLD_SECONDS: f64 = 0.35;
 /// The recording speeds offered, percent of real time.
 pub const RATES: [u32; 3] = [100, 50, 25];
+/// The countdown lengths offered before a take, seconds (0 = none).
+pub const COUNTDOWNS: [u32; 4] = [0, 3, 5, 10];
+/// The countdown length when nothing is saved.
+pub const DEFAULT_COUNTDOWN: u32 = 5;
+
+/// A countdown before a take: the playhead is parked at the start of the
+/// range, the preview shows the unzoomed frame with the focus rectangle
+/// following the pointer (nothing is recorded), and at zero the take starts
+/// like `R` does. Esc or the button again cancels it and changes nothing.
+///
+/// Pure data plus [`Countdown::tick`]: it never touches the player itself, so
+/// the state machine is testable without a window.
+pub struct Countdown {
+    pub block: ZoomId,
+    /// Length, seconds.
+    pub seconds: u32,
+    started: Instant,
+    /// Where the playhead was before the countdown parked it.
+    pub parked_from: Time,
+    /// The last pointer position over the preview (frame fractions).
+    pointer: Option<[f32; 2]>,
+}
+
+/// What a countdown does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    /// Still counting: the number to show (`seconds` down to 1).
+    Showing(u32),
+    /// Zero reached: start the take.
+    Done,
+}
+
+impl Countdown {
+    pub fn new(block: ZoomId, seconds: u32, parked_from: Time, now: Instant) -> Self {
+        Self { block, seconds, started: now, parked_from, pointer: None }
+    }
+
+    /// The state `elapsed` seconds after the start: the whole number of
+    /// seconds still to go, rounded up (5, 4, 3, 2, 1), then done.
+    pub fn tick(&self, elapsed: f64) -> Tick {
+        let left = self.seconds as f64 - elapsed.max(0.0);
+        if left <= 0.0 { Tick::Done } else { Tick::Showing(left.ceil() as u32) }
+    }
+}
+
+/// A saved countdown length, or the default when it is not one of
+/// [`COUNTDOWNS`].
+pub fn valid_countdown(seconds: u32) -> u32 {
+    if COUNTDOWNS.contains(&seconds) { seconds } else { DEFAULT_COUNTDOWN }
+}
 
 /// A take being recorded.
 pub struct Take {
@@ -114,6 +164,55 @@ pub fn start(app: &mut EditorApp) {
     ));
 }
 
+/// "Record camera" from the button or its countdown action: count down first
+/// (when the setting is above 0), parking the playhead at the start of the
+/// range, then [`start`]. While a countdown runs, calling it again cancels it.
+pub fn start_countdown(app: &mut EditorApp) {
+    if app.countdown.is_some() {
+        cancel_countdown(app);
+        return;
+    }
+    let seconds = valid_countdown(app.settings.camera_countdown);
+    if seconds == 0 {
+        start(app);
+        return;
+    }
+    let Some(block) = crate::zoom_ui::selected(&app.project, &app.selection).cloned() else {
+        app.status = Some("Select a zoom block first: Record camera makes its focus follow the mouse".into());
+        return;
+    };
+    let range = record_range(&app.project, &block);
+    let parked_from = app.player.position();
+    app.zoom_drag = None;
+    app.player.pause();
+    app.player.seek(range.0);
+    app.countdown = Some(Countdown::new(block.id, seconds, parked_from, Instant::now()));
+    app.status = Some("Countdown: put the camera on the subject with the mouse. Esc cancels".into());
+}
+
+/// Cancel a running countdown: the playhead goes back to where it was and
+/// nothing else changed.
+pub fn cancel_countdown(app: &mut EditorApp) {
+    if let Some(c) = app.countdown.take() {
+        app.player.seek(c.parked_from);
+        app.status = Some("Countdown cancelled".into());
+    }
+}
+
+/// Advance a countdown; at zero it becomes a take. Call once per UI frame.
+pub fn step_countdown(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(c) = &app.countdown else { return };
+    if app.project.zoom(c.block).is_none() {
+        app.countdown = None;
+        return;
+    }
+    if c.tick(c.started.elapsed().as_secs_f64()) == Tick::Done {
+        app.countdown = None;
+        start(app);
+    }
+    ctx.request_repaint();
+}
+
 /// Advance a take: move a reduced-speed playhead, stop on key release or at
 /// the end of the range. Call once per UI frame, before the player updates.
 pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
@@ -183,6 +282,46 @@ pub fn stop(app: &mut EditorApp, keep: bool) {
     });
 }
 
+/// The preview during a countdown: the focus rectangle under the pointer (not
+/// recorded) and the number, large and centred. The pointer is swallowed, so
+/// nothing else on the preview reacts. Call with the unzoomed picture's rect.
+pub fn countdown_overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
+    let Some(block) = app.countdown.as_ref().and_then(|c| app.project.zoom(c.block)).cloned() else { return };
+    let _ = ui.interact(canvas, ui.scope_id().with("camera-countdown"), egui::Sense::click_and_drag());
+    let pos = ui.input(|i| i.pointer.latest_pos()).map(|p| {
+        [
+            ((p.x - canvas.left()) / canvas.width()).clamp(0.0, 1.0),
+            ((p.y - canvas.top()) / canvas.height()).clamp(0.0, 1.0),
+        ]
+    });
+    let Some(c) = &mut app.countdown else { return };
+    if pos.is_some() {
+        c.pointer = pos;
+    }
+    let number = match c.tick(c.started.elapsed().as_secs_f64()) {
+        Tick::Showing(n) => n,
+        Tick::Done => return,
+    };
+    let roles = &app.theme.roles;
+    let painter = ui.painter_at(canvas);
+    let to_screen = |f: [f32; 2]| canvas.min + Vec2::new(f[0] * canvas.width(), f[1] * canvas.height());
+    if let Some(f) = c.pointer {
+        let r = ZoomBlock { focus: f, motion: None, ..block }.focus_rect();
+        let rect =
+            Rect::from_min_size(to_screen([r[0], r[1]]), Vec2::new(r[2] * canvas.width(), r[3] * canvas.height()));
+        painter.rect_stroke(rect, 0.0, Stroke::new(1.5, roles.clip_zoom), StrokeKind::Middle);
+    }
+    let size = (canvas.height() * 0.4).clamp(48.0, 280.0);
+    let galley = painter.layout_no_wrap(number.to_string(), crate::style::semibold(size), roles.accent);
+    let at = canvas.center() - galley.size() / 2.0;
+    painter.rect_filled(
+        Rect::from_center_size(canvas.center(), galley.size() + Vec2::splat(size * 0.3)),
+        size * 0.15,
+        crate::theme::with_alpha(roles.letterbox, 0.55),
+    );
+    painter.galley(at, galley, roles.accent);
+}
+
 /// The preview while recording: sample the pointer, draw where the camera
 /// looks and the path so far. Call with the unzoomed picture's rect.
 pub fn overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
@@ -244,6 +383,31 @@ mod tests {
 
     fn secs(s: f64) -> Time {
         Time::from_seconds(s)
+    }
+
+    #[test]
+    fn the_countdown_counts_whole_seconds_down_then_finishes() {
+        let c = Countdown::new(1, 5, Time::ZERO, Instant::now());
+        assert_eq!(c.tick(0.0), Tick::Showing(5));
+        assert_eq!(c.tick(0.9), Tick::Showing(5));
+        assert_eq!(c.tick(1.0), Tick::Showing(4));
+        assert_eq!(c.tick(4.2), Tick::Showing(1));
+        assert_eq!(c.tick(4.999), Tick::Showing(1));
+        assert_eq!(c.tick(5.0), Tick::Done);
+        assert_eq!(c.tick(60.0), Tick::Done);
+        // A clock that runs backwards doesn't count past the start.
+        assert_eq!(c.tick(-1.0), Tick::Showing(5));
+        assert_eq!(Countdown::new(1, 0, Time::ZERO, Instant::now()).tick(0.0), Tick::Done);
+    }
+
+    #[test]
+    fn countdown_lengths_are_zero_three_five_or_ten() {
+        for s in COUNTDOWNS {
+            assert_eq!(valid_countdown(s), s);
+        }
+        assert_eq!(valid_countdown(7), DEFAULT_COUNTDOWN);
+        assert_eq!(DEFAULT_COUNTDOWN, 5);
+        assert!(COUNTDOWNS.contains(&DEFAULT_COUNTDOWN));
     }
 
     #[test]

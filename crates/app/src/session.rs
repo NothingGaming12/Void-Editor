@@ -581,6 +581,7 @@ impl EditorApp {
         self.proxies.reset();
         self.captions.cancel_job();
         crate::camera_ui::stop(self, false);
+        self.countdown = None;
         self.silence.close();
         self.proxy_changes = None;
         self.reverse.reset();

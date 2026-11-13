@@ -89,6 +89,8 @@ pub struct EditorApp {
     pub zoom_drag: Option<crate::zoom_ui::FocusDrag>,
     /// A camera take being recorded (`R` with a zoom block selected).
     pub camera: Option<crate::camera_ui::Take>,
+    /// The countdown before a camera take, while it runs.
+    pub countdown: Option<crate::camera_ui::Countdown>,
     /// A blur region being dragged on the preview.
     pub blur_drag: Option<crate::blur_ui::RegionDrag>,
     /// The region of the selected blur block being edited.
@@ -235,6 +237,7 @@ impl EditorApp {
             transform_drag: None,
             zoom_drag: None,
             camera: None,
+            countdown: None,
             blur_drag: None,
             blur_region: 0,
             eyedropper: None,
@@ -472,7 +475,7 @@ impl EditorApp {
     pub(crate) fn zoom_view(&self) -> Option<[f32; 4]> {
         // Recording a camera path shows the whole frame: the pointer must not
         // move the picture it points at.
-        if crate::zoom_ui::editing(self) || self.camera.is_some() {
+        if crate::zoom_ui::editing(self) || self.camera.is_some() || self.countdown.is_some() {
             return None;
         }
         self.project.zoom_view_at(self.zoom_time())
@@ -482,7 +485,11 @@ impl EditorApp {
     /// focus and blur-region editors show the picture unshaken, so their
     /// handles line up with it.
     pub(crate) fn shake_view(&self) -> Option<void_core::ShakeView> {
-        if crate::zoom_ui::editing(self) || crate::blur_ui::editing(self) || self.camera.is_some() {
+        if crate::zoom_ui::editing(self)
+            || crate::blur_ui::editing(self)
+            || self.camera.is_some()
+            || self.countdown.is_some()
+        {
             return None;
         }
         self.project.shake_view_at(self.zoom_time(), self.project.width as f32 / self.project.height.max(1) as f32)
@@ -744,8 +751,20 @@ impl EditorApp {
             }
             return;
         }
+        // A countdown: Esc, Space or either record action cancels it; every
+        // other action waits.
+        if self.countdown.is_some() {
+            if matches!(
+                action,
+                Action::RecordCamera | Action::RecordCameraCountdown | Action::PlayPause | Action::Deselect
+            ) {
+                crate::camera_ui::cancel_countdown(self);
+            }
+            return;
+        }
         match action {
             Action::RecordCamera => crate::camera_ui::start(self),
+            Action::RecordCameraCountdown => crate::camera_ui::start_countdown(self),
             Action::PlayPause => self.player.toggle(),
             Action::StepBack => self.player.step(-1),
             Action::StepForward => self.player.step(1),
@@ -1011,6 +1030,7 @@ impl eframe::App for EditorApp {
             }
         }
         self.handle_keys(&ctx);
+        crate::camera_ui::step_countdown(self, &ctx);
         crate::camera_ui::step(self, &ctx);
         self.step_anim_preview();
         if let Some((purpose, paths)) = self.dialogs.poll() {

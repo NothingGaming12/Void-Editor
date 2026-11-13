@@ -54,6 +54,9 @@ pub struct Settings {
     pub ramp: void_core::RampParams,
     /// Camera recording speed, percent of real time (100, 50 or 25).
     pub camera_rate: u32,
+    /// Countdown before a camera take started from the button, seconds
+    /// (0, 3, 5 or 10).
+    pub camera_countdown: u32,
 }
 
 impl Default for Settings {
@@ -79,6 +82,7 @@ impl Default for Settings {
             export: Default::default(),
             ramp: Default::default(),
             camera_rate: 100,
+            camera_countdown: crate::camera_ui::DEFAULT_COUNTDOWN,
         }
     }
 }
@@ -185,5 +189,16 @@ mod tests {
         let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert_eq!(back.sounds_folder, s.sounds_folder);
         assert_eq!(back.sound_favourites, s.sound_favourites);
+    }
+
+    #[test]
+    fn camera_countdown_persists_and_defaults_to_five() {
+        let old: Settings = toml::from_str("camera_rate = 50").unwrap();
+        assert_eq!(old.camera_countdown, 5);
+        for seconds in crate::camera_ui::COUNTDOWNS {
+            let s = Settings { camera_countdown: seconds, ..Default::default() };
+            let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+            assert_eq!(back.camera_countdown, seconds);
+        }
     }
 }
