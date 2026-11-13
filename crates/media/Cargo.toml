@@ -12,3 +12,5 @@ ffmpeg-sys-next.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 log.workspace = true
+serde.workspace = true
+ron.workspace = true

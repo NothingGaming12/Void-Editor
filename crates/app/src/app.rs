@@ -153,6 +153,16 @@ pub(crate) fn prune_selection(project: &Project, selection: &mut std::collection
 }
 
 impl EditorApp {
+    /// "VAAPI (hardware)", "NVIDIA NVDEC (experimental)" or "Software": the
+    /// decoder the player started with.
+    pub fn player_accel_label(&self) -> String {
+        match void_media::backend::Backend::of_accel(self.player.accel()) {
+            void_media::backend::Backend::Vaapi => "VAAPI (hardware)".into(),
+            void_media::backend::Backend::Nvidia => "NVIDIA NVDEC (experimental)".into(),
+            void_media::backend::Backend::Software => "Software".into(),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext,
@@ -180,8 +190,21 @@ impl EditorApp {
         if (settings.ui_scale - 1.0).abs() > f32::EPSILON {
             cc.egui_ctx.set_zoom_factor(settings.ui_scale.clamp(0.5, 3.0));
         }
-        // Preferences that are read when the engine starts (decoder, output device).
-        let accel = if settings.decoder == "software" { HwAccel::Software } else { accel };
+        // Hardware backends: the user's choices, then a detection (cached per
+        // machine, so normally instant; a first run probes the decoders for
+        // a few tens of milliseconds and the encoders in the background).
+        // `--sw` (`accel` = software) overrides the decoder.
+        use void_media::backend as hw;
+        hw::configure(hw::Choice::parse(&settings.decoder), hw::Choice::parse(&settings.export_encoder));
+        let hw_cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
+        hw::start_detection(std::sync::Arc::new(hw::SystemProber), Some(hw::cache_file(&hw_cache)), false);
+        let decode = hw::decode_backend();
+        if let Some(msg) = &decode.fallback {
+            hw::push_notice(msg.clone());
+        }
+        let accel = if accel == HwAccel::Software { HwAccel::Software } else { decode.backend.decode_accel() };
+        log::info!("video decoding: {:?}", accel);
+        // Preferences that are read when the engine starts (output device).
         void_audio::set_preferred_device(Some(settings.audio_device.clone()));
         void_captions::model::set_models_dir(settings.caption_models_folder.clone());
         let fps = fps.or(Some(settings.project_fps.clamp(1, 240)));
@@ -1130,6 +1153,11 @@ impl eframe::App for EditorApp {
         crate::camera_ui::step(self, &ctx);
         self.step_anim_preview();
         if let Some(message) = self.opener.poll() {
+            self.status = Some(message);
+        }
+        // Hardware fallbacks (a backend chosen but unavailable, a decoder
+        // that failed mid-file, an export that switched to software).
+        if let Some(message) = void_media::backend::take_notices().pop() {
             self.status = Some(message);
         }
         if let Some((purpose, paths)) = self.dialogs.poll() {

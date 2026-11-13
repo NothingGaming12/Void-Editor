@@ -225,6 +225,12 @@ pub struct Player {
 impl Player {
     /// Start the engine threads. `notify` is called from them whenever a new
     /// frame is ready (use it to request a UI repaint).
+    /// The decoder the player opens by default (its lanes may still measure
+    /// and switch a source to software).
+    pub fn accel(&self) -> HwAccel {
+        self.accel
+    }
+
     pub fn new(accel: HwAccel, notify: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let decode_stats = Arc::new(DecodeStats::default());
 

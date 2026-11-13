@@ -27,7 +27,7 @@
 //! reversed in the snapshot; the video worker shows a proxy frame or holds
 //! the first picture, and the audio is silent, until the render is ready.
 
-use crate::proxy::{cache_key, die_with_parent, render_node};
+use crate::proxy::{cache_key, die_with_parent};
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use void_core::{
     Clip, ClipId, Project, Rational, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Time, VideoKind,
 };
-use void_media::HwAccel;
+use void_media::backend::{self as hw, Backend};
 
 /// Bump when the render format changes, so old renders are rebuilt.
 pub const REVERSE_VERSION: u32 = 1;
@@ -739,7 +739,8 @@ fn build_video(
     }
     let cleanup = |segments: &[Segment]| segments.iter().for_each(|s| drop(std::fs::remove_file(&s.out)));
 
-    let hw_decode = if v.codec == "h264" { HwAccel::Software } else { HwAccel::platform_default() };
+    let hw_decode = if v.codec == "h264" { Backend::Software } else { hw::decode_backend().backend };
+    let encode = hw::intra_encoder().unwrap_or(Backend::Software);
     let mut running: Vec<(usize, Child, bool)> = vec![];
     let mut next = 0;
     let mut done = 0;
@@ -749,7 +750,7 @@ fn build_video(
                 bail!("cancelled");
             }
             while running.len() < PARALLEL && next < segments.len() {
-                let child = spawn_segment(src, &segments[next], fps, (w, h), &tags, hw_decode, true)?;
+                let child = spawn_segment(src, &segments[next], fps, (w, h), &tags, hw_decode, encode)?;
                 running.push((next, child, true));
                 next += 1;
             }
@@ -762,10 +763,23 @@ fn build_video(
                         done += 1;
                     }
                     Some(_) if running[i].2 => {
-                        // VAAPI encode failed: this piece again with libx264.
+                        // Failed: this piece again wholly in software (decode
+                        // too: the hardware decoder may be what failed).
                         let idx = running[i].0;
-                        log::warn!("reverse segment {idx} failed with VAAPI encode; retrying with libx264");
-                        running[i].1 = spawn_segment(src, &segments[idx], fps, (w, h), &tags, hw_decode, false)?;
+                        log::warn!(
+                            "reverse segment {idx} failed ({} decode, {} encode); retrying in software",
+                            hw_decode.label(),
+                            encode.label()
+                        );
+                        running[i].1 = spawn_segment(
+                            src,
+                            &segments[idx],
+                            fps,
+                            (w, h),
+                            &tags,
+                            Backend::Software,
+                            Backend::Software,
+                        )?;
                         running[i].2 = false;
                         i += 1;
                     }
@@ -816,10 +830,34 @@ fn spawn_segment(
     fps: Rational,
     (w, h): (u32, u32),
     tags: &void_media::ColorTags,
-    decode: HwAccel,
-    vaapi_encode: bool,
+    decode: Backend,
+    encode: Backend,
 ) -> Result<Child> {
-    let hw_decode = decode != HwAccel::Software;
+    let mut cmd = segment_command(src, seg, fps, (w, h), tags, decode, encode)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    die_with_parent(&mut cmd);
+    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            log::warn!("ffmpeg: {line}");
+        }
+    });
+    Ok(child)
+}
+
+/// The `ffmpeg` command for one reversed piece: decode with `decode` (frames
+/// always come back to system memory for `reverse`), encode all-intra H.264
+/// with `encode` (software: x264).
+fn segment_command(
+    src: &Source,
+    seg: &Segment,
+    fps: Rational,
+    (w, h): (u32, u32),
+    tags: &void_media::ColorTags,
+    decode: Backend,
+    encode: Backend,
+) -> Result<Command> {
     let v = src.video.as_ref().context("no video stream")?;
     let d = Time::from_frame(1, fps);
     // Seek a few frames early (that seek may be off by a frame at a tie: a
@@ -835,14 +873,12 @@ fn spawn_segment(
     let end = Time::from_frame(seg.top, fps).as_seconds() - margin - seek;
     let len = Time::from_frame(seg.top - coarse + 4, fps);
     let mut cmd = base_command();
-    if vaapi_encode || hw_decode {
-        cmd.args(["-init_hw_device", &format!("vaapi=va:{}", render_node()), "-filter_hw_device", "va"]);
-    }
-    if hw_decode {
-        // Without an output format, frames are copied back for the filters.
-        cmd.args(["-hwaccel", "vaapi", "-hwaccel_device", "va"]);
-    } else {
+    cmd.args(hw::cli_devices(decode, encode));
+    if decode == Backend::Software {
         cmd.args(["-threads", "8"]);
+    } else {
+        // Without an output format, frames are copied back for the filters.
+        cmd.args(hw::backend(decode).cli_decode_args(false));
     }
     cmd.args(["-ss", &format!("{seek:.6}"), "-t", &format!("{:.6}", len.as_seconds()), "-i"]);
     cmd.arg(&src.path);
@@ -851,14 +887,10 @@ fn spawn_segment(
     // Every piece starts at 0 and steps by exactly one frame.
     let pts = format!("setpts=N*{}/({}*TB)", fps.den, fps.num);
     let pick = format!("trim=start={start:.6}:end={end:.6},reverse");
-    let vf = if vaapi_encode {
-        format!("{pick},{pts},{scale}format=nv12,hwupload")
-    } else {
-        format!("{pick},{pts},{scale}format=yuv420p")
-    };
+    let vf = format!("{pick},{pts},{scale}{}", hw::backend(encode).upload_filter());
     cmd.args(["-vf", &vf]);
-    if vaapi_encode {
-        cmd.args(["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", &RENDER_QP.to_string(), "-g", "1", "-bf", "0"]);
+    if let Some(args) = hw::backend(encode).intra_args(RENDER_QP) {
+        cmd.args(args);
     } else {
         cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-g", "1", "-bf", "0"]);
     }
@@ -874,16 +906,7 @@ fn spawn_segment(
         }
     }
     cmd.arg(&seg.out);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
-    let stderr = child.stderr.take().unwrap();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            log::warn!("ffmpeg: {line}");
-        }
-    });
-    Ok(child)
+    Ok(cmd)
 }
 
 #[cfg(test)]
@@ -926,6 +949,54 @@ mod tests {
             v.push(ids[0]);
         }
         (p, v)
+    }
+
+    /// VAAPI and software pieces are the commands the engine ran before the
+    /// backend layer, written out from that code.
+    #[test]
+    fn segment_commands_per_backend() {
+        let (p, _) = project();
+        let src = &p.sources[0];
+        let tags = void_media::ColorTags {
+            matrix: "bt709".into(),
+            range: "tv".into(),
+            transfer: "bt709".into(),
+            primaries: "bt709".into(),
+            chroma_location: "left".into(),
+        };
+        let seg = Segment { bottom: 100, top: 160, out: "o.mp4".into() };
+        let fps = Rational::new(60, 1);
+        let cmd = |d, e| {
+            let c = segment_command(src, &seg, fps, (1920, 1080), &tags, d, e).unwrap();
+            c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        let node = hw::render_node();
+        let head = "-n 15 ionice -c 3 ffmpeg -nostdin -hide_banner -loglevel error -y";
+        let dev = format!("-init_hw_device vaapi=va:{node} -filter_hw_device va");
+        let input = "-ss 1.600000 -t 1.133333 -i a.mp4 -map 0:v:0 -an -sn -dn -fps_mode passthrough";
+        let pick = "trim=start=0.062500:end=1.062500,reverse,setpts=N*1/(60*TB)";
+        let tail = "-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -chroma_sample_location left o.mp4";
+        use Backend::*;
+        assert_eq!(
+            cmd(Vaapi, Vaapi),
+            format!(
+                "{head} {dev} -hwaccel vaapi -hwaccel_device va {input} -vf {pick},format=nv12,hwupload \
+                 -c:v h264_vaapi -rc_mode CQP -qp 26 -g 1 -bf 0 {tail}"
+            )
+        );
+        assert_eq!(
+            cmd(Software, Software),
+            format!(
+                "{head} -threads 8 {input} -vf {pick},format=yuv420p -c:v libx264 -preset veryfast -crf 16 -g 1 -bf 0 {tail}"
+            )
+        );
+        assert_eq!(
+            cmd(Nvidia, Nvidia),
+            format!(
+                "{head} -hwaccel cuda {input} -vf {pick},format=nv12 \
+                 -c:v h264_nvenc -preset p4 -rc constqp -qp 26 -g 1 -bf 0 {tail}"
+            )
+        );
     }
 
     #[test]

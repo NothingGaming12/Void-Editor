@@ -1,11 +1,11 @@
 //! Video decoding with optional hardware acceleration and frame-accurate seeking.
 
 use crate::frame::{StreamColor, VideoFrame};
-use crate::hwaccel::{HwAccel, HwDevice};
+use crate::hwaccel::{HwAccel, HwDevice, is_hw_format};
 use anyhow::{Context as _, Result, bail};
 use ffmpeg_next::{Packet, codec, decoder, format, frame, media, software::scaling};
 use ffmpeg_sys_next as sys;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use void_core::{Rational, Time};
 
 /// Metadata of the frame most recently produced by [`VideoDecoder::next_frame`].
@@ -38,6 +38,20 @@ pub struct VideoDecoder {
     thumb_scaler: Option<scaling::Context>,
     /// Container/bitstream-level colour tags, used when a frame is untagged.
     stream_color: StreamColor,
+    /// For messages and a software re-open after a hardware failure.
+    path: PathBuf,
+    /// Software decode threads (0 = one per core), kept for a re-open.
+    threads: i32,
+    /// PTS of the last frame returned by `next_frame` since the last seek.
+    last_pts: Option<i64>,
+    /// Where the last seek went, to resume there after a hardware failure.
+    seek_target: Option<Time>,
+    /// After a switch to software: drop frames before this PTS (they were
+    /// already returned by the hardware decoder).
+    skip_before: Option<i64>,
+    /// Tests: fail like a broken hardware decoder after this many frames.
+    #[cfg(test)]
+    pub(crate) fail_after: Option<u32>,
 }
 
 // Raw FFmpeg pointers are owned exclusively by this struct.
@@ -114,6 +128,13 @@ impl VideoDecoder {
             scaler: None,
             thumb_scaler: None,
             stream_color,
+            path: path.to_path_buf(),
+            threads,
+            last_pts: None,
+            seek_target: None,
+            skip_before: None,
+            #[cfg(test)]
+            fail_after: None,
         })
     }
 
@@ -138,14 +159,53 @@ impl VideoDecoder {
     }
 
     /// Decode the next frame in presentation order. `Ok(None)` at end of stream.
+    ///
+    /// If the hardware decoder fails mid-file, the decoder re-opens in
+    /// software, seeks back and carries on from the frame after the last one
+    /// returned (a status-bar notice says so); software errors are returned.
     pub fn next_frame(&mut self) -> Result<Option<DecodedFrame>> {
+        match self.next_frame_inner() {
+            Err(e) if self.accel != HwAccel::Software || self.pretends_hw() => {
+                let resume = self.last_pts.map(|p| p + 1);
+                self.fail_over(&e, resume)?;
+                self.next_frame_inner()
+            }
+            r => r,
+        }
+    }
+
+    #[cfg(test)]
+    fn pretends_hw(&self) -> bool {
+        self.fail_after.is_some()
+    }
+
+    #[cfg(not(test))]
+    fn pretends_hw(&self) -> bool {
+        false
+    }
+
+    fn next_frame_inner(&mut self) -> Result<Option<DecodedFrame>> {
+        #[cfg(test)]
+        if let Some(n) = self.fail_after {
+            if n == 0 {
+                bail!("simulated hardware failure");
+            }
+            self.fail_after = Some(n - 1);
+        }
         loop {
             match self.decoder.receive_frame(&mut self.frame) {
                 Ok(()) => {
                     let pts = self.frame.timestamp().or(self.frame.pts()).unwrap_or(0);
+                    if let Some(first) = self.skip_before {
+                        if pts < first {
+                            continue;
+                        }
+                        self.skip_before = None;
+                    }
                     let time = Time::from_pts(pts - self.start_pts, self.time_base);
                     self.position = Some(time);
-                    return Ok(Some(DecodedFrame { pts, time, is_hw: self.frame.format() == format::Pixel::VAAPI }));
+                    self.last_pts = Some(pts);
+                    return Ok(Some(DecodedFrame { pts, time, is_hw: is_hw_format(self.frame.format()) }));
                 }
                 Err(ffmpeg_next::Error::Eof) => return Ok(None),
                 Err(ffmpeg_next::Error::Other { errno }) if errno == ffmpeg_next::error::EAGAIN => {}
@@ -180,6 +240,45 @@ impl VideoDecoder {
         self.decoder.flush();
         self.sent_eof = false;
         self.position = None;
+        self.last_pts = None;
+        self.seek_target = Some(time);
+        self.skip_before = None;
+        Ok(())
+    }
+
+    /// Switch to software after the hardware decoder failed with `err`:
+    /// re-open the codec on the CPU, seek back to where decoding was and
+    /// drop frames before `resume` (a PTS; `None`: the last seek's target,
+    /// or the start of the file).
+    fn fail_over(&mut self, err: &anyhow::Error, resume: Option<i64>) -> Result<()> {
+        let name =
+            self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into());
+        crate::backend::push_notice(format!(
+            "{} hardware decoding failed in {name} ({err:#}); continuing in software",
+            crate::backend::Backend::of_accel(self.accel).label()
+        ));
+        let stream = self.input.stream(self.stream_index).context("no video stream")?;
+        let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
+        // SAFETY: fresh context owned here.
+        unsafe {
+            let raw = ctx.as_mut_ptr();
+            (*raw).thread_count = self.threads;
+            (*raw).thread_type = sys::FF_THREAD_FRAME | sys::FF_THREAD_SLICE;
+        }
+        self.decoder = ctx.decoder().video()?;
+        #[cfg(test)]
+        {
+            self.fail_after = None;
+        }
+        self.accel = HwAccel::Software;
+        self._device = None;
+        let target = self.seek_target;
+        let at = match resume {
+            Some(pts) => Time::from_pts(pts - 1 - self.start_pts, self.time_base),
+            None => target.unwrap_or(Time::ZERO),
+        };
+        self.seek_keyframe(at)?;
+        self.skip_before = resume;
         Ok(())
     }
 
@@ -289,7 +388,7 @@ impl VideoDecoder {
             f.color_range() == ffmpeg_next::util::color::Range::JPEG
         };
         let matrix = self.stream_color.matrix_for(self.height());
-        let src = if self.frame.format() == format::Pixel::VAAPI { &self.sw_frame } else { &self.frame };
+        let src = if is_hw_format(self.frame.format()) { &self.sw_frame } else { &self.frame };
         let (fmt, w, h) = (src.format(), src.width(), src.height());
         // Fit (letterbox) into width×height: a square image or a vertical clip
         // isn't stretched; the bars stay transparent.
@@ -394,7 +493,7 @@ impl VideoDecoder {
             _ => self.scaler.insert(scaling::Context::get(fmt, w, h, target, w, h, scaling::Flags::POINT)?),
         };
         let mut out = frame::Video::empty();
-        let src = if self.frame.format() == format::Pixel::VAAPI { &self.sw_frame } else { &self.frame };
+        let src = if is_hw_format(self.frame.format()) { &self.sw_frame } else { &self.frame };
         scaler.run(src, &mut out)?;
         out.set_color_space(src.color_space());
         out.set_color_range(src.color_range());
@@ -406,17 +505,25 @@ impl VideoDecoder {
         &self.frame
     }
 
-    /// Copy the most recent frame to system memory (NV12 for 8-bit VAAPI) and
-    /// return it. For software frames this is a no-op.
+    /// Copy the most recent frame to system memory (NV12 for 8-bit VAAPI and
+    /// NVDEC, P010 for 10-bit) and return it. For software frames this is a
+    /// no-op. If the download fails, the decoder switches to software and
+    /// decodes the same frame again.
     pub fn download(&mut self) -> Result<&frame::Video> {
-        if self.frame.format() != format::Pixel::VAAPI {
+        if !is_hw_format(self.frame.format()) {
             return Ok(&self.frame);
         }
         unsafe {
             sys::av_frame_unref(self.sw_frame.as_mut_ptr());
             let ret = sys::av_hwframe_transfer_data(self.sw_frame.as_mut_ptr(), self.frame.as_ptr(), 0);
             if ret < 0 {
-                bail!("GPU frame download failed: {}", ffmpeg_next::Error::from(ret));
+                let err = anyhow::anyhow!("GPU frame download failed: {}", ffmpeg_next::Error::from(ret));
+                let Some(pts) = self.last_pts else { return Err(err) };
+                self.fail_over(&err, Some(pts))?;
+                match self.next_frame_inner()? {
+                    Some(f) if f.pts == pts => return Ok(&self.frame),
+                    _ => bail!("{err:#}; the software decoder couldn't find the frame again"),
+                }
             }
             // The transfer copies pixels only; colour tags, pts etc. must be copied
             // separately or every hardware-decoded frame looks untagged.
@@ -428,7 +535,7 @@ impl VideoDecoder {
 
 /// FFmpeg `get_format` callback: pick the hardware pixel format stored in
 /// `opaque`, or fall back to the first (software) format offered.
-unsafe extern "C" fn get_hw_format(
+pub(crate) unsafe extern "C" fn get_hw_format(
     ctx: *mut sys::AVCodecContext,
     formats: *const sys::AVPixelFormat,
 ) -> sys::AVPixelFormat {

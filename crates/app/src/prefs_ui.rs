@@ -29,7 +29,7 @@ use egui::{Align, Layout, RichText, Vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use void_engine::export::{Codec, Container, Quality};
+use void_engine::export::{Container, Quality};
 
 /// Size of the window's content.
 pub const PREFS_SIZE: Vec2 = egui::vec2(900.0, 560.0);
@@ -46,6 +46,7 @@ pub enum Section {
     Editing,
     Keyboard,
     Export,
+    Hardware,
     Captions,
     Sounds,
     Storage,
@@ -54,12 +55,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::General,
         Section::Playback,
         Section::Editing,
         Section::Keyboard,
         Section::Export,
+        Section::Hardware,
         Section::Captions,
         Section::Sounds,
         Section::Storage,
@@ -74,6 +76,7 @@ impl Section {
             Section::Editing => "Editing",
             Section::Keyboard => "Keyboard",
             Section::Export => "Export",
+            Section::Hardware => "Hardware acceleration",
             Section::Captions => "Captions and models",
             Section::Sounds => "Sounds",
             Section::Storage => "Storage",
@@ -182,13 +185,6 @@ pub const ITEMS: &[Item] = &[
         "Proxies are used while scrubbing and for sources too heavy to play; changing it rebuilds them",
         "proxy quality 540p 720p 1080p scrub",
     ),
-    restart(row(
-        S::Playback,
-        "decoder",
-        "Video decoding",
-        "Automatic measures hardware (VAAPI) against software per source and keeps the faster one",
-        "hardware software vaapi gpu cpu decoder hwaccel",
-    )),
     restart(row(
         S::Playback,
         "audio_device",
@@ -309,8 +305,8 @@ pub const ITEMS: &[Item] = &[
         S::Export,
         "export_codec",
         "Video codec",
-        "H.264 plays everywhere; HEVC is smaller",
-        "codec h264 hevc h265 avc",
+        "H.264 plays everywhere; HEVC is smaller; AV1 smaller still (newer GPUs)",
+        "codec h264 hevc h265 avc av1",
     ),
     row(
         S::Export,
@@ -318,13 +314,6 @@ pub const ITEMS: &[Item] = &[
         "Container",
         "File type of Advanced exports (Simple always writes MP4)",
         "container mp4 mkv mov format",
-    ),
-    row(
-        S::Export,
-        "export_encoder",
-        "Encoder",
-        "Automatic uses the GPU (VAAPI) and falls back to x264 / x265",
-        "encoder vaapi gpu hardware software x264 x265 amf",
     ),
     row(
         S::Export,
@@ -340,6 +329,28 @@ pub const ITEMS: &[Item] = &[
         "Open the render queue window for every export added to it",
         "queue render window",
     ),
+    // Hardware acceleration
+    restart(row(
+        S::Hardware,
+        "decoder",
+        "Video decoding",
+        "Auto uses VAAPI, else NVIDIA, else software, and measures hardware against software per source",
+        "hardware software vaapi nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration",
+    )),
+    row(
+        S::Hardware,
+        "export_encoder",
+        "Video encoding",
+        "Exports, proxies and reversed clips. A choice that doesn't work falls back to another encoder, then software",
+        "encoder vaapi nvidia nvenc gpu hardware software x264 x265 av1 export acceleration",
+    ),
+    block(row(
+        S::Hardware,
+        "hw_detect",
+        "Detected hardware",
+        "",
+        "detect redetect re-detect vaapi nvidia nvdec nvenc cuda gpu hardware experimental bug report",
+    )),
     // Captions
     row(
         S::Captions,
@@ -591,9 +602,6 @@ impl Started {
 pub struct AboutInfo {
     pub ffmpeg_libs: String,
     pub ffmpeg_cli: String,
-    pub hw_decode: bool,
-    pub vaapi_h264: bool,
-    pub vaapi_hevc: bool,
 }
 
 fn gather_about() -> AboutInfo {
@@ -604,13 +612,7 @@ fn gather_about() -> AboutInfo {
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .and_then(|s| s.lines().next().map(str::to_string))
         .unwrap_or_else(|| "not found (exports and proxies need the ffmpeg program)".into());
-    AboutInfo {
-        ffmpeg_libs: void_media::ffmpeg_version(),
-        ffmpeg_cli: cli,
-        hw_decode: void_media::hw_decode_available(),
-        vaapi_h264: void_engine::export::vaapi_works(Codec::H264, 1920, 1080),
-        vaapi_hevc: void_engine::export::vaapi_works(Codec::Hevc, 1920, 1080),
-    }
+    AboutInfo { ffmpeg_libs: void_media::ffmpeg_version(), ffmpeg_cli: cli }
 }
 
 /// A cache folder of the Storage section.
@@ -1050,9 +1052,11 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
         }
     }
     if s.export_encoder != before.export_encoder {
+        // Encoding takes effect at once (the next export, proxy or reversed
+        // render); decoding keeps what the player started with.
+        let decode = void_media::backend::choices().0;
+        void_media::backend::configure(decode, void_media::backend::Choice::parse(&s.export_encoder));
         app.export.force_software = s.export_encoder == "software";
-        app.export.software_fallback = s.export_encoder != "vaapi";
-        app.settings.export.software_fallback = app.export.software_fallback;
     }
     if app.settings.export != before.export {
         // The dialog holds the live export settings; settings.export mirrors it.
@@ -1194,9 +1198,8 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "decoder" => {
-            let mut v = if s.decoder == "software" { 1 } else { 0 };
-            if crate::widgets::segmented(ui, theme, &mut v, &[(0, "Automatic"), (1, "Software only")]) {
-                change(app, &ctx, |s| s.decoder = if v == 1 { "software" } else { "auto" }.into());
+            if let Some(v) = backend_choice(app, ui, theme, &s.decoder) {
+                change(app, &ctx, |s| s.decoder = v);
             }
         }
         "audio_device" => {
@@ -1307,7 +1310,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
         }
         "export_codec" => {
             let mut v = s.export.codec.clone();
-            let options = [("h264".to_string(), "H.264"), ("hevc".to_string(), "HEVC")];
+            let options = [("h264".to_string(), "H.264"), ("hevc".to_string(), "HEVC"), ("av1".to_string(), "AV1")];
             let labels: Vec<(&str, &str)> = options.iter().map(|(k, l)| (k.as_str(), *l)).collect();
             let mut pick = v.as_str();
             if crate::widgets::segmented(ui, theme, &mut pick, &labels) {
@@ -1323,11 +1326,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "export_encoder" => {
-            let mut v = s.export_encoder.as_str();
-            let options =
-                [("auto", "Automatic"), ("vaapi", "GPU only (VAAPI)"), ("software", "Software (x264 / x265)")];
-            if crate::widgets::segmented(ui, theme, &mut v, &options) {
-                let v = v.to_string();
+            if let Some(v) = backend_choice(app, ui, theme, &s.export_encoder) {
                 change(app, &ctx, |s| s.export_encoder = v);
             }
         }
@@ -1489,9 +1488,123 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
             app.shortcuts.editor(ui, &mut app.keymap, theme, size);
         }
         "caption_models" => models(app, ui, theme),
+        "hw_detect" => hardware(app, ui, theme),
         "about" => about(app, ui, theme),
         key => cache_row(app, ui, theme, item, key),
     }
+}
+
+/// Auto / VAAPI / NVIDIA (experimental) / Software for decoding or
+/// encoding, with the experimental warning and a bug-report button when
+/// NVIDIA is picked. Returns the new settings value when changed.
+fn backend_choice(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, current: &str) -> Option<String> {
+    use void_media::backend::{Backend, Choice, EXPERIMENTAL_NOTE};
+    let r = &theme.roles;
+    let mut v = Choice::parse(current);
+    let options: Vec<(Choice, &str)> = Choice::ALL.iter().map(|c| (*c, c.label())).collect();
+    let changed = ui
+        .vertical(|ui| {
+            let changed = crate::widgets::segmented(ui, theme, &mut v, &options);
+            if v == Choice::Prefer(Backend::Nvidia) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(EXPERIMENTAL_NOTE).size(crate::style::TEXT_SMALL).color(r.warning));
+                    if ui.small_button("Report a bug").on_hover_text(void_media::backend::BUG_REPORT_URL).clicked() {
+                        app.opener.open_url(void_media::backend::BUG_REPORT_URL);
+                    }
+                });
+            }
+            changed
+        })
+        .inner;
+    changed.then(|| v.id().to_string())
+}
+
+/// Hardware acceleration > Detected hardware: what each backend can do on
+/// this machine, what is in use, and Re-detect.
+fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+    use void_media::backend::{self as hw, Backend, VideoCodec};
+    let r = &theme.roles;
+    ui.add_space(crate::style::S4);
+    crate::widgets::section(ui, theme, "Detected hardware");
+    let small = |t: String, c| RichText::new(t).size(crate::style::TEXT_SMALL).color(c);
+    match hw::detection() {
+        None => {
+            ui.label(small("Not detected yet.".into(), r.text_hint));
+        }
+        Some(d) => {
+            for b in Backend::hardware().iter().copied().chain([Backend::Software]) {
+                ui.horizontal(|ui| {
+                    crate::widgets::row_label(ui, b.label(), r.text_hint);
+                    let decode = match d.decode_result(b) {
+                        Ok(()) => "decode yes".to_string(),
+                        Err(why) => format!("decode no: {why}"),
+                    };
+                    let encode = if !d.encode_done {
+                        "encode: checking…".to_string()
+                    } else {
+                        let ok: Vec<&str> = VideoCodec::ALL
+                            .iter()
+                            .filter(|c| d.encode_result(b, **c) == Some(Ok(())))
+                            .map(|c| c.label())
+                            .collect();
+                        if ok.is_empty() { "encode none".into() } else { format!("encode {}", ok.join(", ")) }
+                    };
+                    let works = d.decode_result(b).is_ok() || (d.encode_done && encode != "encode none");
+                    let colour = if works { r.text } else { r.text_hint };
+                    let note = if b.experimental() { " · experimental" } else { "" };
+                    ui.add(egui::Label::new(small(format!("{decode} · {encode}{note}"), colour)).truncate())
+                        .on_hover_text(
+                            d.encode
+                                .iter()
+                                .filter(|e| e.backend == b && !e.ok)
+                                .map(|e| format!("{}: {}", e.codec.label(), e.detail))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        );
+                });
+            }
+        }
+    }
+    let decode = hw::decode_backend();
+    let running = app.player_accel_label();
+    crate::widgets::value_row(ui, theme, "Decoding now", running);
+    if let Some(f) = &decode.fallback {
+        ui.label(small(f.clone(), r.warning));
+    }
+    let encode = hw::expected_encoder(VideoCodec::H264, true);
+    let encode_label =
+        encode.as_ref().map_or("none".to_string(), |e| void_engine::export::encoder_label(e.backend, VideoCodec::H264));
+    crate::widgets::value_row(ui, theme, "Encoding", encode_label);
+    if let Some(f) = encode.and_then(|e| e.fallback) {
+        ui.label(small(f, r.warning));
+    }
+    ui.horizontal(|ui| {
+        let busy = hw::detecting();
+        if ui
+            .add_enabled(!busy, egui::Button::new("Re-detect"))
+            .on_hover_text("Probe every backend again (a tiny decode and encode each), ignoring the cached result")
+            .clicked()
+        {
+            let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
+            hw::start_detection(std::sync::Arc::new(hw::SystemProber), Some(hw::cache_file(&cache)), true);
+            let d = hw::decode_backend();
+            app.status = Some(match d.fallback {
+                Some(f) => format!("Hardware detected again. {f}"),
+                None => "Hardware detected again".into(),
+            });
+        }
+        if busy {
+            ui.spinner();
+            ui.label(small("Checking encoders…".into(), r.text_hint));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    });
+    crate::widgets::hint(
+        ui,
+        theme,
+        "NVIDIA support (NVDEC decode, NVENC encode) is experimental and untested on real NVIDIA hardware. \
+         Auto never picks it over a working VAAPI. A decoder change applies after a restart.",
+    );
 }
 
 /// Captions > Models: every model with its size, Download / Delete.
@@ -1707,27 +1820,16 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             .color(r.text_hint),
     );
     crate::widgets::section(ui, theme, "System");
-    let accel = format!("{:?}", void_media::HwAccel::platform_default());
-    let yes_no = |b: bool| if b { "available" } else { "not available" };
     crate::widgets::value_row(ui, theme, "GPU", &app.gpu_info);
+    crate::widgets::value_row(ui, theme, "Decoding", app.player_accel_label());
+    if let Some(d) = void_media::backend::detection() {
+        ui.add(egui::Label::new(RichText::new(d.summary()).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap());
+    }
+    if ui.link("Hardware acceleration settings").clicked() {
+        app.prefs.open_at(Section::Hardware);
+    }
     match &app.prefs.about {
         Some(a) => {
-            crate::widgets::value_row(
-                ui,
-                theme,
-                "Decoding",
-                format!(
-                    "{accel} {}; preference: {}",
-                    yes_no(a.hw_decode),
-                    if app.settings.decoder == "software" { "software only" } else { "automatic" }
-                ),
-            );
-            crate::widgets::value_row(
-                ui,
-                theme,
-                "VAAPI encode",
-                format!("H.264 {}, HEVC {}", yes_no(a.vaapi_h264), yes_no(a.vaapi_hevc)),
-            );
             crate::widgets::value_row(ui, theme, "FFmpeg libraries", &a.ffmpeg_libs);
             crate::widgets::value_row(ui, theme, "ffmpeg program", &a.ffmpeg_cli);
         }
