@@ -127,7 +127,7 @@ pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
     } else if let Some(fps) = o.fps {
         p = Preset::matching(p.width, p.height, fps);
     }
-    let codec = if o.codec.as_deref() == Some("hevc") { Codec::Hevc } else { Codec::H264 };
+    let codec = Codec::parse(o.codec.as_deref().unwrap_or("h264"));
     let audio_only =
         o.audio_only.as_deref().map(|f| AudioFormat::parse(f).context("--audio-only mp3|opus|wav|flac|aac"));
     let audio_only = audio_only.transpose()?;

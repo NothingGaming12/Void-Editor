@@ -85,7 +85,9 @@ pub struct Settings {
     pub recent_projects: usize,
     /// Interface language (placeholder: only English exists).
     pub language: String,
-    /// "auto" (hardware decode where it helps, measured) or "software". Needs a restart.
+    /// Video decoding backend: "auto" (the first working hardware backend,
+    /// VAAPI before NVIDIA, measured against software per source), "vaapi",
+    /// "nvidia" (experimental) or "software". Needs a restart.
     pub decoder: String,
     /// Audio output device name; empty = the system default. Needs a restart.
     pub audio_device: String,
@@ -99,8 +101,11 @@ pub struct Settings {
     pub fade_seconds: f64,
     /// Delete closes the gap (ripple delete); Shift+Delete then leaves it.
     pub delete_ripples: bool,
-    /// Export encoder: "auto" (VAAPI, software if it fails), "vaapi" (no
-    /// fallback) or "software" (x264 / x265).
+    /// Encoding backend (exports, proxies, reversed renders): "auto" (the
+    /// first working hardware encoder, VAAPI before NVIDIA), "vaapi",
+    /// "nvidia" (experimental) or "software" (x264 / x265 / SVT-AV1). A
+    /// chosen backend that doesn't work falls back to another one, then to
+    /// software if the export allows it.
     pub export_encoder: String,
     /// Exports left unfinished by the last session: "ask", "resume" or "discard".
     pub queue_restore: String,
@@ -381,6 +386,25 @@ list = [1, 2, 3]
     }
 
     /// Every preference round-trips through TOML, and an empty file gives the defaults.
+    #[test]
+    fn hardware_choices_round_trip_and_old_values_still_read() {
+        use void_media::backend::{Backend, Choice};
+        for (decoder, encoder) in [("nvidia", "vaapi"), ("vaapi", "nvidia"), ("software", "auto")] {
+            let s = Settings { decoder: decoder.into(), export_encoder: encoder.into(), ..Default::default() };
+            let back = Settings::from_toml(&s.to_toml()).unwrap();
+            assert_eq!((back.decoder.as_str(), back.export_encoder.as_str()), (decoder, encoder));
+        }
+        // Values older builds wrote: "auto" / "software" for decoding;
+        // "vaapi" (once "GPU only") now prefers VAAPI and may fall back.
+        let old = Settings::from_toml("decoder = \"software\"\nexport_encoder = \"vaapi\"").unwrap();
+        assert_eq!(Choice::parse(&old.decoder), Choice::Prefer(Backend::Software));
+        assert_eq!(Choice::parse(&old.export_encoder), Choice::Prefer(Backend::Vaapi));
+        assert_eq!(Choice::parse(&Settings::default().decoder), Choice::Auto);
+        // A value from a newer build reads as Auto rather than failing.
+        let new = Settings::from_toml("decoder = \"d3d11va\"").unwrap();
+        assert_eq!(Choice::parse(&new.decoder), Choice::Auto);
+    }
+
     #[test]
     fn preferences_round_trip_and_default() {
         let d = Settings::from_toml("").unwrap();

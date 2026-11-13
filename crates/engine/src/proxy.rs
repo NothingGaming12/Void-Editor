@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 use void_core::file::Fnv64;
 use void_core::{Fingerprint, Source, SourceId, Time};
-use void_media::HwAccel;
+use void_media::backend::{self as hw, Backend};
 
 /// Bump when the proxy format changes, so old proxies are regenerated.
 /// v2: resolution became a setting and part of the cache key.
@@ -461,7 +461,8 @@ fn worker(
 struct Segment {
     start: Option<Time>,
     len: Option<Time>,
-    decode: HwAccel,
+    /// Decoder of this segment (hardware for the first part).
+    decode: Backend,
     out: PathBuf,
 }
 
@@ -484,7 +485,7 @@ fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn
         let target = Time((job.duration.0 as f64 * hw_share) as i64);
         // Cut just before a keyframe, so segment 2 starts exactly on it and no
         // frame is duplicated or lost at the boundary.
-        let dec = void_media::VideoDecoder::open(&job.path, HwAccel::Software)?;
+        let dec = void_media::VideoDecoder::open(&job.path, void_media::HwAccel::Software)?;
         let key = dec.keyframe_at_or_before(target).filter(|k| *k > Time::ZERO);
         match key {
             Some(k) => {
@@ -493,21 +494,21 @@ fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn
                     Segment {
                         start: None,
                         len: Some(cut),
-                        decode: HwAccel::platform_default(),
+                        decode: hw::decode_backend().backend,
                         out: partial.with_extension("seg0.mp4"),
                     },
                     Segment {
                         start: Some(cut),
                         len: None,
-                        decode: HwAccel::Software,
+                        decode: Backend::Software,
                         out: partial.with_extension("seg1.mp4"),
                     },
                 ]
             }
-            None => vec![Segment { start: None, len: None, decode: HwAccel::Software, out: partial.clone() }],
+            None => vec![Segment { start: None, len: None, decode: Backend::Software, out: partial.clone() }],
         }
     } else {
-        let decode = if job.codec == "h264" { HwAccel::Software } else { HwAccel::platform_default() };
+        let decode = if job.codec == "h264" { Backend::Software } else { hw::decode_backend().backend };
         vec![Segment { start: None, len: None, decode, out: partial.clone() }]
     };
 
@@ -516,10 +517,11 @@ fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn
     let done: Vec<Arc<Mutex<f64>>> = segments.iter().map(|_| Arc::new(Mutex::new(0.0))).collect();
     let report = || progress((done.iter().map(|d| *d.lock()).sum::<f64>() / total).min(0.99) as f32);
 
-    // Run all segments in parallel; retry each once with a software encoder.
+    // Run all segments in parallel; retry a failed one once in software.
+    let encode = hw::intra_encoder().unwrap_or(Backend::Software);
     let mut children: Vec<(Child, std::thread::JoinHandle<()>)> = vec![];
     for (seg, d) in segments.iter().zip(&done) {
-        children.push(spawn_segment(&job.path, seg, w, h, &tags, true, d.clone())?);
+        children.push(spawn_segment(&job.path, seg, seg.decode, w, h, &tags, encode, d.clone())?);
     }
     let mut ok = vec![false; segments.len()];
     loop {
@@ -544,8 +546,14 @@ fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn
     }
     for (i, seg) in segments.iter().enumerate() {
         if !ok[i] {
-            log::warn!("proxy segment {i} failed with VAAPI encode; retrying with libx264");
-            let (mut child, reader) = spawn_segment(&job.path, seg, w, h, &tags, false, done[i].clone())?;
+            // Software decode too: the hardware decoder may be what failed.
+            log::warn!(
+                "proxy segment {i} failed ({} decode, {} encode); retrying in software",
+                seg.decode.label(),
+                encode.label()
+            );
+            let (mut child, reader) =
+                spawn_segment(&job.path, seg, Backend::Software, w, h, &tags, Backend::Software, done[i].clone())?;
             if !child.wait()?.success() {
                 bail!("ffmpeg failed for {}", job.path.display());
             }
@@ -640,36 +648,34 @@ fn proxy_size(w: u32, h: u32, res: ProxyResolution) -> (u32, u32) {
     }
 }
 
-/// First VAAPI render node.
-pub(crate) fn render_node() -> String {
-    (128..136)
-        .map(|n| format!("/dev/dri/renderD{n}"))
-        .find(|p| Path::new(p).exists())
-        .unwrap_or_else(|| "/dev/dri/renderD128".into())
-}
+/// QP of hardware-encoded proxies.
+const PROXY_QP: u32 = 34;
 
-fn spawn_segment(
+/// The `ffmpeg` command for one proxy segment: decode with `decode`, scale,
+/// encode all-intra H.264 with `encode` (software: x264).
+fn segment_command(
     src: &Path,
     seg: &Segment,
+    decode: Backend,
     w: u32,
     h: u32,
     tags: &void_media::ColorTags,
-    vaapi_encode: bool,
-    done: Arc<Mutex<f64>>,
-) -> Result<(Child, std::thread::JoinHandle<()>)> {
+    encode: Backend,
+) -> Command {
     // Low CPU and idle I/O priority: playback always wins.
     let mut cmd = Command::new("nice");
     cmd.args(["-n", "15", "ionice", "-c", "3", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd.args(["-progress", "pipe:1", "-nostats"]);
-    let hw_decode = seg.decode != HwAccel::Software;
-    if vaapi_encode || hw_decode {
-        cmd.args(["-init_hw_device", &format!("vaapi=va:{}", render_node()), "-filter_hw_device", "va"]);
-    }
-    if hw_decode {
-        cmd.args(["-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi"]);
-    } else {
+    let dec = hw::backend(decode);
+    cmd.args(hw::cli_devices(decode, encode));
+    // VAAPI decodes keep frames on the GPU (scaled there, or downloaded by
+    // the filter); other hardware decoders hand them back in system memory.
+    let gpu_frames = dec.gpu_scale_filter(w, h, "tv").is_some();
+    if decode == Backend::Software {
         // Leave cores for playback.
         cmd.args(["-threads", "8"]);
+    } else {
+        cmd.args(dec.cli_decode_args(gpu_frames));
     }
     if let Some(s) = seg.start {
         cmd.args(["-ss", &format!("{:.6}", s.as_seconds())]);
@@ -680,15 +686,15 @@ fn spawn_segment(
     cmd.arg("-i").arg(src);
     cmd.args(["-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough"]);
     let range = if tags.range == "pc" { "pc" } else { "tv" };
-    let vf = match (hw_decode, vaapi_encode) {
-        (true, true) => format!("scale_vaapi=w={w}:h={h}:format=nv12:out_range={range}"),
-        (false, true) => format!("scale={w}:{h}:flags=area,format=nv12,hwupload"),
-        (true, false) => format!("hwdownload,format=nv12,scale={w}:{h}:flags=area"),
-        (false, false) => format!("scale={w}:{h}:flags=area,format=yuv420p"),
+    let vf = match (gpu_frames, dec.gpu_scale_filter(w, h, range)) {
+        // Decoded, scaled and encoded on the GPU (VAAPI).
+        (true, Some(scale)) if decode == encode => scale,
+        (true, _) => format!("hwdownload,format=nv12,scale={w}:{h}:flags=area"),
+        (false, _) => format!("scale={w}:{h}:flags=area,{}", hw::backend(encode).upload_filter()),
     };
     cmd.args(["-vf", &vf]);
-    if vaapi_encode {
-        cmd.args(["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", "34", "-g", "1", "-bf", "0"]);
+    if let Some(args) = hw::backend(encode).intra_args(PROXY_QP) {
+        cmd.args(args);
     } else {
         cmd.args([
             "-c:v",
@@ -718,6 +724,21 @@ fn spawn_segment(
         }
     }
     cmd.arg(&seg.out);
+    cmd
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_segment(
+    src: &Path,
+    seg: &Segment,
+    decode: Backend,
+    w: u32,
+    h: u32,
+    tags: &void_media::ColorTags,
+    encode: Backend,
+    done: Arc<Mutex<f64>>,
+) -> Result<(Child, std::thread::JoinHandle<()>)> {
+    let mut cmd = segment_command(src, seg, decode, w, h, tags, encode);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     die_with_parent(&mut cmd);
     let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
@@ -741,6 +762,73 @@ fn spawn_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tags() -> void_media::ColorTags {
+        void_media::ColorTags {
+            matrix: "bt709".into(),
+            range: "tv".into(),
+            transfer: "bt709".into(),
+            primaries: "bt709".into(),
+            chroma_location: "left".into(),
+        }
+    }
+
+    /// VAAPI and software segments are the commands the engine ran before
+    /// the backend layer, written out from that code; NVIDIA decodes to
+    /// system memory and encodes with NVENC.
+    #[test]
+    fn segment_commands_per_backend() {
+        let seg =
+            Segment { start: Some(Time::from_seconds(1.5)), len: None, decode: Backend::Vaapi, out: "o.mp4".into() };
+        let node = hw::render_node();
+        let cmd = |d, e| {
+            let c = segment_command(Path::new("s.mp4"), &seg, d, 1280, 720, &tags(), e);
+            c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        let head = "-n 15 ionice -c 3 ffmpeg -nostdin -hide_banner -loglevel error -y -progress pipe:1 -nostats";
+        let dev = format!("-init_hw_device vaapi=va:{node} -filter_hw_device va");
+        let input = "-ss 1.500000 -i s.mp4 -map 0:v:0 -an -sn -dn -fps_mode passthrough";
+        let tail = "-color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -chroma_sample_location left o.mp4";
+        let vaapi_enc = "-c:v h264_vaapi -rc_mode CQP -qp 34 -g 1 -bf 0";
+        let x264 = "-c:v libx264 -preset veryfast -tune fastdecode -crf 24 -g 1 -bf 0";
+        let gpu = "-hwaccel vaapi -hwaccel_device va -hwaccel_output_format vaapi";
+        use Backend::*;
+        assert_eq!(
+            cmd(Vaapi, Vaapi),
+            format!(
+                "{head} {dev} {gpu} {input} -vf scale_vaapi=w=1280:h=720:format=nv12:out_range=tv {vaapi_enc} {tail}"
+            )
+        );
+        assert_eq!(
+            cmd(Software, Vaapi),
+            format!(
+                "{head} {dev} -threads 8 {input} -vf scale=1280:720:flags=area,format=nv12,hwupload {vaapi_enc} {tail}"
+            )
+        );
+        assert_eq!(
+            cmd(Vaapi, Software),
+            format!("{head} {dev} {gpu} {input} -vf hwdownload,format=nv12,scale=1280:720:flags=area {x264} {tail}")
+        );
+        assert_eq!(
+            cmd(Software, Software),
+            format!("{head} -threads 8 {input} -vf scale=1280:720:flags=area,format=yuv420p {x264} {tail}")
+        );
+        let nv = cmd(Nvidia, Nvidia);
+        assert_eq!(
+            nv,
+            format!(
+                "{head} -hwaccel cuda {input} -vf scale=1280:720:flags=area,format=nv12 \
+                 -c:v h264_nvenc -preset p4 -rc constqp -qp 34 -g 1 -bf 0 {tail}"
+            )
+        );
+        assert_eq!(
+            cmd(Vaapi, Nvidia),
+            format!(
+                "{head} {dev} {gpu} {input} -vf hwdownload,format=nv12,scale=1280:720:flags=area \
+                 -c:v h264_nvenc -preset p4 -rc constqp -qp 34 -g 1 -bf 0 {tail}"
+            )
+        );
+    }
 
     #[test]
     fn risk_flags_heavy_hevc_first() {

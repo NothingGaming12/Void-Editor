@@ -18,7 +18,7 @@
 //! crash or kill is cleaned up on the next start ([`cleanup_stale`]).
 
 use crate::audio_render::{CHANNELS, TimelineAudio};
-use crate::proxy::{die_with_parent, render_node};
+use crate::proxy::die_with_parent;
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -30,26 +30,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 use void_core::{Project, Rational, SourceId, Time, TrackKind};
+use void_media::backend::{self as hw, Backend, EncodeParams};
 use void_media::{HwAccel, VideoDecoder, VideoFrame};
 use void_render::{Compositor, Layer, Nv12Converter, YuvImage};
 
 /// Audio sample rate of exports.
 pub const AUDIO_RATE: u32 = 48_000;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    Hevc,
-}
-
-impl Codec {
-    pub fn label(self) -> &'static str {
-        match self {
-            Codec::H264 => "H.264",
-            Codec::Hevc => "HEVC",
-        }
-    }
-}
+/// Video codec of an export (H.264, HEVC, AV1); which encoder writes it is
+/// the hardware backend layer's choice ([`void_media::backend`]).
+pub use void_media::backend::VideoCodec as Codec;
 
 /// How the video bitrate is spent.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -301,7 +291,9 @@ impl Preset {
     pub fn default_kbps(&self, codec: Codec) -> u32 {
         match codec {
             Codec::H264 => self.bitrate_kbps.0,
-            Codec::Hevc => self.bitrate_kbps.1,
+            // AV1 gets HEVC's bitrate: a little more efficient in theory,
+            // but hardware AV1 encoders don't reach that at speed.
+            Codec::Hevc | Codec::Av1 => self.bitrate_kbps.1,
         }
     }
 }
@@ -331,7 +323,8 @@ pub struct ExportSettings {
     /// With [`Framing::Fit`]: fill the bars with a blurred, scaled-to-fill
     /// copy of the picture (these settings) instead of black.
     pub fit_blur: Option<void_core::BlurFill>,
-    /// Use x264/x265 if VAAPI encoding isn't available.
+    /// Use the software encoder (x264 / x265 / SVT-AV1) if no hardware
+    /// encoder works, or if the hardware encoder fails mid-export.
     pub software_fallback: bool,
     /// Force the software encoder (testing / user choice).
     pub force_software: bool,
@@ -668,56 +661,41 @@ fn run(
             return encode_audio_only(s, &audio[0].0, &partial, (end - start).as_seconds(), progress, notify);
         }
 
-        // 2. Encoder.
-        let vaapi_ok = !s.force_software && vaapi_works(s.codec, s.preset.width, s.preset.height);
-        let encoder = match (vaapi_ok, s.software_fallback || s.force_software) {
-            (true, _) => format!("VAAPI {}", s.codec.label()),
-            (false, true) if s.force_software => software_name(s.codec).to_string(),
-            (false, true) => format!("{} (VAAPI encode unavailable)", software_name(s.codec)),
-            (false, false) => bail!("VAAPI {} encoding isn't available (software fallback is off)", s.codec.label()),
+        // 2. Encoder: the user's choice, another working hardware encoder,
+        // then software (see `void_media::backend`).
+        let software = s.software_fallback || s.force_software;
+        let mut backend = if s.force_software {
+            Backend::Software
+        } else {
+            match hw::choose_encoder(s.codec, s.preset.width, s.preset.height, software) {
+                Ok(r) => {
+                    if let Some(msg) = &r.fallback {
+                        hw::push_notice(format!("Export: {msg}"));
+                    }
+                    r.backend
+                }
+                Err(why) => bail!("no {} encoder works here ({why}) and software fallback is off", s.codec.label()),
+            }
         };
-        progress.lock().encoder = encoder;
 
-        // 3. Video frames → ffmpeg.
-        {
-            let mut p = progress.lock();
-            p.phase = Phase::Video;
-            p.video_started = Some(Instant::now());
-        }
-        notify();
-        let mut child = spawn_ffmpeg(s, &audio, &partial, vaapi_ok)?;
-        let stderr = collect_stderr(&mut child);
-        let video = encode_video(project, s, start, total, &mut child, progress, cancel, notify);
-        // Close the pipe: ffmpeg sees end of input and finishes the file.
-        drop(child.stdin.take());
-        if let Err(e) = video {
-            let _ = child.kill();
-            let status = child.wait();
-            if cancel.load(Ordering::Relaxed) {
-                bail!("cancelled");
+        // 3. Video frames → ffmpeg. A hardware encoder that fails part way
+        // is replaced by software (when allowed) and the video starts over.
+        loop {
+            match encode_with(project, s, &audio, &partial, start, end, total, backend, progress, cancel, notify) {
+                Err(e) if backend != Backend::Software && software && !cancel.load(Ordering::Relaxed) => {
+                    hw::push_notice(format!(
+                        "Export: the {} encoder failed ({}); exporting again with {}",
+                        encoder_label(backend, s.codec),
+                        e.to_string().lines().next().unwrap_or(""),
+                        software_name(s.codec)
+                    ));
+                    log::warn!("hardware encode failed: {e:#}");
+                    let _ = std::fs::remove_file(&partial);
+                    backend = Backend::Software;
+                }
+                r => break r,
             }
-            let encoder = progress.lock().encoder.clone();
-            let status = status.map_or_else(|e| e.to_string(), |s| s.to_string());
-            let mut msg = format!("{e:#}\nThe {encoder} encoder quit ({status}); nothing was written.");
-            for line in stderr.lock().iter() {
-                msg.push('\n');
-                msg.push_str(line);
-            }
-            bail!(msg);
-        }
-        progress.lock().phase = Phase::Finishing;
-        notify();
-        let status = child.wait()?;
-        if !status.success() {
-            bail!("the encoder failed ({status}):\n{}", stderr.lock().join("\n"));
-        }
-        // Sanity check before accepting the file.
-        let info = void_media::probe(&partial).context("checking the exported file")?;
-        let frames = info.video_streams().next().map_or(0, |v| v.frame_count) as u64;
-        if frames != total {
-            bail!("exported file has {frames} frames, expected {total}");
-        }
-        decode_check(&partial, (end - start).as_seconds()).context("checking the exported file")?;
+        }?;
         std::fs::rename(&partial, &s.path)?;
         Ok(())
     })();
@@ -727,6 +705,76 @@ fn run(
     unregister(&partial);
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+/// Encode the video (and mux the rendered audio) with `backend`, then
+/// check the file: ffmpeg's exit status, the frame count and a decode at
+/// the start, middle and end.
+#[allow(clippy::too_many_arguments)]
+fn encode_with(
+    project: &Project,
+    s: &ExportSettings,
+    audio: &[(PathBuf, String)],
+    partial: &Path,
+    start: Time,
+    end: Time,
+    total: u64,
+    backend: Backend,
+    progress: &Mutex<ExportProgress>,
+    cancel: &AtomicBool,
+    notify: &dyn Fn(),
+) -> Result<()> {
+    {
+        let mut p = progress.lock();
+        p.encoder = encoder_label(backend, s.codec);
+        p.phase = Phase::Video;
+        p.frames_done = 0;
+        p.video_started = Some(Instant::now());
+    }
+    notify();
+    let mut child = spawn_ffmpeg(s, audio, partial, backend)?;
+    let stderr = collect_stderr(&mut child);
+    let video = encode_video(project, s, start, total, &mut child, progress, cancel, notify);
+    // Close the pipe: ffmpeg sees end of input and finishes the file.
+    drop(child.stdin.take());
+    if let Err(e) = video {
+        let _ = child.kill();
+        let status = child.wait();
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+        let encoder = progress.lock().encoder.clone();
+        let status = status.map_or_else(|e| e.to_string(), |s| s.to_string());
+        let mut msg = format!("{e:#}\nThe {encoder} encoder quit ({status}); nothing was written.");
+        for line in stderr.lock().iter() {
+            msg.push('\n');
+            msg.push_str(line);
+        }
+        bail!(msg);
+    }
+    progress.lock().phase = Phase::Finishing;
+    notify();
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("the encoder failed ({status}):\n{}", stderr.lock().join("\n"));
+    }
+    // Sanity check before accepting the file.
+    let info = void_media::probe(partial).context("checking the exported file")?;
+    let frames = info.video_streams().next().map_or(0, |v| v.frame_count) as u64;
+    if frames != total {
+        bail!("exported file has {frames} frames, expected {total}");
+    }
+    decode_check(partial, (end - start).as_seconds()).context("checking the exported file")?;
+    Ok(())
+}
+
+/// "VAAPI H.264", "x264 (software)", "NVIDIA NVENC HEVC (experimental)".
+pub fn encoder_label(backend: Backend, codec: Codec) -> String {
+    match backend {
+        Backend::Vaapi => format!("VAAPI {}", codec.label()),
+        Backend::Nvidia => format!("NVIDIA NVENC {} (experimental)", codec.label()),
+        Backend::Software => software_name(codec).to_string(),
+    }
 }
 
 /// Mix the range to raw f32 stereo files. Mixdown: one file; separate tracks:
@@ -795,6 +843,7 @@ fn software_name(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "x264 (software)",
         Codec::Hevc => "x265 (software)",
+        Codec::Av1 => "SVT-AV1 (software)",
     }
 }
 
@@ -802,39 +851,23 @@ fn software_name(codec: Codec) -> &'static str {
 /// frames at the real export size: hardware encoders have size limits (RDNA4
 /// HEVC: width ≥ 384), so a tiny probe frame would give the wrong answer.
 pub fn vaapi_works(codec: Codec, width: u32, height: u32) -> bool {
-    let enc = match codec {
-        Codec::H264 => "h264_vaapi",
-        Codec::Hevc => "hevc_vaapi",
-    };
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-init_hw_device"])
-        .arg(format!("vaapi=va:{}", render_node()))
-        .args(["-filter_hw_device", "va", "-f", "lavfi", "-i"])
-        .arg(format!("color=black:s={width}x{height}:d=0.1"))
-        .arg("-vf")
-        .args(["format=nv12,hwupload", "-c:v", enc, "-f", "null", "-"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    die_with_parent(&mut cmd);
-    cmd.status().is_ok_and(|s| s.success())
+    hw::detect::probe_encode(Backend::Vaapi, codec, width, height, hw::detect::ENCODE_TIMEOUT).is_ok()
 }
 
-fn spawn_ffmpeg(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, vaapi: bool) -> Result<Child> {
-    let mut cmd = ffmpeg_command(s, audio, out, vaapi);
+fn spawn_ffmpeg(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, backend: Backend) -> Result<Child> {
+    let mut cmd = ffmpeg_command(s, audio, out, backend);
     cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     die_with_parent(&mut cmd);
     cmd.spawn().context("starting ffmpeg (is it installed?)")
 }
 
-fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, vaapi: bool) -> Command {
+fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, backend: Backend) -> Command {
+    let be = hw::backend(backend);
     let (w, h, fps) = (s.preset.width, s.preset.height, s.preset.fps);
     let kbps = s.bitrate_kbps;
-    let max = kbps + kbps / 4;
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
-    if vaapi {
-        cmd.arg("-init_hw_device").arg(format!("vaapi=va:{}", render_node())).args(["-filter_hw_device", "va"]);
-    }
+    cmd.args(be.device_args());
     // Video from our pipe: NV12 already BT.709 limited range.
     cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()]);
     cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
@@ -847,39 +880,11 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, v
         cmd.args(["-map", &format!("{}:a:0", i + 1)]);
     }
     let gop = (fps * 2).to_string();
-    match (vaapi, s.codec) {
-        (true, codec) => {
-            cmd.args(["-vf", "format=nv12,hwupload"]);
-            cmd.args(["-c:v", if codec == Codec::H264 { "h264_vaapi" } else { "hevc_vaapi" }]);
-            cmd.args(["-profile:v", if codec == Codec::H264 { "high" } else { "main" }]);
-            cmd.args(["-rc_mode", if s.rate_mode == RateMode::Cbr { "CBR" } else { "VBR" }]);
-            // HEVC keeps the default `hev1` tag: hevc_vaapi changes its PPS
-            // between GOPs, and under `hvc1` the muxer drops those in-band
-            // parameter sets, leaving an undecodable stream.
-        }
-        (false, Codec::H264) => {
-            cmd.args(["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-profile:v", "high"]);
-        }
-        (false, Codec::Hevc) => {
-            cmd.args(["-c:v", "libx265", "-preset", "medium", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"]);
-        }
-    }
-    match s.rate_mode {
-        RateMode::Vbr => {
-            cmd.args([
-                "-b:v",
-                &format!("{kbps}k"),
-                "-maxrate",
-                &format!("{max}k"),
-                "-bufsize",
-                &format!("{}k", max * 2),
-            ]);
-        }
-        RateMode::Cbr => {
-            cmd.args(["-b:v", &format!("{kbps}k"), "-minrate", &format!("{kbps}k"), "-maxrate", &format!("{kbps}k")]);
-            cmd.args(["-bufsize", &format!("{}k", kbps * 2)]);
-        }
-    }
+    // Encoder, profile and rate-control mode (VAAPI keeps HEVC's `hev1`
+    // tag: see `void_media::backend::args`).
+    let params = EncodeParams { codec: s.codec, cbr: s.rate_mode == RateMode::Cbr };
+    cmd.args(be.export_args(&params));
+    cmd.args(be.rate_args(&params, kbps));
     cmd.args(["-g", &gop]);
     cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
     if !audio.is_empty() {
@@ -1033,10 +1038,10 @@ impl LayerFrames {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 // Software decode for H.264 (faster than VAAPI on this hardware at
-                // any bitrate); hardware for HEVC/AV1.
+                // any bitrate); the chosen hardware backend for HEVC/AV1.
                 let accel = match source.video.as_ref().map(|v| v.codec.as_str()) {
                     Some("h264") => HwAccel::Software,
-                    _ => HwAccel::platform_default(),
+                    _ => hw::decode_accel(),
                 };
                 e.insert((VideoDecoder::open(&source.path, accel)?, None))
             }
@@ -1440,8 +1445,9 @@ mod tests {
             ..Default::default()
         };
         let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
-        let args = |s: &ExportSettings, vaapi| -> Vec<String> {
-            ffmpeg_command(s, &audio, Path::new("x.partial.mp4"), vaapi)
+        let args = |s: &ExportSettings, vaapi: bool| -> Vec<String> {
+            let backend = if vaapi { Backend::Vaapi } else { Backend::Software };
+            ffmpeg_command(s, &audio, Path::new("x.partial.mp4"), backend)
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
@@ -1462,6 +1468,56 @@ mod tests {
         assert!(has(&args(&s, false), ["-c:v", "libx264"]));
     }
 
+    /// The VAAPI and software command lines are exactly what the engine ran
+    /// before the backend layer (`main` at 5af8877 printed the fixture).
+    #[test]
+    fn command_lines_are_unchanged_by_the_backend_layer() {
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string()), (PathBuf::from("a2.f32"), "Mic".to_string())];
+        let want: Vec<String> = include_str!("../tests/fixtures/export-args-before-backends.txt")
+            .lines()
+            .map(|l| l.replace("/dev/dri/renderD128", &void_media::backend::render_node()))
+            .collect();
+        let cases = [
+            (Codec::H264, false, Backend::Vaapi),
+            (Codec::H264, true, Backend::Vaapi),
+            (Codec::Hevc, false, Backend::Vaapi),
+            (Codec::Hevc, true, Backend::Software),
+            (Codec::H264, false, Backend::Software),
+        ];
+        for ((codec, cbr, backend), want) in cases.into_iter().zip(want) {
+            let s = ExportSettings {
+                path: "x.mp4".into(),
+                codec,
+                bitrate_kbps: 24000,
+                rate_mode: if cbr { RateMode::Cbr } else { RateMode::Vbr },
+                ..Default::default()
+            };
+            let got = args_of(&ffmpeg_command(&s, &audio, Path::new("/o/x.partial.mp4"), backend)).join(" ");
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn nvenc_and_av1_command_lines() {
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let mut s =
+            ExportSettings { path: "x.mp4".into(), codec: Codec::Hevc, bitrate_kbps: 16000, ..Default::default() };
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Nvidia));
+        assert!(has(&a, ["-c:v", "hevc_nvenc"]) && has(&a, ["-rc", "vbr"]) && has(&a, ["-b:v", "16000k"]), "{a:?}");
+        assert!(!a.iter().any(|x| x == "hvc1" || x == "-init_hw_device" || x.contains("hwupload")), "{a:?}");
+        s.rate_mode = RateMode::Cbr;
+        s.codec = Codec::Av1;
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Nvidia));
+        assert!(has(&a, ["-c:v", "av1_nvenc"]) && has(&a, ["-rc", "cbr"]), "{a:?}");
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Vaapi));
+        assert!(has(&a, ["-c:v", "av1_vaapi"]) && has(&a, ["-rc_mode", "CBR"]) && !a.iter().any(|x| x == "-profile:v"));
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Software));
+        assert!(has(&a, ["-c:v", "libsvtav1"]), "{a:?}");
+        assert_eq!(encoder_label(Backend::Nvidia, Codec::H264), "NVIDIA NVENC H.264 (experimental)");
+        assert_eq!(encoder_label(Backend::Vaapi, Codec::Hevc), "VAAPI HEVC");
+        assert_eq!(Preset::YOUTUBE_1080P60.default_kbps(Codec::Av1), Preset::YOUTUBE_1080P60.default_kbps(Codec::Hevc));
+    }
+
     fn args_of(cmd: &Command) -> Vec<String> {
         cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect()
     }
@@ -1474,13 +1530,13 @@ mod tests {
     fn rate_modes() {
         let mut s = ExportSettings { bitrate_kbps: 10_000, ..Default::default() };
         let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
-        let vbr = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), true));
+        let vbr = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Vaapi));
         assert!(has(&vbr, ["-rc_mode", "VBR"]) && has(&vbr, ["-maxrate", "12500k"]));
         s.rate_mode = RateMode::Cbr;
-        let cbr = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), true));
+        let cbr = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Vaapi));
         assert!(has(&cbr, ["-rc_mode", "CBR"]));
         assert!(has(&cbr, ["-minrate", "10000k"]) && has(&cbr, ["-maxrate", "10000k"]));
-        let sw = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), false));
+        let sw = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Software));
         assert!(has(&sw, ["-minrate", "10000k"]) && !sw.contains(&"-rc_mode".to_string()));
     }
 
@@ -1489,15 +1545,15 @@ mod tests {
         let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
         let mut s = ExportSettings::default();
         // Default: AAC at 320k for a mixdown (unchanged from before the redesign).
-        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), true));
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Vaapi));
         assert!(has(&a, ["-c:a", "aac"]) && has(&a, ["-b:a", "320k"]));
         s.audio_format = AudioFormat::Opus;
         s.audio_kbps = Some(128);
-        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mkv"), true));
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mkv"), Backend::Vaapi));
         assert!(has(&a, ["-c:a", "libopus"]) && has(&a, ["-b:a", "128k"]));
         assert!(!has(&a, ["-movflags", "+faststart"]), "faststart is MP4-only");
         s.audio_format = AudioFormat::Flac;
-        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mkv"), true));
+        let a = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mkv"), Backend::Vaapi));
         assert!(has(&a, ["-c:a", "flac"]) && !a.iter().any(|x| x == "-b:a"), "lossless has no bitrate");
         // What the containers hold.
         assert!(Container::Mp4.supports(AudioFormat::Aac) && !Container::Mp4.supports(AudioFormat::Opus));

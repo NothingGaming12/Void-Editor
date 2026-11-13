@@ -77,6 +77,9 @@ pub struct ExportDialog {
     pub(crate) software_fallback: bool,
     /// Always encode in software (Preferences > Export > Encoder).
     pub(crate) force_software: bool,
+    /// "Report a bug" was clicked next to the experimental label (the
+    /// window opens the link through the app's opener).
+    pub(crate) report_bug: bool,
     /// Also export the other aspect as a second queued job.
     pub(crate) dual: bool,
     /// Crop window offset of the second version, -1..1.
@@ -148,6 +151,7 @@ impl Default for ExportDialog {
             fit_blur: false,
             software_fallback: true,
             force_software: false,
+            report_bug: false,
             dual: false,
             dual_offset: 0.0,
             dual_fit: false,
@@ -186,11 +190,7 @@ impl ExportDialog {
         ExportPrefs {
             path: self.path("").display().to_string(),
             preset: Preset::MATCH_PROJECT.into(),
-            codec: match self.codec {
-                Codec::H264 => "h264",
-                Codec::Hevc => "hevc",
-            }
-            .into(),
+            codec: self.codec.id().into(),
             bitrate_mbps: self.bitrate,
             use_marks: self.use_marks,
             separate_audio: self.separate,
@@ -237,7 +237,7 @@ impl ExportDialog {
             None => legacy.map(|(size, _)| size),
         };
         self.fps = p.fps.parse().ok().or(legacy.map(|(_, fps)| fps)).filter(|f| *f > 0);
-        self.codec = if p.codec == "hevc" { Codec::Hevc } else { Codec::H264 };
+        self.codec = Codec::parse(&p.codec);
         self.bitrate = p.bitrate_mbps;
         self.use_marks = p.use_marks;
         self.separate = p.separate_audio;
@@ -715,6 +715,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             }
         });
     });
+    if std::mem::take(&mut app.export.report_bug) {
+        app.opener.open_url(void_media::backend::BUG_REPORT_URL);
+    }
     match start_now {
         Some(Start::Now) => {
             start(&mut app.export, project.clone(), marks, &default_name, ctx);
@@ -758,6 +761,9 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
         ui.horizontal(|ui| {
             ui.selectable_value(&mut d.codec, Codec::H264, "H.264");
             ui.selectable_value(&mut d.codec, Codec::Hevc, "HEVC");
+            ui.selectable_value(&mut d.codec, Codec::Av1, "AV1").on_hover_text(
+                "Smallest files; needs an AV1 hardware encoder (RX 7000+, RTX 40+) or a slow software encode",
+            );
         });
         ui.end_row();
         if d.codec != before {
@@ -808,11 +814,8 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
         label(ui, "Audio tracks");
         ui.checkbox(&mut d.separate, "Keep tracks separate (one stream per track)");
         ui.end_row();
-
-        label(ui, "Encoder");
-        ui.checkbox(&mut d.software_fallback, "Fall back to x264/x265 if VAAPI isn't available");
-        ui.end_row();
     }
+    encoder_row(d, ui, r, project);
 
     let (tw, th) = (project.width as f32, project.height as f32);
     let p = d.output(project);
@@ -839,6 +842,60 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
 
 /// "Also export a vertical 9:16 version" and its own settings: size, bitrate,
 /// the crop window's offset with a preview of what it keeps.
+/// Which encoder the export is expected to use (from the hardware
+/// detection; the export itself probes at the output size), with the
+/// experimental warning for NVIDIA, the reason for a fallback, and what the
+/// encoder can't do. Advanced mode adds the software fallback switch.
+fn encoder_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, project: &void_core::Project) {
+    use void_media::backend as hw;
+    let codec = if d.simple { Codec::H264 } else { d.codec };
+    let out = d.output(project);
+    let software = d.software_fallback || d.force_software;
+    ui.label(RichText::new("Encoder").color(r.text_hint));
+    ui.vertical(|ui| {
+        let small = |t: String, c| RichText::new(t).size(crate::style::TEXT_SMALL).color(c);
+        let expected = if d.force_software {
+            Some(hw::Resolved { backend: hw::Backend::Software, fallback: None, skipped: vec![] })
+        } else {
+            hw::expected_encoder(codec, software)
+        };
+        match expected {
+            Some(e) => {
+                ui.label(void_engine::export::encoder_label(e.backend, codec));
+                if let Some(f) = e.fallback {
+                    ui.label(small(f, r.warning));
+                }
+                if e.backend.experimental() {
+                    ui.horizontal(|ui| {
+                        ui.label(small(hw::EXPERIMENTAL_NOTE.to_string(), r.warning));
+                        if ui.small_button("Report a bug").clicked() {
+                            d.report_bug = true;
+                        }
+                    });
+                }
+                if let Some(note) = hw::backend(e.backend).size_note(codec, out.width, out.height) {
+                    let then = if software { "; software will be used" } else { "" };
+                    ui.label(small(format!("{note}{then}"), r.warning));
+                }
+            }
+            None => {
+                ui.label(small(
+                    format!("No {} encoder works on this machine. Turn on the software fallback.", codec.label()),
+                    r.danger,
+                ));
+            }
+        }
+        if hw::detecting() {
+            ui.label(small("Detecting hardware encoders…".into(), r.text_hint));
+        }
+        if !d.simple {
+            ui.checkbox(&mut d.software_fallback, "Fall back to software (x264 / x265 / SVT-AV1)")
+                .on_hover_text("If no hardware encoder works, or one fails part way, the export runs on the CPU");
+        }
+    });
+    ui.end_row();
+}
+
 fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, project: &void_core::Project) {
     let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
     let main = d.output_size(project);
@@ -1506,6 +1563,21 @@ mod tests {
         assert!(w[0].abs() < 1e-6 && w[1].abs() < 1e-6 && (w[2] - 1.0).abs() < 1e-6 && w[3] < 0.4);
         // Offsets past the ends are clamped.
         assert_eq!(win(5.0), win(1.0));
+    }
+
+    #[test]
+    fn av1_is_an_advanced_codec_that_survives_prefs() {
+        let mut d = ExportDialog { simple: false, codec: Codec::Av1, ..Default::default() };
+        let p = d.prefs();
+        assert_eq!(p.codec, "av1");
+        let back = ExportDialog::from_prefs(&p);
+        assert_eq!(back.codec, Codec::Av1);
+        let project = void_core::Project::default();
+        let s = back.settings(&project, None, "x");
+        assert_eq!((s.codec, s.bitrate_kbps), (Codec::Av1, s.preset.default_kbps(Codec::Hevc)));
+        // Simple mode is always H.264.
+        d.simple = true;
+        assert_eq!(d.settings(&project, None, "x").codec, Codec::H264);
     }
 
     #[test]

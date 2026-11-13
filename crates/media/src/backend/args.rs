@@ -33,6 +33,11 @@ pub trait HwBackend: Send + Sync {
     /// Arguments of an export's video encode after the stream mapping:
     /// filter, encoder, profile and rate-control mode.
     fn export_args(&self, p: &EncodeParams) -> Vec<String>;
+    /// Bitrate arguments of an export at `kbps`: VBR averages it with a
+    /// 1.25× peak cap and a 2.5× buffer; CBR holds it (min = max).
+    fn rate_args(&self, p: &EncodeParams, kbps: u32) -> Vec<String> {
+        standard_rate_args(p, kbps)
+    }
     /// All-intra H.264 at a constant QP (proxies, reversed renders). `None`
     /// for software, where each caller picks its own x264 settings.
     fn intra_args(&self, qp: u32) -> Option<Vec<String>>;
@@ -41,10 +46,11 @@ pub trait HwBackend: Send + Sync {
     /// (VAAPI only; other backends always deliver system-memory frames).
     /// Needs [`cli_devices`] for the device.
     fn cli_decode_args(&self, keep_on_gpu: bool) -> Vec<String>;
-    /// True if decoded frames can stay on the GPU for this backend's own
-    /// scaler and encoder (VAAPI's `scale_vaapi`).
-    fn gpu_scale(&self) -> bool {
-        false
+    /// With frames kept on the GPU (`cli_decode_args(true)`): the filter
+    /// scaling them there for this backend's own encoder (VAAPI's
+    /// `scale_vaapi`). `None`: frames come to system memory.
+    fn gpu_scale_filter(&self, _width: u32, _height: u32, _range: &str) -> Option<String> {
+        None
     }
     /// Why this encoder can't do `codec` at `width`×`height`, if it can't
     /// (known hardware limits; the size probe has the last word).
@@ -132,8 +138,8 @@ impl HwBackend for Vaapi {
         a
     }
 
-    fn gpu_scale(&self) -> bool {
-        true
+    fn gpu_scale_filter(&self, width: u32, height: u32, range: &str) -> Option<String> {
+        Some(format!("scale_vaapi=w={width}:h={height}:format=nv12:out_range={range}"))
     }
 }
 
@@ -247,11 +253,45 @@ impl HwBackend for Software {
         }
     }
 
+    fn rate_args(&self, p: &EncodeParams, kbps: u32) -> Vec<String> {
+        if p.codec != VideoCodec::Av1 {
+            return standard_rate_args(p, kbps);
+        }
+        // SVT-AV1 refuses a peak rate in VBR (it means capped CRF there), and
+        // its CBR needs the low-delay prediction structure.
+        let mut a = vec!["-b:v".into(), format!("{kbps}k"), "-bufsize".into(), format!("{}k", kbps * 5 / 2)];
+        if p.cbr {
+            a.extend(strings(&["-svtav1-params", "rc=2:pred-struct=1"]));
+        }
+        a
+    }
+
     fn intra_args(&self, _qp: u32) -> Option<Vec<String>> {
         None
     }
 
     fn cli_decode_args(&self, _keep_on_gpu: bool) -> Vec<String> {
         vec![]
+    }
+}
+
+/// [`HwBackend::rate_args`]'s default: VBR averages `kbps` with a 1.25× peak
+/// cap and a 2.5× buffer; CBR holds it (min = max).
+pub fn standard_rate_args(p: &EncodeParams, kbps: u32) -> Vec<String> {
+    let max = kbps + kbps / 4;
+    let k = |v: u32| format!("{v}k");
+    if p.cbr {
+        vec![
+            "-b:v".into(),
+            k(kbps),
+            "-minrate".into(),
+            k(kbps),
+            "-maxrate".into(),
+            k(kbps),
+            "-bufsize".into(),
+            k(kbps * 2),
+        ]
+    } else {
+        vec!["-b:v".into(), k(kbps), "-maxrate".into(), k(max), "-bufsize".into(), k(max * 2)]
     }
 }

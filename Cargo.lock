@@ -3357,6 +3357,8 @@ dependencies = [
  "ffmpeg-next",
  "ffmpeg-sys-next",
  "log",
+ "ron",
+ "serde",
  "thiserror 2.0.21",
  "void-core",
 ]

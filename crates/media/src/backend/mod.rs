@@ -341,7 +341,9 @@ pub fn start_detection(prober: Arc<dyn Prober>, cache: Option<PathBuf>, force: b
         s.detection = Some(d);
         return;
     }
+    let started = std::time::Instant::now();
     let decode = detect::detect_decode(&prober, detect::DECODE_TIMEOUT);
+    log::info!("hardware decoders probed in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
     let generation = {
         let mut s = state();
         s.generation += 1;
@@ -353,6 +355,7 @@ pub fn start_detection(prober: Arc<dyn Prober>, cache: Option<PathBuf>, force: b
         .name("hw-detect".into())
         .spawn(move || {
             let encode = detect::detect_encode(&prober, detect::ENCODE_TIMEOUT);
+            log::info!("hardware encoders probed in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
             let mut s = state();
             if s.generation != generation {
                 return;

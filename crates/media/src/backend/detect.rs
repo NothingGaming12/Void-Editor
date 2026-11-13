@@ -245,7 +245,10 @@ pub fn probe_decode(accel: HwAccel) -> Result<(), String> {
     let device = HwDevice::create(accel).map_err(|e| {
         let e = format!("{e:#}");
         match accel {
-            HwAccel::Nvdec => format!("no NVIDIA driver or GPU ({e})"),
+            HwAccel::Nvdec => {
+                log::debug!("NVDEC probe: {e}");
+                "no NVIDIA driver or GPU".to_string()
+            }
             _ => e,
         }
     })?;
