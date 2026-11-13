@@ -176,6 +176,7 @@ fn screen_rect(z: &ZoomBlock, focus: [f32; 2], canvas: Rect) -> Rect {
 pub fn editing(app: &EditorApp) -> bool {
     app.zoom_edit_view
         && app.camera.is_none()
+        && app.countdown.is_none()
         && !app.player.is_playing()
         && selected(&app.project, &app.selection).is_some()
 }
@@ -411,20 +412,34 @@ fn record_controls(app: &mut EditorApp, ui: &mut egui::Ui) {
         app.settings.camera_rate = rate;
         app.settings.save();
     }
+    let mut countdown = crate::camera_ui::valid_countdown(app.settings.camera_countdown);
+    ui.horizontal(|ui| {
+        crate::widgets::row_label(ui, "Countdown", theme.roles.text_hint);
+        crate::widgets::segmented(ui, &theme, &mut countdown, &[(0, "None"), (3, "3 s"), (5, "5 s"), (10, "10 s")]);
+    });
+    if countdown != app.settings.camera_countdown {
+        app.settings.camera_countdown = countdown;
+        app.settings.save();
+    }
     let key = app.keymap.bindings(crate::keymap::Action::RecordCamera).first().map(|b| b.label());
-    let label = match key {
-        Some(k) => format!("Record camera ({k})"),
-        None => "Record camera".to_string(),
+    let label = if app.countdown.is_some() {
+        "Cancel countdown".to_string()
+    } else {
+        match key {
+            Some(k) => format!("Record camera ({k} starts at once)"),
+            None => "Record camera".to_string(),
+        }
     };
     if crate::widgets::primary_button(ui, &theme, &label)
         .on_hover_text(
-            "Plays the block (only the in/out part when the marks sit inside it) while the focus follows the mouse on \
-             the preview. Hold the key and release it to stop, or press it again. 50% and 25% play slower and silent, \
-             for fast action.",
+            "Counts down (see Countdown) with the playhead at the start, so you can put the camera on the subject, \
+             then plays the block (only the in/out part when the marks sit inside it) while the focus follows the \
+             mouse on the preview. Click again or press Esc to cancel the countdown. The R key skips the countdown: \
+             hold it and release to stop, or press it again. 50% and 25% play slower and silent, for fast action.",
         )
         .clicked()
     {
-        crate::camera_ui::start(app);
+        crate::camera_ui::start_countdown(app);
     }
     crate::widgets::hint(
         ui,

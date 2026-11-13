@@ -138,6 +138,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
   - The zoom scales every layer straight from its source (not a stretched snapshot), and the export draws text at the nearest whole multiple of the zoom so captions stay sharp.
   - **Camera follow** (no keyframes): the block's **Focus** switch is *Fixed*, *Start to end* or *Recorded*.
     - **Record camera** (**R**, or the button in the properties): the block plays and the focus follows your mouse over the preview, which shows the whole frame with the camera's rectangle under the pointer. Pick **100 %, 50 % or 25 %** speed first: the slower speeds play silently in slow motion so fast action is easy to track. Hold R and let go to stop, or tap it and tap again (Space or Esc stop too); it stops by itself at the end of the block. The take is one undo step.
+    - **Countdown:** the properties' Record camera button counts down first (None, 3, 5 or 10 s; 5 by default, remembered) with the playhead at the start and the focus rectangle already following your mouse, so you can aim at the subject; Esc or a second click cancels. **Ctrl+Shift+R** does the same from the keyboard; **R** still starts at once.
     - With in/out marks inside the block, recording replays only that part and replaces just that piece of the path, blended into the rest.
     - The path is simplified and smoothed automatically; afterwards **Smoothing** (0 = exactly as recorded), **Offset X / Y** (nudge the whole path; or drag its rectangle on the preview) and **Movement** (how far it moves: 50 % half as far, 0 % stands still) change it without recording again. You never edit single points.
     - **Start to end**: the camera zooms in on point A, glides smoothly to point B, and zooms out from there. Drag A and B on the preview (a click moves the one nearer the playhead), or type them.
@@ -213,6 +214,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list:** search it 
 | Ctrl+D | Add a transition (cuts between the selected clips, else the cut nearest the playhead); with no cut, a fade from or to black at a free clip edge |
 | Z / Shift+Z | Add zoom block / edit its focus on the unzoomed frame or review the zoom |
 | R | Record camera: the selected zoom block's focus follows the mouse while it plays (hold and release, or press again, to stop) |
+| Ctrl+Shift+R | Record camera with a countdown first (Esc cancels) |
 | B / Shift+K | Add blur block / chroma key on or off for the selected clips |
 | J | Add a shake block at the playhead |
 | N | Toggle snapping |
