@@ -81,12 +81,12 @@ pub struct CaptionsDialog {
     /// The selected audio clips when the dialog opened (used by `Selected`).
     selected: BTreeSet<ClipId>,
     job: Option<CaptionJob>,
-    download: Option<model::Download>,
+    pub(crate) download: Option<model::Download>,
     /// A model the user clicked Download on, waiting for "yes, download it".
-    confirm: Option<Model>,
+    pub(crate) confirm: Option<Model>,
     /// Which models are on disk (refreshed on open and after a download).
-    installed: Vec<(Model, bool)>,
-    error: Option<String>,
+    pub(crate) installed: Vec<(Model, bool)>,
+    pub(crate) error: Option<String>,
     /// Edit every caption of a set together in the properties panel.
     pub edit_all: bool,
     /// A caption set the new captions replace (Regenerate in the properties).
@@ -117,11 +117,11 @@ impl CaptionsDialog {
         self.job = None;
     }
 
-    fn refresh_models(&mut self) {
+    pub(crate) fn refresh_models(&mut self) {
         self.installed = Model::ALL.iter().map(|m| (*m, m.installed())).collect();
     }
 
-    fn is_installed(&self, m: Model) -> bool {
+    pub(crate) fn is_installed(&self, m: Model) -> bool {
         self.installed.iter().any(|(x, ok)| *x == m && *ok)
     }
 

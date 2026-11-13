@@ -14,7 +14,8 @@ pub struct Shot {
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-dual`, `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
-    /// `speed-ramp` (a dip on the first clip, then the dialog editing it).
+    /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
+    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window).
     pub ui: String,
     frame: u32,
     requested: bool,
@@ -58,6 +59,18 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.show_queue = true;
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
+            // `prefs` (General), `prefs-<section>` (`prefs-storage`, `prefs-keyboard`, …)
+            // or `prefs-search-<words>`.
+            p if p == "prefs" || p.starts_with("prefs-") => {
+                use crate::prefs_ui::Section;
+                app.prefs.open = true;
+                let rest = p.strip_prefix("prefs-").unwrap_or("general");
+                if let Some(q) = rest.strip_prefix("search-") {
+                    app.prefs.query = q.replace('-', " ");
+                } else if let Some(s) = Section::ALL.into_iter().find(|s| s.title().to_lowercase().starts_with(rest)) {
+                    app.prefs.section = s;
+                }
+            }
             "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
             "bleep" => app.bleep.open(),
             "history" => {

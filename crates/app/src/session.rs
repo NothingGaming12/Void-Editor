@@ -27,7 +27,8 @@ use void_engine::media_link::{MediaIssue, find_siblings, resolve_media};
 pub const AUTOSAVE_IDLE: Duration = Duration::from_secs(2);
 /// …and at least this often while edits keep coming.
 pub const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
-const RECENT_MAX: usize = 10;
+/// Most recent projects remembered (the start screen shows `Session::recent_max`).
+pub const RECENT_LIMIT: usize = 50;
 
 fn data_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("void-editor")
@@ -167,6 +168,10 @@ pub struct Session {
     pub autosave_path: PathBuf,
     writer: Writer,
     pub recent: Vec<PathBuf>,
+    /// How many recent projects to keep and show (the `recent_projects` setting).
+    pub recent_max: usize,
+    /// Autosave at least this often while there are unsaved changes.
+    pub autosave_interval: Duration,
     pub relink: Option<Relink>,
     pub pending: Option<Pending>,
     /// The user confirmed quitting (saved, discarded, or nothing to save).
@@ -194,6 +199,8 @@ impl Session {
             autosave_path: autosave_dir().join(name),
             writer: Writer::new(),
             recent: load_recent(),
+            recent_max: 10,
+            autosave_interval: AUTOSAVE_INTERVAL,
             relink: None,
             pending: None,
             quit_confirmed: false,
@@ -244,7 +251,8 @@ impl Session {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path);
-        self.recent.truncate(RECENT_MAX);
+        // Keep the full list: lowering the setting only shows fewer.
+        self.recent.truncate(RECENT_LIMIT);
         save_recent(&self.recent);
     }
 
@@ -260,7 +268,7 @@ fn load_recent() -> Vec<PathBuf> {
         .lines()
         .filter(|l| !l.is_empty())
         .map(PathBuf::from)
-        .take(RECENT_MAX)
+        .take(RECENT_LIMIT)
         .collect()
 }
 
@@ -382,6 +390,15 @@ impl EditorApp {
             Purpose::Chapters => crate::markers_ui::write_chapters(self, &first),
             Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
             Purpose::ProjectFolder => self.new_project.set_folder(&first),
+            Purpose::ProjectsFolder => {
+                self.settings.project_folder = Some(first.clone());
+                self.settings.save();
+            }
+            Purpose::ModelsFolder => {
+                let before = self.settings.clone();
+                self.settings.caption_models_folder = Some(first.clone());
+                crate::prefs_ui::apply(self, &before, ctx);
+            }
             Purpose::Locate(source) => self.located(source, &first),
             Purpose::ImportLut => self.import_lut(&first),
             Purpose::LocateLut(id) => self.locate_lut(id, &first),
@@ -482,7 +499,8 @@ impl EditorApp {
     /// shows the start screen.
     pub fn close_project(&mut self) {
         self.session.discard_autosave();
-        let f = ProjectFile::new(Project::new(self.default_fps, 1920, 1080));
+        let (w, h) = self.default_size();
+        let f = ProjectFile::new(Project::new(self.default_fps, w, h));
         self.load_file(f, None, false);
         self.status = None;
     }
@@ -518,7 +536,8 @@ impl EditorApp {
             .or_else(dirs::video_dir)
             .or_else(dirs::home_dir)
             .unwrap_or_default();
-        self.new_project.open_new(folder);
+        let (w, h) = self.default_size();
+        self.new_project.open_new(folder, (w, h), self.settings.project_fps);
     }
 
     pub fn open_path(&mut self, path: &Path) {
@@ -628,10 +647,11 @@ impl EditorApp {
         }
         let idle = s.last_change.elapsed();
         let since = s.last_autosave.elapsed();
-        if idle >= AUTOSAVE_IDLE || since >= AUTOSAVE_INTERVAL {
+        let interval = s.autosave_interval;
+        if idle >= AUTOSAVE_IDLE || since >= interval {
             self.autosave_now();
         } else {
-            ctx.request_repaint_after((AUTOSAVE_IDLE - idle).min(AUTOSAVE_INTERVAL.saturating_sub(since)));
+            ctx.request_repaint_after((AUTOSAVE_IDLE - idle).min(interval.saturating_sub(since)));
         }
     }
 
@@ -941,7 +961,7 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
                 import = true;
             }
         });
-        if !app.session.recent.is_empty() {
+        if !app.session.recent.is_empty() && app.session.recent_max > 0 {
             ui.add_space(22.0);
             ui.label(
                 RichText::new("Recent projects")
@@ -949,7 +969,7 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
                     .color(r.text_secondary),
             );
             ui.add_space(4.0);
-            for p in app.session.recent.clone() {
+            for p in app.session.recent.iter().take(app.session.recent_max).cloned().collect::<Vec<_>>() {
                 let exists = p.exists();
                 let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 ui.horizontal(|ui| {

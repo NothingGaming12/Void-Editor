@@ -234,6 +234,8 @@ pub struct TimelineView {
     pub ghosts: Vec<(Time, Time)>,
     /// Length of a transition added from the right-click menu (the app's setting).
     pub transition_length: Time,
+    /// Length of a new fade from / to black (the cut menu on a free edge).
+    pub fade_length: Time,
     /// Target of the open right-click menu.
     menu: Option<CutMenu>,
     /// Waveform meshes of the audio clips on screen, reused while nothing
@@ -268,6 +270,7 @@ impl Default for TimelineView {
             scroll_y: 0.0,
             drag: Drag::None,
             transition_length: Time::from_seconds(void_core::DEFAULT_TRANSITION_SECONDS),
+            fade_length: Time::from_seconds(void_core::DEFAULT_TRANSITION_SECONDS),
             menu: None,
             lanes_width: 800.0,
             fit_request: None,
@@ -417,6 +420,7 @@ impl TimelineView {
         }
         if let Some(target) = self.menu {
             let length = self.transition_length;
+            let fade_length = self.fade_length;
             resp.context_menu(|ui| {
                 if let CutMenu::Edge(clip, edge) = target {
                     // A free edge: fade from black at the start, to black at the end.
@@ -428,7 +432,7 @@ impl TimelineView {
                     let on = current > Time::ZERO;
                     if ui.selectable_label(on, label).clicked() {
                         let mut edited = base.clone();
-                        if edited.set_edge_fade(clip, edge, length, true) {
+                        if edited.set_edge_fade(clip, edge, fade_length, true) {
                             *selection = base.with_links(&[clip]).into_iter().collect();
                             action = Some(TimelineAction::Edit("Add fade", edited));
                         }

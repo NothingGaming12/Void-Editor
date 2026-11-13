@@ -336,7 +336,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
 }
 
-fn choose_folder(app: &mut EditorApp) {
+pub(crate) fn choose_folder(app: &mut EditorApp) {
     let start = app.settings.sounds_folder.clone();
     app.dialogs.show(crate::file_dialog::Purpose::SoundsFolder, move || {
         crate::file_dialog::pick_folder("Sound effects folder", start.as_deref()).into_iter().collect()

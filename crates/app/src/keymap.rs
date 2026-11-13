@@ -126,6 +126,7 @@ actions! {
     SaveFrame,       "save_frame",        "File",     "Save frame as PNG…",               ["Ctrl+Shift+P"];
     Import,          "import",            "File",     "Import media",                     ["Ctrl+I"];
     Export,          "export",            "File",     "Export…",                          ["Ctrl+M"];
+    Preferences,     "preferences",       "File",     "Preferences…",                     ["Ctrl+Comma"];
 }
 
 impl Action {

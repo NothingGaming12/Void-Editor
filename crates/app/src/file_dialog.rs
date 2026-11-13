@@ -190,6 +190,10 @@ pub enum Purpose {
     Chapters,
     /// Folder of the Sounds tab.
     SoundsFolder,
+    /// Preferences > General: where the New Project dialog starts.
+    ProjectsFolder,
+    /// Preferences > Captions: the whisper models folder.
+    ModelsFolder,
     /// Import the chosen `.cube` LUT.
     ImportLut,
     /// Point this LUT at the chosen file.

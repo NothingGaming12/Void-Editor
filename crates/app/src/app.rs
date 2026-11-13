@@ -45,6 +45,10 @@ pub struct EditorApp {
     pub(crate) history: History,
     pub snapping: bool,
     show_cheat_sheet: bool,
+    /// The Preferences window (Ctrl+,).
+    pub prefs: crate::prefs_ui::PrefsUi,
+    /// The GPU the window renders with (Preferences > About).
+    pub gpu_info: String,
     pub shortcuts: crate::shortcuts_ui::ShortcutsUi,
     /// The undo history window.
     pub show_history: bool,
@@ -160,11 +164,20 @@ impl EditorApp {
         let rs = cc.wgpu_render_state.as_ref().context("wgpu renderer unavailable")?;
         let info = rs.adapter.get_info();
         log::info!("GPU: {} ({:?})", info.name, info.backend);
+        let gpu_info = format!("{} ({:?}, {})", info.name, info.backend, info.driver_info);
         // Remove partial files and temp audio from exports killed last time.
         void_engine::export::cleanup_stale();
-        let theme = std::sync::Arc::new(Theme::load());
+        let theme = std::sync::Arc::new(Theme::load_with_accent(&settings.accent));
         crate::style::install_fonts(&cc.egui_ctx);
-        crate::style::apply(&cc.egui_ctx, &theme);
+        crate::style::apply_look(&cc.egui_ctx, &theme, settings.look());
+        if (settings.ui_scale - 1.0).abs() > f32::EPSILON {
+            cc.egui_ctx.set_zoom_factor(settings.ui_scale.clamp(0.5, 3.0));
+        }
+        // Preferences that are read when the engine starts (decoder, output device).
+        let accel = if settings.decoder == "software" { HwAccel::Software } else { accel };
+        void_audio::set_preferred_device(Some(settings.audio_device.clone()));
+        void_captions::model::set_models_dir(settings.caption_models_folder.clone());
+        let fps = fps.or(Some(settings.project_fps.clamp(1, 240)));
 
         let ctx = cc.egui_ctx.clone();
         let player = Player::new(accel, move || ctx.request_repaint())?;
@@ -176,12 +189,25 @@ impl EditorApp {
         } else {
             void_engine::queue::default_dir()
         };
-        let queue = void_engine::queue::RenderQueue::open(&queue_dir);
+        let mut queue = void_engine::queue::RenderQueue::open(&queue_dir);
+        // Unfinished exports from the last session: ask (the window opens
+        // held), or resume / discard them as Preferences say.
+        if queue.held() && bench.is_none() {
+            match settings.queue_restore.as_str() {
+                "resume" => queue.resume(),
+                "discard" => queue.discard_waiting(),
+                _ => {}
+            }
+        }
         let queue_held = queue.held();
         let mut app = Self {
             theme,
             player,
-            project: Project::new(void_core::Rational::new(fps.unwrap_or(60), 1), 1920, 1080),
+            project: Project::new(
+                void_core::Rational::new(fps.unwrap_or(60), 1),
+                settings.project_width,
+                settings.project_height,
+            ),
             thumb_worker,
             thumbs: ThumbCache::default(),
             waveforms: {
@@ -190,7 +216,11 @@ impl EditorApp {
             },
             live_before: None,
             meter: Default::default(),
-            export: crate::export_ui::ExportDialog::from_prefs(&settings.export),
+            export: {
+                let mut d = crate::export_ui::ExportDialog::from_prefs(&settings.export);
+                d.force_software = settings.export_encoder == "software";
+                d
+            },
             queue,
             // Jobs left unfinished by the last session ask what to do.
             show_queue: bench.is_none() && std::env::args().all(|a| a != "--screenshot") && queue_held,
@@ -201,8 +231,10 @@ impl EditorApp {
             keymap: Keymap::load(),
             welcome: Default::default(),
             history: History::default(),
-            snapping: true,
+            snapping: settings.snapping,
             show_cheat_sheet: false,
+            prefs: Default::default(),
+            gpu_info,
             shortcuts: Default::default(),
             show_history: false,
             proxies: {
@@ -215,7 +247,7 @@ impl EditorApp {
             },
             reverse_changes: None,
             proxy_changes: None,
-            use_proxies: true,
+            use_proxies: settings.use_proxies,
             settings,
             status: None,
             show_stats: false,
@@ -263,6 +295,10 @@ impl EditorApp {
             bench_last_autosave: None,
             dialogs: crate::file_dialog::Dialogs::new(cc.egui_ctx.clone()),
         };
+        app.player.set_audio_scrub(app.settings.audio_scrub);
+        app.prefs.started = crate::prefs_ui::Started::of(&app.settings);
+        app.session.recent_max = app.settings.recent_projects;
+        app.session.autosave_interval = app.settings.autosave_interval();
         if app.bench.is_some() {
             app.show_stats = true;
         } else {
@@ -623,7 +659,7 @@ impl EditorApp {
 
     /// Which reversed clips are still waiting for their render (the timeline
     /// says "preparing" on them).
-    fn refresh_reverse_pending(&mut self) {
+    pub(crate) fn refresh_reverse_pending(&mut self) {
         self.timeline.reverse_pending = self
             .project
             .tracks
@@ -742,6 +778,8 @@ impl EditorApp {
     pub fn toggle_audio_scrub(&mut self) {
         let on = !self.player.audio_scrub();
         self.player.set_audio_scrub(on);
+        self.settings.audio_scrub = on;
+        self.settings.save();
         self.status = Some(format!("Audio scrubbing {}", if on { "on" } else { "off" }));
     }
 
@@ -753,6 +791,12 @@ impl EditorApp {
     }
 
     pub fn run(&mut self, action: Action, ctx: &egui::Context) {
+        // Preferences > Editing: Delete may close gaps (then Shift+Delete leaves them).
+        let action = match action {
+            Action::Delete if self.settings.delete_ripples && !self.selection.is_empty() => Action::RippleDelete,
+            Action::RippleDelete if self.settings.delete_ripples => Action::Delete,
+            a => a,
+        };
         let fps = self.player.frame_rate();
         let second = (fps.num / fps.den).max(1);
         let at = self.player.position();
@@ -932,6 +976,8 @@ impl EditorApp {
             Action::ToggleAudioScrub => self.toggle_audio_scrub(),
             Action::ToggleSnap => {
                 self.snapping = !self.snapping;
+                self.settings.snapping = self.snapping;
+                self.settings.save();
                 self.status = Some(format!("Snapping {}", if self.snapping { "on" } else { "off" }));
             }
             Action::ToggleGuides => {
@@ -944,11 +990,14 @@ impl EditorApp {
             Action::ZoomOut => self.timeline.zoom_keyboard(1.0 / 1.5, at),
             Action::ZoomFit => self.timeline.fit(self.player.duration()),
             Action::CheatSheet => self.show_cheat_sheet = !self.show_cheat_sheet,
+            Action::Preferences => {
+                self.prefs.toggle();
+                self.shortcuts.cancel();
+            }
             Action::ToggleStats => self.show_stats = !self.show_stats,
             Action::ResetStats => self.player.reset_stats(),
             Action::ReloadTheme => {
-                self.theme = std::sync::Arc::new(Theme::load());
-                crate::style::apply(ctx, &self.theme);
+                self.reload_theme(ctx);
                 self.keymap = Keymap::load();
                 self.status = Some("Reloaded theme and keymap".into());
             }
@@ -1213,6 +1262,7 @@ impl eframe::App for EditorApp {
             .show(ui, |ui| {
                 let project = self.player.project().clone();
                 self.timeline.transition_length = self.transition_length();
+                self.timeline.fade_length = self.fade_length();
                 self.timeline.show(
                     ui,
                     &self.theme,
@@ -1270,7 +1320,10 @@ impl eframe::App for EditorApp {
             self.autosave_tick(&ctx);
         }
         let mut open = self.show_cheat_sheet;
-        self.shortcuts.show(&ctx, &mut open, &mut self.keymap, &self.theme);
+        if self.shortcuts.show(&ctx, &mut open, &mut self.keymap, &self.theme) {
+            self.prefs.open_at(crate::prefs_ui::Section::Keyboard);
+        }
+        crate::prefs_ui::show(self, &ctx);
         crate::keymap_presets::welcome(self, &ctx);
         self.show_cheat_sheet = open;
         egui::Panel::bottom("transport")
@@ -1547,4 +1600,18 @@ pub fn set_speed_with_ramps(p: &mut Project, ids: &[ClipId], speed: void_core::S
 /// (to measure playback while a queued job runs) instead of the dialog's job.
 fn bench_queue() -> bool {
     std::env::var_os("VOID_BENCH_QUEUE").is_some()
+}
+
+impl EditorApp {
+    /// Size of new untitled projects (Preferences > General).
+    pub fn default_size(&self) -> (u32, u32) {
+        (self.settings.project_width.clamp(16, 8192), self.settings.project_height.clamp(16, 8192))
+    }
+
+    /// Load the theme with the chosen accent and apply the appearance
+    /// preferences (start-up, F5 and Preferences > Appearance).
+    pub fn reload_theme(&mut self, ctx: &egui::Context) {
+        self.theme = std::sync::Arc::new(Theme::load_with_accent(&self.settings.accent));
+        crate::style::apply_look(ctx, &self.theme, self.settings.look());
+    }
 }

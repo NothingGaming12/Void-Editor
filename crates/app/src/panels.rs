@@ -640,7 +640,19 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 }
             });
             crate::markers_ui::properties(app, ui);
-            crate::widgets::section(ui, &theme, "Defaults");
+            crate::widgets::section_with(ui, &theme, "Defaults", "", |ui| {
+                if ui
+                    .small_button("All settings…")
+                    .on_hover_text(tip(
+                        app,
+                        "Every setting, in the Preferences window",
+                        crate::keymap::Action::Preferences,
+                    ))
+                    .clicked()
+                {
+                    app.prefs.open = true;
+                }
+            });
             crate::widgets::prop_row(ui, &theme, "Image length", |ui| {
                 let mut secs = app.settings.image_seconds;
                 let resp = crate::widgets::field(
@@ -764,6 +776,8 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::Import, "Import media…")),
                         Some((Action::Export, "Export…")),
                         Some((Action::SaveFrame, "Save frame as PNG…")),
+                        None,
+                        Some((Action::Preferences, "Preferences…")),
                         None,
                         Some((Action::CloseProject, "Close project")),
                     ],

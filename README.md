@@ -34,6 +34,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 7+ | Per-clip colour correction (exposure, contrast, saturation, vibrance, temperature, tint, highlights, shadows), `.cube` 3D LUTs, copy / paste color and a before / after toggle | in review |
 | 7+ | Camera follow: zoom blocks whose focus moves, recorded live with the mouse (at 100, 50 or 25 % speed) or as a start-to-end glide, with smoothing, nudge and movement scale; no keyframes | in review |
 | 6+ | Render queue (background exports that survive edits and restarts) and a second 9:16 / 16:9 export in one click | in review |
+| 9 | Preferences window (Ctrl+,): every setting in one searchable window with sections, Reset per setting and Reset all, cache sizes and Clear buttons, accent colour, interface scale, text size, compact mode, About | in review |
 | 9 | Smart guides on the preview (snap to centre, edges, safe margin, thirds and other layers) and keyboard presets (Premiere, Resolve, Kdenlive, Shotcut, CapCut, Final Cut style) with a first-run chooser | in review |
 | 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
 
@@ -146,6 +147,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
     - The paused preview draws the camera's whole path; the timeline block says "path" or "glide". Preview and export use the same function per frame, so the export matches. Crop, Shorts framing, blur regions and shake all follow the moving camera.
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
 - **Smart guides.** Dragging a layer, text, its crop edges, a zoom focus rectangle or a blur region on the preview snaps it to the frame's centre, edges, a 5 % safe margin, the thirds and the edges and centres of the other layers, within 6 screen pixels at any zoom; a thin accent line (with a small label such as "safe 5% · 96 px") shows what it snapped to. Resizing snaps the edge nearest a guide, and dragging the X / Y fields in the properties snaps too. Hold **Alt** while dragging to place freely, or turn guides off with the tool-bar toggle next to snapping (**Shift+N**; remembered).
+- **Preferences** (File → Preferences…, Ctrl+,). One window for every setting, with a section list (General, Playback, Editing, Keyboard, Export, Captions and models, Sounds, Storage, Appearance, About) and a search box that filters settings by name across all sections. Every setting has a Reset button and applies at once; the decoder, audio output device and language say "Restart to apply". **Reset all settings…** asks first and keeps your shortcuts, saved caption styles and starred sounds. Storage shows the size of each cache (proxies, reverse renders, waveforms, thumbnails, export queue, sound index) with Clear and Open folder; About shows the version, licence, GPU, VAAPI decode/encode and FFmpeg versions, links and folders.
 - **Keyboard presets.** The first start asks "Which shortcuts do you want?": Void Editor (default), Adobe Premiere Pro, DaVinci Resolve, Kdenlive, Shotcut, CapCut or Final Cut Pro style. Each maps Void's actions to that editor's well-known defaults (J/K/L, split, ripple delete, markers, in/out, timeline zoom…); see [docs/keymap-presets.md](docs/keymap-presets.md) for every key and what was left at Void's default. Switch any time from the **Keyboard preset** dropdown in the shortcuts window (F1) or **Help → Keyboard presets…**; your own rebinds stay on top of a preset as overrides in `keymap.toml` (switching asks before overwriting them). If you already have a `keymap.toml`, you are not asked.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
@@ -189,7 +191,7 @@ Options: `--fps N` sets the timeline frame rate (default 60). `--sw` forces soft
   - Wheel pans, Ctrl+wheel zooms, Shift+wheel scrolls tracks.
 - **Properties (right):** details of the selected clip.
 
-Common shortcuts. **Press F1 (or `?`) in the app for the full list:** search it by action or key, click a key cap and press a new combination to rebind it (Esc cancels, Backspace clears; a key already in use offers Swap / Replace / Cancel; Reset per action or Reset all). Changes are saved to `keymap.toml` at once.
+Common shortcuts. **Press F1 (or `?`) in the app for the full list**, searchable by action or key. To rebind, open **Preferences → Keyboard** (Ctrl+, or **Change shortcuts…** in the F1 window): click a key cap and press a new combination (Esc cancels, Backspace clears; a key already in use offers Swap / Replace / Cancel; Reset per action or Reset all). Changes are saved to `keymap.toml` at once.
 
 | Key | Action |
 |---|---|
@@ -228,6 +230,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list:** search it 
 | Ctrl+I | Import |
 | I / O / Alt+X | Mark in / mark out / clear marks |
 | Ctrl+M | Export |
+| Ctrl+, | Preferences |
 | F3 | Performance overlay |
 
 ## Configuration
@@ -235,7 +238,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list:** search it 
 | File | Purpose |
 |---|---|
 | `~/.config/void-editor/theme.toml` | Colours. The built-in default is [`crates/app/assets/theme.toml`](crates/app/assets/theme.toml); copy it and change any palette entry or role. Missing keys fall back to the default. |
-| `~/.config/void-editor/settings.toml` | `proxy_resolution = "720p"` (`540p`, `720p` or `1080p`), `image_seconds = 5.0` (still-image length on placement), `transition_seconds = 0.5` (length of a new transition), `lut_folder` (where the LUT import dialog starts), `project_folder` (where New Project starts), and an `[export]` table with the export dialog's last folder, file name and options (written by the app; delete it to reset). Also settable under **Proxy quality** in the properties panel (nothing selected). Changing it deletes proxies at other resolutions and regenerates them. |
+| `~/.config/void-editor/settings.toml` | Everything in **Preferences** (Ctrl+,), plus the dialogs' last choices: `proxy_resolution = "720p"`, `image_seconds`, `transition_seconds`, `fade_seconds`, `project_width` / `project_height` / `project_fps` (new projects), `autosave_seconds`, `recent_projects`, `decoder` (`auto` / `software`), `audio_device`, `audio_scrub`, `use_proxies`, `snapping`, `smart_guides`, `delete_ripples`, `export_encoder` (`auto` / `vaapi` / `software`), `queue_restore` (`ask` / `resume` / `discard`), `caption_models_folder`, `accent`, `ui_scale`, `font_scale`, `compact`, and an `[export]` table with the export dialog's folder, file name and options. Every key is optional; keys the program doesn't know are kept when it saves. Changing the proxy resolution deletes proxies at other resolutions and regenerates them. |
 | `~/.local/share/void-editor/autosave/` | Autosaves of open projects (one per window). Deleted after a save or a clean exit; whatever is left after a crash is offered for restore at the next start. |
 | `~/.local/share/void-editor/recent.txt` | The recent projects list. |
 | `~/.cache/void-editor/queue/` | Render queue: `index.ron` and one project snapshot per unfinished job. A job's snapshot goes when it finishes or is removed. |

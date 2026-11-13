@@ -1,0 +1,1941 @@
+//! The Preferences window (File > Preferences…, Ctrl+,): every setting that
+//! used to be scattered over dialogs and panels, in one searchable window.
+//!
+//! * A section list on the left (General, Playback, Editing, Keyboard,
+//!   Export, Captions and models, Sounds, Storage, Appearance, About) and the
+//!   section's settings on the right.
+//! * The search box filters by name: every word must appear in a setting's
+//!   label, description, keywords or section ([`matches`]). While searching,
+//!   the matches of every section are listed together.
+//! * Each setting has a **Reset** button (enabled when it differs from the
+//!   default) and takes effect at once where it can; the few that are read
+//!   when the engine starts (decoder, audio device, language) say "Restart
+//!   to apply" once changed.
+//! * **Reset all settings…** (with confirmation) puts every setting listed
+//!   here back to its default. User data kept in the same file (saved
+//!   caption styles, starred sounds, folders only dialogs remember) and the
+//!   keyboard shortcuts (Keyboard > Reset all) are left alone.
+//!
+//! Everything is stored in `settings.toml` through [`Settings`]; only the
+//! keyboard section writes `keymap.toml`, as the shortcuts window did. The
+//! window only reads and writes settings and calls the same functions the
+//! old controls called (`set_proxy_resolution`, `ExportDialog::apply_prefs`,
+//! `ProxyManager::reset`, …): it changes no playback code.
+
+use crate::app::EditorApp;
+use crate::settings::Settings;
+use crate::theme::Theme;
+use egui::{Align, Layout, RichText, Vec2};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use void_engine::export::{Codec, Container, Quality};
+
+/// Size of the window's content.
+pub const PREFS_SIZE: Vec2 = egui::vec2(900.0, 560.0);
+/// Width of the section list.
+const NAV_W: f32 = 180.0;
+/// Width of a setting's label column.
+const LABEL_W: f32 = 210.0;
+
+/// The sections of the window, in list order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Section {
+    General,
+    Playback,
+    Editing,
+    Keyboard,
+    Export,
+    Captions,
+    Sounds,
+    Storage,
+    Appearance,
+    About,
+}
+
+impl Section {
+    pub const ALL: [Section; 10] = [
+        Section::General,
+        Section::Playback,
+        Section::Editing,
+        Section::Keyboard,
+        Section::Export,
+        Section::Captions,
+        Section::Sounds,
+        Section::Storage,
+        Section::Appearance,
+        Section::About,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Playback => "Playback",
+            Section::Editing => "Editing",
+            Section::Keyboard => "Keyboard",
+            Section::Export => "Export",
+            Section::Captions => "Captions and models",
+            Section::Sounds => "Sounds",
+            Section::Storage => "Storage",
+            Section::Appearance => "Appearance",
+            Section::About => "About",
+        }
+    }
+}
+
+/// How a setting is drawn: a labelled row, or a block using the full width.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Row,
+    Block,
+}
+
+/// One entry of the window.
+#[derive(Copy, Clone, Debug)]
+pub struct Item {
+    pub section: Section,
+    /// Identifies the setting ([`is_default`], [`reset`], drawing); for
+    /// plain settings it is the `settings.toml` key.
+    pub key: &'static str,
+    pub label: &'static str,
+    /// One line under the control.
+    pub hint: &'static str,
+    /// More words the search finds it by.
+    pub keywords: &'static str,
+    /// Read only when the program starts.
+    pub restart: bool,
+    pub kind: Kind,
+}
+
+const fn row(
+    section: Section,
+    key: &'static str,
+    label: &'static str,
+    hint: &'static str,
+    keywords: &'static str,
+) -> Item {
+    Item { section, key, label, hint, keywords, restart: false, kind: Kind::Row }
+}
+
+const fn restart(mut i: Item) -> Item {
+    i.restart = true;
+    i
+}
+
+const fn block(mut i: Item) -> Item {
+    i.kind = Kind::Block;
+    i
+}
+
+use Section as S;
+
+/// Every entry, in display order.
+pub const ITEMS: &[Item] = &[
+    // General
+    row(
+        S::General,
+        "project_size",
+        "Default resolution",
+        "Size of new projects (File > New and untitled ones)",
+        "project size width height 1080p 4k vertical shorts",
+    ),
+    row(
+        S::General,
+        "project_fps",
+        "Default frame rate",
+        "Frame rate of new projects",
+        "project fps frames per second 60 30 120",
+    ),
+    row(
+        S::General,
+        "project_folder",
+        "Projects folder",
+        "Where the New Project dialog starts",
+        "folder directory location new project",
+    ),
+    row(
+        S::General,
+        "autosave_seconds",
+        "Autosave interval",
+        "Unsaved changes are written in the background at least this often (and 2 s after the last edit)",
+        "autosave backup crash recovery save",
+    ),
+    row(
+        S::General,
+        "recent_projects",
+        "Recent projects",
+        "How many the start screen lists",
+        "recent history start screen",
+    ),
+    restart(row(
+        S::General,
+        "language",
+        "Interface language",
+        "Only English exists so far",
+        "language locale translation",
+    )),
+    // Playback
+    row(
+        S::Playback,
+        "proxy_resolution",
+        "Proxy resolution",
+        "Proxies are used while scrubbing and for sources too heavy to play; changing it rebuilds them",
+        "proxy quality 540p 720p 1080p scrub",
+    ),
+    restart(row(
+        S::Playback,
+        "decoder",
+        "Video decoding",
+        "Automatic measures hardware (VAAPI) against software per source and keeps the faster one",
+        "hardware software vaapi gpu cpu decoder hwaccel",
+    )),
+    restart(row(
+        S::Playback,
+        "audio_device",
+        "Audio output",
+        "Device the preview plays through",
+        "sound speakers headphones output device cpal",
+    )),
+    row(
+        S::Playback,
+        "audio_scrub",
+        "Audio while scrubbing",
+        "Short snippets while dragging the playhead (Shift+S)",
+        "scrub audio snippets sound",
+    ),
+    row(
+        S::Playback,
+        "use_proxies",
+        "Default playback quality",
+        "What playback starts with; P switches for this session",
+        "proxies originals quality full playback",
+    ),
+    // Editing
+    row(
+        S::Editing,
+        "snapping",
+        "Snapping",
+        "Snap to clip edges, the playhead and markers on the timeline (N)",
+        "snap magnet timeline",
+    ),
+    row(
+        S::Editing,
+        "smart_guides",
+        "Smart guides",
+        "Snap layers, crops, zoom focus and blur regions on the preview (Shift+N, hold Alt to skip)",
+        "guides snap preview align",
+    ),
+    row(
+        S::Editing,
+        "transition_seconds",
+        "Transition length",
+        "Length of a new transition (Ctrl+D)",
+        "transition dissolve wipe default duration",
+    ),
+    row(
+        S::Editing,
+        "fade_seconds",
+        "Fade length",
+        "Length of a new fade from / to black at a free clip edge",
+        "fade black edge default duration",
+    ),
+    row(
+        S::Editing,
+        "image_seconds",
+        "Still image length",
+        "Length of an image when placed on the timeline",
+        "image still photo picture png jpg duration",
+    ),
+    row(
+        S::Editing,
+        "delete_ripples",
+        "Delete closes gaps",
+        "On: Delete ripple-deletes and Shift+Delete leaves the gap",
+        "ripple delete gap backspace",
+    ),
+    row(
+        S::Editing,
+        "camera_countdown",
+        "Camera countdown",
+        "Seconds before a camera take started with the button or Ctrl+Shift+R",
+        "camera record countdown zoom follow",
+    ),
+    row(
+        S::Editing,
+        "camera_rate",
+        "Camera recording speed",
+        "Play slower while recording a camera path for a steadier hand",
+        "camera record speed slow",
+    ),
+    // Keyboard
+    block(row(
+        S::Keyboard,
+        "keyboard",
+        "Keyboard shortcuts",
+        "",
+        "keys keymap bindings shortcuts rebind preset premiere resolve kdenlive shotcut capcut final cut",
+    )),
+    // Export
+    row(
+        S::Export,
+        "export_folder",
+        "Export folder",
+        "Where exports go unless the dialog picks another folder",
+        "folder directory output location",
+    ),
+    row(
+        S::Export,
+        "export_mode",
+        "Dialog mode",
+        "Simple picks the quality by file size; Advanced shows every option",
+        "simple advanced",
+    ),
+    row(
+        S::Export,
+        "export_quality",
+        "Quality (Simple)",
+        "Bitrate of Simple exports",
+        "quality bitrate size small balanced high",
+    ),
+    row(
+        S::Export,
+        "export_resolution",
+        "Resolution",
+        "Output size of new exports",
+        "preset resolution size 1080p 4k shorts vertical",
+    ),
+    row(S::Export, "export_fps", "Frame rate", "Output frame rate of new exports", "preset fps frames per second"),
+    row(
+        S::Export,
+        "export_codec",
+        "Video codec",
+        "H.264 plays everywhere; HEVC is smaller",
+        "codec h264 hevc h265 avc",
+    ),
+    row(
+        S::Export,
+        "export_container",
+        "Container",
+        "File type of Advanced exports (Simple always writes MP4)",
+        "container mp4 mkv mov format",
+    ),
+    row(
+        S::Export,
+        "export_encoder",
+        "Encoder",
+        "Automatic uses the GPU (VAAPI) and falls back to x264 / x265",
+        "encoder vaapi gpu hardware software x264 x265 amf",
+    ),
+    row(
+        S::Export,
+        "queue_restore",
+        "Unfinished exports at start",
+        "What happens to queued exports left by the last session",
+        "queue render restore resume",
+    ),
+    row(
+        S::Export,
+        "queue_show_on_add",
+        "Show the queue when adding",
+        "Open the render queue window for every export added to it",
+        "queue render window",
+    ),
+    // Captions
+    row(
+        S::Captions,
+        "caption_models_folder",
+        "Models folder",
+        "Where whisper models are kept (files are not moved when this changes)",
+        "whisper model folder directory",
+    ),
+    block(row(
+        S::Captions,
+        "caption_models",
+        "Models",
+        "",
+        "whisper download delete model size tiny base small medium large",
+    )),
+    row(S::Captions, "caption_model", "Default model", "Used by Generate captions (Ctrl+Shift+C)", "whisper model"),
+    row(
+        S::Captions,
+        "caption_language",
+        "Default language",
+        "Spoken language, or Automatic",
+        "language whisper auto english",
+    ),
+    row(
+        S::Captions,
+        "caption_gpu",
+        "Use the GPU",
+        "Run whisper on the GPU (Vulkan) when it works",
+        "gpu vulkan cpu whisper",
+    ),
+    // Sounds
+    row(
+        S::Sounds,
+        "sounds_folder",
+        "Sound effects folder",
+        "The folder the Sounds tab lists (searched recursively)",
+        "sfx sound effects library folder",
+    ),
+    // Storage
+    block(row(S::Storage, "cache_proxies", "Proxies", "", "cache disk space clear proxy")),
+    block(row(S::Storage, "cache_reverse", "Reverse renders", "", "cache disk space clear reversed")),
+    block(row(S::Storage, "cache_peaks", "Waveforms", "", "cache disk space clear peaks audio")),
+    block(row(S::Storage, "cache_thumbs", "Thumbnails", "", "cache memory clear filmstrip")),
+    block(row(S::Storage, "cache_queue", "Export queue", "", "cache disk space clear render queue snapshots")),
+    block(row(S::Storage, "cache_sounds", "Sound library index", "", "cache disk space clear sfx sounds index")),
+    // Appearance
+    row(
+        S::Appearance,
+        "accent",
+        "Accent colour",
+        "Playhead, selection and focus colour, from the palette",
+        "accent color colour theme palette mauve",
+    ),
+    row(S::Appearance, "ui_scale", "Interface scale", "Size of the whole interface", "ui scale zoom size dpi hidpi"),
+    row(S::Appearance, "font_scale", "Text size", "Size of body text, buttons and numbers", "font text size"),
+    row(S::Appearance, "compact", "Compact mode", "Tighter spacing in panels and lists", "compact dense spacing"),
+    // About
+    block(row(
+        S::About,
+        "about",
+        "About Void Editor",
+        "",
+        "about version licence license gpl gpu vaapi ffmpeg decoder links github log logs folder",
+    )),
+];
+
+/// Whether `item` shows for the search `query`: every word (case-insensitive)
+/// must appear in its label, description, keywords, key or section.
+pub fn matches(item: &Item, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let hay = format!("{} {} {} {} {}", item.label, item.hint, item.keywords, item.key, item.section.title())
+        .to_lowercase()
+        .replace('_', " ");
+    query.split_whitespace().all(|w| hay.contains(w))
+}
+
+/// The entries the search `query` shows, in display order.
+pub fn filtered(query: &str) -> Vec<&'static Item> {
+    ITEMS.iter().filter(|i| matches(i, query)).collect()
+}
+
+macro_rules! plain_fields {
+    ($($f:ident),* $(,)?) => {
+        /// Whether a plain settings key is at its default (`None`: not a plain key).
+        fn field_is_default(s: &Settings, d: &Settings, key: &str) -> Option<bool> {
+            match key {
+                $(stringify!($f) => Some(s.$f == d.$f),)*
+                _ => None,
+            }
+        }
+
+        /// Put a plain settings key back to its default; false if not a plain key.
+        fn reset_field(s: &mut Settings, d: &Settings, key: &str) -> bool {
+            match key {
+                $(stringify!($f) => { s.$f = d.$f.clone(); true })*
+                _ => false,
+            }
+        }
+    };
+}
+
+plain_fields!(
+    project_fps,
+    project_folder,
+    autosave_seconds,
+    recent_projects,
+    language,
+    proxy_resolution,
+    decoder,
+    audio_device,
+    audio_scrub,
+    use_proxies,
+    snapping,
+    smart_guides,
+    transition_seconds,
+    fade_seconds,
+    image_seconds,
+    delete_ripples,
+    camera_countdown,
+    camera_rate,
+    export_encoder,
+    queue_restore,
+    queue_show_on_add,
+    caption_models_folder,
+    caption_model,
+    caption_language,
+    caption_gpu,
+    sounds_folder,
+    accent,
+    ui_scale,
+    font_scale,
+    compact,
+);
+
+/// The export preferences' field behind an `export_*` key, as a string.
+fn export_value(p: &void_core::file::ExportPrefs, key: &str) -> Option<String> {
+    Some(match key {
+        // An empty path (nothing exported yet) is the dialog's default folder.
+        "export_folder" => match folder_of(&p.path) {
+            f if f.is_empty() => folder_of(&default_export_prefs().path),
+            f => f,
+        },
+        "export_mode" => p.simple.to_string(),
+        "export_quality" => p.quality.clone(),
+        "export_resolution" => p.resolution.clone(),
+        "export_fps" => p.fps.clone(),
+        "export_codec" => p.codec.clone(),
+        "export_container" => p.container.clone(),
+        _ => return None,
+    })
+}
+
+fn folder_of(path: &str) -> String {
+    Path::new(path).parent().map(|d| d.display().to_string()).unwrap_or_default()
+}
+
+/// `p` as the export dialog reads it (empty or legacy values filled in).
+fn normalized(p: &void_core::file::ExportPrefs) -> void_core::file::ExportPrefs {
+    crate::export_ui::ExportDialog::from_prefs(p).prefs()
+}
+
+/// The export preferences as a fresh dialog has them.
+fn default_export_prefs() -> void_core::file::ExportPrefs {
+    crate::export_ui::ExportDialog::default().prefs()
+}
+
+/// Whether the setting `key` has its default value. Entries without a value
+/// (storage, about, the keyboard block) count as default.
+pub fn is_default(s: &Settings, key: &str) -> bool {
+    let d = Settings::default();
+    if let Some(v) = field_is_default(s, &d, key) {
+        return v;
+    }
+    match key {
+        "project_size" => (s.project_width, s.project_height) == (d.project_width, d.project_height),
+        // Through the dialog, so old or empty values compare as the dialog reads them.
+        _ => match (export_value(&normalized(&s.export), key), export_value(&default_export_prefs(), key)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        },
+    }
+}
+
+/// Put the setting `key` back to its default in `s` (pure: the caller applies
+/// it to the running program). Returns false for keys without a value.
+pub fn reset(s: &mut Settings, key: &str) -> bool {
+    let d = Settings::default();
+    if reset_field(s, &d, key) {
+        return true;
+    }
+    if key == "project_size" {
+        (s.project_width, s.project_height) = (d.project_width, d.project_height);
+        return true;
+    }
+    let def = default_export_prefs();
+    let p = &mut s.export;
+    match key {
+        "export_folder" => {
+            let name = Path::new(&p.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            p.path = Path::new(&folder_of(&def.path)).join(name).display().to_string();
+        }
+        "export_mode" => p.simple = def.simple,
+        "export_quality" => p.quality = def.quality,
+        "export_resolution" => p.resolution = def.resolution,
+        "export_fps" => p.fps = def.fps,
+        "export_codec" => p.codec = def.codec,
+        "export_container" => p.container = def.container,
+        _ => return false,
+    }
+    true
+}
+
+/// Reset every setting of the window ([`reset`] for each entry).
+pub fn reset_all(s: &mut Settings) {
+    for item in ITEMS {
+        reset(s, item.key);
+    }
+}
+
+/// Values read when the program started, to tell when a restart is needed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Started {
+    pub decoder: String,
+    pub audio_device: String,
+    pub language: String,
+}
+
+impl Started {
+    pub fn of(s: &Settings) -> Self {
+        Self { decoder: s.decoder.clone(), audio_device: s.audio_device.clone(), language: s.language.clone() }
+    }
+
+    /// The restart-only setting `key` differs from what is running.
+    pub fn differs(&self, s: &Settings, key: &str) -> bool {
+        match key {
+            "decoder" => s.decoder != self.decoder,
+            "audio_device" => s.audio_device != self.audio_device,
+            "language" => s.language != self.language,
+            _ => false,
+        }
+    }
+}
+
+/// System facts for the About section, gathered off the UI thread.
+#[derive(Clone, Debug, Default)]
+pub struct AboutInfo {
+    pub ffmpeg_libs: String,
+    pub ffmpeg_cli: String,
+    pub hw_decode: bool,
+    pub vaapi_h264: bool,
+    pub vaapi_hevc: bool,
+}
+
+fn gather_about() -> AboutInfo {
+    let cli = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-version"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.lines().next().map(str::to_string))
+        .unwrap_or_else(|| "not found (exports and proxies need the ffmpeg program)".into());
+    AboutInfo {
+        ffmpeg_libs: void_media::ffmpeg_version(),
+        ffmpeg_cli: cli,
+        hw_decode: void_media::hw_decode_available(),
+        vaapi_h264: void_engine::export::vaapi_works(Codec::H264, 1920, 1080),
+        vaapi_hevc: void_engine::export::vaapi_works(Codec::Hevc, 1920, 1080),
+    }
+}
+
+/// A cache folder of the Storage section.
+fn cache_path(app: &EditorApp, key: &str) -> Option<PathBuf> {
+    let cache = || dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
+    Some(match key {
+        "cache_proxies" => app.proxies.cache_dir().to_path_buf(),
+        "cache_reverse" => app.reverse.cache_dir().to_path_buf(),
+        "cache_peaks" => cache().join("peaks"),
+        "cache_queue" => void_engine::queue::default_dir(),
+        "cache_sounds" => cache().join("sounds"),
+        _ => return None,
+    })
+}
+
+/// Bytes in `dir` and below (missing = 0). Symbolic links are not followed.
+pub fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .filter_map(|e| e.ok())
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Delete the files and folders inside `dir` (the folder itself stays).
+pub fn clear_dir(dir: &Path) -> std::io::Result<()> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+    for e in entries.filter_map(|e| e.ok()) {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            std::fs::remove_dir_all(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// "1.2 GB", "340 MB", "12 KB".
+pub fn bytes_label(b: u64) -> String {
+    let b = b as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{:.0} MB", b / 1e6)
+    } else if b >= 1e3 {
+        format!("{:.0} KB", b / 1e3)
+    } else {
+        format!("{b:.0} bytes")
+    }
+}
+
+/// State of the window.
+pub struct PrefsUi {
+    pub open: bool,
+    pub section: Section,
+    pub query: String,
+    /// "Reset all settings" waits for confirmation.
+    confirm_reset_all: bool,
+    /// What the program started with (restart-only settings).
+    pub started: Started,
+    /// Cache sizes by Storage key, and the scan filling them.
+    sizes: HashMap<&'static str, u64>,
+    sizes_rx: Option<Receiver<Vec<(&'static str, u64)>>>,
+    sizes_stale: bool,
+    /// Audio output devices (listed once, off the UI thread).
+    devices: Option<Vec<String>>,
+    devices_rx: Option<Receiver<Vec<String>>>,
+    about: Option<AboutInfo>,
+    about_rx: Option<Receiver<AboutInfo>>,
+    message: Option<String>,
+    /// The theme file's own accent (the "Theme" swatch), loaded once.
+    theme_accent: Option<egui::Color32>,
+}
+
+impl Default for PrefsUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            section: Section::General,
+            query: String::new(),
+            confirm_reset_all: false,
+            started: Started::default(),
+            sizes: HashMap::new(),
+            sizes_rx: None,
+            sizes_stale: true,
+            devices: None,
+            devices_rx: None,
+            about: None,
+            about_rx: None,
+            message: None,
+            theme_accent: None,
+        }
+    }
+}
+
+impl PrefsUi {
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+        self.confirm_reset_all = false;
+        self.sizes_stale = true;
+    }
+
+    /// Open at `section` (the F1 quick view's "Change shortcuts…").
+    pub fn open_at(&mut self, section: Section) {
+        self.open = true;
+        self.section = section;
+        self.query.clear();
+        self.sizes_stale = true;
+    }
+
+    /// Every section with the number of entries the search shows in it.
+    pub fn visible_sections(&self) -> Vec<(Section, usize)> {
+        let hits = filtered(&self.query);
+        Section::ALL.iter().map(|&s| (s, hits.iter().filter(|i| i.section == s).count())).collect()
+    }
+
+    /// Start listing what the section needs in the background.
+    fn poll(&mut self, app_dirs: Vec<(&'static str, PathBuf)>, wanted: &[&Item]) {
+        if let Some(rx) = &self.sizes_rx
+            && let Ok(sizes) = rx.try_recv()
+        {
+            self.sizes = sizes.into_iter().collect();
+            self.sizes_rx = None;
+        }
+        if wanted.iter().any(|i| i.section == Section::Storage) && self.sizes_stale && self.sizes_rx.is_none() {
+            self.sizes_stale = false;
+            let (tx, rx) = channel();
+            std::thread::Builder::new()
+                .name("prefs-sizes".into())
+                .spawn(move || {
+                    let _ = tx.send(app_dirs.into_iter().map(|(k, d)| (k, dir_size(&d))).collect());
+                })
+                .ok();
+            self.sizes_rx = Some(rx);
+        }
+        if let Some(rx) = &self.devices_rx
+            && let Ok(d) = rx.try_recv()
+        {
+            self.devices = Some(d);
+            self.devices_rx = None;
+        }
+        if wanted.iter().any(|i| i.key == "audio_device") && self.devices.is_none() && self.devices_rx.is_none() {
+            let (tx, rx) = channel();
+            std::thread::Builder::new()
+                .name("prefs-devices".into())
+                .spawn(move || {
+                    let _ = tx.send(void_audio::output_device_names());
+                })
+                .ok();
+            self.devices_rx = Some(rx);
+        }
+        if let Some(rx) = &self.about_rx
+            && let Ok(a) = rx.try_recv()
+        {
+            self.about = Some(a);
+            self.about_rx = None;
+        }
+        if wanted.iter().any(|i| i.section == Section::About) && self.about.is_none() && self.about_rx.is_none() {
+            let (tx, rx) = channel();
+            std::thread::Builder::new()
+                .name("prefs-about".into())
+                .spawn(move || {
+                    let _ = tx.send(gather_about());
+                })
+                .ok();
+            self.about_rx = Some(rx);
+        }
+    }
+
+    /// Something is still being gathered in the background (keep repainting).
+    fn waiting(&self) -> bool {
+        self.sizes_rx.is_some() || self.devices_rx.is_some() || self.about_rx.is_some()
+    }
+}
+
+/// Draw the window (call every frame).
+pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
+    if !app.prefs.open {
+        return;
+    }
+    // The Keyboard section's key caps take the presses before anything else.
+    if app.prefs.section == Section::Keyboard || !app.prefs.query.trim().is_empty() {
+        app.shortcuts.capture_keys(ctx, &mut app.keymap);
+    }
+    let theme = app.theme.clone();
+    let shown: Vec<&'static Item> = if app.prefs.query.trim().is_empty() {
+        ITEMS.iter().filter(|i| i.section == app.prefs.section).collect()
+    } else {
+        filtered(&app.prefs.query)
+    };
+    let dirs: Vec<(&'static str, PathBuf)> = if shown.iter().any(|i| i.section == Section::Storage) {
+        ITEMS.iter().filter_map(|i| cache_path(app, i.key).map(|d| (i.key, d))).collect()
+    } else {
+        vec![]
+    };
+    app.prefs.poll(dirs, &shown);
+    if app.prefs.waiting() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    let mut open = true;
+    egui::Window::new("Preferences")
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size(PREFS_SIZE)
+        .show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(NAV_W, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(NAV_W);
+                    nav(app, ui, &theme);
+                });
+                ui.separator();
+                let body_w = ui.available_width().min(PREFS_SIZE.x - NAV_W - 2.0 * crate::style::S16);
+                ui.allocate_ui_with_layout(Vec2::new(body_w, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(body_w);
+                    // The keyboard list scrolls by itself (its search box stays put).
+                    if shown.len() == 1 && shown[0].key == "keyboard" {
+                        body(app, ui, &theme, &shown);
+                    } else {
+                        egui::ScrollArea::vertical().id_salt("prefs-body").auto_shrink([false, false]).show(ui, |ui| {
+                            body(app, ui, &theme, &shown);
+                        });
+                    }
+                });
+            });
+        });
+    if !open {
+        app.prefs.open = false;
+        app.shortcuts.cancel();
+    }
+}
+
+/// The left column: search, section list, Reset all.
+fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+    let r = &theme.roles;
+    let search = egui::TextEdit::singleline(&mut app.prefs.query).hint_text("Search settings").desired_width(NAV_W);
+    let resp = crate::widgets::field(ui, search);
+    if resp.changed() {
+        app.shortcuts.cancel();
+    }
+    ui.add_space(crate::style::S8);
+    let searching = !app.prefs.query.trim().is_empty();
+    for (section, hits) in app.prefs.visible_sections() {
+        let current = !searching && app.prefs.section == section;
+        let ink = if current {
+            r.accent
+        } else if searching && hits == 0 {
+            r.text_disabled
+        } else {
+            r.text
+        };
+        let text =
+            if searching && hits > 0 { format!("{}  ({hits})", section.title()) } else { section.title().to_string() };
+        let row = egui::Button::new(RichText::new(text).color(ink))
+            .fill(if current { theme.accent_fill() } else { egui::Color32::TRANSPARENT })
+            .frame_when_inactive(current)
+            .min_size(Vec2::new(NAV_W, crate::style::CONTROL_H + 2.0));
+        if ui.add(row).clicked() {
+            app.prefs.section = section;
+            app.prefs.query.clear();
+            app.prefs.sizes_stale = true;
+            app.shortcuts.cancel();
+        }
+    }
+    ui.add_space(crate::style::S16);
+    if app.prefs.confirm_reset_all {
+        ui.label(
+            RichText::new("Reset every setting in this window to its default? Shortcuts, saved caption styles and starred sounds are kept.")
+                .size(crate::style::TEXT_SMALL)
+                .color(r.warning),
+        );
+        ui.horizontal(|ui| {
+            if crate::widgets::danger_button(ui, theme, "Reset all").clicked() {
+                reset_all_settings(app, ui.ctx());
+                app.prefs.confirm_reset_all = false;
+            }
+            if ui.button("Cancel").clicked() {
+                app.prefs.confirm_reset_all = false;
+            }
+        });
+    } else if ui.button("Reset all settings…").clicked() {
+        app.prefs.confirm_reset_all = true;
+    }
+    if let Some(m) = &app.prefs.message {
+        ui.add_space(crate::style::S4);
+        ui.add(egui::Label::new(RichText::new(m).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap());
+    }
+    if let Some(path) = Settings::path() {
+        ui.add_space(crate::style::S8);
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("Saved to {}", path.display()))
+                    .size(crate::style::TEXT_MICRO)
+                    .color(r.text_disabled),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// The right column: the entries of the section (or the search matches).
+fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static Item]) {
+    let r = &theme.roles;
+    crate::widgets::dialog_spacing(ui);
+    let searching = !app.prefs.query.trim().is_empty();
+    if shown.is_empty() {
+        ui.label(RichText::new("No setting matches.").color(r.text_hint));
+        return;
+    }
+    let mut section = None;
+    for item in shown {
+        if section != Some(item.section) {
+            section = Some(item.section);
+            if searching || item.kind == Kind::Row || item.section == Section::Storage {
+                if searching {
+                    crate::widgets::section(ui, theme, item.section.title());
+                } else {
+                    ui.label(
+                        RichText::new(item.section.title())
+                            .font(crate::style::semibold(crate::style::TEXT_TITLE))
+                            .color(r.text),
+                    );
+                    ui.add_space(crate::style::S4);
+                }
+            }
+        }
+        match item.kind {
+            Kind::Row => setting_row(app, ui, theme, item),
+            Kind::Block => block_item(app, ui, theme, item),
+        }
+    }
+}
+
+/// A labelled setting: label (and restart note), control, Reset; the hint below.
+fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
+    let r = &theme.roles;
+    let changed_restart = item.restart && app.prefs.started.differs(&app.settings, item.key);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ui.spacing().interact_size.y), egui::Sense::hover());
+        ui.painter().with_clip_rect(rect).text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            item.label,
+            egui::FontId::proportional(crate::style::TEXT_BODY),
+            r.text,
+        );
+        let control_w = (ui.available_width() - crate::style::ICON_BUTTON - crate::style::S8).max(100.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(control_w, ui.spacing().interact_size.y),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_min_width(control_w);
+                control(app, ui, theme, item.key)
+            },
+        );
+        let default = is_default(&app.settings, item.key);
+        let tip = if default { "This is the default" } else { "Reset to the default" };
+        let resp = ui.add_enabled_ui(!default, |ui| {
+            crate::widgets::icon_button(ui, theme, crate::icons::Icon::Reset, || tip.to_string())
+        });
+        if resp.inner.clicked() {
+            reset_item(app, item.key, ui.ctx());
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        let mut hint = item.hint.to_string();
+        if changed_restart {
+            hint = format!("{hint}. Restart Void Editor to apply.");
+        } else if item.restart {
+            hint = format!("{hint}. Applies after a restart.");
+        }
+        let color = if changed_restart { r.warning } else { r.text_hint };
+        ui.add(egui::Label::new(RichText::new(hint).size(crate::style::TEXT_SMALL).color(color)).wrap());
+    });
+    ui.add_space(crate::style::S4);
+}
+
+/// Reset one entry and apply it.
+fn reset_item(app: &mut EditorApp, key: &str, ctx: &egui::Context) {
+    let before = app.settings.clone();
+    if reset(&mut app.settings, key) {
+        apply(app, &before, ctx);
+    }
+}
+
+/// Reset every entry and apply it.
+fn reset_all_settings(app: &mut EditorApp, ctx: &egui::Context) {
+    let before = app.settings.clone();
+    reset_all(&mut app.settings);
+    apply(app, &before, ctx);
+    app.prefs.message = Some("Every setting is back to its default.".into());
+}
+
+/// Make the running program follow `app.settings` where it differs from
+/// `before`, then save. The one place settings changed in this window take
+/// effect; each branch calls what the old control called.
+pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
+    let s = app.settings.clone();
+    if s.proxy_resolution != before.proxy_resolution {
+        app.settings.proxy_resolution = before.proxy_resolution.clone();
+        app.set_proxy_resolution(s.proxy_resolution());
+        app.settings.proxy_resolution = s.proxy_resolution.clone();
+    }
+    if s.audio_scrub != before.audio_scrub {
+        app.player.set_audio_scrub(s.audio_scrub);
+    }
+    if s.use_proxies != before.use_proxies && app.use_proxies != s.use_proxies {
+        app.use_proxies = s.use_proxies;
+        app.proxy_changes = None;
+    }
+    app.snapping = s.snapping;
+    app.default_fps = void_core::Rational::new(s.project_fps.clamp(1, 240), 1);
+    app.session.recent_max = s.recent_projects;
+    app.session.autosave_interval = s.autosave_interval();
+    if s.accent != before.accent || s.font_scale != before.font_scale || s.compact != before.compact {
+        app.reload_theme(ctx);
+    }
+    if s.ui_scale != before.ui_scale {
+        ctx.set_zoom_factor(s.ui_scale.clamp(0.5, 3.0));
+    }
+    if s.caption_models_folder != before.caption_models_folder {
+        void_captions::model::set_models_dir(s.caption_models_folder.clone());
+        app.captions.refresh_models();
+    }
+    if s.sounds_folder != before.sounds_folder {
+        app.sounds.stop_preview(&app.player);
+        if app.sounds.has_library() || s.sounds_folder.is_none() {
+            app.sounds.set_folder(s.sounds_folder.as_deref());
+        }
+    }
+    if s.export_encoder != before.export_encoder {
+        app.export.force_software = s.export_encoder == "software";
+        app.export.software_fallback = s.export_encoder != "vaapi";
+        app.settings.export.software_fallback = app.export.software_fallback;
+    }
+    if app.settings.export != before.export {
+        // The dialog holds the live export settings; settings.export mirrors it.
+        app.export.apply_prefs(&app.settings.export.clone());
+        app.settings.export = app.export.prefs();
+    }
+    if s.audio_device != before.audio_device {
+        void_audio::set_preferred_device(Some(s.audio_device.clone()));
+    }
+    app.settings.save();
+}
+
+/// Edit `app.settings` with `f`, then [`apply`] the change.
+fn change(app: &mut EditorApp, ctx: &egui::Context, f: impl FnOnce(&mut Settings)) {
+    let before = app.settings.clone();
+    f(&mut app.settings);
+    if app.settings.to_toml() != before.to_toml() {
+        apply(app, &before, ctx);
+    }
+}
+
+/// A dropdown of `(value, label)` options; returns the picked value when it changed.
+fn combo<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    id: &str,
+    current: &T,
+    options: &[(T, String)],
+    width: f32,
+) -> Option<T> {
+    let label = options.iter().find(|(v, _)| v == current).map_or_else(|| "Custom".to_string(), |(_, l)| l.clone());
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(id).selected_text(label).width(width).show_ui(ui, |ui| {
+        for (v, l) in options {
+            if ui.selectable_label(v == current, l).clicked() && v != current {
+                picked = Some(v.clone());
+            }
+        }
+    });
+    picked
+}
+
+/// A number field committing on every change.
+fn number<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    suffix: &str,
+    speed: f64,
+    decimals: usize,
+) -> bool {
+    let dv = egui::DragValue::new(value).range(range).suffix(suffix).speed(speed).fixed_decimals(decimals);
+    crate::widgets::field(ui, dv).changed()
+}
+
+/// A folder row: the path, Choose…, and Open.
+fn folder_row(ui: &mut egui::Ui, theme: &Theme, path: Option<&Path>, empty: &str) -> (bool, bool) {
+    let text = path.map_or_else(|| empty.to_string(), |p| p.display().to_string());
+    let size = Vec2::new((ui.available_width() - 150.0).max(80.0), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(size.x);
+        let label = RichText::new(&text).font(crate::style::mono(crate::style::TEXT_SMALL)).color(theme.roles.text);
+        ui.add(egui::Label::new(label).truncate()).on_hover_text(&text);
+    });
+    let choose = ui.button("Choose…").clicked();
+    let open = ui.add_enabled(path.is_some_and(|p| p.is_dir()), egui::Button::new("Open")).clicked();
+    (choose, open)
+}
+
+/// The control of a row entry.
+fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
+    let ctx = ui.ctx().clone();
+    let s = app.settings.clone();
+    match key {
+        "project_size" => {
+            let options: Vec<((u32, u32), String)> =
+                crate::new_project::RESOLUTIONS.iter().map(|(l, w, h)| ((*w, *h), l.to_string())).collect();
+            let mut size = (s.project_width, s.project_height);
+            if let Some(v) = combo(ui, "prefs-size", &size, &options, 200.0) {
+                size = v;
+            }
+            let (mut w, mut h) = size;
+            let a = number(ui, &mut w, 16..=8192, "", 2.0, 0);
+            ui.label("×");
+            let b = number(ui, &mut h, 16..=8192, "", 2.0, 0);
+            if a || b || size != (s.project_width, s.project_height) {
+                change(app, &ctx, |s| {
+                    s.project_width = w - w % 2;
+                    s.project_height = h - h % 2;
+                });
+            }
+        }
+        "project_fps" => {
+            let options: Vec<(i64, String)> =
+                crate::new_project::FRAME_RATES.iter().map(|f| (*f, format!("{f} fps"))).collect();
+            let mut fps = s.project_fps;
+            if let Some(v) = combo(ui, "prefs-fps", &fps, &options, 120.0) {
+                fps = v;
+            }
+            number(ui, &mut fps, 1..=240, " fps", 0.2, 0);
+            if fps != s.project_fps {
+                change(app, &ctx, |s| s.project_fps = fps);
+            }
+        }
+        "project_folder" => {
+            let (choose, open) = folder_row(ui, theme, s.project_folder.as_deref(), "Videos folder (last one used)");
+            if choose {
+                let start = s.project_folder.clone();
+                app.dialogs.show(crate::file_dialog::Purpose::ProjectsFolder, move || {
+                    crate::file_dialog::pick_folder("Projects folder", start.as_deref()).into_iter().collect()
+                });
+            }
+            if open && let Some(p) = &s.project_folder {
+                crate::queue_ui::open_folder(p);
+            }
+        }
+        "autosave_seconds" => {
+            let mut v = s.autosave_seconds;
+            if number(ui, &mut v, 5..=3600, " s", 1.0, 0) {
+                change(app, &ctx, |s| s.autosave_seconds = v);
+            }
+        }
+        "recent_projects" => {
+            let mut v = s.recent_projects;
+            if number(ui, &mut v, 0..=crate::session::RECENT_LIMIT, "", 0.1, 0) {
+                change(app, &ctx, |s| s.recent_projects = v);
+            }
+        }
+        "language" => {
+            let options = [("en".to_string(), "English".to_string())];
+            if let Some(v) = combo(ui, "prefs-lang", &s.language, &options, 160.0) {
+                change(app, &ctx, |s| s.language = v);
+            }
+        }
+        "proxy_resolution" => {
+            let mut res = s.proxy_resolution();
+            let options = void_engine::ProxyResolution::ALL.map(|r| (r, r.label()));
+            if crate::widgets::segmented(ui, theme, &mut res, &options) {
+                change(app, &ctx, |s| s.set_proxy_resolution(res));
+            }
+        }
+        "decoder" => {
+            let mut v = if s.decoder == "software" { 1 } else { 0 };
+            if crate::widgets::segmented(ui, theme, &mut v, &[(0, "Automatic"), (1, "Software only")]) {
+                change(app, &ctx, |s| s.decoder = if v == 1 { "software" } else { "auto" }.into());
+            }
+        }
+        "audio_device" => {
+            let mut options = vec![(String::new(), "System default".to_string())];
+            match &app.prefs.devices {
+                Some(list) => options.extend(list.iter().map(|d| (d.clone(), d.clone()))),
+                None => {
+                    ui.spinner();
+                }
+            }
+            if !s.audio_device.is_empty() && !options.iter().any(|(v, _)| *v == s.audio_device) {
+                options.push((s.audio_device.clone(), format!("{} (not found)", s.audio_device)));
+            }
+            if let Some(v) = combo(ui, "prefs-audio", &s.audio_device, &options, 320.0) {
+                change(app, &ctx, |s| s.audio_device = v);
+            }
+        }
+        "audio_scrub" => toggle(app, ui, &ctx, s.audio_scrub, "Play snippets", |s, v| s.audio_scrub = v),
+        "use_proxies" => {
+            let mut v = s.use_proxies;
+            if crate::widgets::segmented(
+                ui,
+                theme,
+                &mut v,
+                &[(true, "Proxies when they help"), (false, "Originals only")],
+            ) {
+                change(app, &ctx, |s| s.use_proxies = v);
+            }
+        }
+        "snapping" => toggle(app, ui, &ctx, s.snapping, "Snap on the timeline", |s, v| s.snapping = v),
+        "smart_guides" => toggle(app, ui, &ctx, s.smart_guides, "Snap on the preview", |s, v| s.smart_guides = v),
+        "transition_seconds" => {
+            let mut v = s.transition_seconds;
+            if number(ui, &mut v, 0.05..=void_core::MAX_TRANSITION_SECONDS, " s", 0.01, 2) {
+                change(app, &ctx, |s| s.transition_seconds = v);
+            }
+        }
+        "fade_seconds" => {
+            let mut v = s.fade_seconds;
+            if number(ui, &mut v, 0.05..=void_core::MAX_TRANSITION_SECONDS, " s", 0.01, 2) {
+                change(app, &ctx, |s| s.fade_seconds = v);
+            }
+        }
+        "image_seconds" => {
+            let mut v = s.image_seconds;
+            if number(ui, &mut v, 0.1..=3600.0, " s", 0.1, 1) {
+                change(app, &ctx, |s| s.image_seconds = v);
+            }
+        }
+        "delete_ripples" => toggle(app, ui, &ctx, s.delete_ripples, "Delete ripples", |s, v| s.delete_ripples = v),
+        "camera_countdown" => {
+            let mut v = s.camera_countdown;
+            let options: Vec<(u32, String)> = crate::camera_ui::COUNTDOWNS
+                .iter()
+                .map(|n| (*n, if *n == 0 { "Off".to_string() } else { format!("{n} s") }))
+                .collect();
+            let labels: Vec<(u32, &str)> = options.iter().map(|(n, l)| (*n, l.as_str())).collect();
+            if crate::widgets::segmented(ui, theme, &mut v, &labels) {
+                change(app, &ctx, |s| s.camera_countdown = v);
+            }
+        }
+        "camera_rate" => {
+            let mut v = s.camera_rate;
+            if crate::widgets::segmented(ui, theme, &mut v, &[(100, "100%"), (50, "50%"), (25, "25%")]) {
+                change(app, &ctx, |s| s.camera_rate = v);
+            }
+        }
+        "export_folder" => {
+            let folder = folder_of(&s.export.path);
+            let path = (!folder.is_empty()).then(|| PathBuf::from(&folder));
+            let (choose, open) = folder_row(ui, theme, path.as_deref(), "Videos folder");
+            if choose {
+                let start = path.clone();
+                app.dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
+                    crate::file_dialog::pick_folder("Export folder", start.as_deref()).into_iter().collect()
+                });
+            }
+            if open && let Some(p) = &path {
+                crate::queue_ui::open_folder(p);
+            }
+        }
+        "export_mode" => {
+            let mut v = s.export.simple;
+            if crate::widgets::segmented(ui, theme, &mut v, &[(true, "Simple"), (false, "Advanced")]) {
+                change(app, &ctx, |s| s.export.simple = v);
+            }
+        }
+        "export_quality" => {
+            let options: Vec<(String, String)> =
+                Quality::ALL.iter().map(|q| (q.key().to_string(), q.label().to_string())).collect();
+            if let Some(v) = combo(ui, "prefs-quality", &s.export.quality, &options, 200.0) {
+                change(app, &ctx, |s| s.export.quality = v);
+            }
+        }
+        "export_resolution" => {
+            let mut options = vec![("match".to_string(), "Match project".to_string())];
+            options.extend(crate::export_ui::SIZES.iter().map(|(l, w, h)| (format!("{w}x{h}"), l.to_string())));
+            if let Some(v) = combo(ui, "prefs-res", &s.export.resolution, &options, 240.0) {
+                change(app, &ctx, |s| s.export.resolution = v);
+            }
+        }
+        "export_fps" => {
+            let mut options = vec![("match".to_string(), "Match project".to_string())];
+            options.extend(crate::export_ui::FRAME_RATES.iter().map(|f| (f.to_string(), format!("{f} fps"))));
+            if let Some(v) = combo(ui, "prefs-efps", &s.export.fps, &options, 160.0) {
+                change(app, &ctx, |s| s.export.fps = v);
+            }
+        }
+        "export_codec" => {
+            let mut v = s.export.codec.clone();
+            let options = [("h264".to_string(), "H.264"), ("hevc".to_string(), "HEVC")];
+            let labels: Vec<(&str, &str)> = options.iter().map(|(k, l)| (k.as_str(), *l)).collect();
+            let mut pick = v.as_str();
+            if crate::widgets::segmented(ui, theme, &mut pick, &labels) {
+                v = pick.to_string();
+                change(app, &ctx, |s| s.export.codec = v);
+            }
+        }
+        "export_container" => {
+            let options: Vec<(String, String)> =
+                Container::ALL.iter().map(|c| (c.ext().to_string(), c.label().to_string())).collect();
+            if let Some(v) = combo(ui, "prefs-container", &s.export.container, &options, 160.0) {
+                change(app, &ctx, |s| s.export.container = v);
+            }
+        }
+        "export_encoder" => {
+            let mut v = s.export_encoder.as_str();
+            let options =
+                [("auto", "Automatic"), ("vaapi", "GPU only (VAAPI)"), ("software", "Software (x264 / x265)")];
+            if crate::widgets::segmented(ui, theme, &mut v, &options) {
+                let v = v.to_string();
+                change(app, &ctx, |s| s.export_encoder = v);
+            }
+        }
+        "queue_restore" => {
+            let mut v = s.queue_restore.as_str();
+            let options = [("ask", "Ask"), ("resume", "Resume"), ("discard", "Discard")];
+            if crate::widgets::segmented(ui, theme, &mut v, &options) {
+                let v = v.to_string();
+                change(app, &ctx, |s| s.queue_restore = v);
+            }
+        }
+        "queue_show_on_add" => {
+            toggle(app, ui, &ctx, s.queue_show_on_add, "Open the window", |s, v| s.queue_show_on_add = v)
+        }
+        "caption_models_folder" => {
+            let shown = void_captions::model::models_dir();
+            let (choose, open) = folder_row(ui, theme, Some(&shown), "");
+            if choose {
+                app.dialogs.show(crate::file_dialog::Purpose::ModelsFolder, move || {
+                    crate::file_dialog::pick_folder("Whisper models folder", Some(&shown)).into_iter().collect()
+                });
+            }
+            if open {
+                let dir = void_captions::model::models_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                crate::queue_ui::open_folder(&dir);
+            }
+        }
+        "caption_model" => {
+            let options: Vec<(String, String)> = void_captions::Model::ALL
+                .iter()
+                .map(|m| (m.id().to_string(), format!("{} ({})", m.label(), m.size_label())))
+                .collect();
+            if let Some(v) = combo(ui, "prefs-model", &s.caption_model, &options, 240.0) {
+                change(app, &ctx, |s| s.caption_model = v);
+            }
+        }
+        "caption_language" => {
+            let mut v = s.caption_language.clone();
+            let auto = v == "auto";
+            let mut a = auto;
+            if ui.checkbox(&mut a, "Automatic").changed() {
+                v = if a { "auto".into() } else { "en".into() };
+            }
+            if !a {
+                let edit = egui::TextEdit::singleline(&mut v).desired_width(60.0).hint_text("en");
+                crate::widgets::field(ui, edit).on_hover_text("A language code such as en, de, fr, es, ja");
+            }
+            let v = v.trim().to_lowercase();
+            if v != s.caption_language && !v.is_empty() {
+                change(app, &ctx, |s| s.caption_language = v);
+            }
+        }
+        "caption_gpu" => toggle(app, ui, &ctx, s.caption_gpu, "Vulkan when available", |s, v| s.caption_gpu = v),
+        "sounds_folder" => {
+            let (choose, open) = folder_row(ui, theme, s.sounds_folder.as_deref(), "Not set");
+            if choose {
+                crate::sounds_ui::choose_folder(app);
+            }
+            if open && let Some(p) = &s.sounds_folder {
+                crate::queue_ui::open_folder(p);
+            }
+            if s.sounds_folder.is_some() && ui.button("Rescan").clicked() {
+                app.sounds.set_folder(s.sounds_folder.as_deref());
+            }
+        }
+        "accent" => {
+            for (name, label, _) in crate::theme::ACCENTS {
+                let colour = if name.is_empty() {
+                    *app.prefs.theme_accent.get_or_insert_with(|| crate::theme::Theme::load().roles.accent)
+                } else {
+                    theme.palette.get(*name).copied().unwrap_or(theme.roles.accent)
+                };
+                let on = s.accent == *name;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
+                let p = ui.painter();
+                p.circle_filled(rect.center(), 7.0, colour);
+                if on || resp.hovered() {
+                    p.circle_stroke(
+                        rect.center(),
+                        9.5,
+                        egui::Stroke::new(1.5, if on { theme.roles.text } else { theme.roles.border }),
+                    );
+                }
+                let tip = if name.is_empty() { "The theme file's accent".to_string() } else { label.to_string() };
+                if resp.on_hover_text(tip).clicked() && !on {
+                    let v = name.to_string();
+                    change(app, &ctx, |s| s.accent = v);
+                }
+            }
+        }
+        "ui_scale" => {
+            let mut v = s.ui_scale;
+            let options: Vec<(f32, String)> =
+                [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0].iter().map(|f| (*f, format!("{:.0}%", f * 100.0))).collect();
+            if let Some(n) = combo(ui, "prefs-scale", &v, &options, 120.0) {
+                v = n;
+                change(app, &ctx, |s| s.ui_scale = v);
+            }
+        }
+        "font_scale" => {
+            let options: Vec<(f32, String)> =
+                crate::style::FONT_SCALES.iter().map(|f| (*f, format!("{:.0}%", f * 100.0))).collect();
+            if let Some(v) = combo(ui, "prefs-font", &s.font_scale, &options, 120.0) {
+                change(app, &ctx, |s| s.font_scale = v);
+            }
+        }
+        "compact" => toggle(app, ui, &ctx, s.compact, "Compact spacing", |s, v| s.compact = v),
+        _ => {}
+    }
+}
+
+/// A checkbox bound to a boolean setting.
+fn toggle(
+    app: &mut EditorApp,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    value: bool,
+    text: &str,
+    set: impl FnOnce(&mut Settings, bool),
+) {
+    let mut v = value;
+    if ui.checkbox(&mut v, text).changed() {
+        change(app, ctx, |s| set(s, v));
+    }
+}
+
+/// Entries drawn across the full width: the keyboard editor, the model
+/// list, the cache rows and About.
+fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
+    match item.key {
+        "keyboard" if !app.prefs.query.trim().is_empty() => {
+            // While searching: point at the Keyboard page, filtered the same way.
+            let query = app.prefs.query.trim().to_lowercase();
+            let hits = crate::keymap::Action::ALL
+                .iter()
+                .filter(|&&a| crate::shortcuts_ui::matches(&query, a, &app.keymap))
+                .count();
+            ui.horizontal(|ui| {
+                ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+                let text = if hits > 0 {
+                    format!("Show {hits} matching shortcut{}", if hits == 1 { "" } else { "s" })
+                } else {
+                    "Open keyboard shortcuts".to_string()
+                };
+                if ui.button(text).clicked() {
+                    app.shortcuts.query = if hits > 0 { query.clone() } else { String::new() };
+                    app.prefs.open_at(Section::Keyboard);
+                }
+            });
+        }
+        "keyboard" => {
+            ui.label(
+                RichText::new("Keyboard shortcuts")
+                    .font(crate::style::semibold(crate::style::TEXT_TITLE))
+                    .color(theme.roles.text),
+            );
+            let size = Vec2::new(ui.available_width(), (ui.available_height() - 110.0).clamp(160.0, PREFS_SIZE.y));
+            app.shortcuts.editor(ui, &mut app.keymap, theme, size);
+        }
+        "caption_models" => models(app, ui, theme),
+        "about" => about(app, ui, theme),
+        key => cache_row(app, ui, theme, item, key),
+    }
+}
+
+/// Captions > Models: every model with its size, Download / Delete.
+fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+    use void_captions::Model;
+    use void_captions::model::ModelState;
+    let r = &theme.roles;
+    crate::widgets::section(ui, theme, "Models");
+    if app.captions.installed.is_empty() {
+        app.captions.refresh_models();
+    }
+    let mut download = None;
+    let mut remove = None;
+    let mut confirm = None;
+    let mut cancel = false;
+    egui::Grid::new("prefs-models").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+        for m in Model::ALL {
+            ui.label(RichText::new(m.label()).color(r.text));
+            ui.label(
+                RichText::new(m.size_label())
+                    .font(crate::style::mono(crate::style::TEXT_SMALL))
+                    .color(r.text_secondary),
+            );
+            ui.label(RichText::new(m.note()).size(crate::style::TEXT_SMALL).color(r.text_hint));
+            ui.horizontal(|ui| {
+                let d = &app.captions;
+                if let Some(dl) = d.download.as_ref().filter(|dl| dl.model == m) {
+                    if let ModelState::Downloading { done, total } = dl.state() {
+                        let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
+                        ui.add(egui::ProgressBar::new(frac).desired_width(120.0).show_percentage());
+                        cancel = ui.small_button("Cancel").clicked();
+                    }
+                } else if d.is_installed(m) {
+                    crate::widgets::status_dot(ui, r.success, "Downloaded");
+                    if ui.small_button("Delete").on_hover_text("Remove the file from disk").clicked() {
+                        remove = Some(m);
+                    }
+                } else if d.confirm == Some(m) {
+                    ui.label(RichText::new(format!("Download {}?", m.size_label())).color(r.warning));
+                    if ui.small_button("Download").clicked() {
+                        download = Some(m);
+                    }
+                    if ui.small_button("Not now").clicked() {
+                        app.captions.confirm = None;
+                    }
+                } else if ui
+                    .add_enabled(d.download.is_none(), egui::Button::new("Download…").small())
+                    .on_hover_text(format!("{} from huggingface.co (asks first)", m.file_name()))
+                    .clicked()
+                {
+                    confirm = Some(m);
+                }
+            });
+            ui.end_row();
+        }
+    });
+    crate::widgets::hint(
+        ui,
+        theme,
+        "Downloading a model is the only time the program uses the network; transcription runs offline.",
+    );
+    if let Some(e) = &app.captions.error {
+        ui.label(RichText::new(e).size(crate::style::TEXT_SMALL).color(r.danger));
+    }
+    ui.add_space(crate::style::S8);
+    let d = &mut app.captions;
+    if let Some(m) = confirm {
+        d.confirm = Some(m);
+    }
+    if let Some(m) = download {
+        d.confirm = None;
+        d.error = None;
+        d.download = Some(void_captions::model::start_download(m));
+    }
+    if cancel && let Some(dl) = &d.download {
+        dl.cancel();
+    }
+    if let Some(m) = remove {
+        d.error = void_captions::model::remove(m).err().map(|e| format!("couldn't delete {}: {e}", m.file_name()));
+        d.refresh_models();
+    }
+    if d.download.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+}
+
+/// One Storage row: what it is, its size, Clear and Open folder.
+fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item, key: &str) {
+    let r = &theme.roles;
+    let path = cache_path(app, key);
+    let (size, note) = match key {
+        "cache_thumbs" => (
+            format!("{} sources", app.project.sources.len()),
+            "Kept in memory while a project is open (never on disk); Clear rebuilds them",
+        ),
+        "cache_proxies" => (String::new(), "Clear deletes every proxy; the open project's are built again"),
+        "cache_reverse" => {
+            (String::new(), "Clear deletes every render; the open project's reversed clips render again")
+        }
+        "cache_peaks" => (String::new(), "Waveform peak files; rebuilt when a source is next opened"),
+        "cache_queue" => {
+            (String::new(), "Snapshots of queued exports; Clear removes finished, failed and cancelled jobs")
+        }
+        "cache_sounds" => (String::new(), "Index of the Sounds tab folder; rebuilt at the next scan"),
+        _ => (String::new(), ""),
+    };
+    let size = if path.is_some() {
+        match app.prefs.sizes.get(key) {
+            Some(b) => bytes_label(*b),
+            None => "…".to_string(),
+        }
+    } else {
+        size
+    };
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ui.spacing().interact_size.y), egui::Sense::hover());
+        ui.painter().with_clip_rect(rect).text(
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            item.label,
+            egui::FontId::proportional(crate::style::TEXT_BODY),
+            r.text,
+        );
+        ui.add_sized(
+            [110.0, ui.spacing().interact_size.y],
+            egui::Label::new(RichText::new(size).font(crate::style::mono(crate::style::TEXT_SMALL)).color(r.text)),
+        );
+        let busy = key == "cache_queue" && app.queue.running();
+        if ui
+            .add_enabled(!busy, egui::Button::new("Clear"))
+            .on_disabled_hover_text("An export from the queue is running")
+            .clicked()
+        {
+            clear_cache(app, key);
+        }
+        if let Some(dir) = &path
+            && ui.add_enabled(dir.is_dir(), egui::Button::new("Open folder")).clicked()
+        {
+            crate::queue_ui::open_folder(dir);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        let text = match &path {
+            Some(p) => format!("{note}. {}", p.display()),
+            None => note.to_string(),
+        };
+        ui.add(egui::Label::new(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap());
+    });
+    ui.add_space(crate::style::S4);
+}
+
+/// Clear one cache, then rebuild what the open project needs.
+fn clear_cache(app: &mut EditorApp, key: &str) {
+    let result = match key {
+        "cache_proxies" => {
+            app.proxies.reset();
+            let r = clear_dir(app.proxies.cache_dir());
+            for src in app.project.sources.clone() {
+                app.proxies.request(&src);
+            }
+            app.proxy_changes = None;
+            r
+        }
+        "cache_reverse" => {
+            app.reverse.reset();
+            let r = clear_dir(app.reverse.cache_dir());
+            app.reverse.request(&app.project);
+            app.reverse_changes = None;
+            app.refresh_reverse_pending();
+            r
+        }
+        "cache_thumbs" => {
+            let ctx = app.egui_ctx.clone();
+            app.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
+            app.thumbs = Default::default();
+            for src in &app.project.sources {
+                if let Some(v) = &src.video {
+                    let image = v.kind != void_core::VideoKind::Video;
+                    app.thumb_worker.request(src.id, src.path.clone(), src.duration, image);
+                }
+            }
+            Ok(())
+        }
+        "cache_queue" => {
+            app.queue.clear_finished();
+            Ok(())
+        }
+        other => match cache_path(app, other) {
+            Some(dir) => clear_dir(&dir),
+            None => Ok(()),
+        },
+    };
+    app.prefs.message = Some(match result {
+        Ok(()) => "Cleared.".to_string(),
+        Err(e) => format!("Couldn't clear everything: {e}"),
+    });
+    app.prefs.sizes_stale = true;
+}
+
+/// About: version, licence, GPU / decoder / FFmpeg, links and folders.
+fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+    let r = &theme.roles;
+    ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
+    ui.label(
+        RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .font(crate::style::mono(crate::style::TEXT_SMALL))
+            .color(r.text_secondary),
+    );
+    ui.add_space(crate::style::S4);
+    ui.label(
+        RichText::new("A simple, fast, native video editor. Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).")
+            .color(r.text_hint),
+    );
+    crate::widgets::section(ui, theme, "System");
+    let accel = format!("{:?}", void_media::HwAccel::platform_default());
+    let yes_no = |b: bool| if b { "available" } else { "not available" };
+    crate::widgets::value_row(ui, theme, "GPU", &app.gpu_info);
+    match &app.prefs.about {
+        Some(a) => {
+            crate::widgets::value_row(
+                ui,
+                theme,
+                "Decoding",
+                format!(
+                    "{accel} {}; preference: {}",
+                    yes_no(a.hw_decode),
+                    if app.settings.decoder == "software" { "software only" } else { "automatic" }
+                ),
+            );
+            crate::widgets::value_row(
+                ui,
+                theme,
+                "VAAPI encode",
+                format!("H.264 {}, HEVC {}", yes_no(a.vaapi_h264), yes_no(a.vaapi_hevc)),
+            );
+            crate::widgets::value_row(ui, theme, "FFmpeg libraries", &a.ffmpeg_libs);
+            crate::widgets::value_row(ui, theme, "ffmpeg program", &a.ffmpeg_cli);
+        }
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Checking the decoder, encoders and FFmpeg…").color(r.text_hint));
+            });
+        }
+    }
+    crate::widgets::section(ui, theme, "Links");
+    ui.hyperlink_to("Source code (GitHub)", "https://github.com/NothingGaming12/Void-Editor");
+    ui.hyperlink_to("GPL-3.0 licence text", "https://www.gnu.org/licenses/gpl-3.0.html");
+    crate::widgets::section(ui, theme, "Folders");
+    let config = dirs::config_dir().unwrap_or_default().join("void-editor");
+    let data = dirs::data_dir().unwrap_or_default().join("void-editor");
+    let cache = dirs::cache_dir().unwrap_or_default().join("void-editor");
+    for (label, dir) in [("Settings", config), ("Data", data), ("Cache", cache)] {
+        ui.horizontal(|ui| {
+            crate::widgets::row_label(ui, label, r.text_hint);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(dir.display().to_string()).font(crate::style::mono(crate::style::TEXT_SMALL)),
+                )
+                .truncate(),
+            );
+            if ui.add_enabled(dir.is_dir(), egui::Button::new("Open").small()).clicked() {
+                crate::queue_ui::open_folder(&dir);
+            }
+        });
+    }
+    crate::widgets::hint(
+        ui,
+        theme,
+        "Logs: Void Editor writes its log to the terminal it was started from (no log file); set RUST_LOG=debug for more.",
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_entry_is_unique_and_every_section_has_one() {
+        let mut keys: Vec<_> = ITEMS.iter().map(|i| i.key).collect();
+        keys.sort();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "duplicate keys");
+        for s in Section::ALL {
+            assert!(ITEMS.iter().any(|i| i.section == s), "{s:?} is empty");
+        }
+        // Entries of one section are listed together.
+        let order: Vec<Section> = ITEMS.iter().map(|i| i.section).collect();
+        for w in order.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a != b {
+                assert!(!order.iter().skip_while(|s| **s != b).any(|s| *s == a), "{a:?} appears after {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_filters_by_name_keywords_and_section() {
+        let keys = |q: &str| filtered(q).into_iter().map(|i| i.key).collect::<Vec<_>>();
+        assert_eq!(filtered("").len(), ITEMS.len());
+        assert!(keys("proxy").contains(&"proxy_resolution"));
+        assert!(keys("PROXY").contains(&"proxy_resolution"), "case-insensitive");
+        assert!(keys("vaapi").contains(&"decoder") && keys("vaapi").contains(&"export_encoder"));
+        assert!(keys("autosave").contains(&"autosave_seconds"));
+        assert!(keys("whisper download").contains(&"caption_models"));
+        assert!(keys("cache clear").contains(&"cache_proxies"));
+        assert!(keys("accent").contains(&"accent"));
+        assert!(keys("premiere").contains(&"keyboard"));
+        assert!(keys("ffmpeg").contains(&"about"));
+        assert!(keys("fade length").contains(&"fade_seconds"), "words match in any field");
+        assert_eq!(keys("storage").len(), ITEMS.iter().filter(|i| i.section == Section::Storage).count(), "by section");
+        assert!(keys("zzzz").is_empty());
+        assert!(!keys("proxy").contains(&"accent"));
+    }
+
+    #[test]
+    fn defaults_and_reset_cover_every_setting() {
+        let mut s = Settings::default();
+        for item in ITEMS {
+            assert!(is_default(&s, item.key), "{} is not default on a fresh Settings", item.key);
+        }
+        // Change everything the window can change, then reset one by one.
+        s.project_width = 1080;
+        s.project_height = 1920;
+        s.project_fps = 30;
+        s.autosave_seconds = 90;
+        s.project_folder = Some("/p".into());
+        s.language = "xx".into();
+        s.recent_projects = 3;
+        s.proxy_resolution = "1080p".into();
+        s.decoder = "software".into();
+        s.audio_device = "USB".into();
+        s.audio_scrub = false;
+        s.use_proxies = false;
+        s.snapping = false;
+        s.smart_guides = false;
+        s.transition_seconds = 1.0;
+        s.fade_seconds = 2.0;
+        s.image_seconds = 9.0;
+        s.delete_ripples = true;
+        s.camera_countdown = 10;
+        s.camera_rate = 25;
+        s.export_encoder = "software".into();
+        s.queue_restore = "discard".into();
+        s.queue_show_on_add = true;
+        s.caption_models_folder = Some("/m".into());
+        s.caption_model = "tiny".into();
+        s.caption_language = "de".into();
+        s.caption_gpu = false;
+        s.sounds_folder = Some("/s".into());
+        s.accent = "blue".into();
+        s.ui_scale = 1.5;
+        s.font_scale = 1.2;
+        s.compact = true;
+        s.export.simple = false;
+        s.export.quality = "high".into();
+        s.export.resolution = "1080x1920".into();
+        s.export.fps = "30".into();
+        s.export.codec = "hevc".into();
+        s.export.container = "mkv".into();
+        let elsewhere = std::env::temp_dir();
+        s.export.path = elsewhere.join("clip.mp4").display().to_string();
+        s.caption_styles =
+            vec![void_core::CaptionStyle::builtin(void_core::BuiltinCaptionStyle::Karaoke, [1920, 1080])];
+        s.sound_favourites = vec!["/s/a.wav".into()];
+        s.extra.insert("future".into(), toml::Value::Boolean(true));
+        let rows: Vec<_> = ITEMS.iter().filter(|i| i.kind == Kind::Row).collect();
+        for item in &rows {
+            assert!(!is_default(&s, item.key), "{} wasn't changed by the test", item.key);
+        }
+        let mut one = s.clone();
+        assert!(reset(&mut one, "snapping"));
+        assert!(one.snapping && one.compact, "Reset touches only its setting");
+        assert!(reset(&mut one, "export_codec"));
+        assert_eq!(one.export.codec, "h264");
+        assert_eq!(one.export.container, "mkv");
+        assert!(reset(&mut one, "export_folder"));
+        assert!(
+            one.export.path.ends_with("clip.mp4") && !one.export.path.starts_with(&*elsewhere.display().to_string()),
+            "{}",
+            one.export.path
+        );
+        assert!(!reset(&mut one, "about"), "entries without a value have nothing to reset");
+
+        reset_all(&mut s);
+        for item in ITEMS {
+            assert!(is_default(&s, item.key), "{} after Reset all", item.key);
+        }
+        // User data and unknown keys survive Reset all.
+        assert_eq!(s.caption_styles.len(), 1);
+        assert_eq!(s.sound_favourites, vec!["/s/a.wav".to_string()]);
+        assert!(s.extra.contains_key("future"));
+    }
+
+    #[test]
+    fn restart_only_settings_report_a_pending_restart() {
+        let mut s = Settings::default();
+        let started = Started::of(&s);
+        assert!(!started.differs(&s, "decoder"));
+        s.decoder = "software".into();
+        assert!(started.differs(&s, "decoder") && !started.differs(&s, "audio_device"));
+        for item in ITEMS.iter().filter(|i| i.restart) {
+            assert!(["decoder", "audio_device", "language"].contains(&item.key), "{}", item.key);
+        }
+    }
+
+    #[test]
+    fn cache_folders_are_sized_and_cleared() {
+        let dir = std::env::temp_dir().join(format!("void-prefs-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.bin"), vec![0u8; 1000]).unwrap();
+        std::fs::write(dir.join("sub").join("b.bin"), vec![0u8; 500]).unwrap();
+        assert_eq!(dir_size(&dir), 1500);
+        clear_dir(&dir).unwrap();
+        assert!(dir.is_dir(), "the folder itself stays");
+        assert_eq!(dir_size(&dir), 0);
+        assert_eq!(dir_size(&dir.join("missing")), 0);
+        clear_dir(&dir.join("missing")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(bytes_label(1_500_000_000), "1.5 GB");
+        assert_eq!(bytes_label(340_000_000), "340 MB");
+        assert_eq!(bytes_label(12_000), "12 KB");
+    }
+
+    /// Ctrl+, opens the window, it is remappable and listed in the F1 sheet.
+    #[test]
+    fn ctrl_comma_opens_preferences() {
+        use crate::keymap::{Action, Binding, Keymap};
+        let km = Keymap::defaults();
+        assert_eq!(km.bindings(Action::Preferences), &[Binding::parse("Ctrl+Comma").unwrap()]);
+        assert_eq!(Action::Preferences.group(), "File");
+        assert!(crate::shortcuts_ui::matches("preferences", Action::Preferences, &km));
+        assert!(crate::shortcuts_ui::matches("ctrl+,", Action::Preferences, &km));
+    }
+
+    #[test]
+    fn labels_avoid_glyphs_the_font_lacks() {
+        for item in ITEMS {
+            for text in [item.label, item.hint] {
+                assert!(!text.contains(['→', '←', '↑', '↓']), "{text}");
+            }
+        }
+    }
+}

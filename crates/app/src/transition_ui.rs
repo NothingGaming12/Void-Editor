@@ -91,6 +91,11 @@ impl EditorApp {
         Time::from_seconds(self.settings.transition_seconds.clamp(0.02, void_core::MAX_TRANSITION_SECONDS))
     }
 
+    /// The default length of a new fade from / to black at a free clip edge.
+    pub fn fade_length(&self) -> Time {
+        Time::from_seconds(self.settings.fade_seconds.clamp(0.02, void_core::MAX_TRANSITION_SECONDS))
+    }
+
     /// **Ctrl+D**: add a cross dissolve of the default length to the
     /// [`targets`] (with the crossfade on their linked audio), and select it.
     pub fn add_transition(&mut self) {
@@ -130,7 +135,7 @@ impl EditorApp {
             self.status = Some("No cut or free clip edge to put a transition on".into());
             return;
         }
-        let length = self.transition_length();
+        let length = self.fade_length();
         let mut done = false;
         self.edit("Add fade", |p| {
             for &(id, edge) in &edges {

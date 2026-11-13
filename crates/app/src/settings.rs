@@ -1,5 +1,11 @@
 //! User settings persisted in `~/.config/void-editor/settings.toml`.
 //!
+//! Every key is optional (missing keys take their default), and keys this
+//! build doesn't know (a newer build's, or a typo) are kept in
+//! [`Settings::extra`] and written back unchanged, so saving never loses
+//! them. The Preferences window (`prefs_ui`) edits most of these; dialogs
+//! also remember their last choices here.
+//!
 //! ```toml
 //! proxy_resolution = "720p"   # "540p" | "720p" | "1080p"
 //!
@@ -63,6 +69,53 @@ pub struct Settings {
     /// The first-run "Which shortcuts do you want?" question was answered
     /// (or skipped); the preset itself lives in keymap.toml.
     pub keymap_choice_stored: bool,
+
+    // ---- Preferences window (all defaulted, so older files load) ----
+    /// Size and frame rate of new projects (untitled ones and the New Project dialog).
+    pub project_width: u32,
+    pub project_height: u32,
+    pub project_fps: i64,
+    /// Autosave at least this often while there are unsaved changes, seconds.
+    pub autosave_seconds: u32,
+    /// How many recent projects the start screen lists.
+    pub recent_projects: usize,
+    /// Interface language (placeholder: only English exists).
+    pub language: String,
+    /// "auto" (hardware decode where it helps, measured) or "software". Needs a restart.
+    pub decoder: String,
+    /// Audio output device name; empty = the system default. Needs a restart.
+    pub audio_device: String,
+    /// Play short snippets while scrubbing (Shift+S).
+    pub audio_scrub: bool,
+    /// Play and scrub through proxies when they help (P); off = originals only.
+    pub use_proxies: bool,
+    /// Timeline snapping (N).
+    pub snapping: bool,
+    /// Length of a new fade from / to black at a free clip edge, seconds.
+    pub fade_seconds: f64,
+    /// Delete closes the gap (ripple delete); Shift+Delete then leaves it.
+    pub delete_ripples: bool,
+    /// Export encoder: "auto" (VAAPI, software if it fails), "vaapi" (no
+    /// fallback) or "software" (x264 / x265).
+    pub export_encoder: String,
+    /// Exports left unfinished by the last session: "ask", "resume" or "discard".
+    pub queue_restore: String,
+    /// Open the render queue window when exports are added to it.
+    pub queue_show_on_add: bool,
+    /// Whisper models folder; `None` = `~/.local/share/void-editor/models`.
+    pub caption_models_folder: Option<PathBuf>,
+    /// Accent colour: a palette name (`mauve`, `blue`, …); empty = the theme's.
+    pub accent: String,
+    /// Interface scale (egui zoom factor).
+    pub ui_scale: f32,
+    /// Text size relative to the default type scale.
+    pub font_scale: f32,
+    /// Tighter spacing in panels and lists.
+    pub compact: bool,
+
+    /// Keys this build doesn't know, kept as they were.
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, toml::Value>,
 }
 
 impl Default for Settings {
@@ -91,6 +144,28 @@ impl Default for Settings {
             camera_countdown: crate::camera_ui::DEFAULT_COUNTDOWN,
             smart_guides: true,
             keymap_choice_stored: false,
+            project_width: 1920,
+            project_height: 1080,
+            project_fps: 60,
+            autosave_seconds: crate::session::AUTOSAVE_INTERVAL.as_secs() as u32,
+            recent_projects: 10,
+            language: "en".into(),
+            decoder: "auto".into(),
+            audio_device: String::new(),
+            audio_scrub: true,
+            use_proxies: true,
+            snapping: true,
+            fade_seconds: void_core::DEFAULT_TRANSITION_SECONDS,
+            delete_ripples: false,
+            export_encoder: "auto".into(),
+            queue_restore: "ask".into(),
+            queue_show_on_add: false,
+            caption_models_folder: None,
+            accent: String::new(),
+            ui_scale: 1.0,
+            font_scale: 1.0,
+            compact: false,
+            extra: Default::default(),
         }
     }
 }
@@ -105,7 +180,7 @@ impl Settings {
         let Some(path) = Self::path().filter(|p| p.exists()) else { return Self::default() };
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
-            .and_then(|s| toml::from_str(&s).map_err(|e| e.to_string()))
+            .and_then(|s| Self::from_toml(&s).map_err(|e| e.to_string()))
         {
             Ok(s) => s,
             Err(e) => {
@@ -117,13 +192,37 @@ impl Settings {
 
     pub fn save(&self) {
         let Some(path) = Self::path() else { return };
-        let result = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(&path, toml::to_string_pretty(self).unwrap_or_default()));
-        if let Err(e) = result {
+        if let Err(e) = self.save_to(&path) {
             log::error!("saving {}: {e}", path.display());
         }
+    }
+
+    /// Parse a settings file (missing keys take defaults; unknown keys go to `extra`).
+    pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+
+    /// The file's text: known keys and the unknown ones kept in `extra`.
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Write atomically to `path` (a crash mid-write leaves the old file).
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        void_core::file::write_atomic(path, self.to_toml().as_bytes())
+    }
+
+    /// Text scale and compact spacing (Preferences > Appearance).
+    pub fn look(&self) -> crate::style::Look {
+        crate::style::Look { font_scale: self.font_scale, compact: self.compact }
+    }
+
+    /// The autosave interval (Preferences > General), at least 5 s.
+    pub fn autosave_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.autosave_seconds.clamp(5, 3600) as u64)
     }
 
     pub fn proxy_resolution(&self) -> ProxyResolution {
@@ -218,5 +317,85 @@ mod tests {
         let s = Settings { smart_guides: false, ..Default::default() };
         let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.smart_guides);
+    }
+
+    /// Keys a newer build (or a hand edit) wrote survive a load and save,
+    /// including whole tables, while known keys keep working.
+    #[test]
+    fn unknown_keys_are_kept_on_save() {
+        let text = r#"
+proxy_resolution = "540p"
+future_option = 42
+future_name = "kept"
+image_seconds = 3.0
+
+[export]
+path = "/tmp/a.mp4"
+simple = false
+
+[future_table]
+answer = true
+list = [1, 2, 3]
+"#;
+        let s = Settings::from_toml(text).unwrap();
+        assert_eq!(s.proxy_resolution(), ProxyResolution::P540);
+        assert_eq!(s.image_seconds, 3.0);
+        assert!(!s.export.simple);
+        assert_eq!(s.extra.get("future_option"), Some(&toml::Value::Integer(42)));
+        assert!(!s.extra.contains_key("proxy_resolution"), "known keys don't land in extra");
+        let mut changed = s.clone();
+        changed.snapping = false;
+        let back = Settings::from_toml(&changed.to_toml()).unwrap();
+        assert_eq!(back.extra, s.extra, "unknown keys survive a save");
+        assert!(!back.snapping && back.proxy_resolution() == ProxyResolution::P540);
+        let table = back.extra.get("future_table").and_then(|v| v.as_table()).unwrap();
+        assert_eq!(table.get("answer"), Some(&toml::Value::Boolean(true)));
+        // Atomic save to a file and back.
+        let dir = std::env::temp_dir().join(format!("void-settings-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        changed.save_to(&path).unwrap();
+        let loaded = Settings::from_toml(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(loaded.extra, s.extra);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every preference round-trips through TOML, and an empty file gives the defaults.
+    #[test]
+    fn preferences_round_trip_and_default() {
+        let d = Settings::from_toml("").unwrap();
+        assert_eq!(d.to_toml(), Settings::default().to_toml());
+        assert_eq!((d.project_width, d.project_height, d.project_fps), (1920, 1080, 60));
+        assert_eq!(d.autosave_seconds, 30);
+        assert_eq!(d.recent_projects, 10);
+        assert!(d.audio_scrub && d.use_proxies && d.snapping && !d.delete_ripples && !d.compact);
+        assert_eq!((d.decoder.as_str(), d.export_encoder.as_str(), d.queue_restore.as_str()), ("auto", "auto", "ask"));
+        assert_eq!((d.ui_scale, d.font_scale), (1.0, 1.0));
+        let s = Settings {
+            project_width: 1080,
+            project_height: 1920,
+            project_fps: 30,
+            autosave_seconds: 120,
+            recent_projects: 20,
+            decoder: "software".into(),
+            audio_device: "USB Audio".into(),
+            audio_scrub: false,
+            use_proxies: false,
+            snapping: false,
+            fade_seconds: 1.5,
+            delete_ripples: true,
+            export_encoder: "software".into(),
+            queue_restore: "resume".into(),
+            queue_show_on_add: true,
+            caption_models_folder: Some("/data/models".into()),
+            accent: "blue".into(),
+            ui_scale: 1.25,
+            font_scale: 1.1,
+            compact: true,
+            ..Default::default()
+        };
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(back.to_toml(), s.to_toml());
+        assert_eq!(back.caption_models_folder, s.caption_models_folder);
+        assert_eq!(back.accent, "blue");
     }
 }

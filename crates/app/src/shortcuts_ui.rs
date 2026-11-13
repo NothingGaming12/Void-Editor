@@ -1,5 +1,6 @@
-//! The keyboard shortcuts window (F1): a searchable list of every action with
-//! its bindings, which can be rebound in place.
+//! Keyboard shortcuts: the searchable rebinding list (Preferences >
+//! Keyboard) and the F1 quick view (the same list, read-only, with a button
+//! to the Preferences page).
 //!
 //! * Type in the search box to filter by action name, group, id or key.
 //! * Click a key cap, then press the new combination. Esc cancels, Backspace
@@ -24,7 +25,7 @@ use crate::theme::Theme;
 use egui::{Event, Key, Modifiers, Sense, Stroke, StrokeKind, Vec2};
 use std::path::PathBuf;
 
-/// Width of the action-name column (long labels wrap inside it).
+/// Widest action-name column (long labels wrap inside it).
 const LABEL_W: f32 = 430.0;
 
 /// What a click on a key cap is rebinding: an action's existing binding
@@ -186,82 +187,114 @@ impl ShortcutsUi {
         self.persist(km);
     }
 
-    /// The window.
-    pub fn show(&mut self, ctx: &egui::Context, open: &mut bool, km: &mut Keymap, theme: &Theme) {
-        if !*open {
-            self.cancel();
+    /// Take the key presses while a key cap waits for a combination, before
+    /// any shortcut handler sees them (call every frame the editor is shown).
+    pub fn capture_keys(&mut self, ctx: &egui::Context, km: &mut Keymap) {
+        if self.capture.is_none() {
             return;
         }
-        if self.capture.is_some() {
-            // Take the key presses before any shortcut handler sees them.
-            let presses: Vec<(Key, Modifiers)> = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|e| match e {
-                        Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
-                        _ => None,
-                    })
-                    .collect()
-            });
-            if !presses.is_empty() {
-                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { .. })));
-                for (key, modifiers) in presses {
-                    self.on_press(km, key, modifiers);
-                }
+        let presses: Vec<(Key, Modifiers)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        if !presses.is_empty() {
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { .. })));
+            for (key, modifiers) in presses {
+                self.on_press(km, key, modifiers);
             }
         }
+    }
+
+    /// The F1 quick view: the list with search, read-only. Returns true when
+    /// "Change shortcuts…" was clicked (open Preferences > Keyboard).
+    pub fn show(&mut self, ctx: &egui::Context, open: &mut bool, km: &mut Keymap, theme: &Theme) -> bool {
+        if !*open {
+            return false;
+        }
         let mut window_open = *open;
+        let mut edit = false;
         egui::Window::new("Keyboard shortcuts")
             .open(&mut window_open)
             .collapsible(false)
             .resizable(false)
             .fixed_size(CHEAT_SHEET_SIZE)
             .max_size(CHEAT_SHEET_SIZE)
-            .show(ctx, |ui| self.contents(ui, km, theme));
-        *open = window_open;
-        if !*open {
-            self.cancel();
-        }
+            .show(ctx, |ui| edit = self.contents(ui, km, theme, false, CHEAT_SHEET_SIZE));
+        *open = window_open && !edit;
+        edit
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme) {
+    /// The rebinding list (preset picker, search, key caps, conflicts) in
+    /// `size`, for Preferences > Keyboard. Call [`Self::capture_keys`] first
+    /// each frame.
+    pub fn editor(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, size: Vec2) {
+        self.contents(ui, km, theme, true, size);
+    }
+
+    /// The list; `editable` adds the preset picker, clickable key caps and
+    /// Reset buttons. Returns true when the quick view's "Change shortcuts…"
+    /// was clicked.
+    fn contents(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, editable: bool, size: Vec2) -> bool {
         let r = &theme.roles;
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Keyboard preset").color(r.text_hint));
-            let mut pick = km.preset();
-            egui::ComboBox::from_id_salt("keymap-preset").selected_text(pick.name()).width(220.0).show_ui(ui, |ui| {
-                for p in Preset::ALL {
-                    ui.selectable_value(&mut pick, p, p.name());
+        let label_w = (size.x - 330.0).clamp(220.0, LABEL_W);
+        let mut go_edit = false;
+        if !editable {
+            self.cancel();
+        }
+        if editable {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Keyboard preset").color(r.text_hint));
+                let mut pick = km.preset();
+                egui::ComboBox::from_id_salt("keymap-preset").selected_text(pick.name()).width(220.0).show_ui(
+                    ui,
+                    |ui| {
+                        for p in Preset::ALL {
+                            ui.selectable_value(&mut pick, p, p.name());
+                        }
+                    },
+                );
+                if pick != km.preset() {
+                    self.choose_preset(km, pick);
+                }
+                let custom = km.custom_actions().len();
+                if custom > 0 {
+                    ui.label(
+                        egui::RichText::new(format!("{custom} custom on top"))
+                            .size(crate::style::TEXT_SMALL)
+                            .color(r.text_hint),
+                    );
                 }
             });
-            if pick != km.preset() {
-                self.choose_preset(km, pick);
+            if let Some(p) = self.switching {
+                self.switch_box(ui, km, theme, p);
             }
-            let custom = km.custom_actions().len();
-            if custom > 0 {
-                ui.label(
-                    egui::RichText::new(format!("{custom} custom on top"))
-                        .size(crate::style::TEXT_SMALL)
-                        .color(r.text_hint),
-                );
-            }
-        });
-        if let Some(p) = self.switching {
-            self.switch_box(ui, km, theme, p);
         }
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search actions or keys")
-                .desired_width(CHEAT_SHEET_SIZE.x - 150.0);
+                .desired_width(size.x - 170.0);
             let resp = crate::widgets::field(ui, edit);
             if resp.changed() {
                 self.cancel();
             }
-            ui.add_enabled_ui(!km.all_default(), |ui| {
-                if ui.button("Reset all").on_hover_text("Restore every default shortcut").clicked() {
-                    self.reset_all(km);
-                }
-            });
+            if editable {
+                ui.add_enabled_ui(!km.all_default(), |ui| {
+                    if ui.button("Reset all").on_hover_text("Restore every default shortcut").clicked() {
+                        self.reset_all(km);
+                    }
+                });
+            } else if ui
+                .button("Change shortcuts…")
+                .on_hover_text("Rebind keys and pick a keyboard preset in Preferences (Ctrl+,)")
+                .clicked()
+            {
+                go_edit = true;
+            }
         });
         if let Some(c) = self.conflict.clone() {
             self.conflict_box(ui, km, theme, &c);
@@ -276,7 +309,7 @@ impl ShortcutsUi {
         }
         ui.add_space(crate::style::S4);
         let query = self.query.trim().to_lowercase();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(CHEAT_SHEET_SIZE.y).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(editable).auto_shrink([false, false]).max_height(size.y).show(ui, |ui| {
             let mut shown = 0;
             let mut group = "";
             egui::Grid::new("keys").num_columns(3).spacing([16.0, 4.0]).striped(false).show(ui, |ui| {
@@ -294,7 +327,7 @@ impl ShortcutsUi {
                         );
                         ui.end_row();
                     }
-                    self.row(ui, km, theme, a);
+                    self.row(ui, km, theme, a, editable, label_w);
                     ui.end_row();
                 }
                 let mouse: Vec<_> = MOUSE.iter().filter(|(g, w)| mouse_matches(&query, g, w)).collect();
@@ -307,8 +340,8 @@ impl ShortcutsUi {
                     );
                     ui.end_row();
                     for (gesture, what) in mouse {
-                        ui.allocate_ui(Vec2::new(LABEL_W, 0.0), |ui| {
-                            ui.set_width(LABEL_W);
+                        ui.allocate_ui(Vec2::new(label_w, 0.0), |ui| {
+                            ui.set_width(label_w);
                             ui.add(egui::Label::new(egui::RichText::new(*what).color(r.text)).wrap());
                         });
                         ui.label(
@@ -325,12 +358,16 @@ impl ShortcutsUi {
             }
             ui.add_space(8.0);
             let path = Keymap::user_path().map(|p| p.display().to_string()).unwrap_or_default();
-            ui.label(
-                egui::RichText::new(format!("Changes are saved to {path} as you make them (F5 reloads the file)."))
-                    .size(crate::style::TEXT_SMALL)
-                    .color(r.text_hint),
+            let note = if editable {
+                format!("Changes are saved to {path} as you make them (F5 reloads the file).")
+            } else {
+                format!("Keyboard preset: {}. Change keys in Preferences > Keyboard (Ctrl+,).", km.preset().name())
+            };
+            ui.add(
+                egui::Label::new(egui::RichText::new(note).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap(),
             );
         });
+        go_edit
     }
 
     fn switch_box(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, preset: Preset) {
@@ -401,12 +438,26 @@ impl ShortcutsUi {
             });
     }
 
-    fn row(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, a: Action) {
+    fn row(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, a: Action, editable: bool, label_w: f32) {
         let r = &theme.roles;
-        ui.allocate_ui(Vec2::new(LABEL_W, 0.0), |ui| {
-            ui.set_width(LABEL_W);
+        ui.allocate_ui(Vec2::new(label_w, 0.0), |ui| {
+            ui.set_width(label_w);
             ui.add(egui::Label::new(egui::RichText::new(a.label()).color(r.text)).wrap());
         });
+        if !editable {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = crate::style::S4;
+                let list = km.bindings(a);
+                if list.is_empty() {
+                    ui.label(egui::RichText::new("Unbound").size(crate::style::TEXT_SMALL).color(r.text_disabled));
+                }
+                for b in list {
+                    cap(ui, theme, &b.label(), false, Sense::hover());
+                }
+            });
+            ui.label("");
+            return;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = crate::style::S4;
             let list: Vec<Binding> = km.bindings(a).to_vec();
@@ -472,14 +523,19 @@ fn mouse_matches(query: &str, gesture: &str, what: &str) -> bool {
 
 /// A key cap that can be clicked; `active` while it waits for a key press.
 fn cap_button(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool) -> egui::Response {
+    cap(ui, theme, text, active, Sense::click())
+}
+
+/// A key cap; `sense` hover for the read-only quick view.
+fn cap(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool, sense: Sense) -> egui::Response {
     let r = &theme.roles;
     let ink = if active { r.accent } else { r.text_secondary };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), crate::style::mono(crate::style::TEXT_MICRO), ink);
     let (rect, resp) =
-        ui.allocate_exact_size(galley.size() + Vec2::new(2.0 * crate::style::S4, crate::style::S4), Sense::click());
+        ui.allocate_exact_size(galley.size() + Vec2::new(2.0 * crate::style::S4, crate::style::S4), sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let fill = if resp.hovered() { r.widget_hover } else { r.widget };
+        let fill = if resp.hovered() && sense.senses_click() { r.widget_hover } else { r.widget };
         let edge = if active { r.accent } else { r.border };
         p.rect_filled(rect, crate::style::RADIUS_SMALL, fill);
         p.rect_stroke(rect, crate::style::RADIUS_SMALL, Stroke::new(1.0, edge), StrokeKind::Inside);
@@ -643,22 +699,31 @@ mod tests {
         let theme = Theme::load();
         let (mut km, mut ui) = (Keymap::defaults(), ui_at(&path));
         let ctx = egui::Context::default();
-        let mut open = true;
-        frame(&ctx, vec![], |c| ui.show(c, &mut open, &mut km, &theme));
+        let size = egui::vec2(700.0, 400.0);
+        let editor = |c: &egui::Context, ui: &mut ShortcutsUi, km: &mut Keymap| {
+            ui.capture_keys(c, km);
+            egui::Window::new("prefs").show(c, |u| ui.editor(u, km, &theme, size));
+        };
+        frame(&ctx, vec![], |c| editor(c, &mut ui, &mut km));
         ui.begin(slot(Action::AddMarker, Some(0)));
         let mut seen = vec![];
         frame(&ctx, vec![press(Key::F7, Modifiers::NONE)], |c| {
-            ui.show(c, &mut open, &mut km, &theme);
+            editor(c, &mut ui, &mut km);
             seen = c.input(|i| i.events.clone());
         });
         assert!(seen.iter().all(|e| !matches!(e, Event::Key { .. })), "the key was consumed: {seen:?}");
         assert!(!ui.capturing());
         assert_eq!(km.bindings(Action::AddMarker), &[b("F7")]);
-        // With the window closed an in-flight capture is dropped.
+        // The F1 quick view is read-only: an in-flight capture is dropped and keys pass through.
         ui.begin(slot(Action::AddMarker, None));
-        open = false;
-        frame(&ctx, vec![], |c| ui.show(c, &mut open, &mut km, &theme));
-        assert!(!ui.capturing());
+        let mut open = true;
+        frame(&ctx, vec![press(Key::F6, Modifiers::NONE)], |c| {
+            ui.show(c, &mut open, &mut km, &theme);
+            seen = c.input(|i| i.events.clone());
+        });
+        assert!(!ui.capturing() && open);
+        assert!(seen.iter().any(|e| matches!(e, Event::Key { .. })), "the quick view takes no keys");
+        assert_eq!(km.bindings(Action::AddMarker), &[b("F7")]);
     }
 
     /// The window has one fixed size whatever the screen does, with a search box and the list inside.
@@ -675,7 +740,9 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, h))),
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |u| ui.show(u.ctx(), &mut open, &mut km, &theme));
+            let mut out = ctx.run_ui(input, |u| {
+                ui.show(u.ctx(), &mut open, &mut km, &theme);
+            });
             out.textures_delta.clear();
             let rect = ctx
                 .memory(|m| {

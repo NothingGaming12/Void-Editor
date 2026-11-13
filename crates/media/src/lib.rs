@@ -26,6 +26,23 @@ pub fn init() {
     });
 }
 
+/// The FFmpeg libraries this build runs against (`av_version_info`, e.g. "n8.0").
+pub fn ffmpeg_version() -> String {
+    // SAFETY: returns a pointer to a static, NUL-terminated string.
+    unsafe {
+        let p = ffmpeg_sys_next::av_version_info();
+        if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
+    }
+}
+
+/// Whether the platform's hardware decoder (VAAPI on Linux) can be opened.
+/// Creates and drops a device context: call it off the UI thread.
+pub fn hw_decode_available() -> bool {
+    init();
+    let accel = HwAccel::platform_default();
+    accel != HwAccel::Software && hwaccel::HwDevice::create(accel).is_ok()
+}
+
 pub(crate) fn rational(r: ffmpeg_next::Rational) -> void_core::Rational {
     void_core::Rational::new(r.numerator() as i64, r.denominator() as i64)
 }
