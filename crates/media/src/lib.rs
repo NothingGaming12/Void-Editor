@@ -1,9 +1,12 @@
 //! Void Editor media layer: probing, decoding and (later) encoding via FFmpeg.
 //!
-//! Platform-specific hardware acceleration lives behind [`HwAccel`] so the rest
-//! of the editor never touches VAAPI / D3D11VA directly.
+//! Platform-specific hardware acceleration lives behind [`backend`] (which
+//! backend decodes and encodes, detection, fallbacks) and [`HwAccel`] (the
+//! in-process decode device), so the rest of the editor never touches VAAPI,
+//! NVDEC/NVENC or (later) D3D11VA directly.
 
 pub mod audio;
+pub mod backend;
 pub mod decode;
 pub mod frame;
 pub mod hwaccel;
@@ -35,12 +38,11 @@ pub fn ffmpeg_version() -> String {
     }
 }
 
-/// Whether the platform's hardware decoder (VAAPI on Linux) can be opened.
-/// Creates and drops a device context: call it off the UI thread.
+/// Whether the platform's default hardware decoder (VAAPI on Linux) decodes:
+/// a real probe ([`backend::detect::probe_decode`]). Call it off the UI thread.
 pub fn hw_decode_available() -> bool {
-    init();
     let accel = HwAccel::platform_default();
-    accel != HwAccel::Software && hwaccel::HwDevice::create(accel).is_ok()
+    accel != HwAccel::Software && backend::detect::probe_decode(accel).is_ok()
 }
 
 pub(crate) fn rational(r: ffmpeg_next::Rational) -> void_core::Rational {

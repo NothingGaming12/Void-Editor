@@ -1,23 +1,30 @@
-//! Hardware decode device selection.
+//! Hardware decode devices.
 //!
-//! Each platform backend maps to an FFmpeg `AVHWDeviceType`. Adding Windows later
-//! means adding a `D3d11va` variant here; callers don't change.
+//! Each in-process decode backend maps to an FFmpeg `AVHWDeviceType`. Which
+//! one is used is decided by [`crate::backend`] (detection, the user's choice
+//! and fallbacks); this module only knows how to open the device. Adding
+//! Windows later means adding a `D3d11va` variant here and a backend in
+//! [`crate::backend`]; the engine doesn't change.
 
 use anyhow::{Result, bail};
 use ffmpeg_sys_next as sys;
 use std::ptr;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HwAccel {
     /// CPU decoding (frame-threaded).
     Software,
     /// VA-API (Linux, AMD/Intel).
     #[cfg(target_os = "linux")]
     Vaapi,
+    /// NVIDIA NVDEC through FFmpeg's CUDA hwaccel. Experimental: frames are
+    /// copied to system memory like VAAPI's. Not tested on real hardware.
+    Nvdec,
 }
 
 impl HwAccel {
-    /// Preferred accelerator for this platform.
+    /// Preferred accelerator for this platform when nothing was detected
+    /// (tests, benches): VAAPI on Linux, as before the backend layer.
     pub fn platform_default() -> Self {
         #[cfg(target_os = "linux")]
         return HwAccel::Vaapi;
@@ -30,6 +37,7 @@ impl HwAccel {
             HwAccel::Software => None,
             #[cfg(target_os = "linux")]
             HwAccel::Vaapi => Some(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI),
+            HwAccel::Nvdec => Some(sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA),
         }
     }
 
@@ -38,6 +46,7 @@ impl HwAccel {
             HwAccel::Software => None,
             #[cfg(target_os = "linux")]
             HwAccel::Vaapi => Some(sys::AVPixelFormat::AV_PIX_FMT_VAAPI),
+            HwAccel::Nvdec => Some(sys::AVPixelFormat::AV_PIX_FMT_CUDA),
         }
     }
 }
@@ -68,4 +77,13 @@ impl Drop for HwDevice {
     fn drop(&mut self) {
         unsafe { sys::av_buffer_unref(&mut self.ctx) };
     }
+}
+
+/// True if `fmt` is a hardware surface format (VAAPI, CUDA, …): the frame
+/// lives on the GPU and needs a download for CPU access.
+pub(crate) fn is_hw_format(fmt: ffmpeg_next::format::Pixel) -> bool {
+    let Some(desc) = fmt.descriptor() else { return false };
+    // SAFETY: the descriptor pointer comes from av_pix_fmt_desc_get and is static.
+    let flags = unsafe { (*desc.as_ptr()).flags };
+    flags & sys::AV_PIX_FMT_FLAG_HWACCEL as u64 != 0
 }
