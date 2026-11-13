@@ -79,6 +79,7 @@ fn main() -> Result<()> {
             "--audio-codec" => opts.export.audio_codec = args.next(),
             "--mkv" => opts.export.mkv = true,
             "--cbr" => opts.export.cbr = true,
+            "--size-mb" => opts.export.size_mb = Some(args.next().context("--size-mb MB")?.parse()?),
             "--size" => opts.export.size = args.next(),
             "--fps" => opts.export.fps = Some(args.next().context("--fps N")?.parse()?),
             "--out" => opts.export.out = Some(args.next().context("--out PATH")?.into()),

@@ -16,6 +16,7 @@ use void_engine::export::{
     self, AudioFormat, Codec, Container, ExportJob, ExportSettings, Framing, Phase, Preset, Quality, RateMode,
 };
 use void_engine::queue::with_suffix;
+use void_engine::size_fit;
 
 /// Output sizes offered besides "Match project": (label, width, height).
 pub const SIZES: &[(&str, u32, u32)] = &[
@@ -91,6 +92,13 @@ pub struct ExportDialog {
     dual_size: Option<(u32, u32)>,
     /// Mbit/s of the second version in Advanced; `None` = the default.
     dual_bitrate: Option<f32>,
+    /// "Fit under a size limit": each video output picks its own size, frame
+    /// rate and bitrates to stay under the limit (`void_engine::size_fit`).
+    pub(crate) fit_size: bool,
+    /// A preset id of [`size_fit::SIZE_PRESETS`] or [`size_fit::CUSTOM_ID`].
+    pub(crate) fit_choice: String,
+    /// The custom limit, MB.
+    pub(crate) fit_custom_mb: f32,
     /// Waiting for "replace existing file?" confirmation, and for what.
     confirm_replace: Option<Start>,
     pub job: Option<ExportJob>,
@@ -157,6 +165,9 @@ impl Default for ExportDialog {
             dual_fit: false,
             dual_size: None,
             dual_bitrate: None,
+            fit_size: false,
+            fit_choice: size_fit::SIZE_PRESETS[0].id.to_string(),
+            fit_custom_mb: 10.0,
             confirm_replace: None,
             job: None,
         }
@@ -214,6 +225,9 @@ impl ExportDialog {
             dual_fit: self.dual_fit,
             dual_resolution: self.dual_size.map_or(String::new(), |(w, h)| format!("{w}x{h}")),
             dual_bitrate_mbps: self.dual_bitrate,
+            size_limit: self.fit_size,
+            size_limit_choice: self.fit_choice.clone(),
+            size_limit_mb: self.fit_custom_mb,
         }
     }
 
@@ -259,11 +273,53 @@ impl ExportDialog {
         self.dual_fit = p.dual_fit;
         self.dual_size = p.dual_resolution.split_once('x').and_then(|(w, h)| w.parse().ok().zip(h.parse().ok()));
         self.dual_bitrate = p.dual_bitrate_mbps;
+        self.fit_size = p.size_limit;
+        // An id that is gone (a preset Discord dropped) falls back to the first one.
+        self.fit_choice = if size_fit::limit_bytes(&p.size_limit_choice, 1.0).is_some() {
+            p.size_limit_choice.clone()
+        } else {
+            size_fit::SIZE_PRESETS[0].id.to_string()
+        };
+        if p.size_limit_mb.is_finite() && p.size_limit_mb > 0.0 {
+            self.fit_custom_mb = p.size_limit_mb.max(size_fit::MIN_LIMIT_MB as f32);
+        }
+    }
+
+    /// The size limit in bytes, if "Fit under a size limit" applies (video only).
+    pub fn size_limit(&self) -> Option<u64> {
+        (self.fit_size && !self.audio_only)
+            .then(|| size_fit::limit_bytes(&self.fit_choice, self.fit_custom_mb as f64))
+            .flatten()
+    }
+
+    /// Label of the chosen limit: "Discord 10 MB", "8 MB".
+    fn fit_label(&self) -> String {
+        size_fit::SIZE_PRESETS
+            .iter()
+            .find(|p| p.id == self.fit_choice)
+            .map_or_else(|| format!("Custom ({} MB)", self.fit_custom_mb), |p| p.label.to_string())
+    }
+
+    /// The size fit of every job one click makes (main, then second version):
+    /// what each will be encoded at, or why it can't fit. Empty without a limit.
+    pub fn fit_plans(
+        &self,
+        project: &void_core::Project,
+        marks: Option<(void_core::Time, void_core::Time)>,
+    ) -> Vec<Result<size_fit::FitPlan, size_fit::FitError>> {
+        self.jobs(project, marks, "x").iter().filter_map(|s| export::fit_plan(project, s)).collect()
     }
 
     /// File extension for what is being exported.
     fn ext(&self) -> &'static str {
-        if self.audio_only { self.audio_format.ext() } else { self.container.ext() }
+        if self.audio_only {
+            self.audio_format.ext()
+        } else if self.fit_size {
+            // A size-limited export is always an MP4 (plays inline on Discord).
+            Container::Mp4.ext()
+        } else {
+            self.container.ext()
+        }
     }
 
     /// The file name without extension; `default_name` (the project's name)
@@ -378,6 +434,7 @@ impl ExportDialog {
         } else {
             (self.codec, self.container, self.rate_mode)
         };
+        let container = if self.size_limit().is_some() { Container::Mp4 } else { container };
         let wanted = if self.simple { AudioFormat::Aac } else { self.audio_codec };
         let audio_format = if self.audio_only {
             self.audio_format
@@ -410,6 +467,7 @@ impl ExportDialog {
             audio_format,
             audio_kbps,
             audio_only: self.audio_only,
+            size_limit: self.size_limit(),
         }
     }
 
@@ -432,6 +490,9 @@ impl ExportDialog {
         } else {
             1
         };
+        if let Some(Ok(plan)) = export::fit_plan(project, &s) {
+            return (plan.estimated_bytes, seconds);
+        }
         (export::estimate_size(&s, seconds, streams), seconds)
     }
 }
@@ -604,6 +665,19 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         })
         .response
         .on_hover_text("Estimated from the bitrate and the length. Variable bitrate often comes out a little smaller.");
+        let plans = if d.audio_only { vec![] } else { d.fit_plans(&project, marks) };
+        let fit_blocked = plans.iter().any(|p| p.is_err());
+        if !d.busy() {
+            let names = ["", "Second version: "];
+            for (i, plan) in plans.iter().enumerate() {
+                let prefix = if plans.len() > 1 { names[i.min(1)] } else { "" };
+                let (text, colour) = match plan {
+                    Ok(p) => (p.summary(), r.text_hint),
+                    Err(e) => (e.to_string(), r.danger),
+                };
+                ui.label(RichText::new(format!("{prefix}{text}")).size(crate::style::TEXT_SMALL).color(colour));
+            }
+        }
         ui.add_space(4.0);
 
         if let Some(job) = &d.job {
@@ -643,6 +717,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     };
                     ui.add(egui::ProgressBar::new(p.fraction()).show_percentage().fill(r.accent));
                     ui.label(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint));
+                    if let Some(fit) = &p.fit {
+                        ui.label(RichText::new(fit).size(crate::style::TEXT_SMALL).color(r.text_hint));
+                    }
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
             }
@@ -651,7 +728,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         // Buttons at the right (added right to left); notes fill the left.
         crate::widgets::dialog_footer(ui, &theme, |ui| {
             let problem = d.path_problem(&default_name);
-            let ready = problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0;
+            let ready =
+                problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0 && !fit_blocked;
             let jobs = d.jobs(&project, marks, &default_name);
             let any_exists = jobs.iter().any(|j| j.path.exists());
             let two = jobs.len() > 1;
@@ -791,6 +869,7 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
     }
 
     size_rows(d, ui, r, project);
+    size_limit_row(d, ui, r);
 
     if !d.simple {
         label(ui, "Audio codec");
@@ -838,6 +917,36 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
     }
 
     second_version_rows(d, ui, r, project);
+}
+
+/// "Fit under a size limit": the switch, the limit (presets from
+/// [`size_fit::SIZE_PRESETS`], or a custom MB field).
+fn size_limit_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles) {
+    ui.label(RichText::new("Size limit").color(r.text_hint));
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut d.fit_size, "Fit under").on_hover_text(
+            "Picks the bitrate, then lowers the audio, the frame rate and the resolution as needed so the file              stays under the limit. The file is checked after the export and encoded again smaller if it came              out over. Always an MP4.",
+        );
+        ui.add_enabled_ui(d.fit_size, |ui| {
+            egui::ComboBox::from_id_salt("size-limit").selected_text(d.fit_label()).width(130.0).show_ui(ui, |ui| {
+                for p in size_fit::SIZE_PRESETS {
+                    ui.selectable_value(&mut d.fit_choice, p.id.to_string(), p.label);
+                }
+                ui.selectable_value(&mut d.fit_choice, size_fit::CUSTOM_ID.to_string(), "Custom");
+            });
+            if d.fit_choice == size_fit::CUSTOM_ID {
+                crate::widgets::field(
+                    ui,
+                    egui::DragValue::new(&mut d.fit_custom_mb)
+                        .range(size_fit::MIN_LIMIT_MB as f32..=100_000.0)
+                        .speed(0.5)
+                        .max_decimals(1)
+                        .suffix(" MB"),
+                );
+            }
+        });
+    });
+    ui.end_row();
 }
 
 /// "Also export a vertical 9:16 version" and its own settings: size, bitrate,
@@ -1596,5 +1705,80 @@ mod tests {
         let mut old = ExportDialog::default();
         old.apply_prefs(&toml::from_str("path = \"/tmp/x.mp4\"").unwrap());
         assert!(!old.dual && old.dual_size.is_none());
+    }
+
+    fn minute_project() -> Project {
+        let mut p = Project::default();
+        p.add_text(void_core::TextClip::default(), void_core::Time::ZERO, void_core::Time::from_seconds(60.0), 0);
+        p
+    }
+
+    #[test]
+    fn a_size_limit_is_an_mp4_with_the_limit_and_shows_its_plan() {
+        let p = minute_project();
+        let mut d = ExportDialog::default();
+        d.simple = false;
+        d.container = Container::Mkv;
+        d.audio_codec = AudioFormat::Opus;
+        assert_eq!(d.settings(&p, None, "x").size_limit, None);
+        assert!(d.fit_plans(&p, None).is_empty());
+        d.fit_size = true;
+        let s = d.settings(&p, None, "x");
+        assert_eq!(s.size_limit, Some(10_000_000), "Discord 10 MB is the first preset");
+        assert_eq!(s.path.extension().unwrap(), "mp4");
+        assert_eq!(s.audio_format, AudioFormat::Aac, "Opus doesn't go in an MP4");
+        let plans = d.fit_plans(&p, None);
+        assert_eq!(plans.len(), 1);
+        let plan = plans[0].as_ref().unwrap();
+        assert!(plan.summary().starts_with("To fit 10 MB: "), "{}", plan.summary());
+        // The estimate shown is the plan's.
+        assert_eq!(d.estimate(&p, None).0, plan.estimated_bytes);
+        // Custom limits.
+        d.fit_choice = size_fit::CUSTOM_ID.into();
+        d.fit_custom_mb = 8.0;
+        assert_eq!(d.settings(&p, None, "x").size_limit, Some(8_000_000));
+        // Too small: the dialog has the reason (and Export is disabled for it).
+        d.fit_custom_mb = 0.2;
+        assert!(d.fit_plans(&p, None)[0].is_err());
+        // Audio only has no limit.
+        d.audio_only = true;
+        assert_eq!(d.settings(&p, None, "x").size_limit, None);
+    }
+
+    #[test]
+    fn the_limit_applies_to_each_output_of_a_dual_export() {
+        let p = minute_project();
+        let mut d = dual_dialog();
+        d.fit_size = true;
+        d.fit_choice = "25".into();
+        let jobs = d.jobs(&p, None, "x");
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|j| j.size_limit == Some(25_000_000)));
+        let plans = d.fit_plans(&p, None);
+        assert_eq!(plans.len(), 2);
+        assert!(plans.iter().all(|p| p.as_ref().is_ok_and(|p| p.estimated_bytes <= 25_000_000)));
+    }
+
+    #[test]
+    fn the_size_limit_choice_survives_prefs_and_old_files_have_it_off() {
+        let mut d = ExportDialog::default();
+        d.fit_size = true;
+        d.fit_choice = size_fit::CUSTOM_ID.into();
+        d.fit_custom_mb = 7.5;
+        let prefs = d.prefs();
+        let text = toml::to_string(&prefs).unwrap();
+        let back = ExportDialog::from_prefs(&toml::from_str(&text).unwrap());
+        assert!(back.fit_size && back.fit_choice == size_fit::CUSTOM_ID && back.fit_custom_mb == 7.5);
+        assert_eq!(back.prefs(), prefs);
+        for preset in size_fit::SIZE_PRESETS {
+            d.fit_choice = preset.id.into();
+            assert_eq!(ExportDialog::from_prefs(&d.prefs()).fit_choice, preset.id);
+        }
+        let old = ExportDialog::from_prefs(&toml::from_str("path = \"/tmp/x.mp4\"").unwrap());
+        assert!(!old.fit_size && old.fit_choice == size_fit::SIZE_PRESETS[0].id);
+        // A preset that left the list falls back to the first one.
+        let gone =
+            ExportDialog::from_prefs(&toml::from_str("size_limit = true\nsize_limit_choice = \"discord-8\"").unwrap());
+        assert!(gone.fit_size && gone.fit_choice == size_fit::SIZE_PRESETS[0].id);
     }
 }

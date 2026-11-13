@@ -170,6 +170,12 @@ fn row(ui: &mut egui::Ui, theme: &crate::theme::Theme, job: &void_engine::queue:
         )
     };
     ui.label(small(detail, r.text_hint));
+    if let Some(limit) = s.size_limit.filter(|_| !s.audio_only) {
+        // While it runs the engine says what it chose; before, the limit.
+        let fit = job.progress.as_ref().and_then(|p| p.lock().fit.clone());
+        let text = fit.unwrap_or_else(|| format!("Fits under {}", void_engine::size_fit::fmt_mb(limit)));
+        ui.label(small(text, r.text_hint));
+    }
     match &job.status {
         JobStatus::Running => {
             ui.add(egui::ProgressBar::new(job.fraction()).show_percentage().fill(r.accent));

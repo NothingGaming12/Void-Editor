@@ -40,6 +40,8 @@ pub struct ExportOpts {
     /// Output size `WxH` and frame rate overriding the preset.
     pub size: Option<String>,
     pub fps: Option<i64>,
+    /// Fit under this many MB (`void_engine::size_fit`).
+    pub size_mb: Option<f64>,
 }
 
 /// Segments (source index, source start s, length s) of the scripted edit.
@@ -158,8 +160,12 @@ pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
         rate_mode: if o.cbr { RateMode::Cbr } else { RateMode::Vbr },
         audio_format: audio_only.or(o.audio_codec.as_deref().and_then(AudioFormat::parse)).unwrap_or_default(),
         audio_only: audio_only.is_some(),
+        size_limit: o.size_mb.map(|mb| (mb * void_engine::size_fit::MB).round() as u64),
         ..Default::default()
     };
+    if let Some(plan) = export::fit_plan(&project, &settings) {
+        println!("  size fit plan: {}", plan.map_or_else(|e| e.to_string(), |p| p.summary()));
+    }
     let duration = project.duration().as_seconds();
     println!(
         "== export {} {} {}{} — timeline {:.1} s, {} clips",
@@ -250,6 +256,17 @@ pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
     }
     if pr.phase != Phase::Done {
         bail!("export did not finish: {:?}", pr.phase);
+    }
+    if let Some(limit) = settings.size_limit {
+        // The fit chose its own size and rate: report them and the real size
+        // (the engine already checked frame count, decoding and the limit).
+        let bytes = std::fs::metadata(&out)?.len();
+        println!(
+            "  size fit: {} -> {bytes} bytes = {:.1} % of the {limit}-byte limit",
+            pr.fit.as_deref().unwrap_or("?"),
+            bytes as f64 * 100.0 / limit as f64
+        );
+        return Ok(());
     }
     verify(&project, &settings, &out, samples)
 }

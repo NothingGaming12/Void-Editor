@@ -154,6 +154,9 @@ fn complex_project_round_trips_exactly() {
         dual_bitrate_mbps: Some(9.0),
         fit_blur: true,
         dual_fit: true,
+        size_limit: true,
+        size_limit_choice: "custom".into(),
+        size_limit_mb: 8.5,
     });
     f.proxy_resolution = Some("540p".into());
     let text = file::to_string(&f);
