@@ -73,6 +73,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             }
             "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
             "bleep" => app.bleep.open(),
+            "onboarding" | "onboarding-media" | "onboarding-timeline" | "onboarding-last" => {
+                app.onboarding.start(app.keymap.preset(), true);
+                app.onboarding.step = match ui.as_str() {
+                    "onboarding-media" => 1,
+                    "onboarding-timeline" => 3,
+                    "onboarding-last" => crate::onboarding::STEPS.len() - 1,
+                    _ => 0,
+                };
+            }
+            "report" => app.report.open_bug(),
             "history" => {
                 use crate::keymap::Action;
                 for action in [Action::AddMarker, Action::Split, Action::ToggleSnap, Action::AddMarker] {

@@ -910,6 +910,9 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     &[
                         Some((Action::CheatSheet, "Keyboard shortcuts")),
                         Some((Action::KeymapPresets, "Keyboard presets…")),
+                        None,
+                        Some((Action::WelcomeTour, "Replay welcome tour")),
+                        Some((Action::ReportBug, "Report a bug…")),
                     ],
                 );
             });
@@ -918,6 +921,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             let exporting = app.export.busy();
             let text = if exporting { "Exporting…" } else { "Export" };
             let export = crate::widgets::primary_button(ui, &theme, text);
+            app.onboarding.rects.export = Some(export.rect);
             let export = export.on_hover_ui(|ui| {
                 ui.label(tip(app, "Export the timeline", Action::Export));
             });
@@ -1087,6 +1091,20 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let p = &app.project;
             ui.label(small(format!("{}×{} · {} fps", p.width, p.height, p.frame_rate), r.text_hint));
+            if let Some(release) = crate::update::notice(&app.settings) {
+                // Quiet: a link and a way to hide it. Opens the release page; never downloads.
+                if ui.small_button("×").on_hover_text("Hide this notice").clicked() {
+                    app.settings.update_dismissed = release.tag.clone();
+                    app.settings.save();
+                }
+                if ui
+                    .link(small(format!("Update available: {}", release.tag), r.accent))
+                    .on_hover_text(format!("Open the release page and notes in your browser\n{}", release.url))
+                    .clicked()
+                {
+                    app.opener.open_url(&release.url);
+                }
+            }
             if let Some(line) = proxy_summary(app) {
                 ui.label(small(line, r.proxy_building));
             }

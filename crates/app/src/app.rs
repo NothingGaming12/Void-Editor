@@ -42,9 +42,19 @@ pub struct EditorApp {
     pub keymap: Keymap,
     /// The keyboard preset welcome dialog (first run, or Help menu).
     pub welcome: crate::keymap_presets::Welcome,
+    /// The first-run welcome flow and tour (Help > Replay welcome tour).
+    pub onboarding: crate::onboarding::Onboarding,
+    /// The "Report a bug" and "crashed last time" dialog.
+    pub report: crate::report_ui::ReportDialog,
+    /// The daily update check (see `update`).
+    pub updates: crate::update::Updates,
+    /// The hardware detection summary was handed to the report module.
+    hw_summary_sent: bool,
+    /// What the last update check found, in words (Preferences > Privacy).
+    pub update_status: Option<String>,
     pub(crate) history: History,
     pub snapping: bool,
-    show_cheat_sheet: bool,
+    pub(crate) show_cheat_sheet: bool,
     /// The Preferences window (Ctrl+,).
     pub prefs: crate::prefs_ui::PrefsUi,
     /// The GPU the window renders with (Preferences > About).
@@ -182,6 +192,7 @@ impl EditorApp {
         let info = rs.adapter.get_info();
         log::info!("GPU: {} ({:?})", info.name, info.backend);
         let gpu_info = format!("{} ({:?}, {})", info.name, info.backend, info.driver_info);
+        crate::report::set_gpu(&gpu_info);
         // Remove partial files and temp audio from exports killed last time.
         void_engine::export::cleanup_stale();
         let theme = std::sync::Arc::new(Theme::load_with_accent(&settings.accent));
@@ -260,6 +271,11 @@ impl EditorApp {
             selection: BTreeSet::new(),
             keymap: Keymap::load(),
             welcome: Default::default(),
+            onboarding: Default::default(),
+            report: Default::default(),
+            updates: crate::update::Updates::new(),
+            hw_summary_sent: false,
+            update_status: None,
             history: History::default(),
             snapping: settings.snapping,
             show_cheat_sheet: false,
@@ -337,12 +353,19 @@ impl EditorApp {
             app.show_stats = true;
         } else {
             app.session.recovery = crate::session::scan_recoverable();
-            // First run: ask which shortcuts to use (never in screenshot runs).
+            // First run: the welcome flow (never in screenshot runs); otherwise
+            // offer the crash report of the last run, if any.
             let keymap_exists = Keymap::user_path().is_some_and(|p| p.exists());
-            if std::env::args().all(|a| a != "--screenshot")
-                && crate::keymap_presets::should_ask(keymap_exists, app.settings.keymap_choice_stored)
-            {
-                app.welcome = crate::keymap_presets::Welcome { open: true, pick: app.keymap.preset() };
+            if std::env::args().all(|a| a != "--screenshot") {
+                if crate::onboarding::should_start(
+                    app.settings.onboarding_done,
+                    keymap_exists,
+                    app.settings.keymap_choice_stored,
+                ) {
+                    app.onboarding.start(app.keymap.preset(), app.settings.update_check);
+                } else {
+                    crate::report_ui::offer_last_crash(&mut app);
+                }
             }
         }
         if let Some(p) = project_path {
@@ -352,6 +375,30 @@ impl EditorApp {
             app.import(files, true);
         }
         Ok(app)
+    }
+
+    /// Small per-frame background work that is not editing: hand the hardware
+    /// summary to the report module, run the daily update check (see `update`)
+    /// and keep its result.
+    fn background_checks(&mut self, ctx: &egui::Context) {
+        if self.bench.is_some() || self.screenshot.is_some() {
+            return;
+        }
+        if !self.hw_summary_sent
+            && !void_media::backend::detecting()
+            && let Some(d) = void_media::backend::detection()
+        {
+            crate::report::set_backends(&d.summary());
+            self.hw_summary_sent = true;
+        }
+        // Not while the first-run flow is open: its last screen asks first.
+        let hold = self.onboarding.open;
+        if let Some(done) = self.updates.tick(&mut self.settings, hold, ctx) {
+            self.update_status = Some(crate::update::describe(&done.found));
+            if done.changed {
+                self.settings.save();
+            }
+        }
     }
 
     /// Import files into the media list. With `append`, or when the timeline is
@@ -867,6 +914,10 @@ impl EditorApp {
                     self.player.toggle();
                 }
             }
+            Action::WelcomeTour => {
+                self.onboarding.start(self.keymap.preset(), self.settings.update_check);
+            }
+            Action::ReportBug => self.report.open_bug(),
             Action::KeymapPresets => {
                 self.welcome = crate::keymap_presets::Welcome { open: true, pick: self.keymap.preset() };
             }
@@ -1304,7 +1355,7 @@ impl eframe::App for EditorApp {
             .exact_size(crate::style::STATUS_BAR_H)
             .frame(bar(panel_fill))
             .show(ui, |ui| panels::status_bar(self, ui));
-        let action = egui::Panel::bottom("timeline")
+        let timeline_panel = egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(300.0)
             .min_size(140.0)
@@ -1323,8 +1374,9 @@ impl eframe::App for EditorApp {
                     &self.waveforms,
                     self.snapping,
                 )
-            })
-            .inner;
+            });
+        self.onboarding.rects.timeline = Some(timeline_panel.response.rect);
+        let action = timeline_panel.inner;
         match action {
             Some(TimelineAction::AddTrack(kind)) => self.edit("Add track", |p| {
                 p.add_track(kind);
@@ -1375,25 +1427,32 @@ impl eframe::App for EditorApp {
         }
         crate::prefs_ui::show(self, &ctx);
         crate::keymap_presets::welcome(self, &ctx);
+        crate::onboarding::show(self, &ctx);
+        crate::report_ui::show(self, &ctx);
+        self.background_checks(&ctx);
         self.show_cheat_sheet = open;
         egui::Panel::bottom("transport")
             .exact_size(crate::style::TOOL_BAR_H)
             .frame(bar(panel_fill))
             .show(ui, |ui| panels::tool_bar(self, ui));
         let side = egui::Frame::NONE.fill(panel_fill).inner_margin(egui::Margin::same(crate::style::S8 as i8));
-        egui::Panel::left("media")
+        let media = egui::Panel::left("media")
             .resizable(true)
             .default_size(240.0)
             .frame(side)
             .show(ui, |ui| panels::media_list(self, ui));
-        egui::Panel::right("properties")
+        let properties = egui::Panel::right("properties")
             .resizable(true)
             .default_size(250.0)
             .frame(side)
             .show(ui, |ui| panels::properties(self, ui));
-        egui::CentralPanel::default()
+        let preview = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
             .show(ui, |ui| self.preview(ui));
+        // Where the welcome tour points (a rectangle each, one frame old at most).
+        self.onboarding.rects.media = Some(media.response.rect);
+        self.onboarding.rects.properties = Some(properties.response.rect);
+        self.onboarding.rects.preview = Some(preview.response.rect);
 
         let continuous = self.player.is_playing() || self.bench.is_some();
         self.ui_frames.end_frame(frame_start, continuous);
