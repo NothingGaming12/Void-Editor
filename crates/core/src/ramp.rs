@@ -401,7 +401,7 @@ impl Project {
     ) -> Result<RampId, RampError> {
         let (_, c) = self.clip(clip).ok_or(RampError::NoClip)?;
         let c = c.clone();
-        if self.is_still(&c) || c.is_text() {
+        if self.is_still(&c) || c.is_synthetic() {
             return Err(RampError::NoSpeed);
         }
         let mut next = self.clone();

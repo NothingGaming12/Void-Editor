@@ -51,7 +51,7 @@ pub fn offline_sources(project: &Project) -> Vec<SourceId> {
 /// pictures of a transition are decoded at once by two ordinary workers.
 /// `sub` picks the sub-lane; a track without transitions is all in sub-lane 0.
 pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId, sub: usize) -> Arc<Project> {
-    let has_text = project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_text());
+    let has_text = project.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_synthetic());
     let others =
         project.tracks.iter().any(|t| t.kind == void_core::TrackKind::Video && t.id != track && !t.clips.is_empty());
     let transitions = project.track(track).is_some_and(|t| t.has_transitions());
@@ -62,8 +62,8 @@ pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId, sub: 
     for t in &mut p.tracks {
         if t.kind == void_core::TrackKind::Video {
             if t.id == track {
-                // Text clips have no frames to decode; the player draws them.
-                t.clips.retain(|c| !c.is_text());
+                // Text and shape clips have no frames to decode; the player and compositor draw them.
+                t.clips.retain(|c| !c.is_synthetic());
                 if transitions || sub != 0 {
                     let [a, b] = t.resolved_lanes();
                     t.clips = if sub == 0 { a } else { b };

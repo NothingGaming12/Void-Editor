@@ -39,6 +39,10 @@ pub struct Settings {
     pub caption_style: String,
     /// Caption styles saved from a caption, after the built-in ones.
     pub caption_styles: Vec<void_core::CaptionStyle>,
+    /// The kind the next added shape gets (the last one picked in the properties).
+    pub shape_kind: void_core::ShapeKind,
+    /// Named shape styles saved from a shape.
+    pub shape_styles: Vec<void_core::ShapeStylePreset>,
     /// Remove silence: threshold (dBFS), minimum length and padding (seconds).
     pub silence_threshold_db: f32,
     pub silence_min_seconds: f64,
@@ -130,6 +134,8 @@ impl Default for Settings {
             caption_gpu: true,
             caption_style: "Default".into(),
             caption_styles: vec![],
+            shape_kind: void_core::ShapeKind::Rectangle,
+            shape_styles: vec![],
             silence_threshold_db: void_engine::silence::Settings::default().threshold_db,
             silence_min_seconds: void_engine::silence::Settings::default().min_seconds,
             silence_padding_seconds: void_engine::silence::Settings::default().padding_seconds,
@@ -267,6 +273,21 @@ mod tests {
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.export, s.export);
         assert_eq!(back.proxy_resolution(), s.proxy_resolution());
+    }
+
+    #[test]
+    fn saved_shape_styles_persist_and_old_files_load() {
+        let old: Settings = toml::from_str("image_seconds = 3.0").unwrap();
+        assert!(old.shape_styles.is_empty() && old.shape_kind == void_core::ShapeKind::Rectangle);
+        let mut s = Settings::default();
+        let mut shape = void_core::ShapeClip::new(void_core::ShapeKind::Arrow);
+        shape.style.shadow = Some(void_core::ShapeShadow::default());
+        shape.anim_in = void_core::TextAnim { kind: void_core::AnimKind::Wipe, seconds: 0.6 };
+        s.shape_styles = vec![void_core::ShapeStylePreset::from_shape("Red arrow", &shape)];
+        s.shape_kind = void_core::ShapeKind::Highlight;
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.shape_styles, s.shape_styles);
+        assert_eq!(back.shape_kind, void_core::ShapeKind::Highlight);
     }
 
     #[test]

@@ -1250,7 +1250,10 @@ fn composite_frame(
     // The shake lane moves the picture under the text on top (same
     // function and frame time as the preview).
     let shake = project.shake_view_at(t, w as f32 / h.max(1) as f32);
-    renderer.compose_framed(device, queue, &layers, &blurs, window, canvas, w, h, shake, setup.bars);
+    // Shapes and callouts: after the shake, under the text on top (same
+    // function and frame time as the preview).
+    let shapes = project.shapes_at(t);
+    renderer.compose_all(device, queue, &layers, &blurs, window, canvas, w, h, shake, setup.bars, &shapes);
     Ok(())
 }
 

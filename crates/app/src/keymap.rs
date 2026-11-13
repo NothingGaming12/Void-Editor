@@ -75,6 +75,10 @@ actions! {
     ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
     ToggleGuides,    "toggle_guides",     "Editing",  "Smart guides on / off (snap on the preview; hold Alt to skip)", ["Shift+N"];
     AddText,         "add_text",          "Editing",  "Add text at playhead",             ["T"];
+    AddShape,        "add_shape",         "Editing",  "Add a shape or callout (box, ellipse, line, arrow, highlight) at the playhead", ["H"];
+    CopyClips,       "copy_clips",        "Editing",  "Copy the selected shapes and text clips", ["Ctrl+C"];
+    PasteClips,      "paste_clips",       "Editing",  "Paste the copied shapes and text clips at the playhead", ["Ctrl+V"];
+    DuplicateClips,  "duplicate_clips",   "Editing",  "Duplicate the selected shapes and text clips right after themselves", ["Ctrl+Shift+D"];
     SpeedUp,         "speed_up",          "Editing",  "Faster (clip speed up a step)",    ["Ctrl+CloseBracket"];
     SpeedDown,       "speed_down",        "Editing",  "Slower (clip speed down a step)",  ["Ctrl+OpenBracket"];
     SpeedReset,      "speed_reset",       "Editing",  "Normal speed (100%)",              [];

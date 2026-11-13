@@ -23,7 +23,8 @@
 
 use crate::video::read_texture;
 use crate::{
-    BlurPass, BlurRenderer, FULL_FRAME, LayerFill, Mix, OUTPUT_FORMAT, ShakeRenderer, VideoRenderer, YuvImage,
+    BlurPass, BlurRenderer, FULL_FRAME, LayerFill, Mix, OUTPUT_FORMAT, ShakeRenderer, ShapeRenderer, VideoRenderer,
+    YuvImage,
 };
 use std::collections::HashMap;
 
@@ -75,6 +76,8 @@ pub struct Compositor {
     blur: Option<BlurRenderer>,
     /// The shake pass (created on the first shaken frame).
     shake: Option<ShakeRenderer>,
+    /// The shape pass (created on the first frame with a shape).
+    shapes: Option<ShapeRenderer>,
     /// Where the two sides of a transition are summed, and the pass that
     /// draws the sum over the output (created on the first transition).
     pair: Option<PairBlend>,
@@ -201,9 +204,11 @@ impl Compositor {
     /// 2. the blur passes that leave text alone (the default),
     /// 3. the shake (`shake`, the picture moved as one; see
     ///    [`ShakeRenderer`]),
-    /// 4. the text layers above all footage, which therefore stay sharp and
+    /// 4. the shapes and callouts (`shapes`, bottom track first; see
+    ///    [`ShapeRenderer`]), steady like the text,
+    /// 5. the text layers above all footage, which therefore stay sharp and
     ///    steady,
-    /// 5. the passes of blocks set to blur text too.
+    /// 6. the passes of blocks set to blur text too.
     ///
     /// Text *under* an overlay is part of the picture the overlay covers and
     /// is blurred with it (stacking order is never changed). `window` and
@@ -243,6 +248,26 @@ impl Compositor {
         shake: Option<void_core::ShakeView>,
         bars: Option<void_core::BlurFill>,
     ) -> bool {
+        self.compose_all(device, queue, layers, blurs, window, canvas, width, height, shake, bars, &[])
+    }
+
+    /// [`Compositor::compose_framed`] with the shapes and callouts too: the
+    /// one entry point the preview and the export call.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_all(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layers: &[Layer],
+        blurs: &[BlurPass],
+        window: [f32; 4],
+        canvas: [u32; 2],
+        width: u32,
+        height: u32,
+        shake: Option<void_core::ShakeView>,
+        bars: Option<void_core::BlurFill>,
+        shapes: &[void_core::ShapeDraw],
+    ) -> bool {
         let recreated = self.ensure_output(device, width, height);
         let (under, over): (Vec<BlurPass>, Vec<BlurPass>) = blurs.iter().copied().partition(|b| !b.text);
         let split = text_on_top(layers);
@@ -250,6 +275,11 @@ impl Compositor {
         self.apply_blurs(device, queue, window, canvas, &under);
         if let (Some(view), Some((output, _))) = (shake, &self.output) {
             self.shake.get_or_insert_with(|| ShakeRenderer::new(device)).apply(device, queue, output, &view);
+        }
+        if let (false, Some((output, _))) = (shapes.is_empty(), &self.output) {
+            self.shapes.get_or_insert_with(|| ShapeRenderer::new(device)).apply(
+                device, queue, output, window, canvas, shapes,
+            );
         }
         self.draw_layers(device, queue, &layers[split..], window, false);
         self.apply_blurs(device, queue, window, canvas, &over);

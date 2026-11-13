@@ -312,7 +312,7 @@ impl Player {
         self.has_fades = project
             .tracks_of(TrackKind::Video)
             .flat_map(|t| &t.clips)
-            .any(|c| !c.is_text() && (c.fade_in > Time::ZERO || c.fade_out > Time::ZERO));
+            .any(|c| !c.is_synthetic() && (c.fade_in > Time::ZERO || c.fade_out > Time::ZERO));
         self.prefetch_text(pos);
         let lanes_changed = self.sync_lanes();
         for l in &self.lanes {
@@ -345,7 +345,7 @@ impl Player {
         let wanted: Vec<(TrackId, usize)> = self
             .playable
             .tracks_of(TrackKind::Video)
-            .filter(|t| t.clips.iter().any(|c| !c.is_text()))
+            .filter(|t| t.clips.iter().any(|c| !c.is_synthetic()))
             .flat_map(|t| (0..1 + t.has_transitions() as usize).map(|sub| (t.id, sub)))
             .collect();
         if wanted == self.lanes.iter().map(|l| (l.track, l.sub)).collect::<Vec<_>>() {

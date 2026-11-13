@@ -42,6 +42,8 @@ mod ramp_ui;
 mod screenshot;
 mod session;
 mod settings;
+mod shape_props;
+mod shape_ui;
 mod shake_ui;
 mod shortcuts_ui;
 mod silence_ui;

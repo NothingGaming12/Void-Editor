@@ -95,9 +95,11 @@ pub enum StreamRef {
     Audio(usize),
     /// A text clip: no file, the picture comes from [`Clip::text`].
     Text,
+    /// A shape or callout: no file, the picture comes from [`Clip::shape`].
+    Shape,
 }
 
-/// The `source` of clips without a file (text). Real sources never get this id.
+/// The `source` of clips without a file (text, shapes). Real sources never get this id.
 pub const NO_SOURCE: SourceId = 0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -139,6 +141,9 @@ pub struct Clip {
     /// (`fade_in`, `fade_out`) fade the text's opacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextClip>,
+    /// What a shape clip draws (`stream == Shape`); see [`crate::shape`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<crate::shape::ShapeClip>,
     /// Makes pixels near a colour transparent (green screen); video clips only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chroma_key: Option<ChromaKey>,
@@ -761,7 +766,7 @@ impl Project {
     }
 
     /// First track of `kind` (from the `min`-th) free over `[start, end)`; creates one if none.
-    fn free_track(&mut self, kind: TrackKind, min: usize, start: Time, end: Time) -> TrackId {
+    pub(crate) fn free_track(&mut self, kind: TrackKind, min: usize, start: Time, end: Time) -> TrackId {
         if let Some(t) = self.tracks_of(kind).skip(min).find(|t| t.is_free(start, end)) {
             return t.id;
         }
@@ -799,6 +804,7 @@ impl Project {
             keep_pitch: true,
             reverse: false,
             text: None,
+            shape: None,
             chroma_key: None,
             crop: Crop::NONE,
             transition_in: None,
