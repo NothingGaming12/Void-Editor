@@ -384,8 +384,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
 
     // Pick the topmost layer under the pointer. Shapes are drawn over the
     // footage (under text), so they are tried first.
+    let selection = app.selection.clone();
     let pick = |p: Pos2| {
-        crate::shape_ui::pick(&project, t, canvas, p).or_else(|| {
+        crate::shape_ui::pick(&project, t, canvas, p, &selection).or_else(|| {
             visible_at(&project, t)
                 .into_iter()
                 .find(|id| screen_rect(&project, *id, canvas, &texts).is_some_and(|r| r.contains(p)))
@@ -401,6 +402,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         && let Some(p) = pointer
     {
         match pick(p) {
+            // A click on an already selected shape keeps the selection.
+            Some(id) if app.selection.contains(&id) && project.clip(id).is_some_and(|(_, c)| c.is_shape()) => {}
             Some(id) => app.selection = project.with_links(&[id]).into_iter().collect(),
             None => app.selection.clear(),
         }

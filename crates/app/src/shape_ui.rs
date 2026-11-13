@@ -18,8 +18,6 @@ use void_core::{ClipId, Project, ShapeClip, ShapeKind, Time, TrackKind};
 /// Handle size and grab distance (screen px).
 const HANDLE: f32 = 8.0;
 const GRAB: f32 = 11.0;
-/// How far from an outline a click still picks the shape (screen px).
-const HIT: f32 = 7.0;
 /// Smallest side of a box (canvas fractions).
 const MIN_SIDE: f32 = void_core::MIN_SHAPE_SIDE;
 
@@ -100,37 +98,85 @@ pub fn grip_at(s: &ShapeClip, canvas: Rect, p: Pos2) -> Option<Grip> {
     grips(s, canvas).into_iter().find(|(_, g)| g.distance(p) <= GRAB).map(|(g, _)| g)
 }
 
-/// Whether a click at `p` picks the shape: near a line, near the outline of
-/// a box, or anywhere inside a box that has a fill.
-pub fn hit(s: &ShapeClip, canvas: Rect, p: Pos2) -> bool {
-    if s.kind.is_line() {
-        let (a, b) = (screen(s.a, canvas), screen(s.b, canvas));
-        let ab = b - a;
-        let h = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-        let reach = HIT + s.style.outline_width * 0.5 * canvas.height() / 1080.0;
-        return (a + ab * h).distance(p) <= reach;
-    }
+/// How far from an outline a click still grabs a box (screen px, beyond half
+/// the stroke), and the least reach either side of a line or arrow.
+const OUTLINE_TOL: f32 = 12.0;
+const LINE_TOL: f32 = 10.0;
+/// Slack at the edge of a filled shape.
+const FILL_TOL: f32 = 4.0;
+
+/// Signed distance (screen px, negative inside) from the real shape of a box.
+fn box_distance(s: &ShapeClip, canvas: Rect, p: Pos2) -> f32 {
     let r = screen_bounds(s, canvas);
-    let filled = s.kind.has_fill() && s.style.fill[3] > 0;
-    // Distance from the outline, negative inside.
-    let sd = if s.kind == ShapeKind::Ellipse {
-        let half = (r.size() / 2.0).max(Vec2::splat(1.0));
-        (((p - r.center()) / half).length() - 1.0) * half.min_elem()
-    } else {
-        let q = (p - r.center()).abs() - r.size() / 2.0;
-        q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0)
-    };
-    if filled { sd <= HIT } else { sd.abs() <= HIT }
+    let half = (r.size() / 2.0).max(Vec2::splat(1.0));
+    if s.kind == ShapeKind::Ellipse {
+        return (((p - r.center()) / half).length() - 1.0) * half.min_elem();
+    }
+    let radius = if s.kind.has_radius() { s.style.radius * half.min_elem() } else { 0.0 };
+    let q = (p - r.center()).abs() - half + Vec2::splat(radius);
+    q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius
 }
 
-/// The topmost shape under `p` among those on screen at `t`.
-pub fn pick(project: &Project, t: Time, canvas: Rect, p: Pos2) -> Option<ClipId> {
+/// Whether a click at `p` grabs the shape, in the shape's own screen space
+/// (`canvas` is where the whole canvas is drawn, `canvas_px` the project size,
+/// so tolerances follow any preview zoom and any aspect ratio):
+/// - lines and arrows: within 10 px of the line (more for a thick one), and
+///   the arrowheads count;
+/// - filled boxes: anywhere inside the real shape (an ellipse's box corners
+///   don't count), and a highlight box inside or on its border, never in the
+///   dimmed area outside;
+/// - hollow boxes (no fill or a transparent one): near the outline with a
+///   generous tolerance, and anywhere inside only while `selected`.
+pub fn hit(s: &ShapeClip, canvas: Rect, canvas_px: [u32; 2], p: Pos2, selected: bool) -> bool {
+    // Screen pixels per project pixel.
+    let k = canvas.height() / canvas_px[1].max(1) as f32;
+    let stroke = s.style.outline_width * k;
+    if s.kind.is_line() {
+        let (a, b) = (screen(s.a, canvas), screen(s.b, canvas));
+        let reach = LINE_TOL.max(stroke * 0.5 + 4.0);
+        let near = |u: Pos2, v: Pos2, reach: f32| {
+            let uv = v - u;
+            let h = ((p - u).dot(uv) / uv.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            (u + uv * h).distance(p) <= reach
+        };
+        if near(a, b, reach) {
+            return true;
+        }
+        if s.kind == ShapeKind::Arrow {
+            // The head is wider than the shaft: its axis within its half width.
+            let len = (b - a).length();
+            let dir = (b - a) / len.max(1e-6);
+            let hl = ((stroke * 3.5).max(14.0 * k)).min(len * 0.45);
+            let reach = reach.max(hl * 0.55 + 4.0);
+            return near(b - dir * hl, b, reach) || (s.style.both_ends && near(a, a + dir * hl, reach));
+        }
+        return false;
+    }
+    let sd = box_distance(s, canvas, p);
+    let filled = (s.kind.has_fill() && s.style.fill[3] > 0) || s.kind == ShapeKind::Highlight;
+    if filled || selected {
+        sd <= if filled { FILL_TOL } else { OUTLINE_TOL + stroke * 0.5 }
+    } else {
+        sd.abs() <= OUTLINE_TOL + stroke * 0.5
+    }
+}
+
+/// The topmost shape under `p` among those on screen at `t` (the selected
+/// ones also count inside their bodies).
+pub fn pick(
+    project: &Project,
+    t: Time,
+    canvas: Rect,
+    p: Pos2,
+    selection: &std::collections::BTreeSet<ClipId>,
+) -> Option<ClipId> {
+    let canvas_px = [project.width, project.height];
     project
         .tracks_of(TrackKind::Video)
         .rev()
         .filter_map(|tr| tr.clip_at(t))
         .filter_map(|c| Some((c.id, c.shape.as_ref()?)))
-        .find(|(_, s)| hit(s, canvas, p))
+        .find(|(id, s)| hit(s, canvas, canvas_px, p, selection.contains(id)))
         .map(|(id, _)| id)
 }
 
@@ -230,7 +276,7 @@ pub fn interact(
             Some(Grip::Edge(s)) if s.horizontal() => Some(CursorIcon::ResizeHorizontal),
             Some(Grip::Edge(_)) => Some(CursorIcon::ResizeVertical),
             Some(_) => Some(CursorIcon::Crosshair),
-            None if pick(project, t, canvas, p).is_some() => Some(CursorIcon::Grab),
+            None if pick(project, t, canvas, p, &app.selection).is_some() => Some(CursorIcon::Move),
             None => None,
         };
         if let Some(i) = icon {
@@ -241,7 +287,7 @@ pub fn interact(
     if resp.drag_started()
         && let Some(p) = resp.interact_pointer_pos()
     {
-        let target = match (grip_under(p), pick(project, t, canvas, p)) {
+        let target = match (grip_under(p), pick(project, t, canvas, p, &app.selection)) {
             (Some(g), _) => single.map(|id| (id, g)),
             (None, Some(id)) => {
                 if !app.selection.contains(&id) {
@@ -398,28 +444,127 @@ mod tests {
         s
     }
 
-    #[test]
-    fn hollow_boxes_pick_at_the_outline_filled_ones_inside() {
-        let c = canvas();
-        let hollow = shape(ShapeKind::Rectangle, false);
-        assert!(hit(&hollow, c, at([0.35, 0.5])), "on the edge");
-        assert!(!hit(&hollow, c, at([0.5, 0.5])), "inside a hollow box passes through to what is under it");
-        assert!(!hit(&hollow, c, at([0.1, 0.1])));
-        let filled = shape(ShapeKind::Rectangle, true);
-        assert!(hit(&filled, c, at([0.5, 0.5])));
-        let ell = shape(ShapeKind::Ellipse, false);
-        assert!(hit(&ell, c, at([0.5, 0.35])) && !hit(&ell, c, at([0.5, 0.5])));
-        assert!(!hit(&ell, c, at([0.36, 0.36])), "the corner of an ellipse's box is empty");
-        let hl = shape(ShapeKind::Highlight, false);
-        assert!(!hit(&hl, c, at([0.1, 0.1])), "the dimmed area is not part of a highlight box");
+    const PX: [u32; 2] = [1920, 1080];
+
+    fn hit_at(s: &ShapeClip, f: [f32; 2], selected: bool) -> bool {
+        hit(s, canvas(), PX, at(f), selected)
     }
 
     #[test]
-    fn lines_pick_near_the_segment() {
-        let c = canvas();
-        let l = shape(ShapeKind::Arrow, false);
-        assert!(hit(&l, c, at([0.5, 0.5])) && hit(&l, c, at([0.5, 0.5]) + Vec2::new(0.0, 5.0)));
-        assert!(!hit(&l, c, at([0.5, 0.7])) && !hit(&l, c, at([0.9, 0.5])));
+    fn filled_shapes_are_grabbed_anywhere_inside_their_real_shape() {
+        let filled = shape(ShapeKind::Rectangle, true);
+        assert!(hit_at(&filled, [0.5, 0.5], false) && hit_at(&filled, [0.36, 0.36], false));
+        assert!(!hit_at(&filled, [0.2, 0.2], false) && !hit_at(&filled, [0.8, 0.5], false));
+        let ell = shape(ShapeKind::Ellipse, true);
+        assert!(hit_at(&ell, [0.5, 0.5], false) && hit_at(&ell, [0.5, 0.36], false));
+        assert!(!hit_at(&ell, [0.36, 0.36], false), "the corner of an ellipse's box is not the ellipse");
+        let mut round = shape(ShapeKind::RoundedRect, true);
+        round.style.radius = 1.0;
+        assert!(!hit_at(&round, [0.351, 0.351], false), "a rounded corner is cut off");
+        assert!(hit_at(&round, [0.5, 0.36], false));
+        // A transparent fill counts as hollow.
+        let mut clear = shape(ShapeKind::Rectangle, true);
+        clear.style.fill[3] = 0;
+        assert!(!hit_at(&clear, [0.5, 0.5], false));
+    }
+
+    #[test]
+    fn hollow_shapes_grab_on_the_outline_and_inside_only_when_selected() {
+        let hollow = shape(ShapeKind::Rectangle, false);
+        let edge = at([0.35, 0.5]);
+        for dx in [-11.0, 0.0, 11.0] {
+            assert!(hit(&hollow, canvas(), PX, edge + Vec2::new(dx, 0.0), false), "{dx}");
+        }
+        assert!(!hit(&hollow, canvas(), PX, edge + Vec2::new(-40.0, 0.0), false), "far outside");
+        assert!(!hit_at(&hollow, [0.5, 0.5], false), "inside an unselected hollow box falls through");
+        assert!(hit_at(&hollow, [0.5, 0.5], true), "but not once it is selected");
+        assert!(!hit_at(&hollow, [0.1, 0.1], true), "outside is never part of it");
+        let ell = shape(ShapeKind::Ellipse, false);
+        assert!(hit_at(&ell, [0.5, 0.35], false) && !hit_at(&ell, [0.5, 0.5], false));
+        assert!(hit_at(&ell, [0.5, 0.5], true));
+        assert!(!hit_at(&ell, [0.36, 0.36], true), "the corner of an ellipse's box, even selected");
+    }
+
+    #[test]
+    fn highlight_boxes_grab_by_border_and_inside_never_the_dimmed_area() {
+        let hl = shape(ShapeKind::Highlight, false);
+        assert!(hit_at(&hl, [0.5, 0.5], false) && hit_at(&hl, [0.35, 0.5], false));
+        assert!(!hit_at(&hl, [0.1, 0.1], true) && !hit_at(&hl, [0.9, 0.5], true));
+    }
+
+    #[test]
+    fn lines_have_at_least_ten_pixels_either_side_and_the_head_counts() {
+        let mut l = shape(ShapeKind::Line, false);
+        l.style.outline_width = 1.0;
+        let mid = at([0.5, 0.5]);
+        for dy in [-10.0, 9.0] {
+            assert!(hit(&l, canvas(), PX, mid + Vec2::new(0.0, dy), false), "{dy}");
+        }
+        assert!(!hit(&l, canvas(), PX, mid + Vec2::new(0.0, 16.0), false));
+        assert!(!hit_at(&l, [0.9, 0.5], false), "past the end");
+        // The same at another preview size and zoom: pixels, not fractions.
+        let small = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(200.0, 100.0));
+        assert!(hit(&l, small, PX, small.min + Vec2::new(100.0, 59.0), false));
+        let zoomed = Rect::from_min_size(Pos2::new(-3000.0, -1500.0), Vec2::new(8000.0, 4000.0));
+        assert!(hit(&l, zoomed, PX, zoomed.min + Vec2::new(4000.0, 2009.0), false));
+        assert!(!hit(&l, zoomed, PX, zoomed.min + Vec2::new(4000.0, 2030.0), false));
+        // The arrowhead is wider than the shaft: a point beside the head hits the arrow, not the line.
+        let mut a = shape(ShapeKind::Arrow, false);
+        a.style.outline_width = 12.0;
+        let mut plain = a.clone();
+        plain.kind = ShapeKind::Line;
+        let beside_head = at([0.69, 0.5]) + Vec2::new(0.0, 12.0);
+        assert!(hit(&a, canvas(), PX, beside_head, false));
+        assert!(!hit(&plain, canvas(), PX, beside_head, false));
+    }
+
+    #[test]
+    fn vertical_projects_use_their_own_aspect() {
+        // A 1080x1920 project drawn 270 px wide: the preview is 270 x 480.
+        let c = Rect::from_min_size(Pos2::ZERO, Vec2::new(270.0, 480.0));
+        let mut l = shape(ShapeKind::Line, false);
+        l.style.outline_width = 1.0;
+        let mid = c.min + Vec2::new(135.0, 240.0);
+        assert!(hit(&l, c, [1080, 1920], mid + Vec2::new(0.0, 9.0), false));
+        assert!(!hit(&l, c, [1080, 1920], mid + Vec2::new(0.0, 20.0), false));
+        let f = shape(ShapeKind::Ellipse, true);
+        assert!(hit(&f, c, [1080, 1920], mid, false));
+        assert!(!hit(&f, c, [1080, 1920], c.min + Vec2::new(0.36 * 270.0, 0.36 * 480.0), false));
+    }
+
+    #[test]
+    fn the_topmost_overlapping_shape_wins_and_selected_hollow_ones_count_inside() {
+        use void_core::{Project, Rational};
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        let t = Time::ZERO;
+        let secs = Time::from_seconds(2.0);
+        let low = p.add_shape(shape(ShapeKind::Rectangle, true), t, secs, 1);
+        let high = p.add_shape(shape(ShapeKind::Ellipse, true), t, secs, 1);
+        let none = std::collections::BTreeSet::new();
+        assert_eq!(pick(&p, t, canvas(), at([0.5, 0.5]), &none), Some(high));
+        // In the rectangle's corner the ellipse has nothing: the rectangle is picked.
+        assert_eq!(pick(&p, t, canvas(), at([0.36, 0.36]), &none), Some(low));
+        assert_eq!(pick(&p, t, canvas(), at([0.1, 0.1]), &none), None);
+        // A hollow shape on top lets clicks through unless it is selected.
+        let hollow = p.add_shape(shape(ShapeKind::Rectangle, false), t, secs, 1);
+        assert_eq!(pick(&p, t, canvas(), at([0.5, 0.5]), &none), Some(high));
+        let sel = [hollow].into_iter().collect();
+        assert_eq!(pick(&p, t, canvas(), at([0.5, 0.5]), &sel), Some(hollow));
+        assert_eq!(pick(&p, Time::from_seconds(3.0), canvas(), at([0.5, 0.5]), &none), None, "outside the clip's time");
+    }
+
+    #[test]
+    fn handles_beat_the_body_of_the_selected_shape() {
+        let b = shape(ShapeKind::Rectangle, true);
+        // A corner handle sits on the body's edge: the grip is found first.
+        let corner = at([0.65, 0.65]);
+        assert_eq!(grip_at(&b, canvas(), corner), Some(Grip::Corner(3)));
+        assert!(hit(&b, canvas(), PX, corner, true), "the body is there too: interact asks for the grip first");
+        // A hollow selected box: the middle of an edge is a handle, the interior is body.
+        let h = shape(ShapeKind::Rectangle, false);
+        assert_eq!(grip_at(&h, canvas(), at([0.5, 0.35])), Some(Grip::Edge(Side::Top)));
+        assert_eq!(grip_at(&h, canvas(), at([0.5, 0.5])), None);
+        assert!(hit(&h, canvas(), PX, at([0.5, 0.5]), true));
     }
 
     #[test]
