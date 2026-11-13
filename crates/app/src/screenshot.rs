@@ -106,6 +106,36 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.player.seek(void_core::Time::from_seconds(3.0));
                 crate::ramp_ui::open(app);
             }
+            "camera" | "camera-glide" => {
+                // A zoom block with a recorded path (or a glide), selected, paused.
+                use void_core::{Recorder, Time};
+                let t = Time::from_seconds;
+                let mut id = None;
+                app.edit("Add zoom", |p| {
+                    id = p.add_zoom(t(1.0), t(4.0));
+                    id.is_some()
+                });
+                if let Some(id) = id {
+                    let mut z = app.project.zoom(id).cloned().expect("just added");
+                    let fps = app.project.frame_rate;
+                    if ui == "camera" {
+                        let mut rec = Recorder::new((z.start, z.end()), fps);
+                        for n in 0..(4 * fps.num / fps.den) {
+                            let s = n as f32 / (fps.num / fps.den) as f32;
+                            rec.sample(
+                                z.start + Time::from_frame(n, fps),
+                                [0.3 + 0.1 * s, 0.5 + 0.15 * (s * 2.0).sin()],
+                            );
+                        }
+                        z.apply_take((z.start, z.end()), rec.samples(), fps);
+                    } else {
+                        z = crate::zoom_ui::with_mode(&z, crate::zoom_ui::Mode::Glide, z.start);
+                    }
+                    app.edit("Record camera", |p| p.set_zoom(id, &z));
+                    app.selection = [id].into_iter().collect();
+                    app.player.seek(t(2.6));
+                }
+            }
             "freeze" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));
                 app.run(crate::keymap::Action::FreezeFrame, ctx);

@@ -580,6 +580,7 @@ impl EditorApp {
     fn reset_media(&mut self) {
         self.proxies.reset();
         self.captions.cancel_job();
+        crate::camera_ui::stop(self, false);
         self.silence.close();
         self.proxy_changes = None;
         self.reverse.reset();

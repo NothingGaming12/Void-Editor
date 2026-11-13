@@ -93,6 +93,7 @@ actions! {
     ToggleAudioScrub, "toggle_audio_scrub", "Playback", "Audio while scrubbing",         ["Shift+S"];
     AddZoom,         "add_zoom",          "Zoom",     "Add zoom block (marked range, else selected clips, else 3 s at playhead)", ["Z"];
     ToggleZoomEditView, "toggle_zoom_edit_view", "Zoom", "Edit focus on the unzoomed frame / review the zoom", ["Shift+Z"];
+    RecordCamera,    "record_camera",     "Zoom",     "Record camera: the selected zoom block's focus follows the mouse while it plays (hold or press again to stop)", ["R"];
     AddBlur,         "add_blur",          "Effects",  "Add blur block (marked range, else selected clips, else 3 s at playhead)", ["B"];
     AddShake,        "add_shake",         "Effects",  "Add shake block (impact) at the playhead", ["J"];
     CopyColor,       "copy_color",        "Effects",  "Copy the color correction of the selected clip", ["Ctrl+Alt+C"];

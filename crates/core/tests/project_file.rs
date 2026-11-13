@@ -10,6 +10,7 @@ use void_core::{
     Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
     TextClip, Time, TrackKind,
 };
+use void_core::{FocusMotion, Recorder, ZoomBlock};
 
 fn secs(s: f64) -> Time {
     Time::from_seconds(s)
@@ -777,5 +778,54 @@ fn version_16_file_migrates() {
     q.repair();
     let c = q.clip(id).unwrap().1.color.unwrap();
     assert!(c.lut.is_none() && c.exposure == 0.5);
+    assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
+}
+
+#[test]
+fn version_17_file_migrates() {
+    // Saved by the real v17 build (main at 9675944): `void-bench zoom`
+    // zoom-few (six fixed-focus zoom blocks), paths rewritten to `/clips/`.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v17.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert_eq!(f.project.zooms.len(), 6);
+    assert!(f.project.zooms.iter().all(|z| z.motion.is_none()));
+    // A fixed block samples exactly as before: its focus all along.
+    let z = &f.project.zooms[0];
+    assert_eq!(z.focus_at(z.start + Time(z.duration.0 / 2)), z.focus);
+    assert!(!file::to_string(&f).contains("motion"), "fixed blocks write nothing new");
+    // A glide and a recorded path save and load back exactly; ids continue.
+    let mut p = f.project.clone();
+    let fps = p.frame_rate;
+    let (a, b) = (p.zooms[0].clone(), p.zooms[1].clone());
+    let glide = ZoomBlock { motion: Some(FocusMotion::Glide { from: [0.2, 0.3], to: [0.7, 0.6] }), ..a.clone() };
+    assert!(p.set_zoom(a.id, &glide));
+    let mut rec = Recorder::new((b.start, b.end()), fps);
+    let mut t = b.start;
+    let mut i = 0.0f32;
+    while t < b.end() {
+        rec.sample(t, [0.5 + 0.3 * (i * 0.05).sin(), 0.4 + 0.1 * (i * 0.03).cos()]);
+        t += Time::from_frame(1, fps);
+        i += 1.0;
+    }
+    let mut path = b.clone();
+    assert!(path.apply_take((b.start, b.end()), rec.samples(), fps));
+    if let Some(FocusMotion::Path(fp)) = &mut path.motion {
+        fp.offset = [0.05, -0.02];
+        fp.scale = 0.8;
+        fp.smoothing = 0.5;
+    }
+    assert!(p.set_zoom(b.id, &path));
+    let text = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
+    let back = file::from_str(&text).unwrap().project;
+    assert_eq!(back, p);
+    // …and every frame of the reloaded project shows the same window, bit for bit.
+    for z in &p.zooms[..2] {
+        let mut t = z.start;
+        while t < z.end() {
+            assert_eq!(back.zoom_view_at(t), p.zoom_view_at(t));
+            t += Time::from_frame(1, fps);
+        }
+    }
     assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
 }

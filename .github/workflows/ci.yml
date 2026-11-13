@@ -11,6 +11,13 @@ jobs:
     # Arch Linux: same FFmpeg (9.x) and Rust as the development machine.
     # Ubuntu's FFmpeg is too old for the ffmpeg-sys-next bindings we use.
     container: archlinux:base-devel
+    # The test binaries with full debug info filled the runner's disk ("No space
+    # left on device" in the Test step). Line tables keep backtraces readable at a
+    # fraction of the size; incremental data is useless on a fresh runner.
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Install system dependencies
         # rust: cargo, rustfmt, clippy · clang: bindgen · ffmpeg: linked libraries
@@ -21,6 +28,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git rust clang pkgconf ffmpeg rubberband libva alsa-lib vulkan-icd-loader vulkan-swrast cmake
+          pacman -Scc --noconfirm
 
       - uses: actions/checkout@v5
 

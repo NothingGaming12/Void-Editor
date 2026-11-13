@@ -44,7 +44,10 @@
 //! `Clip::ramp`); a v15 build would play the pieces right but drop the ramp
 //! grouping on save, so it refuses v16. v17 = per-clip colour correction
 //! (`Clip::color`) and the project's LUT files (`Project::luts`); a v16 build would
-//! drop them on save and show the clips ungraded, so it refuses v17.
+//! drop them on save and show the clips ungraded, so it refuses v17. v18 =
+//! camera follow: a zoom block's moving focus (`ZoomBlock::motion`: a glide or
+//! a recorded path); a v17 build would show a fixed zoom and drop the motion on
+//! save, so it refuses v18.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -53,7 +56,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -390,7 +393,8 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // timings and the highlight style (all defaulted); v14 → v15 only added vignette,
         // glow and the shake lane; v15 → v16 only added speed ramps (`Project::ramps`,
         // `Clip::ramp`, absent by default); v16 → v17 only added `Clip::color` and
-        // `Project::luts` (absent by default). All parse with the current structs.
+        // `Project::luts` (absent by default); v17 → v18 only added
+        // `ZoomBlock::motion` (absent = a fixed focus). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
