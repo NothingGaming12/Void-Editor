@@ -47,7 +47,9 @@
 //! drop them on save and show the clips ungraded, so it refuses v17. v18 =
 //! camera follow: a zoom block's moving focus (`ZoomBlock::motion`: a glide or
 //! a recorded path); a v17 build would show a fixed zoom and drop the motion on
-//! save, so it refuses v18.
+//! save, so it refuses v18. v19 = per-clip "fit with blurred background"
+//! (`Clip::blur_fill`) and the export dialog's blurred-background framing; a v18
+//! build would drop the option on save and show black bars, so it refuses v19.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -56,7 +58,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -214,6 +216,11 @@ pub struct ExportPrefs {
     pub dual_resolution: String,
     /// Mbit/s of the second version in Advanced; `None` = the size's default.
     pub dual_bitrate_mbps: Option<f32>,
+    /// Framing "fit": a blurred copy of the picture fills the bars instead of black.
+    pub fit_blur: bool,
+    /// The second (other aspect) version is the whole frame fitted over a blurred
+    /// background instead of a crop.
+    pub dual_fit: bool,
 }
 
 impl Default for ExportPrefs {
@@ -243,6 +250,8 @@ impl Default for ExportPrefs {
             dual_offset: 0.0,
             dual_resolution: String::new(),
             dual_bitrate_mbps: None,
+            fit_blur: false,
+            dual_fit: false,
         }
     }
 }
@@ -394,7 +403,8 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // glow and the shake lane; v15 → v16 only added speed ramps (`Project::ramps`,
         // `Clip::ramp`, absent by default); v16 → v17 only added `Clip::color` and
         // `Project::luts` (absent by default); v17 → v18 only added
-        // `ZoomBlock::motion` (absent = a fixed focus). All parse with the current structs.
+        // `ZoomBlock::motion` (absent = a fixed focus); v18 → v19 only added
+        // `Clip::blur_fill` and two export prefs. All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
@@ -650,6 +660,7 @@ mod v1 {
                             transition_in: None,
                             vignette: None,
                             glow: None,
+                            blur_fill: None,
                             ramp: None,
                             color: None,
                         })

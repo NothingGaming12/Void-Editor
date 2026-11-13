@@ -89,6 +89,7 @@ fn preview(p: &Project, png: &Path, t: Time, framing: Framing, device: &wgpu::De
         vignette: None,
         grade: None,
         glow: None,
+        fill: None,
     };
     let blurs = BlurPass::of_blocks(p.blurs_at(t));
     let mut comp = Compositor::new();

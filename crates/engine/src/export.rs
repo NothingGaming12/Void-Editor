@@ -328,6 +328,9 @@ pub struct ExportSettings {
     /// One AAC stream per audible audio track instead of a stereo mixdown.
     pub separate_audio: bool,
     pub framing: Framing,
+    /// With [`Framing::Fit`]: fill the bars with a blurred, scaled-to-fill
+    /// copy of the picture (these settings) instead of black.
+    pub fit_blur: Option<void_core::BlurFill>,
     /// Use x264/x265 if VAAPI encoding isn't available.
     pub software_fallback: bool,
     /// Force the software encoder (testing / user choice).
@@ -353,6 +356,7 @@ impl Default for ExportSettings {
             range: None,
             separate_audio: false,
             framing: Framing::Crop { offset: 0.0 },
+            fit_blur: None,
             software_fallback: true,
             force_software: false,
             rate_mode: RateMode::Vbr,
@@ -1109,13 +1113,15 @@ struct FrameSetup<'a> {
     size: [u32; 2],
     /// The canvas framed into the output, before any zoom.
     window: [f32; 4],
+    /// Blurred picture in the bars of a fitted frame (`ExportSettings::fit_blur`).
+    bars: Option<void_core::BlurFill>,
     /// Output pixels per canvas pixel: text is drawn at this scale, so it's as
     /// sharp as the output allows (not an upscaled preview-size bitmap).
     text_scale: f32,
 }
 
 impl<'a> FrameSetup<'a> {
-    fn new(project: &'a Project, w: u32, h: u32, framing: Framing) -> Self {
+    fn new(project: &'a Project, w: u32, h: u32, framing: Framing, bars: Option<void_core::BlurFill>) -> Self {
         let window = framing_rect(project.width, project.height, w, h, framing);
         let tracks: Vec<&void_core::Track> =
             project.tracks_of(TrackKind::Video).filter(|tr| !tr.clips.is_empty()).collect();
@@ -1127,6 +1133,7 @@ impl<'a> FrameSetup<'a> {
             canvas: [project.width, project.height],
             size: [w, h],
             window,
+            bars: bars.filter(|_| framing == Framing::Fit),
             text_scale: w as f32 / (window[2] * project.width as f32),
         }
     }
@@ -1227,6 +1234,11 @@ fn composite_frame(
             mix: *mix,
             vignette: if native.is_some() { None } else { clip.vignette },
             glow: if native.is_some() { None } else { clip.glow },
+            fill: if native.is_some() {
+                None
+            } else {
+                void_render::layer_fill(clip.blur_fill.as_ref(), [vf.width, vf.height], canvas, window, &clip.crop)
+            },
             grade: if native.is_some() { None } else { crate::grade_of(&project.luts, clip) },
         })
         .collect();
@@ -1238,7 +1250,7 @@ fn composite_frame(
     // The shake lane moves the picture under the text on top (same
     // function and frame time as the preview).
     let shake = project.shake_view_at(t, w as f32 / h.max(1) as f32);
-    renderer.compose(device, queue, &layers, &blurs, window, canvas, w, h, shake);
+    renderer.compose_framed(device, queue, &layers, &blurs, window, canvas, w, h, shake, setup.bars);
     Ok(())
 }
 
@@ -1270,8 +1282,21 @@ impl FrameImage {
 /// proxies) at `width` × `height`, and read it back. Used by Frame to PNG and
 /// Freeze frame; runs on the calling thread, decoding the few frames it needs.
 pub fn render_frame(project: &Project, t: Time, width: u32, height: u32, framing: Framing) -> Result<FrameImage> {
+    render_frame_with(project, t, width, height, framing, None)
+}
+
+/// [`render_frame`] with `bars`: the blurred background of a fitted frame
+/// (see [`ExportSettings::fit_blur`]).
+pub fn render_frame_with(
+    project: &Project,
+    t: Time,
+    width: u32,
+    height: u32,
+    framing: Framing,
+    bars: Option<void_core::BlurFill>,
+) -> Result<FrameImage> {
     let (device, queue) = void_render::headless_device().context("no GPU adapter")?;
-    let setup = FrameSetup::new(project, width, height, framing);
+    let setup = FrameSetup::new(project, width, height, framing, bars);
     let mut renderer = Compositor::new();
     let mut texts = crate::PictureCache::default();
     // One decoder set per (track, sub-lane), as the export's layer workers have.
@@ -1305,7 +1330,7 @@ fn encode_video(
     let mut nv12 = Vec::new();
     let stdin = child.stdin.as_mut().context("encoder stdin")?;
     let fps = Rational::new(s.preset.fps, 1);
-    let setup = FrameSetup::new(project, s.preset.width, s.preset.height, s.framing);
+    let setup = FrameSetup::new(project, s.preset.width, s.preset.height, s.framing, s.fit_blur);
     let mut texts = crate::PictureCache::default();
     let mut last_notify = Instant::now();
     std::thread::scope(|scope| {

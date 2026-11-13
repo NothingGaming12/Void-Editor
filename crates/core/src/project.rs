@@ -5,7 +5,7 @@
 //! placed as one video clip plus one *linked* audio clip per stream, each on
 //! its own audio track.
 
-use crate::effects::{BlurBlock, ChromaKey, Glow, Vignette};
+use crate::effects::{BlurBlock, BlurFill, ChromaKey, Glow, Vignette};
 use crate::file::Fingerprint;
 use crate::markers::Marker;
 use crate::text::TextClip;
@@ -157,6 +157,9 @@ pub struct Clip {
     /// Soft bloom around the bright parts of the picture; video clips only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<Glow>,
+    /// Fitted into the frame over a blurred copy of itself; video clips only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur_fill: Option<BlurFill>,
     /// The speed ramp this clip is a piece of ([`crate::ramp`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp: Option<crate::ramp::RampId>,
@@ -538,6 +541,7 @@ impl Project {
                 c.chroma_key = c.chroma_key.map(ChromaKey::clamped);
                 c.vignette = c.vignette.map(Vignette::clamped);
                 c.glow = c.glow.map(Glow::clamped);
+                c.blur_fill = c.blur_fill.map(BlurFill::clamped);
                 c.crop = c.crop.clamped();
                 if let Some(t) = &mut c.text {
                     t.style = std::mem::take(&mut t.style).clamped();
@@ -800,6 +804,7 @@ impl Project {
             transition_in: None,
             vignette: None,
             glow: None,
+            blur_fill: None,
             ramp: None,
             color: None,
         };

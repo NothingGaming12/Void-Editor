@@ -1517,6 +1517,16 @@ fn upload(
                 vignette: l.vignette.filter(|_| !unkeyed),
                 glow: l.glow.filter(|_| !unkeyed),
                 grade: l.grade.clone().filter(|_| !unkeyed && !grade_off),
+                fill: match l.native_size {
+                    Some(_) => None,
+                    None => void_render::layer_fill(
+                        l.blur_fill.as_ref().filter(|_| !unkeyed),
+                        [vf.width, vf.height],
+                        [width, height],
+                        window,
+                        &l.crop,
+                    ),
+                },
             }
         })
         .collect();

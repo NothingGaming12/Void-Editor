@@ -521,6 +521,7 @@ fn export_matches_the_preview_through_a_ramp() {
                 vignette: None,
                 grade: None,
                 glow: None,
+                fill: None,
             })
             .collect();
         let mut comp = Compositor::new();

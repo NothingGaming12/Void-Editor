@@ -11,6 +11,9 @@
 //! blur passes, then the text on top of the picture, then the passes that
 //! blur text too.
 //!
+//! A layer with a [`LayerFill`] is drawn over a blurred, scaled-to-fill copy
+//! of itself (made at a quarter of the size, so it costs about a glow).
+//!
 //! A transition draws two layers of one track at once (the outgoing and the
 //! incoming clip, each with its own placement, crop and key). Drawing them
 //! one over the other would let the layers below show through mid-blend, so
@@ -19,7 +22,9 @@
 //! over the layers below: exactly `(1 − p)·A + p·B`, wherever each of them is.
 
 use crate::video::read_texture;
-use crate::{BlurPass, BlurRenderer, FULL_FRAME, Mix, OUTPUT_FORMAT, ShakeRenderer, VideoRenderer, YuvImage};
+use crate::{
+    BlurPass, BlurRenderer, FULL_FRAME, LayerFill, Mix, OUTPUT_FORMAT, ShakeRenderer, VideoRenderer, YuvImage,
+};
 use std::collections::HashMap;
 
 /// One picture to composite.
@@ -52,6 +57,9 @@ pub struct Layer<'a> {
     /// The clip's glow: a bloom of its bright parts added over it
     /// ([`BlurRenderer::glow`]).
     pub glow: Option<void_core::Glow>,
+    /// The clip's blurred background, drawn under it (see
+    /// [`Compositor::fill_layer`]).
+    pub fill: Option<LayerFill>,
 }
 
 /// Index of the first of the text layers on top of the picture (no footage
@@ -214,6 +222,27 @@ impl Compositor {
         height: u32,
         shake: Option<void_core::ShakeView>,
     ) -> bool {
+        self.compose_framed(device, queue, layers, blurs, window, canvas, width, height, shake, None)
+    }
+
+    /// [`Compositor::compose`], and with `bars` the output area outside the
+    /// canvas (a Shorts "fit" export: `window` reaches beyond the canvas) is
+    /// filled with a blurred, scaled-to-fill copy of the finished picture
+    /// instead of staying black.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_framed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layers: &[Layer],
+        blurs: &[BlurPass],
+        window: [f32; 4],
+        canvas: [u32; 2],
+        width: u32,
+        height: u32,
+        shake: Option<void_core::ShakeView>,
+        bars: Option<void_core::BlurFill>,
+    ) -> bool {
         let recreated = self.ensure_output(device, width, height);
         let (under, over): (Vec<BlurPass>, Vec<BlurPass>) = blurs.iter().copied().partition(|b| !b.text);
         let split = text_on_top(layers);
@@ -224,6 +253,21 @@ impl Compositor {
         }
         self.draw_layers(device, queue, &layers[split..], window, false);
         self.apply_blurs(device, queue, window, canvas, &over);
+        // The canvas's rectangle in the output; it covers it unless the
+        // framing left bars.
+        let canvas_uv = [-window[0] / window[2], -window[1] / window[3], 1.0 / window[2], 1.0 / window[3]];
+        if let (Some(fill), Some((output, _))) = (bars, &self.output)
+            && (canvas_uv[2] < 0.999 || canvas_uv[3] < 0.999)
+        {
+            self.blur.get_or_insert_with(|| BlurRenderer::new(device)).fill_bars(
+                device,
+                queue,
+                output,
+                canvas_uv,
+                &fill.clamped(),
+                window[3],
+            );
+        }
         self.forget_unused(layers);
         recreated
     }
@@ -271,7 +315,15 @@ impl Compositor {
                 // An ordinary layer, or one side of a transition on its own
                 // (the other has no picture): weighted straight over the output.
                 let mix = layer.mix.as_ref().map(|(_, m)| (m, window, false));
-                self.render_layer(device, queue, layer, &view, clear && i == 0 && layer.mix.is_none(), mix);
+                let mut clear_here = clear && i == 0 && layer.mix.is_none();
+                if layer.fill.is_some() {
+                    if clear_here {
+                        clear_black(device, queue, &view);
+                        clear_here = false;
+                    }
+                    self.fill_layer(device, queue, layer, &view, [output.width(), output.height()], window, mix);
+                }
+                self.render_layer(device, queue, layer, &view, clear_here, mix);
                 self.glow_layer(device, queue, layer, &view, [output.width(), output.height()], window);
                 i += 1;
                 continue;
@@ -282,7 +334,15 @@ impl Compositor {
             let scratch = self.pair.as_ref().map(|p| p.view.clone()).expect("pair exists");
             for (n, side) in [layer, partner].into_iter().enumerate() {
                 let mix = side.mix.as_ref().map(|(_, m)| (m, window, true));
-                self.render_layer(device, queue, side, &scratch, n == 0, mix);
+                let mut clear_here = n == 0;
+                if side.fill.is_some() {
+                    if clear_here {
+                        clear_transparent(device, queue, &scratch);
+                        clear_here = false;
+                    }
+                    self.fill_layer(device, queue, side, &scratch, [output.width(), output.height()], window, mix);
+                }
+                self.render_layer(device, queue, side, &scratch, clear_here, mix);
                 self.glow_layer(device, queue, side, &scratch, [output.width(), output.height()], window);
             }
             self.pair.as_ref().expect("pair exists").blit(device, queue, &view);
@@ -314,6 +374,69 @@ impl Compositor {
             layer.grade.as_ref(),
             clear,
             mix,
+        );
+    }
+
+    /// A layer's blurred background, laid over `target` (`size` pixels)
+    /// before the layer itself: the layer drawn again, scaled to cover the
+    /// frame, into a quarter-size texture (no crop change, key and grade as
+    /// the layer has them, no vignette, opacity or transition share), blurred
+    /// there, and composited at the layer's opacity and transition share.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_layer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer: &Layer,
+        target: &wgpu::TextureView,
+        size: [u32; 2],
+        window: [f32; 4],
+        mix: Option<(&Mix, [f32; 4], bool)>,
+    ) {
+        let Some(fill) = layer.fill else { return };
+        let blur = self.blur.get_or_insert_with(|| BlurRenderer::new(device));
+        let source = blur.fill_source(device, queue, size);
+        let copy = Layer {
+            slot: layer.slot,
+            image: YuvImage {
+                width: layer.image.width,
+                height: layer.image.height,
+                layout: layer.image.layout,
+                planes: layer.image.planes,
+                color: layer.image.color,
+            },
+            frame_id: layer.frame_id,
+            rect: fill.rect,
+            opacity: 1.0,
+            key: layer.key,
+            crop: layer.crop,
+            text: false,
+            mix: None,
+            vignette: None,
+            grade: layer.grade.clone(),
+            glow: None,
+            fill: None,
+        };
+        self.render_layer(device, queue, &copy, &source, false, None);
+        // The layer's visible rectangle in output UV: its source rectangle
+        // (`layer.rect` maps output UV to source UV) cut by the crop.
+        let e = layer.crop.clamped();
+        let r = layer.rect;
+        let hole = [
+            (e.left - r[0]) / r[2],
+            (e.top - r[1]) / r[3],
+            (1.0 - e.right - r[0]) / r[2],
+            (1.0 - e.bottom - r[1]) / r[3],
+        ];
+        self.blur.as_mut().expect("blur renderer exists").fill(
+            device,
+            queue,
+            target,
+            &fill,
+            layer.opacity,
+            mix,
+            hole,
+            window[3],
         );
     }
 
@@ -430,6 +553,24 @@ fn clear_black(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureV
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    queue.submit([enc.finish()]);
+}
+
+fn clear_transparent(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("clear") });
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
         })],
         depth_stencil_attachment: None,
         timestamp_writes: None,

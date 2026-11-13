@@ -28,8 +28,8 @@ pub use captions::{CaptionItem, CaptionSetId};
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
 pub use effects::{
-    BlurBlock, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, Glow, MAX_BLUR_LANES,
-    MIN_SHAPE_SIDE, Vignette,
+    BlurBlock, BlurFill, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, Glow,
+    MAX_BLUR_LANES, MIN_SHAPE_SIDE, Vignette,
 };
 pub use file::{Fingerprint, ProjectFile};
 pub use grade::{ColorGrade, LutEntry, LutId, LutUse};

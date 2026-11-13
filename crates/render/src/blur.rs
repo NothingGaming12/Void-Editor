@@ -61,7 +61,7 @@ const CELL_SPAN: f32 = 0.056;
 const MAX_TAPS: f32 = 32.0;
 
 /// Uniform block, mirrors `Params` in `blur.wgsl`.
-type Params = [[f32; 4]; 6];
+type Params = [[f32; 4]; 8];
 
 /// Glow sigma as a fraction of the canvas height: `MIN + radius × SPAN`.
 const GLOW_SIGMA_MIN: f32 = 0.004;
@@ -76,7 +76,34 @@ pub fn glow_sigma(radius: f32, height: u32, window_h: f32) -> f32 {
     ((GLOW_SIGMA_MIN + radius.clamp(0.0, 1.0) * GLOW_SIGMA_SPAN) * half / window_h).max(0.5)
 }
 
-/// The half-size textures a glow is built in.
+/// Fill sigma as a fraction of the canvas height: `MIN + strength × SPAN`
+/// (measured on the quarter-size texture the background is blurred in).
+const FILL_SIGMA_MIN: f32 = 0.006;
+const FILL_SIGMA_SPAN: f32 = 0.06;
+/// Most taps on each side of a fill pixel.
+const FILL_MAX_TAPS: f32 = 48.0;
+
+/// A clip's blurred background: where the clip's own picture is drawn to
+/// make it (a rectangle that covers the frame, see [`crate::fill_rect`]) and
+/// how it is blurred and darkened.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LayerFill {
+    /// Shader rectangle of the scaled-to-fill copy (as `Layer::rect`).
+    pub rect: [f32; 4],
+    /// Blur strength, 0…1.
+    pub strength: f32,
+    /// Darkening, 0…1.
+    pub dim: f32,
+}
+
+/// Fill sigma in pixels of a texture `height` pixels high, for an output
+/// that shows `window_h` of the canvas.
+pub fn fill_sigma(strength: f32, height: u32, window_h: f32) -> f32 {
+    ((FILL_SIGMA_MIN + strength.clamp(0.0, 1.0) * FILL_SIGMA_SPAN) * height as f32 / window_h).max(0.5)
+}
+
+/// The half-size textures a glow is built in (the fill uses the same pair
+/// at a quarter of the size).
 struct GlowScratch {
     size: [u32; 2],
     /// The layer's picture, then the finished bloom.
@@ -103,6 +130,11 @@ pub struct BlurRenderer {
     glow_v: wgpu::RenderPipeline,
     glow_add: wgpu::RenderPipeline,
     glow_scratch: Option<GlowScratch>,
+    fill_scratch: Option<GlowScratch>,
+    fill_over: wgpu::RenderPipeline,
+    fill_add: wgpu::RenderPipeline,
+    fill_cover: wgpu::RenderPipeline,
+    fill_bars: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     /// One uniform buffer per pass of the frame being built.
     uniforms: Vec<wgpu::Buffer>,
@@ -189,7 +221,17 @@ impl BlurRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let additive = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
         Self {
+            fill_over: pipeline("fs_bg", over),
+            fill_add: pipeline("fs_bg", Some(wgpu::BlendState { color: additive, alpha: additive })),
+            fill_cover: pipeline("fs_bg_cover", None),
+            fill_bars: pipeline("fs_bg_bars", over),
+            fill_scratch: None,
             horizontal: pipeline("fs_h", None),
             vertical: pipeline("fs_v", over),
             mosaic: pipeline("fs_mosaic", over),
@@ -311,42 +353,216 @@ impl BlurRenderer {
     pub fn glow_source(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> wgpu::TextureView {
         let half = [size[0].div_ceil(2), size[1].div_ceil(2)];
         if self.glow_scratch.as_ref().is_none_or(|g| g.size != half) {
-            let make = |label: &str| {
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d { width: half[0], height: half[1], depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: OUTPUT_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let view = tex.create_view(&Default::default());
-                (tex, view)
-            };
-            self.glow_scratch = Some(GlowScratch { size: half, a: make("glow a"), b: make("glow b") });
+            self.glow_scratch = Some(make_scratch(device, half, "glow"));
         }
         let view = self.glow_scratch.as_ref().expect("glow scratch exists").a.1.clone();
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("glow clear") });
-        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("glow clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        queue.submit([enc.finish()]);
+        clear_transparent(device, queue, &view);
         view
+    }
+
+    /// The quarter-size texture a clip's background copy is drawn into for
+    /// [`BlurRenderer::fill`], for an output of `size`, cleared to transparent.
+    pub fn fill_source(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> wgpu::TextureView {
+        let quarter = [size[0].div_ceil(4), size[1].div_ceil(4)];
+        if self.fill_scratch.as_ref().is_none_or(|g| g.size != quarter) {
+            self.fill_scratch = Some(make_scratch(device, quarter, "fill"));
+        }
+        let view = self.fill_scratch.as_ref().expect("fill scratch exists").a.1.clone();
+        clear_transparent(device, queue, &view);
+        view
+    }
+
+    /// Blur the picture drawn into [`BlurRenderer::fill_source`] (horizontal,
+    /// then vertical, at a quarter of the size) and lay it over `target` (the
+    /// output, or a transition's scratch texture of `size`) times `opacity`
+    /// and the darkening. `mix` is the layer's transition share (as for
+    /// [`crate::VideoRenderer::render`]); `additive` draws into a transition
+    /// pair, where the layer itself is added on top, so the background is
+    /// left out of `hole` (the layer's visible rectangle in output UV, where
+    /// the layer replaces it). `window_h` is the height of the canvas window the output shows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        fill: &LayerFill,
+        opacity: f32,
+        mix: Option<(&crate::Mix, [f32; 4], bool)>,
+        hole: [f32; 4],
+        window_h: f32,
+    ) {
+        self.ensure_uniforms(device, 3);
+        let Some(scratch) = &self.fill_scratch else { return };
+        let quarter = scratch.size;
+        let sigma = fill_sigma(fill.strength, quarter[1], window_h);
+        let radius = (3.0 * sigma).ceil();
+        let spacing = (radius / FILL_MAX_TAPS).ceil().max(1.0);
+        let taps = (radius / spacing).ceil();
+        let (mix, window, additive) = mix.map_or((&crate::Mix::NONE, crate::FULL_FRAME, false), |(m, w, a)| (m, w, a));
+        let [mix0, mix1] = mix.rows(window);
+        let blur_params = |dir: [f32; 2]| -> Params {
+            [
+                [0.0, 0.0, 1.0, 1.0],
+                [dir[0], dir[1], sigma, spacing],
+                [taps, 0.0, quarter[0] as f32, quarter[1] as f32],
+                crate::FULL_FRAME,
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+            ]
+        };
+        let over_params: Params = [
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0; 4],
+            [0.0, 0.0, quarter[0] as f32, quarter[1] as f32],
+            crate::FULL_FRAME,
+            [hole[0], hole[1], hole[2], hole[3]],
+            [1.0 - fill.dim.clamp(0.0, 1.0), opacity, 0.0, 0.0],
+            [mix0[0], mix0[1], mix0[2], additive as u32 as f32],
+            mix1,
+        ];
+        let texel = [1.0 / quarter[0] as f32, 1.0 / quarter[1] as f32];
+        let composite = if additive { &self.fill_add } else { &self.fill_over };
+        let steps: [(&wgpu::RenderPipeline, &wgpu::TextureView, &wgpu::TextureView, Params); 3] = [
+            (&self.horizontal, &scratch.a.1, &scratch.b.1, blur_params([texel[0], 0.0])),
+            (&self.glow_v, &scratch.b.1, &scratch.a.1, blur_params([0.0, texel[1]])),
+            (composite, &scratch.a.1, target, over_params),
+        ];
+        self.run_steps(device, queue, "fill", steps);
+    }
+
+    /// Fill the bars around a canvas that doesn't cover `output` (a Shorts
+    /// "fit" export) with a blurred, scaled-to-fill copy of the finished
+    /// picture. `canvas_uv` is the canvas's rectangle in the output's UV
+    /// space; `window_h` is the canvas height the output shows (as for
+    /// [`BlurRenderer::apply`]).
+    pub fn fill_bars(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output: &wgpu::Texture,
+        canvas_uv: [f32; 4],
+        fill: &void_core::BlurFill,
+        window_h: f32,
+    ) {
+        let size = [output.width(), output.height()];
+        self.ensure_uniforms(device, 4);
+        self.ensure_scratch(device, size);
+        let quarter = [size[0].div_ceil(4), size[1].div_ceil(4)];
+        if self.fill_scratch.as_ref().is_none_or(|g| g.size != quarter) {
+            self.fill_scratch = Some(make_scratch(device, quarter, "fill"));
+        }
+        let copy = self.scratch.as_ref().expect("scratch exists");
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fill copy") });
+        enc.copy_texture_to_texture(
+            output.as_image_copy(),
+            copy.copy.0.as_image_copy(),
+            wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]);
+        let scratch = self.fill_scratch.as_ref().expect("fill scratch exists");
+        let out_view = output.create_view(&Default::default());
+        let sigma = fill_sigma(fill.strength, quarter[1], window_h);
+        let radius = (3.0 * sigma).ceil();
+        let spacing = (radius / FILL_MAX_TAPS).ceil().max(1.0);
+        let taps = (radius / spacing).ceil();
+        // The canvas picture scaled about the output's centre until it covers it.
+        let cover = (1.0 / canvas_uv[2]).max(1.0 / canvas_uv[3]) * fill.zoom.max(1.0);
+        let cover_params: Params = [
+            canvas_uv,
+            [0.0; 4],
+            [0.0, 0.0, quarter[0] as f32, quarter[1] as f32],
+            crate::FULL_FRAME,
+            [0.0, 0.0, cover, 0.0],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+        ];
+        let blur_params = |dir: [f32; 2]| -> Params {
+            [
+                [0.0, 0.0, 1.0, 1.0],
+                [dir[0], dir[1], sigma, spacing],
+                [taps, 0.0, quarter[0] as f32, quarter[1] as f32],
+                crate::FULL_FRAME,
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+                [0.0; 4],
+            ]
+        };
+        let bars_params: Params = [
+            canvas_uv,
+            [0.0; 4],
+            [0.0, 0.0, size[0] as f32, size[1] as f32],
+            crate::FULL_FRAME,
+            [0.0; 4],
+            [1.0 - fill.dim.clamp(0.0, 1.0), 1.0, 0.0, 0.0],
+            [0.0; 4],
+            [0.0; 4],
+        ];
+        let texel = [1.0 / quarter[0] as f32, 1.0 / quarter[1] as f32];
+        let steps: [(&wgpu::RenderPipeline, &wgpu::TextureView, &wgpu::TextureView, Params); 4] = [
+            (&self.fill_cover, &copy.copy.1, &scratch.a.1, cover_params),
+            (&self.horizontal, &scratch.a.1, &scratch.b.1, blur_params([texel[0], 0.0])),
+            (&self.glow_v, &scratch.b.1, &scratch.a.1, blur_params([0.0, texel[1]])),
+            (&self.fill_bars, &scratch.a.1, &out_view, bars_params),
+        ];
+        self.run_steps(device, queue, "fill bars", steps);
+    }
+
+    /// At least `n` uniform buffers exist.
+    fn ensure_uniforms(&mut self, device: &wgpu::Device, n: usize) {
+        while self.uniforms.len() < n {
+            self.uniforms.push(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("blur params"),
+                size: std::mem::size_of::<Params>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+    }
+
+    /// Run full-screen passes `(pipeline, input, target, params)` in order.
+    fn run_steps<const N: usize>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        steps: [(&wgpu::RenderPipeline, &wgpu::TextureView, &wgpu::TextureView, Params); N],
+    ) {
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        for (n, (pipeline, input, output, params)) in steps.into_iter().enumerate() {
+            let buffer = &self.uniforms[n];
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&params));
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(input) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: buffer.as_entire_binding() },
+                ],
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([enc.finish()]);
     }
 
     /// Add the bloom of the picture drawn into [`BlurRenderer::glow_source`]
@@ -386,6 +602,8 @@ impl BlurRenderer {
                 crate::FULL_FRAME,
                 [0.0; 4],
                 [glow.threshold, glow.amount, 0.0, 0.0],
+                [0.0; 4],
+                [0.0; 4],
             ]
         };
         let texel = [1.0 / half[0] as f32, 1.0 / half[1] as f32];
@@ -525,6 +743,45 @@ impl Job {
             self.window,
             [self.canvas[0] as f32, self.canvas[1] as f32, self.cell, 0.0],
             [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
         ]
     }
+}
+
+/// The pair of textures a glow or fill is built in, `size` pixels.
+fn make_scratch(device: &wgpu::Device, size: [u32; 2], label: &str) -> GlowScratch {
+    let make = |suffix: &str| {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(&format!("{label} {suffix}")),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OUTPUT_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        (tex, view)
+    };
+    GlowScratch { size, a: make("a"), b: make("b") }
+}
+
+fn clear_transparent(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scratch clear") });
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("scratch clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    queue.submit([enc.finish()]);
 }

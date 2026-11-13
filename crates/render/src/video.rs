@@ -94,7 +94,7 @@ impl Mix {
 
     /// The mask as the shader wants it: over the output's 0..1 coordinates
     /// when the output shows the canvas `window`.
-    fn rows(&self, window: [f32; 4]) -> [[f32; 4]; 2] {
+    pub(crate) fn rows(&self, window: [f32; 4]) -> [[f32; 4]; 2] {
         let wipe = self
             .wipe
             .map_or([0.0; 4], |[a, b, c]| [a * window[2], b * window[3], a * window[0] + b * window[1] + c, 0.0]);
@@ -680,6 +680,40 @@ pub fn placed_rect(src: [u32; 2], canvas: [u32; 2], t: &Transform) -> [f32; 4] {
 
 /// [`source_rect`] for a transformed layer: the shader rectangle that draws
 /// the source at [`placed_rect`] when viewing the canvas through `window`.
+/// Where a clip's blurred-background copy is drawn (a shader rectangle, as
+/// [`layer_rect`]): the clip's visible (cropped) picture scaled about the
+/// canvas centre until it covers the canvas, times `fill.zoom`. It ignores
+/// the clip's transform (the background fills the frame whatever the clip
+/// does), and doesn't depend on the output's `window` except for the
+/// mapping into it.
+pub fn fill_rect(
+    src: [u32; 2],
+    canvas: [u32; 2],
+    window: [f32; 4],
+    crop: &Crop,
+    fill: &void_core::BlurFill,
+) -> [f32; 4] {
+    let p = fit_rect(src, canvas);
+    let e = crop.clamped();
+    let v =
+        [p[0] + e.left * p[2], p[1] + e.top * p[3], p[2] * (1.0 - e.left - e.right), p[3] * (1.0 - e.top - e.bottom)];
+    let k = (1.0 / v[2]).max(1.0 / v[3]) * fill.clamped().zoom;
+    let (vcx, vcy) = (v[0] + v[2] / 2.0, v[1] + v[3] / 2.0);
+    shader_rect(window, [0.5 + k * (p[0] - vcx), 0.5 + k * (p[1] - vcy), k * p[2], k * p[3]])
+}
+
+/// The [`crate::LayerFill`] of a clip with a blurred background, or `None`.
+pub fn layer_fill(
+    fill: Option<&void_core::BlurFill>,
+    src: [u32; 2],
+    canvas: [u32; 2],
+    window: [f32; 4],
+    crop: &Crop,
+) -> Option<crate::LayerFill> {
+    let fill = fill?.clamped();
+    Some(crate::LayerFill { rect: fill_rect(src, canvas, window, crop, &fill), strength: fill.strength, dim: fill.dim })
+}
+
 pub fn layer_rect(src: [u32; 2], canvas: [u32; 2], window: [f32; 4], t: &Transform) -> [f32; 4] {
     shader_rect(window, placed_rect(src, canvas, t))
 }
