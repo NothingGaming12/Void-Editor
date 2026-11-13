@@ -43,6 +43,8 @@ mod screenshot;
 mod session;
 mod settings;
 mod shake_ui;
+mod shape_props;
+mod shape_ui;
 mod shortcuts_ui;
 mod silence_ui;
 mod sounds_ui;

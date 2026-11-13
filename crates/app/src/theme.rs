@@ -67,6 +67,7 @@ roles!(
     clip_zoom,
     clip_blur,
     clip_shake,
+    clip_shape,
     clip_transition,
     danger,
     warning,
@@ -97,6 +98,7 @@ pub enum ClipKind {
     Zoom,
     Blur,
     Shake,
+    Shape,
     Transition,
 }
 
@@ -188,6 +190,7 @@ impl Theme {
             ClipKind::Zoom => r.clip_zoom,
             ClipKind::Blur => r.clip_blur,
             ClipKind::Shake => r.clip_shake,
+            ClipKind::Shape => r.clip_shape,
             ClipKind::Transition => r.clip_transition,
         }
     }

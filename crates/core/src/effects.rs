@@ -390,7 +390,7 @@ impl Project {
         let key = key.map(ChromaKey::clamped);
         let mut changed = false;
         for t in self.tracks.iter_mut().filter(|t| t.kind == crate::TrackKind::Video) {
-            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_text()) {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_synthetic()) {
                 changed |= c.chroma_key != key;
                 c.chroma_key = key;
             }
@@ -423,7 +423,7 @@ impl Project {
     fn set_on_video(&mut self, ids: &[ClipId], mut f: impl FnMut(&mut crate::Clip) -> bool) -> bool {
         let mut changed = false;
         for t in self.tracks.iter_mut().filter(|t| t.kind == crate::TrackKind::Video) {
-            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_text()) {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_synthetic()) {
                 changed |= f(c);
             }
         }

@@ -49,7 +49,8 @@
 //! a recorded path); a v17 build would show a fixed zoom and drop the motion on
 //! save, so it refuses v18. v19 = per-clip "fit with blurred background"
 //! (`Clip::blur_fill`) and the export dialog's blurred-background framing; a v18
-//! build would drop the option on save and show black bars, so it refuses v19.
+//! build would drop the option on save and show black bars, so it refuses v19. v20 = shape and callout clips (`StreamRef::Shape`,
+//! `Clip::shape`); a v19 build would fail to read them, so it refuses v20.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -58,7 +59,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.
@@ -404,7 +405,8 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         // `Clip::ramp`, absent by default); v16 → v17 only added `Clip::color` and
         // `Project::luts` (absent by default); v17 → v18 only added
         // `ZoomBlock::motion` (absent = a fixed focus); v18 → v19 only added
-        // `Clip::blur_fill` and two export prefs. All parse with the current structs.
+        // `Clip::blur_fill` and two export prefs; v19 → v20 only added shape clips
+        // (`StreamRef::Shape`, `Clip::shape`, absent by default). All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
@@ -655,6 +657,7 @@ mod v1 {
                             keep_pitch: true,
                             reverse: false,
                             text: None,
+                            shape: None,
                             chroma_key: None,
                             crop: cur::Crop::NONE,
                             transition_in: None,

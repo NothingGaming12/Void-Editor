@@ -218,7 +218,7 @@ impl Project {
     fn map_video_clips(&mut self, ids: &[ClipId], mut f: impl FnMut(&mut Clip) -> bool) -> bool {
         let mut changed = false;
         for t in self.tracks.iter_mut().filter(|t| t.kind == TrackKind::Video) {
-            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_text()) {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_synthetic()) {
                 changed |= f(c);
             }
         }

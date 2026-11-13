@@ -143,7 +143,7 @@ fn need_of(project: &Project, orig: &Clip, extended: &Clip) -> Option<Need> {
             src.audio.iter().find(|a| a.stream == i)?;
             Part::Audio(i)
         }
-        StreamRef::Text => return None,
+        StreamRef::Text | StreamRef::Shape => return None,
     };
     let handles = extended.start != orig.start || extended.duration != orig.duration;
     let pad = if handles { HANDLE_PAD } else { Time::ZERO };

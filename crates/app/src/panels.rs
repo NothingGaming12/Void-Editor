@@ -496,7 +496,13 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
     match first.and_then(|id| project.clip(id)) {
         Some((track, clip)) => {
             let source = project.source(clip.source);
-            let title = if clip.is_text() { "Text" } else { source.map_or("missing", |s| s.name.as_str()) };
+            let title = if clip.is_text() {
+                "Text"
+            } else if clip.is_shape() {
+                "Shape"
+            } else {
+                source.map_or("missing", |s| s.name.as_str())
+            };
             ui.label(RichText::new(title).color(r.text).font(crate::style::semibold(crate::style::TEXT_BODY)));
             crate::widgets::section(ui, &theme, "Clip");
             row(ui, "Track", track.name.clone());
@@ -507,12 +513,13 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     StreamRef::Video => "video".into(),
                     StreamRef::Audio(i) => format!("audio #{i}"),
                     StreamRef::Text => "text".into(),
+                    StreamRef::Shape => "shape".into(),
                 },
             );
             row(ui, "Start", clip.start.to_string());
             row(ui, "End", clip.end().to_string());
             row(ui, "Duration", clip.duration.to_string());
-            if !clip.is_text() {
+            if !clip.is_synthetic() {
                 row(ui, "Source in", clip.source_in.to_string());
                 row(ui, "Source out", clip.source_end().to_string());
             }
@@ -544,6 +551,9 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             }
             if clip.is_text() {
                 crate::text_props::show(app, ui, clip);
+            }
+            if clip.is_shape() {
+                crate::shape_props::show(app, ui, clip);
             }
             if matches!(clip.stream, StreamRef::Video | StreamRef::Text) {
                 crate::widgets::section_with(
@@ -801,6 +811,10 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::Delete, "Delete")),
                         Some((Action::RippleDelete, "Ripple delete")),
                         None,
+                        Some((Action::CopyClips, "Copy shapes / text")),
+                        Some((Action::PasteClips, "Paste")),
+                        Some((Action::DuplicateClips, "Duplicate")),
+                        None,
                         Some((Action::CopyColor, "Copy color")),
                         Some((Action::PasteColor, "Paste color")),
                         Some((Action::ToggleColorBypass, "Color before / after")),
@@ -830,6 +844,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         &mut run,
                         &[
                             Some((Action::AddText, "Text")),
+                            Some((Action::AddShape, "Shape")),
                             Some((Action::AddTransition, "Transition")),
                             Some((Action::AddZoom, "Zoom block")),
                             Some((Action::RecordCamera, "Record camera")),
@@ -977,6 +992,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         // Things made in the app rather than imported.
         let make = [
             (Icon::Text, "Add text at the playhead", Action::AddText),
+            (Icon::Shape, "Add a shape or callout at the playhead", Action::AddShape),
             (Icon::Speech, "Text to speech at the playhead", Action::TextToSpeech),
             (Icon::Captions, "Generate captions from an audio track", Action::GenerateCaptions),
             (Icon::Silence, "Remove silence from audio", Action::RemoveSilence),

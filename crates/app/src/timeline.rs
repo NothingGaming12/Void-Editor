@@ -1060,7 +1060,7 @@ impl TimelineView {
                     self.draw_transition(&lane_painter, theme, lanes, lane, t, track.kind, selected);
                 }
                 if track.kind == TrackKind::Video {
-                    for clip in track.clips.iter().filter(|c| !c.is_text()) {
+                    for clip in track.clips.iter().filter(|c| !c.is_synthetic()) {
                         for edge in [Edge::Start, Edge::End] {
                             if let Some(rect) = self.edge_fade_rect(lanes, lane, clip, edge) {
                                 self.draw_edge_fade(
@@ -1358,7 +1358,7 @@ impl TimelineView {
         if track.kind != TrackKind::Video {
             return None;
         }
-        track.clips.iter().filter(|c| !c.is_text()).find_map(|c| {
+        track.clips.iter().filter(|c| !c.is_synthetic()).find_map(|c| {
             [Edge::Start, Edge::End].into_iter().find_map(|edge| {
                 let rect = self.edge_fade_rect(lanes, row.rect, c, edge)?.expand2(Vec2::new(EDGE_PX / 2.0, 0.0));
                 if !rect.contains(p) {
@@ -1806,7 +1806,7 @@ impl TimelineView {
             project
                 .tracks_of(TrackKind::Video)
                 .flat_map(|t| &t.clips)
-                .filter(|c| !c.is_text() && !exclude.contains(&c.id))
+                .filter(|c| !c.is_synthetic() && !exclude.contains(&c.id))
                 .flat_map(|c| {
                     [
                         (c.fade_in > Time::ZERO).then(|| c.start + c.fade_in),
@@ -1965,6 +1965,7 @@ impl TimelineView {
             Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
         let kind = match track.kind {
             TrackKind::Video if clip.is_text() => ClipKind::Text,
+            TrackKind::Video if clip.is_shape() => ClipKind::Shape,
             TrackKind::Video => ClipKind::Video,
             TrackKind::Audio => ClipKind::Audio,
         };
@@ -2135,6 +2136,7 @@ impl TimelineView {
         // The label, dark on the strip (a ramp's is drawn once, over the run).
         if rect.width() > 30.0 && ramp.is_none() {
             let label = match (source, clip.stream) {
+                (_, StreamRef::Shape) => clip.shape.as_ref().map_or("Shape", |s| s.kind.label()).to_string(),
                 (_, StreamRef::Text) => {
                     match clip.text.as_ref().and_then(|t| t.text.lines().find(|l| !l.trim().is_empty())) {
                         Some(line) => line.trim().to_string(),

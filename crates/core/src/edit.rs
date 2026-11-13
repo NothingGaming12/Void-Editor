@@ -20,7 +20,7 @@ const UNLIMITED: Time = Time(1 << 55);
 /// timings are measured in (see `TextClip::words`), which may go below zero.
 fn shift_anchor(c: &Clip, grow: Time) -> Time {
     let moved = c.source_in - c.speed.source_span(grow);
-    if c.is_text() { moved } else { moved.max(Time::ZERO) }
+    if c.is_synthetic() { moved } else { moved.max(Time::ZERO) }
 }
 
 /// Which end of a clip.
@@ -92,7 +92,7 @@ impl Project {
 
     /// A clip of a still image or a text clip: any length, no source position.
     pub fn is_still(&self, clip: &Clip) -> bool {
-        clip.is_text()
+        clip.is_synthetic()
             || self.source(clip.source).and_then(|s| s.video.as_ref()).is_some_and(|v| v.kind == VideoKind::Still)
     }
 
@@ -128,6 +128,9 @@ impl Project {
             if let Some(t) = left.text.as_mut() {
                 t.anim_out = TextAnim::NONE; // the first half keeps the In
             }
+            if let Some(s) = left.shape.as_mut() {
+                s.anim_out = TextAnim::NONE;
+            }
             if clip.reverse {
                 left.source_in = left_in;
             }
@@ -137,6 +140,9 @@ impl Project {
             let mut right = right;
             if let Some(t) = right.text.as_mut() {
                 t.anim_in = TextAnim::NONE; // the second half keeps the Out
+            }
+            if let Some(s) = right.shape.as_mut() {
+                s.anim_in = TextAnim::NONE;
             }
             created.push(right.id);
             self.track_mut(track).unwrap().insert(right);
@@ -399,7 +405,7 @@ impl Project {
                     c.duration += grow;
                 }
             }
-            if still && !c.is_text() {
+            if still && !c.is_synthetic() {
                 c.source_in = Time::ZERO; // a still has no position to keep
             }
         }

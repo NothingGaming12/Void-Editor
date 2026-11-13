@@ -11,6 +11,7 @@ use void_core::{
     TextClip, Time, TrackKind,
 };
 use void_core::{FocusMotion, Recorder, ZoomBlock};
+use void_core::{ShapeClip, ShapeKind, ShapeShadow};
 
 fn secs(s: f64) -> Time {
     Time::from_seconds(s)
@@ -863,4 +864,38 @@ fn version_18_file_migrates() {
     assert_eq!(back.clip(id).unwrap().1.blur_fill, Some(BlurFill { strength: 0.8, dim: 0.5, zoom: 1.5 }));
     let wild = file::to_string(&ProjectFile { project: p, ..f.clone() }).replace("zoom: 1.5", "zoom: 99.0");
     assert_eq!(file::from_str(&wild).unwrap().project.clip(id).unwrap().1.blur_fill.unwrap().zoom, BlurFill::MAX_ZOOM);
+}
+
+#[test]
+fn version_19_file_migrates() {
+    // Saved by the real v19 build (main at 2f6ee37): `void-bench effects`
+    // look-shake (a keyed overlay, vignette and glow, shakes and a caption),
+    // paths rewritten to `/clips/`.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v19.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(!f.project.shakes.is_empty());
+    let clips = || f.project.tracks.iter().flat_map(|t| &t.clips);
+    assert!(clips().any(|c| c.is_text()), "the caption survives");
+    assert!(clips().all(|c| c.shape.is_none() && !c.is_shape()), "old projects have no shapes");
+    assert!(f.project.shapes_at(Time::from_seconds(1.0)).is_empty(), "nothing is drawn");
+    // Without shapes nothing new is written.
+    let text = file::to_string(&f);
+    assert!(!text.contains("shape") && !text.contains("Shape"));
+    // With shapes: saved, loaded back exactly, clamped when hand-edited.
+    let mut p = f.project.clone();
+    let mut arrow = ShapeClip::new(ShapeKind::Arrow);
+    arrow.style.both_ends = true;
+    arrow.style.shadow = Some(ShapeShadow::default());
+    arrow.anim_in = TextAnim { kind: AnimKind::Wipe, seconds: 0.7 };
+    let a = p.add_shape(arrow, Time::from_seconds(2.0), Time::from_seconds(3.0), 1);
+    p.add_shape(ShapeClip::new(ShapeKind::Highlight), Time::from_seconds(1.0), Time::from_seconds(2.0), 1);
+    let back = file::from_str(&file::to_string(&ProjectFile { project: p.clone(), ..f.clone() })).unwrap().project;
+    assert_eq!(back, p);
+    assert!(back.clip(a).unwrap().1.is_shape());
+    assert_eq!(back.shapes_at(Time::from_seconds(2.5)).len(), 2);
+    let wild = file::to_string(&ProjectFile { project: p, ..f.clone() })
+        .replace("outline_width: 6.0", "outline_width: 9999.0");
+    let loaded = file::from_str(&wild).unwrap().project;
+    assert!(loaded.clip(a).unwrap().1.shape.as_ref().unwrap().style.outline_width <= void_core::ShapeStyle::MAX_WIDTH);
 }

@@ -34,7 +34,7 @@ pub enum Side {
 }
 
 impl Side {
-    const ALL: [Side; 4] = [Side::Left, Side::Top, Side::Right, Side::Bottom];
+    pub const ALL: [Side; 4] = [Side::Left, Side::Top, Side::Right, Side::Bottom];
 
     /// Where this edge's handle sits on a rectangle: the edge's midpoint.
     fn handle(self, r: Rect) -> Pos2 {
@@ -46,7 +46,7 @@ impl Side {
         }
     }
 
-    fn horizontal(self) -> bool {
+    pub fn horizontal(self) -> bool {
         matches!(self, Side::Left | Side::Right)
     }
 }
@@ -382,23 +382,35 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         }
     }
 
-    // Pick the topmost layer under the pointer.
+    // Pick the topmost layer under the pointer. Shapes are drawn over the
+    // footage (under text), so they are tried first.
+    let selection = app.selection.clone();
     let pick = |p: Pos2| {
-        visible_at(&project, t)
-            .into_iter()
-            .find(|id| screen_rect(&project, *id, canvas, &texts).is_some_and(|r| r.contains(p)))
+        crate::shape_ui::pick(&project, t, canvas, p, &selection).or_else(|| {
+            visible_at(&project, t)
+                .into_iter()
+                .find(|id| screen_rect(&project, *id, canvas, &texts).is_some_and(|r| r.contains(p)))
+        })
     };
+
+    // Shapes have their own handles and drags; while one is being dragged
+    // (or a drag starts on one) the layer code below stays out of it.
+    let shape_active = crate::shape_ui::interact(app, ui, &resp, canvas, t, &project);
+    crate::shape_ui::paint(app, ui, screen, canvas, t);
 
     if resp.clicked()
         && let Some(p) = pointer
     {
         match pick(p) {
+            // A click on an already selected shape keeps the selection.
+            Some(id) if app.selection.contains(&id) && project.clip(id).is_some_and(|(_, c)| c.is_shape()) => {}
             Some(id) => app.selection = project.with_links(&[id]).into_iter().collect(),
             None => app.selection.clear(),
         }
     }
 
-    if resp.drag_started()
+    if !shape_active
+        && resp.drag_started()
         && let Some(p) = resp.interact_pointer_pos()
     {
         // Scaling is about the whole picture's centre (the transform's), not the cropped part's.

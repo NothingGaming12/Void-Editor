@@ -24,7 +24,7 @@ pub(crate) struct Part<'a> {
 /// The first non-text clip of `lane` covering `t`.
 pub(crate) fn clip_at(lane: &[Clip], t: Time) -> Option<&Clip> {
     let i = lane.partition_point(|c| c.start <= t);
-    lane[..i].last().filter(|c| c.contains(t) && !c.is_text())
+    lane[..i].last().filter(|c| c.contains(t) && !c.is_synthetic())
 }
 
 /// The footage pictures `track` shows at `t`, bottom first: one clip, or in a
@@ -35,7 +35,7 @@ pub(crate) fn parts<'a>(track: &'a Track, lanes: &[Vec<Clip>; 2], t: Time, canva
     let sub_of = |id| (0..2).find(|&s| clip_at(&lanes[s], t).is_some_and(|c| c.id == id));
     let original = |id| track.clips.iter().find(|c| c.id == id);
     let Some(active) = track.transition_at(t) else {
-        let clip = track.clip_at(t).filter(|c| !c.is_text());
+        let clip = track.clip_at(t).filter(|c| !c.is_synthetic());
         return clip.and_then(|c| Some(Part { sub: sub_of(c.id)?, clip: c, mix: None })).into_iter().collect();
     };
     [(active.outgoing, false), (active.incoming, true)]

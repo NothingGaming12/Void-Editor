@@ -12,7 +12,7 @@ const LABEL: &str = "Edit text";
 
 /// What a control did this frame.
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum Change {
+pub(crate) enum Change {
     None,
     /// Still going (typing, dragging): apply live.
     Live,
@@ -21,11 +21,11 @@ enum Change {
 }
 
 impl Change {
-    fn of_drag(resp: &egui::Response) -> Self {
+    pub(crate) fn of_drag(resp: &egui::Response) -> Self {
         if resp.changed() { Change::Live } else { Change::None }
     }
 
-    fn merge(&mut self, other: Change) {
+    pub(crate) fn merge(&mut self, other: Change) {
         if other != Change::None && (*self == Change::None || other == Change::Done) {
             *self = other;
         }
@@ -33,7 +33,7 @@ impl Change {
 }
 
 /// A labelled row: the label on the left, controls right-aligned.
-fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         crate::widgets::row_label(ui, label, hint);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
@@ -44,7 +44,7 @@ fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: impl FnOnce(
 /// A colour button for a straight RGBA colour (the alpha is part of the
 /// colour). The picker's hue/saturation state is kept between frames: the
 /// 8-bit colour alone loses the hue at black, white and grey.
-fn color_button(ui: &mut egui::Ui, salt: &str, c: &mut Rgba) -> Change {
+pub(crate) fn color_button(ui: &mut egui::Ui, salt: &str, c: &mut Rgba) -> Change {
     let id = ui.make_persistent_id(("text-colour", salt));
     let mut hsva: egui::ecolor::Hsva = ui
         .data_mut(|d| d.get_temp::<egui::ecolor::Hsva>(id))

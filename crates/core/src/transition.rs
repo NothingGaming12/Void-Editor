@@ -137,7 +137,7 @@ impl Track {
     fn joined(&self, i: usize) -> Option<usize> {
         let c = self.clips.get(i)?;
         let p = self.clips.get(i.checked_sub(1)?)?;
-        (p.end() == c.start && !c.is_text() && !p.is_text()).then_some(i - 1)
+        (p.end() == c.start && !c.is_synthetic() && !p.is_synthetic()).then_some(i - 1)
     }
 
     /// Does any clip on this track have a transition?
@@ -262,7 +262,7 @@ impl Project {
     /// fades) with no clip on its track touching that edge.
     pub fn edge_is_free(&self, id: ClipId, edge: Edge) -> bool {
         let Some((track, clip)) = self.clip(id) else { return false };
-        if track.kind != TrackKind::Video || clip.is_text() {
+        if track.kind != TrackKind::Video || clip.is_synthetic() {
             return false;
         }
         match edge {

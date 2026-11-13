@@ -200,8 +200,12 @@ impl EditorApp {
     /// before it starts to a moment after it ends, then pause.
     pub fn preview_text_anim(&mut self, clip: ClipId, intro: bool) {
         let Some((_, c)) = self.project.clip(clip) else { return };
-        let Some(text) = c.text.as_ref() else { return };
-        let len = Time::from_seconds((if intro { text.anim_in } else { text.anim_out }).clamped().seconds as f64);
+        let anims = match (c.text.as_ref(), c.shape.as_ref()) {
+            (Some(t), _) => (t.anim_in, t.anim_out),
+            (_, Some(s)) => (s.anim_in, s.anim_out),
+            _ => return,
+        };
+        let len = Time::from_seconds((if intro { anims.0 } else { anims.1 }).clamped().seconds as f64);
         let lead = Time::from_seconds(0.2);
         let (from, until) = if intro {
             ((c.start - lead).max(Time::ZERO), c.start + len + lead)

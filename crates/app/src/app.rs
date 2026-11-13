@@ -91,6 +91,10 @@ pub struct EditorApp {
     pub pending_remove: Option<SourceId>,
     /// A layer being moved / resized on the preview.
     pub transform_drag: Option<crate::preview_handles::TransformDrag>,
+    /// A shape being moved or resized on the preview.
+    pub shape_drag: Option<crate::shape_ui::ShapeDrag>,
+    /// Shapes and text copied with Ctrl+C: (index among the video tracks, clip).
+    pub clip_clipboard: Vec<(usize, void_core::Clip)>,
     /// Smart guide lines to draw over the preview (the drag being snapped).
     pub guide_lines: Vec<crate::guides::Line>,
     /// A zoom block's focus rectangle being dragged on the preview.
@@ -115,6 +119,7 @@ pub struct EditorApp {
     drawn_shake: Option<void_core::ShakeView>,
     /// The blur regions the preview texture was last drawn with.
     drawn_blurs: Vec<void_render::BlurPass>,
+    drawn_shapes: Vec<void_core::ShapeDraw>,
     drawn_unkeyed: bool,
     /// Preview only: show the picture without colour grades (before / after).
     pub(crate) grade_bypass: bool,
@@ -274,6 +279,8 @@ impl EditorApp {
             pending_remove: None,
             pending_track_delete: None,
             transform_drag: None,
+            shape_drag: None,
+            clip_clipboard: vec![],
             guide_lines: Vec::new(),
             zoom_drag: None,
             camera: None,
@@ -286,6 +293,7 @@ impl EditorApp {
             drawn_zoom: None,
             drawn_shake: None,
             drawn_blurs: vec![],
+            drawn_shapes: vec![],
             drawn_unkeyed: false,
             grade_bypass: false,
             color_clipboard: None,
@@ -913,6 +921,10 @@ impl EditorApp {
                 });
             }
             Action::AddText => self.add_text(),
+            Action::AddShape => self.add_shape(),
+            Action::CopyClips => self.copy_clips(),
+            Action::PasteClips => self.paste_clips(),
+            Action::DuplicateClips => self.duplicate_clips(),
             Action::TextToSpeech => self.tts.open(),
             Action::GenerateCaptions => self.open_captions(),
             Action::RemoveCaptions => self.remove_captions(),
@@ -1203,10 +1215,12 @@ impl eframe::App for EditorApp {
         // Picking a key colour shows the picture as it is, without keys and blurs.
         let unkeyed = self.eyedropper.is_some();
         let blurs = if unkeyed { vec![] } else { self.blur_passes() };
+        let shapes = if unkeyed { vec![] } else { self.project.shapes_at(self.zoom_time()) };
         if new_picture
             || zoom != self.drawn_zoom
             || shake != self.drawn_shake
             || blurs != self.drawn_blurs
+            || shapes != self.drawn_shapes
             || unkeyed != self.drawn_unkeyed
             || self.grade_bypass != self.drawn_bypass
         {
@@ -1224,6 +1238,7 @@ impl eframe::App for EditorApp {
                 zoom,
                 shake.filter(|_| !unkeyed),
                 &blurs,
+                &shapes,
                 unkeyed,
                 self.grade_bypass,
                 w,
@@ -1234,6 +1249,7 @@ impl eframe::App for EditorApp {
                 self.renderer.prepare_pairs(&rs.device, &self.player.transition_slots());
             }
             self.drawn_blurs = blurs;
+            self.drawn_shapes = shapes;
             if let (Some(b), Some(t)) = (&mut self.bench, self.player.shown_time()) {
                 b.on_presented(&self.player, t);
             }
@@ -1480,6 +1496,7 @@ fn upload(
     zoom: Option<[f32; 4]>,
     shake: Option<void_core::ShakeView>,
     blurs: &[void_render::BlurPass],
+    shapes: &[void_core::ShapeDraw],
     unkeyed: bool,
     grade_off: bool,
     width: u32,
@@ -1531,8 +1548,19 @@ fn upload(
         })
         .collect();
     // Layers, blur and text in the one order the export uses too.
-    let recreated =
-        renderer.compose(&rs.device, &rs.queue, &layers, blurs, window, [width, height], width, height, shake);
+    let recreated = renderer.compose_all(
+        &rs.device,
+        &rs.queue,
+        &layers,
+        blurs,
+        window,
+        [width, height],
+        width,
+        height,
+        shake,
+        None,
+        shapes,
+    );
     if recreated || texture.is_none() {
         let view = renderer.output_view().expect("drawn");
         let mut r = rs.renderer.write();

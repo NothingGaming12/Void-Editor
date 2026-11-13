@@ -60,13 +60,13 @@ pub fn edge_targets(project: &Project, selection: &BTreeSet<ClipId>, playhead: T
     let mut clips: Vec<ClipId> = selection
         .iter()
         .copied()
-        .filter(|&id| project.clip(id).is_some_and(|(t, c)| t.kind == TrackKind::Video && !c.is_text()))
+        .filter(|&id| project.clip(id).is_some_and(|(t, c)| t.kind == TrackKind::Video && !c.is_synthetic()))
         .collect();
     if clips.is_empty() {
         let under = project
             .tracks_of(TrackKind::Video)
             .rev()
-            .find_map(|t| t.clip_at(playhead).filter(|c| !c.is_text()).map(|c| c.id));
+            .find_map(|t| t.clip_at(playhead).filter(|c| !c.is_synthetic()).map(|c| c.id));
         clips.extend(under);
     }
     clips

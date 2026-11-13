@@ -173,9 +173,25 @@ pub enum AnimKind {
     /// Letters appear one by one (in) or disappear from the end (out).
     Typewriter,
     BlurIn,
+    /// Shapes only: a line or arrow draws itself from start to end, a box
+    /// outlines itself (the same `reveal` progress the typewriter uses).
+    Wipe,
 }
 
 impl AnimKind {
+    /// The presets a shape offers (the text-only ones left out, `Wipe` in).
+    pub const SHAPES: [AnimKind; 8] = [
+        AnimKind::None,
+        AnimKind::Fade,
+        AnimKind::Pop,
+        AnimKind::SlideLeft,
+        AnimKind::SlideRight,
+        AnimKind::SlideUp,
+        AnimKind::SlideDown,
+        AnimKind::Wipe,
+    ];
+
+    /// The presets of text clips.
     pub const ALL: [AnimKind; 9] = [
         AnimKind::None,
         AnimKind::Fade,
@@ -199,6 +215,7 @@ impl AnimKind {
             AnimKind::SlideDown => "Slide down",
             AnimKind::Typewriter => "Typewriter",
             AnimKind::BlurIn => "Blur",
+            AnimKind::Wipe => "Wipe draw",
         }
     }
 }
@@ -341,7 +358,7 @@ fn look(kind: AnimKind, p: f32) -> Look {
         AnimKind::SlideRight => slide(1.0, 0.0),
         AnimKind::SlideUp => slide(0.0, -1.0),
         AnimKind::SlideDown => slide(0.0, 1.0),
-        AnimKind::Typewriter => Look { reveal: p, ..AT_REST },
+        AnimKind::Typewriter | AnimKind::Wipe => Look { reveal: p, ..AT_REST },
         AnimKind::BlurIn => Look { opacity: p, blur: ((1.0 - p) * TextFx::MAX_BLUR as f32).round() as u8, ..AT_REST },
     }
 }
@@ -400,6 +417,42 @@ impl TextClip {
 }
 
 impl Clip {
+    /// The clip's transform at `t` with the In and Out presets folded in
+    /// (offset, scale, opacity), the draw progress (`reveal`, 1 = all) and the
+    /// blur level. Presets share the clip: if both don't fit, each gets its
+    /// share. Text and shapes use the same mechanism.
+    pub(crate) fn fold_anims(&self, ain: TextAnim, aout: TextAnim, t: Time) -> (Transform, f32, u8) {
+        let mut tr = self.transform;
+        let dur = self.duration.0.max(1) as f64;
+        let (ain, aout) = (ain.clamped(), aout.clamped());
+        let (len_in, len_out) = (
+            if ain.is_none() { 0.0 } else { Time::from_seconds(ain.seconds as f64).0 as f64 },
+            if aout.is_none() { 0.0 } else { Time::from_seconds(aout.seconds as f64).0 as f64 },
+        );
+        let k = if len_in + len_out > dur { dur / (len_in + len_out) } else { 1.0 };
+        let (len_in, len_out) = (len_in * k, len_out * k);
+        let into = (t - self.start).0 as f64;
+        let left = (self.end() - t).0 as f64;
+        let mut reveal = 1.0f32;
+        let mut blur = 0u8;
+        let mut apply = |l: Look, sign: f32| {
+            tr.x += sign * l.dx;
+            tr.y += sign * l.dy;
+            tr.scale *= l.scale;
+            tr.opacity *= l.opacity;
+            reveal = reveal.min(l.reveal);
+            blur = blur.max(l.blur);
+        };
+        if len_in > 0.0 && into < len_in {
+            apply(look(ain.kind, (into / len_in) as f32), 1.0);
+        }
+        if len_out > 0.0 && left < len_out {
+            // Leaving mirrors arriving: the same curve run backwards, moving on.
+            apply(look(aout.kind, (left / len_out) as f32), -1.0);
+        }
+        (tr, reveal, blur)
+    }
+
     /// What a text clip shows at timeline time `t` (`None` for other clips):
     /// the text to draw, with any typewriter reveal, word highlight or blur
     /// level for this instant, and the transform with the animation presets
@@ -412,35 +465,8 @@ impl Clip {
     /// a few (see [`TextClip::variants`]).
     pub fn text_at(&self, t: Time) -> Option<(Cow<'_, TextClip>, Transform)> {
         let text = self.text.as_ref().filter(|_| self.is_text())?;
-        let mut tr = self.transform;
-        let dur = self.duration.0.max(1) as f64;
-        // Presets share the clip: if both don't fit, each gets its share.
-        let (ain, aout) = (text.anim_in.clamped(), text.anim_out.clamped());
-        let (len_in, len_out) = (
-            if ain.is_none() { 0.0 } else { Time::from_seconds(ain.seconds as f64).0 as f64 },
-            if aout.is_none() { 0.0 } else { Time::from_seconds(aout.seconds as f64).0 as f64 },
-        );
-        let k = if len_in + len_out > dur { dur / (len_in + len_out) } else { 1.0 };
-        let (len_in, len_out) = (len_in * k, len_out * k);
-        let into = (t - self.start).0 as f64;
-        let left = (self.end() - t).0 as f64;
-        let mut fx = TextFx::default();
-        let mut reveal = 1.0f32;
-        let mut apply = |l: Look, sign: f32| {
-            tr.x += sign * l.dx;
-            tr.y += sign * l.dy;
-            tr.scale *= l.scale;
-            tr.opacity *= l.opacity;
-            reveal = reveal.min(l.reveal);
-            fx.blur = fx.blur.max(l.blur);
-        };
-        if len_in > 0.0 && into < len_in {
-            apply(look(ain.kind, (into / len_in) as f32), 1.0);
-        }
-        if len_out > 0.0 && left < len_out {
-            // Leaving mirrors arriving: the same curve run backwards, moving on.
-            apply(look(aout.kind, (left / len_out) as f32), -1.0);
-        }
+        let (tr, reveal, blur) = self.fold_anims(text.anim_in, text.anim_out, t);
+        let mut fx = TextFx { blur, ..TextFx::default() };
         if reveal < 1.0 {
             let n = text.text.chars().count();
             let shown = (reveal * n as f32).floor() as usize;

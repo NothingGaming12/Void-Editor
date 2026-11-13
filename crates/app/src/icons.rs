@@ -24,6 +24,7 @@ pub enum Icon {
     Shake,
     Transition,
     Text,
+    Shape,
     Speech,
     Captions,
     Bleep,
@@ -71,6 +72,7 @@ pub const ALL: &[Icon] = &[
     Icon::Shake,
     Icon::Transition,
     Icon::Text,
+    Icon::Shape,
     Icon::Speech,
     Icon::Captions,
     Icon::Bleep,
@@ -221,6 +223,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.2, 0.3), (0.2, 0.18), (0.8, 0.18), (0.8, 0.3)]);
             line(&[(0.5, 0.18), (0.5, 0.84)]);
             line(&[(0.38, 0.84), (0.62, 0.84)]);
+        }
+        Icon::Shape => {
+            // A box with an arrow pointing at it.
+            closed(&[(0.14, 0.4), (0.62, 0.4), (0.62, 0.86), (0.14, 0.86)]);
+            line(&[(0.5, 0.52), (0.86, 0.16)]);
+            line(&[(0.6, 0.16), (0.86, 0.16), (0.86, 0.42)]);
         }
         Icon::Speech => {
             // A speech bubble with a tail.
