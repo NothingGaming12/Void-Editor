@@ -134,6 +134,10 @@ fn main() -> Result<()> {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-fill"));
             return project::fill(&opts.files[0], &out);
         }
+        "shapes" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-shapes"));
+            return project::shapes(&opts.files[0], &out);
+        }
         "crop" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-crop"));
             return project::crop(&opts.files[0], &out);

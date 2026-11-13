@@ -57,7 +57,8 @@ fn percent(ui: &mut egui::Ui, v: &mut f32, tip: &str) -> Change {
 }
 
 fn pixels(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, tip: &str) -> Change {
-    let resp = crate::widgets::field(ui, egui::DragValue::new(v).range(range).speed(0.25).max_decimals(1).suffix(" px"));
+    let resp =
+        crate::widgets::field(ui, egui::DragValue::new(v).range(range).speed(0.25).max_decimals(1).suffix(" px"));
     let ch = Change::of_drag(&resp);
     resp.on_hover_text(tip);
     ch
@@ -162,7 +163,10 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     row(ui, "Opacity", hint, |ui| {
         let resp = crate::widgets::field(
             ui,
-            egui::DragValue::new(&mut opacity).range(0.0..=1.0).speed(0.01).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+            egui::DragValue::new(&mut opacity)
+                .range(0.0..=1.0)
+                .speed(0.01)
+                .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
         );
         opacity_change = Change::of_drag(&resp);
     });
@@ -365,5 +369,66 @@ impl EditorApp {
         if !created.is_empty() {
             self.selection = created.into_iter().collect();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use void_core::{Project, Rational, Time};
+
+    fn t(s: f64) -> Time {
+        Time::from_seconds(s)
+    }
+
+    #[test]
+    fn a_multi_selection_changes_only_the_touched_field_on_each_shape() {
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        let mut a = ShapeClip::new(ShapeKind::Rectangle);
+        a.style.outline_width = 3.0;
+        let mut b = ShapeClip::new(ShapeKind::Ellipse);
+        b.style.outline = [1, 2, 3, 255];
+        let (ia, ib) = (p.add_shape(a.clone(), t(0.0), t(2.0), 1), p.add_shape(b.clone(), t(0.0), t(2.0), 1));
+        // The panel shows `a` and the user changes its outline width and the
+        // In preset: both shapes get exactly those two things.
+        let mut edited = a.clone();
+        edited.style.outline_width = 14.0;
+        edited.anim_in.kind = AnimKind::Wipe;
+        assert!(p.update_shapes(&[ia, ib], |s| apply_diff(&a, &edited, s)));
+        let (na, nb) = (p.clip(ia).unwrap().1.shape.clone().unwrap(), p.clip(ib).unwrap().1.shape.clone().unwrap());
+        assert_eq!((na.style.outline_width, nb.style.outline_width), (14.0, 14.0));
+        assert_eq!((na.anim_in.kind, nb.anim_in.kind), (AnimKind::Wipe, AnimKind::Wipe));
+        assert_eq!((na.kind, nb.kind), (ShapeKind::Rectangle, ShapeKind::Ellipse), "kinds untouched");
+        assert_eq!(nb.style.outline, [1, 2, 3, 255], "the other shape keeps its own colour");
+        // Geometry is never part of a panel edit.
+        let mut moved = edited.clone();
+        moved.a = [0.9, 0.9];
+        let mut target = nb.clone();
+        apply_diff(&edited, &moved, &mut target);
+        assert_eq!(target.a, nb.a);
+    }
+
+    #[test]
+    fn saved_styles_apply_to_every_selected_shape() {
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        let ids: Vec<_> =
+            (0..2).map(|i| p.add_shape(ShapeClip::new(ShapeKind::Line), t(i as f64), t(1.0), 1)).collect();
+        let mut look = ShapeClip::new(ShapeKind::Arrow);
+        look.style.outline = [10, 20, 30, 255];
+        look.style.both_ends = true;
+        let preset = ShapeStylePreset::from_shape("Mine", &look);
+        p.update_shapes(&ids, |s| *s = preset.apply(s));
+        for id in ids {
+            let s = p.clip(id).unwrap().1.shape.clone().unwrap();
+            assert_eq!((s.kind, s.style.outline, s.style.both_ends), (ShapeKind::Arrow, [10, 20, 30, 255], true));
+        }
+    }
+
+    #[test]
+    fn shape_ids_keeps_only_shapes() {
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        let s = p.add_shape(ShapeClip::new(ShapeKind::Ellipse), t(0.0), t(1.0), 1);
+        let x = p.add_text(void_core::TextClip::new("hi"), t(0.0), t(1.0), 1);
+        assert_eq!(shape_ids(&p, [s, x, 9999]), vec![s]);
     }
 }

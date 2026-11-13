@@ -1548,8 +1548,7 @@ fn upload(
         })
         .collect();
     // Layers, blur and text in the one order the export uses too.
-    let recreated =
-        renderer.compose_all(
+    let recreated = renderer.compose_all(
         &rs.device,
         &rs.queue,
         &layers,

@@ -353,6 +353,13 @@ impl Project {
     }
 }
 
+impl Project {
+    #[cfg(test)]
+    fn shape_at_any(&self, t: Time) -> bool {
+        !self.shapes_at(t).is_empty()
+    }
+}
+
 impl AnimKind {
     /// Whether a shape can use this preset.
     pub fn for_shapes(self) -> bool {
@@ -485,10 +492,8 @@ mod tests {
         let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
         let a = p.add_shape(ShapeClip::new(ShapeKind::Rectangle), t(1.0), t(2.0), 1);
         let b = p.add_shape(ShapeClip::new(ShapeKind::Arrow), t(2.0), t(2.0), 1);
-        let copied: Vec<_> = [a, b]
-            .iter()
-            .map(|id| (p.video_index_of(*id).unwrap(), p.clip(*id).unwrap().1.clone()))
-            .collect();
+        let copied: Vec<_> =
+            [a, b].iter().map(|id| (p.video_index_of(*id).unwrap(), p.clip(*id).unwrap().1.clone())).collect();
         let new = p.paste_synthetic(&copied, t(10.0));
         assert_eq!(new.len(), 2);
         let starts: Vec<_> = new.iter().map(|id| p.clip(*id).unwrap().1.start).collect();
@@ -512,5 +517,36 @@ mod tests {
         let out = preset.apply(&target);
         assert_eq!((out.kind, out.style.outline_width, out.anim_in.kind), (ShapeKind::Ellipse, 20.0, AnimKind::Pop));
         assert_eq!((out.a, out.b), (target.a, target.b));
+    }
+
+    #[test]
+    fn shapes_split_trim_and_move_like_other_blocks() {
+        use crate::edit::Edge;
+        let s = ShapeClip {
+            anim_in: TextAnim::new(AnimKind::Fade),
+            anim_out: TextAnim::new(AnimKind::Pop),
+            ..ShapeClip::new(ShapeKind::Rectangle)
+        };
+        let (mut p, id) = project(s);
+        // Split: the first half keeps the In, the second the Out.
+        let right = p.split(&[id], t(3.0))[0];
+        let (l, r) = (p.clip(id).unwrap().1, p.clip(right).unwrap().1);
+        assert_eq!((l.start, l.end(), r.start, r.end()), (t(1.0), t(3.0), t(3.0), t(5.0)));
+        assert_eq!(l.shape.as_ref().unwrap().anim_in.kind, AnimKind::Fade);
+        assert!(l.shape.as_ref().unwrap().anim_out.is_none());
+        assert!(r.shape.as_ref().unwrap().anim_in.is_none());
+        assert_eq!(r.shape.as_ref().unwrap().anim_out.kind, AnimKind::Pop);
+        // Trims have no source limit: the end grows past any file length.
+        p.trim(right, Edge::End, t(500.0), false);
+        assert_eq!(p.clip(right).unwrap().1.end(), t(500.0));
+        // The head can be trimmed in too, and the shape still draws.
+        p.trim(right, Edge::Start, t(10.0), false);
+        assert!(p.shape_at_any(t(11.0)));
+        // Move keeps everything, on its own track.
+        assert!(p.move_clips(&[id], t(5.0), 0, 0));
+        assert_eq!(p.clip(id).unwrap().1.start, t(6.0));
+        // No transition, no colour grade, no speed for shapes.
+        assert!(!p.set_color(&[id], Some(crate::ColorGrade { exposure: 1.0, ..Default::default() })));
+        assert!(p.clip(id).unwrap().1.color.is_none());
     }
 }

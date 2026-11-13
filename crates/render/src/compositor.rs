@@ -277,9 +277,9 @@ impl Compositor {
             self.shake.get_or_insert_with(|| ShakeRenderer::new(device)).apply(device, queue, output, &view);
         }
         if let (false, Some((output, _))) = (shapes.is_empty(), &self.output) {
-            self.shapes.get_or_insert_with(|| ShapeRenderer::new(device)).apply(
-                device, queue, output, window, canvas, shapes,
-            );
+            self.shapes
+                .get_or_insert_with(|| ShapeRenderer::new(device))
+                .apply(device, queue, output, window, canvas, shapes);
         }
         self.draw_layers(device, queue, &layers[split..], window, false);
         self.apply_blurs(device, queue, window, canvas, &over);

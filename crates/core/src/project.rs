@@ -551,6 +551,9 @@ impl Project {
                 if let Some(t) = &mut c.text {
                     t.style = std::mem::take(&mut t.style).clamped();
                 }
+                if let Some(s) = c.shape.take() {
+                    c.shape = Some(s.clamped());
+                }
             }
         }
         max = self.zooms.iter().fold(max, |m, z| m.max(z.id));

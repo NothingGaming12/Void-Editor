@@ -3,8 +3,7 @@
 //! draw, shadow, zoom window, shake and resolution independence.
 
 use void_core::{
-    ChromaLocation, ColorMatrix, ColorSpace, Crop, PixelLayout, ShapeClip, ShapeDraw, ShapeKind, ShapeShadow,
-    ShapeStyle,
+    ChromaLocation, ColorMatrix, ColorSpace, Crop, PixelLayout, ShapeDraw, ShapeKind, ShapeShadow, ShapeStyle,
 };
 use void_render::{Compositor, FULL_FRAME, Layer, YuvImage, headless_device};
 
@@ -64,7 +63,13 @@ impl Frame {
 }
 
 /// `shapes` over a flat grey picture, at `size` pixels showing `window` of a 128 px canvas.
-fn render(bg: u8, shapes: &[ShapeDraw], window: [f32; 4], size: u32, shake: Option<void_core::ShakeView>) -> Option<Frame> {
+fn render(
+    bg: u8,
+    shapes: &[ShapeDraw],
+    window: [f32; 4],
+    size: u32,
+    shake: Option<void_core::ShakeView>,
+) -> Option<Frame> {
     let (device, queue) = headless_device().or_else(|| {
         eprintln!("SKIPPED: no GPU adapter");
         None
@@ -97,7 +102,8 @@ fn nothing_is_drawn_without_shapes() {
     comp.compose_all(&device, &queue, &[layer(&pic)], &[], FULL_FRAME, [N, N], N, N, None, None, &[]);
     assert_eq!(comp.read_output(&device, &queue).unwrap(), want, "an empty shape list changes nothing");
     // A fully transparent shape is skipped too.
-    let ghost = ShapeDraw { opacity: 0.0, ..shape(ShapeKind::Rectangle, [0.2, 0.2], [0.8, 0.8], style(RED, BLUE, 6.0)) };
+    let ghost =
+        ShapeDraw { opacity: 0.0, ..shape(ShapeKind::Rectangle, [0.2, 0.2], [0.8, 0.8], style(RED, BLUE, 6.0)) };
     comp.compose_all(&device, &queue, &[layer(&pic)], &[], FULL_FRAME, [N, N], N, N, None, None, &[ghost]);
     assert_eq!(comp.read_output(&device, &queue).unwrap(), want);
 }
@@ -161,7 +167,8 @@ fn lines_have_their_thickness_and_arrows_a_head() {
     assert!(arrow.px(95, 56)[0] > 128, "head is wider than the shaft: {:?}", arrow.px(95, 56));
     assert_eq!(line.px(95, 56), [0, 0, 0]);
     assert_eq!(arrow.px(33, 56), [0, 0, 0], "no head at the start");
-    let both = plain(0, &[shape(ShapeKind::Arrow, [0.1, 0.5], [0.9, 0.5], ShapeStyle { both_ends: true, ..st })]).unwrap();
+    let both =
+        plain(0, &[shape(ShapeKind::Arrow, [0.1, 0.5], [0.9, 0.5], ShapeStyle { both_ends: true, ..st })]).unwrap();
     assert!(both.px(33, 56)[0] > 128, "a head at the start too: {:?}", both.px(33, 56));
     // The shaft doesn't poke out past the tip.
     assert_eq!(arrow.px(120, 64), [0, 0, 0]);
@@ -176,26 +183,48 @@ fn highlight_dims_everything_outside_the_box() {
     assert!(near(f.px(5, 5)[0], 100, 1), "outside is half dark: {}", f.px(5, 5)[0]);
     assert!(near(f.px(120, 64)[0], 100, 1));
     // Dim 1 is black, dim 0 nothing.
-    let black = plain(200, &[shape(ShapeKind::Highlight, [0.3, 0.3], [0.7, 0.7], ShapeStyle { dim: 1.0, ..style(NONE, NONE, 0.0) })]).unwrap();
+    let black = plain(
+        200,
+        &[shape(ShapeKind::Highlight, [0.3, 0.3], [0.7, 0.7], ShapeStyle { dim: 1.0, ..style(NONE, NONE, 0.0) })],
+    )
+    .unwrap();
     assert_eq!(black.px(5, 5), [0, 0, 0]);
-    let none = plain(200, &[shape(ShapeKind::Highlight, [0.3, 0.3], [0.7, 0.7], ShapeStyle { dim: 0.0, ..style(NONE, NONE, 0.0) })]).unwrap();
+    let none = plain(
+        200,
+        &[shape(ShapeKind::Highlight, [0.3, 0.3], [0.7, 0.7], ShapeStyle { dim: 0.0, ..style(NONE, NONE, 0.0) })],
+    )
+    .unwrap();
     assert_eq!(none.px(5, 5), [200; 3]);
     // Rounded corners let the dimming in.
-    let round = plain(200, &[shape(ShapeKind::Highlight, [0.3, 0.3], [0.7, 0.7], ShapeStyle { radius: 1.0, dim: 1.0, ..style(NONE, NONE, 0.0) })]).unwrap();
+    let round = plain(
+        200,
+        &[shape(
+            ShapeKind::Highlight,
+            [0.3, 0.3],
+            [0.7, 0.7],
+            ShapeStyle { radius: 1.0, dim: 1.0, ..style(NONE, NONE, 0.0) },
+        )],
+    )
+    .unwrap();
     assert_eq!(round.px(40, 40), [0, 0, 0]);
     assert_eq!(round.px(64, 40), [200; 3]);
 }
 
 #[test]
 fn opacity_scales_the_whole_shape() {
-    let half = ShapeDraw { opacity: 0.5, ..shape(ShapeKind::Rectangle, [0.2, 0.2], [0.8, 0.8], style([255; 4], [255; 4], 4.0)) };
+    let half = ShapeDraw {
+        opacity: 0.5,
+        ..shape(ShapeKind::Rectangle, [0.2, 0.2], [0.8, 0.8], style([255; 4], [255; 4], 4.0))
+    };
     let Some(f) = plain(0, &[half]) else { return };
     assert!(near(f.px(64, 64)[0], 128, 2), "{}", f.px(64, 64)[0]);
 }
 
 #[test]
 fn fill_alpha_blends_over_the_picture() {
-    let Some(f) = plain(100, &[shape(ShapeKind::Rectangle, [0.2, 0.2], [0.8, 0.8], style([255, 255, 255, 128], NONE, 0.0))]) else {
+    let Some(f) =
+        plain(100, &[shape(ShapeKind::Rectangle, [0.2, 0.2], [0.8, 0.8], style([255, 255, 255, 128], NONE, 0.0))])
+    else {
         return;
     };
     // 100 + (255 - 100) * 128/255 = 177.8
@@ -244,7 +273,9 @@ fn shapes_follow_the_zoom_window_and_scale_with_the_output() {
     // of the 128 px output (edge at 0.15 / 0.5 * 128 = 38.4 ... 0.35 / 0.5).
     let window = [0.25, 0.25, 0.5, 0.5];
     let st = style([255; 4], NONE, 0.0);
-    let Some(f) = render(0, &[shape(ShapeKind::Rectangle, [0.4, 0.4], [0.6, 0.6], st)], window, N, None) else { return };
+    let Some(f) = render(0, &[shape(ShapeKind::Rectangle, [0.4, 0.4], [0.6, 0.6], st)], window, N, None) else {
+        return;
+    };
     assert_eq!(f.px(37, 64)[0], 0);
     assert!(near(f.px(38, 64)[0], 153, 3), "{}", f.px(38, 64)[0]);
     assert_eq!(f.px(64, 64)[0], 255);
@@ -254,7 +285,8 @@ fn shapes_follow_the_zoom_window_and_scale_with_the_output() {
     // Twice the output size: same picture, edges at twice the pixels, and an
     // outline of 8 canvas px is 16 output px.
     let st = style(RED, BLUE, 8.0);
-    let big = render(0, &[shape(ShapeKind::Rectangle, [0.25, 0.25], [0.75, 0.75], st)], FULL_FRAME, 2 * N, None).unwrap();
+    let big =
+        render(0, &[shape(ShapeKind::Rectangle, [0.25, 0.25], [0.75, 0.75], st)], FULL_FRAME, 2 * N, None).unwrap();
     let blue = (0..2 * N).filter(|x| big.px(*x, 128) == [0, 0, 255]).count();
     assert!((31..=33).contains(&blue), "both edges are 16 px wide at twice the size: {blue}");
     assert_eq!(big.px(128, 128), [255, 0, 0]);
@@ -266,11 +298,13 @@ fn shapes_stay_steady_under_a_shake() {
     let s = shape(ShapeKind::Rectangle, [0.4, 0.4], [0.6, 0.6], st);
     let still = render(0, &[s], FULL_FRAME, N, None);
     let Some(still) = still else { return };
-    let shaken = render(0, &[s], FULL_FRAME, N, Some(void_core::ShakeView { x: 0.1, y: 0.05, angle: 0.0, scale: 1.2 })).unwrap();
+    let shaken =
+        render(0, &[s], FULL_FRAME, N, Some(void_core::ShakeView { x: 0.1, y: 0.05, angle: 0.0, scale: 1.2 })).unwrap();
     assert_eq!(still.data, shaken.data, "the shake moves the picture, not the shapes (a flat picture shows no change)");
     // And the picture does move: a half-white picture shifts under the same shake.
     let (device, queue) = headless_device().unwrap();
-    let pic: Vec<u8> = (0..N * N).flat_map(|i| if i % N < N / 2 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+    let pic: Vec<u8> =
+        (0..N * N).flat_map(|i| if i % N < N / 2 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
     let mut comp = Compositor::new();
     let view = Some(void_core::ShakeView { x: 0.1, y: 0.0, angle: 0.0, scale: 1.0 });
     comp.compose_all(&device, &queue, &[layer(&pic)], &[], FULL_FRAME, [N, N], N, N, view, None, &[s]);

@@ -1061,6 +1061,85 @@ pub fn fill(file: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Shapes benchmark projects from one clip (60 s from the 10 s mark, 1920x1080
+/// at 60 and 120 fps timelines): `shapes-plain-<fps>.void` (the clip alone, the
+/// baseline) and `shapes-many-<fps>.void` (the clip with a highlight box
+/// dimming the frame all the time and, over it, eight shapes on screen at once
+/// (rectangle with fill and shadow, rounded box, ellipse, line, two arrows,
+/// a pop-in box and a wiped arrow), each with an In/Out preset, repeating so
+/// something animates every few seconds). For `void-editor shapes-many-60.void
+/// --bench-play 25`, `--bench-scrub` and `export-project`.
+pub fn shapes(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{AnimKind, ShapeClip, ShapeKind, ShapeShadow, TextAnim};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let secs = |s: f64| Time::from_seconds(s);
+    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        let shapes = f.project.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.is_shape()).count();
+        println!("wrote {} ({:.1} s, {shapes} shape clips)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+    for fps in [60i64, 120] {
+        let mut p = Project::new(void_core::Rational::new(fps, 1), 1920, 1080);
+        let id = p.add_source(src.clone());
+        let ids = p.place_source_at(id, Time::ZERO, 0);
+        for t in &mut p.tracks {
+            for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                c.source_in = secs(10.0);
+                c.duration = secs(length);
+            }
+        }
+        write(p.clone(), &format!("shapes-plain-{fps}"))?;
+        let mk = |kind, a, b, f: &dyn Fn(&mut ShapeClip)| {
+            let mut s = ShapeClip::new(kind);
+            (s.a, s.b) = (a, b);
+            f(&mut s);
+            s
+        };
+        let anim = |kind, seconds| TextAnim { kind, seconds };
+        let set = [
+            mk(ShapeKind::Highlight, [0.2, 0.2], [0.8, 0.75], &|s| s.style.dim = 0.6),
+            mk(ShapeKind::Rectangle, [0.05, 0.05], [0.3, 0.25], &|s| {
+                s.style.fill = [255, 220, 0, 90];
+                s.style.shadow = Some(ShapeShadow::default());
+                s.anim_in = anim(AnimKind::Fade, 0.4);
+            }),
+            mk(ShapeKind::RoundedRect, [0.7, 0.05], [0.95, 0.25], &|s| s.anim_in = anim(AnimKind::Pop, 0.4)),
+            mk(ShapeKind::Ellipse, [0.35, 0.3], [0.65, 0.6], &|s| s.style.outline = [0, 200, 255, 255]),
+            mk(ShapeKind::Line, [0.05, 0.9], [0.95, 0.9], &|s| s.anim_in = anim(AnimKind::Wipe, 1.0)),
+            mk(ShapeKind::Arrow, [0.1, 0.8], [0.4, 0.5], &|s| {
+                s.style.shadow = Some(ShapeShadow::default());
+                s.anim_in = anim(AnimKind::Wipe, 0.8);
+            }),
+            mk(ShapeKind::Arrow, [0.9, 0.8], [0.6, 0.5], &|s| s.style.both_ends = true),
+            mk(ShapeKind::RoundedRect, [0.4, 0.62], [0.6, 0.72], &|s| {
+                s.style.fill = [0, 0, 0, 160];
+                s.anim_in = anim(AnimKind::SlideUp, 0.5);
+                s.anim_out = anim(AnimKind::Fade, 0.5);
+            }),
+        ];
+        // Each shape lives for 10 s and repeats; the highlight box all the way.
+        for (i, s) in set.iter().enumerate() {
+            if i == 0 {
+                p.add_shape(s.clone(), Time::ZERO, secs(length), 1);
+                continue;
+            }
+            let mut at = (i as f64 - 1.0) * 1.2;
+            while at < length {
+                p.add_shape(s.clone(), secs(at), secs(9.0), 1);
+                at += 10.0;
+            }
+        }
+        write(p, &format!("shapes-many-{fps}"))?;
+    }
+    Ok(())
+}
+
 /// Crop benchmark projects from one clip (60 s from the 10 s mark, 60 fps
 /// timeline): `crop.void` (the clip with its top and bottom 12 % cut off,
 /// letterbox style), `crop-cam.void` (the clip full frame on V1 and a second

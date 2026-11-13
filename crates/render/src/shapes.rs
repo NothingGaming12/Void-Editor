@@ -68,9 +68,7 @@ fn bounds(d: &ShapeDraw, window: [f32; 4], canvas: [u32; 2], size: [u32; 2]) -> 
     let head = if d.kind == ShapeKind::Arrow { (st.outline_width * 3.5).max(14.0) } else { 0.0 };
     let pad = st.outline_width + head + sh.dx.abs().max(sh.dy.abs()) + sh.blur * 3.0 + 3.0;
     let [wx, wy, ww, wh] = window;
-    let to_px = |p: [f32; 2]| {
-        [((p[0] - wx) / ww) * size[0] as f32, ((p[1] - wy) / wh) * size[1] as f32]
-    };
+    let to_px = |p: [f32; 2]| [((p[0] - wx) / ww) * size[0] as f32, ((p[1] - wy) / wh) * size[1] as f32];
     let (p0, p1) = (to_px(d.a), to_px(d.b));
     let pad_px = pad * size[1] as f32 / (wh * canvas[1] as f32);
     let x0 = (p0[0].min(p1[0]) - pad_px).floor().max(0.0);
