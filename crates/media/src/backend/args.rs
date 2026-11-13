@@ -38,6 +38,20 @@ pub trait HwBackend: Send + Sync {
     fn rate_args(&self, p: &EncodeParams, kbps: u32) -> Vec<String> {
         standard_rate_args(p, kbps)
     }
+    /// Bitrate arguments of an export that must stay under a file size:
+    /// constrained VBR (the peak is the average itself, the buffer 2×), so
+    /// the encoder can't spend more than `kbps` over any stretch. CBR is
+    /// already constrained and keeps [`Self::rate_args`].
+    fn fit_rate_args(&self, p: &EncodeParams, kbps: u32) -> Vec<String> {
+        if p.cbr { self.rate_args(p, kbps) } else { constrained_rate_args(kbps) }
+    }
+    /// The rate control an export under a size limit uses, from the one
+    /// asked for. VAAPI switches to CBR: measured on the owner's footage at
+    /// 2 Mbit/s, its VBR came out 4-7 % over the target (HEVC, AV1), its
+    /// CBR 0.3-3 %; on noise VBR was 60-120 % over and CBR 8-22 %.
+    fn fit_params(&self, p: &EncodeParams) -> EncodeParams {
+        *p
+    }
     /// All-intra H.264 at a constant QP (proxies, reversed renders). `None`
     /// for software, where each caller picks its own x264 settings.
     fn intra_args(&self, qp: u32) -> Option<Vec<String>>;
@@ -124,6 +138,10 @@ impl HwBackend for Vaapi {
         // between GOPs, and under `hvc1` the muxer drops those in-band
         // parameter sets, leaving an undecodable stream.
         a
+    }
+
+    fn fit_params(&self, p: &EncodeParams) -> EncodeParams {
+        EncodeParams { cbr: true, ..*p }
     }
 
     fn intra_args(&self, qp: u32) -> Option<Vec<String>> {
@@ -266,6 +284,15 @@ impl HwBackend for Software {
         a
     }
 
+    fn fit_rate_args(&self, p: &EncodeParams, kbps: u32) -> Vec<String> {
+        if p.codec == VideoCodec::Av1 || p.cbr {
+            // SVT-AV1 takes no peak rate in VBR; its average with the 2.5×
+            // buffer is what it has (the size check after the export covers it).
+            return self.rate_args(p, kbps);
+        }
+        constrained_rate_args(kbps)
+    }
+
     fn intra_args(&self, _qp: u32) -> Option<Vec<String>> {
         None
     }
@@ -273,6 +300,13 @@ impl HwBackend for Software {
     fn cli_decode_args(&self, _keep_on_gpu: bool) -> Vec<String> {
         vec![]
     }
+}
+
+/// Constrained VBR at `kbps`: average = peak = `kbps`, buffer 2× (see
+/// [`HwBackend::fit_rate_args`]).
+pub fn constrained_rate_args(kbps: u32) -> Vec<String> {
+    let k = format!("{kbps}k");
+    vec!["-b:v".into(), k.clone(), "-maxrate".into(), k, "-bufsize".into(), format!("{}k", kbps * 2)]
 }
 
 /// [`HwBackend::rate_args`]'s default: VBR averages `kbps` with a 1.25× peak

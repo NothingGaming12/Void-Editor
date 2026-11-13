@@ -336,6 +336,10 @@ pub struct ExportSettings {
     /// Write only the mixed audio (`path`'s extension picks the format, which
     /// is `audio_format`); no video is rendered.
     pub audio_only: bool,
+    /// Fit under this many bytes ([`crate::size_fit`]): the export chooses
+    /// its own size, frame rate and bitrates at the start, checks the real
+    /// file and re-encodes smaller if it came out over. Video exports only.
+    pub size_limit: Option<u64>,
 }
 
 impl Default for ExportSettings {
@@ -356,6 +360,7 @@ impl Default for ExportSettings {
             audio_format: AudioFormat::Aac,
             audio_kbps: None,
             audio_only: false,
+            size_limit: None,
         }
     }
 }
@@ -411,6 +416,9 @@ pub struct ExportProgress {
     /// While reversed clips are being rendered (see [`crate::reverse`]): how
     /// far along that is, 0..1.
     pub reversing: Option<f32>,
+    /// With a size limit: the settings chosen to fit it ("To fit 10 MB:
+    /// 720p30, …"), and a retry when the file came out over.
+    pub fit: Option<String>,
 }
 
 impl ExportProgress {
@@ -479,6 +487,7 @@ pub fn start_export(project: Arc<Project>, settings: ExportSettings, notify: imp
         audio_only: settings.audio_only,
         audio_done: 0.0,
         reversing: None,
+        fit: None,
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (p, c, s) = (progress.clone(), cancel.clone(), settings.clone());
@@ -509,6 +518,62 @@ pub fn export_range(project: &Project, settings: &ExportSettings) -> (Time, Time
     let (a, b) = settings.range.unwrap_or((Time::ZERO, end));
     let snap = |t: Time| Time::from_frame(t.to_frame(fps), fps);
     (snap(a.max(Time::ZERO)), snap(b.min(end)))
+}
+
+/// Number of audio streams an export writes: one per audible audio track
+/// with separate tracks, else one mixdown.
+pub fn audio_stream_count(project: &Project, s: &ExportSettings) -> usize {
+    if !s.separate_audio || s.audio_only {
+        return 1;
+    }
+    let tracks: Vec<_> = project.tracks_of(TrackKind::Audio).collect();
+    let audible = void_audio::mix::audible(&tracks.iter().map(|t| (t.mute, t.solo)).collect::<Vec<_>>());
+    audible.iter().filter(|a| **a).count().max(1)
+}
+
+/// What the size fit of `s` is computed from, if `s` has a size limit (and
+/// is a video export): the length of the export range in timeline time
+/// (cuts, speed changes and transitions are already in it), the size, rate,
+/// codec and quality asked for, and the soundtrack.
+pub fn fit_input(project: &Project, s: &ExportSettings) -> Option<crate::size_fit::FitInput> {
+    let limit = s.size_limit.filter(|_| !s.audio_only)?;
+    let (a, b) = export_range(project, s);
+    let streams = audio_stream_count(project, s);
+    let default = s.preset.default_kbps(s.codec).max(1) as f64;
+    let audio_format = if s.audio_format.lossless() { AudioFormat::Aac } else { s.audio_format };
+    Some(crate::size_fit::FitInput {
+        limit_bytes: limit,
+        seconds: (b - a).as_seconds(),
+        width: s.preset.width,
+        height: s.preset.height,
+        fps: s.preset.fps,
+        codec: s.codec,
+        quality_scale: s.bitrate_kbps as f64 / default,
+        audio_format,
+        audio_kbps: s.audio_kbps.unwrap_or_else(|| audio_format.default_kbps(streams)),
+        audio_streams: streams,
+    })
+}
+
+/// The size fit's plan for `s`, if it has a size limit.
+pub fn fit_plan(
+    project: &Project,
+    s: &ExportSettings,
+) -> Option<Result<crate::size_fit::FitPlan, crate::size_fit::FitError>> {
+    fit_input(project, s).map(|i| crate::size_fit::plan(&i, 1.0))
+}
+
+/// `s` with the size, frame rate and bitrates of `plan` (the framing,
+/// range, codec and the rest stay; a lossless soundtrack becomes AAC).
+pub fn apply_fit(s: &ExportSettings, plan: &crate::size_fit::FitPlan) -> ExportSettings {
+    let mut out = s.clone();
+    out.preset = Preset { name: s.preset.name, ..Preset::matching(plan.width, plan.height, plan.fps) };
+    out.bitrate_kbps = plan.video_kbps;
+    if out.audio_format.lossless() {
+        out.audio_format = AudioFormat::Aac;
+    }
+    out.audio_kbps = Some(plan.audio_kbps);
+    out
 }
 
 /// Normalised source rectangle for the framing (see [`Framing`]).
@@ -656,46 +721,67 @@ fn run(
         // 1. Audio.
         progress.lock().phase = Phase::Audio;
         notify();
-        let audio = render_audio(project, s, start, end, &tmp, cancel, Some(progress))?;
-        if s.audio_only {
-            return encode_audio_only(s, &audio[0].0, &partial, (end - start).as_seconds(), progress, notify);
-        }
-
-        // 2. Encoder: the user's choice, another working hardware encoder,
-        // then software (see `void_media::backend`).
-        let software = s.software_fallback || s.force_software;
-        let mut backend = if s.force_software {
-            Backend::Software
-        } else {
-            match hw::choose_encoder(s.codec, s.preset.width, s.preset.height, software) {
-                Ok(r) => {
-                    if let Some(msg) = &r.fallback {
-                        hw::push_notice(format!("Export: {msg}"));
-                    }
-                    r.backend
-                }
-                Err(why) => bail!("no {} encoder works here ({why}) and software fallback is off", s.codec.label()),
+        let Some(input) = fit_input(project, s) else {
+            let audio = render_audio(project, s, start, end, &tmp, cancel, Some(progress))?;
+            if s.audio_only {
+                return encode_audio_only(s, &audio[0].0, &partial, (end - start).as_seconds(), progress, notify);
             }
+            // 2. + 3. Encoder and video.
+            let mut backend = None;
+            encode_video_file(project, s, &audio, &partial, start, end, total, &mut backend, progress, cancel, notify)?;
+            std::fs::rename(&partial, &s.path)?;
+            return Ok(());
         };
 
-        // 3. Video frames → ffmpeg. A hardware encoder that fails part way
-        // is replaced by software (when allowed) and the video starts over.
-        loop {
-            match encode_with(project, s, &audio, &partial, start, end, total, backend, progress, cancel, notify) {
-                Err(e) if backend != Backend::Software && software && !cancel.load(Ordering::Relaxed) => {
-                    hw::push_notice(format!(
-                        "Export: the {} encoder failed ({}); exporting again with {}",
-                        encoder_label(backend, s.codec),
-                        e.to_string().lines().next().unwrap_or(""),
-                        software_name(s.codec)
-                    ));
-                    log::warn!("hardware encode failed: {e:#}");
-                    let _ = std::fs::remove_file(&partial);
-                    backend = Backend::Software;
+        // Size limit: plan, encode, check the real size, re-encode smaller
+        // while it is over (see `crate::size_fit`).
+        let mut audio: Option<RenderedAudio> = None;
+        let mut backend = None;
+        crate::size_fit::fit_with_retries(
+            &input,
+            |plan, attempt| {
+                let fs = apply_fit(s, plan);
+                {
+                    let mut p = progress.lock();
+                    p.fit = Some(if attempt > 1 {
+                        format!("Attempt {attempt}: {}", plan.summary())
+                    } else {
+                        plan.summary()
+                    });
                 }
-                r => break r,
-            }
-        }?;
+                let range = export_range(project, &fs);
+                if audio.as_ref().is_none_or(|(r, _)| *r != range) {
+                    progress.lock().phase = Phase::Audio;
+                    notify();
+                    let files = render_audio(project, &fs, range.0, range.1, &tmp, cancel, Some(progress))?;
+                    audio = Some((range, files));
+                }
+                let files = &audio.as_ref().expect("rendered above").1;
+                let total = (range.1 - range.0).to_frame(Rational::new(fs.preset.fps, 1)) as u64;
+                progress.lock().frames_total = total;
+                encode_video_file(
+                    project,
+                    &fs,
+                    files,
+                    &partial,
+                    range.0,
+                    range.1,
+                    total,
+                    &mut backend,
+                    progress,
+                    cancel,
+                    notify,
+                )?;
+                let bytes = std::fs::metadata(&partial).context("checking the exported file's size")?.len();
+                log::info!("size fit attempt {attempt}: {} → {bytes} bytes", plan.summary());
+                Ok(bytes)
+            },
+            |line| {
+                hw::push_notice(line.to_string());
+                progress.lock().fit = Some(line.trim_start_matches("Export: ").to_string());
+                notify();
+            },
+        )?;
         std::fs::rename(&partial, &s.path)?;
         Ok(())
     })();
@@ -705,6 +791,62 @@ fn run(
     unregister(&partial);
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+/// Mixed audio files of an export (path, stream title) and the range they cover.
+type RenderedAudio = ((Time, Time), Vec<(PathBuf, String)>);
+
+/// Encode the video into `partial` with the chosen encoder: the user's
+/// choice, another working hardware encoder, then software (see
+/// `void_media::backend`). `backend` remembers the choice across the
+/// attempts of a size fit (`None` = not chosen yet). A hardware encoder
+/// that fails part way is replaced by software (when allowed) and the video
+/// starts over.
+#[allow(clippy::too_many_arguments)]
+fn encode_video_file(
+    project: &Project,
+    s: &ExportSettings,
+    audio: &[(PathBuf, String)],
+    partial: &Path,
+    start: Time,
+    end: Time,
+    total: u64,
+    backend: &mut Option<Backend>,
+    progress: &Mutex<ExportProgress>,
+    cancel: &AtomicBool,
+    notify: &dyn Fn(),
+) -> Result<()> {
+    let software = s.software_fallback || s.force_software;
+    let mut chosen = match *backend {
+        Some(b) => b,
+        None if s.force_software => Backend::Software,
+        None => match hw::choose_encoder(s.codec, s.preset.width, s.preset.height, software) {
+            Ok(r) => {
+                if let Some(msg) = &r.fallback {
+                    hw::push_notice(format!("Export: {msg}"));
+                }
+                r.backend
+            }
+            Err(why) => bail!("no {} encoder works here ({why}) and software fallback is off", s.codec.label()),
+        },
+    };
+    loop {
+        *backend = Some(chosen);
+        match encode_with(project, s, audio, partial, start, end, total, chosen, progress, cancel, notify) {
+            Err(e) if chosen != Backend::Software && software && !cancel.load(Ordering::Relaxed) => {
+                hw::push_notice(format!(
+                    "Export: the {} encoder failed ({}); exporting again with {}",
+                    encoder_label(chosen, s.codec),
+                    e.to_string().lines().next().unwrap_or(""),
+                    software_name(s.codec)
+                ));
+                log::warn!("hardware encode failed: {e:#}");
+                let _ = std::fs::remove_file(partial);
+                chosen = Backend::Software;
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Encode the video (and mux the rendered audio) with `backend`, then
@@ -883,8 +1025,16 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, b
     // Encoder, profile and rate-control mode (VAAPI keeps HEVC's `hev1`
     // tag: see `void_media::backend::args`).
     let params = EncodeParams { codec: s.codec, cbr: s.rate_mode == RateMode::Cbr };
-    cmd.args(be.export_args(&params));
-    cmd.args(be.rate_args(&params, kbps));
+    if s.size_limit.is_some() {
+        // Under a size limit: the backend's most predictable rate control
+        // (VAAPI CBR, else VBR with the peak at the average).
+        let params = be.fit_params(&params);
+        cmd.args(be.export_args(&params));
+        cmd.args(be.fit_rate_args(&params, kbps));
+    } else {
+        cmd.args(be.export_args(&params));
+        cmd.args(be.rate_args(&params, kbps));
+    }
     cmd.args(["-g", &gop]);
     cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
     if !audio.is_empty() {
@@ -1538,6 +1688,61 @@ mod tests {
         assert!(has(&cbr, ["-minrate", "10000k"]) && has(&cbr, ["-maxrate", "10000k"]));
         let sw = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Software));
         assert!(has(&sw, ["-minrate", "10000k"]) && !sw.contains(&"-rc_mode".to_string()));
+    }
+
+    /// A size limit makes every encoder's VBR constrained (peak = average,
+    /// buffer 2×); CBR and SVT-AV1 keep their own rate control.
+    #[test]
+    fn size_limited_exports_use_constrained_vbr() {
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let out = Path::new("x.partial.mp4");
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+            for backend in [Backend::Vaapi, Backend::Nvidia, Backend::Software] {
+                let s = ExportSettings { codec, bitrate_kbps: 900, size_limit: Some(10_000_000), ..Default::default() };
+                let a = args_of(&ffmpeg_command(&s, &audio, out, backend));
+                assert!(has(&a, ["-b:v", "900k"]), "{codec:?} {backend:?}: {a:?}");
+                if backend == Backend::Software && codec == Codec::Av1 {
+                    assert!(!a.iter().any(|x| x == "-maxrate"), "SVT-AV1 takes no peak in VBR: {a:?}");
+                } else if backend == Backend::Vaapi {
+                    assert!(has(&a, ["-rc_mode", "CBR"]) && has(&a, ["-minrate", "900k"]), "{codec:?}: {a:?}");
+                } else {
+                    assert!(
+                        has(&a, ["-maxrate", "900k"]) && has(&a, ["-bufsize", "1800k"]),
+                        "{codec:?} {backend:?}: {a:?}"
+                    );
+                }
+                assert!(has(&a, ["-movflags", "+faststart"]));
+                let plain = ExportSettings { size_limit: None, ..s.clone() };
+                assert!(!has(&args_of(&ffmpeg_command(&plain, &audio, out, backend)), ["-maxrate", "900k"]));
+            }
+        }
+        // NVENC keeps its two-pass (quarter resolution) in both.
+        let s = ExportSettings { bitrate_kbps: 900, size_limit: Some(1), ..Default::default() };
+        assert!(has(&args_of(&ffmpeg_command(&s, &audio, out, Backend::Nvidia)), ["-multipass", "qres"]));
+        let cbr = ExportSettings { rate_mode: RateMode::Cbr, ..s };
+        assert!(has(&args_of(&ffmpeg_command(&cbr, &audio, out, Backend::Vaapi)), ["-minrate", "900k"]));
+    }
+
+    #[test]
+    fn the_fit_reads_the_export_and_writes_its_choice_back() {
+        let mut p = Project::default();
+        p.add_text(void_core::TextClip::default(), Time::ZERO, Time::from_seconds(60.0), 0);
+        let s = ExportSettings { size_limit: Some(10_000_000), bitrate_kbps: 12_000, ..Default::default() };
+        let input = fit_input(&p, &s).unwrap();
+        assert_eq!(input.seconds, 60.0);
+        assert_eq!(input.quality_scale, 0.5);
+        assert_eq!((input.audio_kbps, input.audio_streams), (320, 1));
+        let plan = fit_plan(&p, &s).unwrap().unwrap();
+        let fitted = apply_fit(&s, &plan);
+        assert_eq!((fitted.preset.width, fitted.preset.height, fitted.preset.fps), (plan.width, plan.height, plan.fps));
+        assert_eq!((fitted.bitrate_kbps, fitted.audio_kbps), (plan.video_kbps, Some(plan.audio_kbps)));
+        assert_eq!(fitted.size_limit, s.size_limit);
+        // The in/out range is what is measured.
+        let ranged = ExportSettings { range: Some((Time::from_seconds(10.0), Time::from_seconds(25.0))), ..s.clone() };
+        assert_eq!(fit_input(&p, &ranged).unwrap().seconds, 15.0);
+        // No limit, or audio only: no fit.
+        assert!(fit_input(&p, &ExportSettings { size_limit: None, ..s.clone() }).is_none());
+        assert!(fit_input(&p, &ExportSettings { audio_only: true, ..s }).is_none());
     }
 
     #[test]

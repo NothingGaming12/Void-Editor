@@ -113,6 +113,9 @@ struct StoredSettings {
     /// Blurred background in the bars of a fitted frame: `[strength, dim, zoom]`.
     #[serde(default)]
     fit_blur: Option<[f32; 3]>,
+    /// Fit under this many bytes (see [`crate::size_fit`]); absent in older indexes.
+    #[serde(default)]
+    size_limit: Option<u64>,
 }
 
 impl StoredSettings {
@@ -139,6 +142,7 @@ impl StoredSettings {
             audio_kbps: s.audio_kbps,
             audio_only: s.audio_only,
             fit_blur: s.fit_blur.map(|f| [f.strength, f.dim, f.zoom]),
+            size_limit: s.size_limit,
         }
     }
 
@@ -164,6 +168,7 @@ impl StoredSettings {
             audio_kbps: self.audio_kbps,
             audio_only: self.audio_only,
             fit_blur: self.fit_blur.map(|[strength, dim, zoom]| void_core::BlurFill { strength, dim, zoom }),
+            size_limit: self.size_limit,
         }
     }
 }
@@ -544,5 +549,18 @@ mod tests {
         assert!(!old.contains("fit_blur"));
         let parsed: StoredSettings = ron::from_str(&old).unwrap();
         assert_eq!(parsed.settings().fit_blur, None);
+    }
+
+    #[test]
+    fn stored_settings_keep_the_size_limit_and_old_files_have_none() {
+        let s = ExportSettings { size_limit: Some(10_000_000), ..Default::default() };
+        let text = ron::to_string(&StoredSettings::of(&s)).unwrap();
+        let back: StoredSettings = ron::from_str(&text).unwrap();
+        assert_eq!(back.settings().size_limit, Some(10_000_000));
+        let old =
+            ron::to_string(&StoredSettings::of(&ExportSettings::default())).unwrap().replace(",size_limit:None", "");
+        assert!(!old.contains("size_limit"));
+        let parsed: StoredSettings = ron::from_str(&old).unwrap();
+        assert_eq!(parsed.settings().size_limit, None);
     }
 }

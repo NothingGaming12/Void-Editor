@@ -222,6 +222,13 @@ pub struct ExportPrefs {
     /// The second (other aspect) version is the whole frame fitted over a blurred
     /// background instead of a crop.
     pub dual_fit: bool,
+    /// "Fit under a size limit" is on (video exports; each output gets the limit).
+    pub size_limit: bool,
+    /// The chosen limit: a preset id of `void_engine::size_fit::SIZE_PRESETS`
+    /// ("discord-10", "25", …) or "custom".
+    pub size_limit_choice: String,
+    /// The custom limit in MB (1 MB = 1 000 000 bytes).
+    pub size_limit_mb: f32,
 }
 
 impl Default for ExportPrefs {
@@ -252,6 +259,9 @@ impl Default for ExportPrefs {
             dual_resolution: String::new(),
             dual_bitrate_mbps: None,
             fit_blur: false,
+            size_limit: false,
+            size_limit_choice: "discord-10".into(),
+            size_limit_mb: 10.0,
             dual_fit: false,
         }
     }
