@@ -34,6 +34,7 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 7+ | Per-clip colour correction (exposure, contrast, saturation, vibrance, temperature, tint, highlights, shadows), `.cube` 3D LUTs, copy / paste color and a before / after toggle | in review |
 | 7+ | Camera follow: zoom blocks whose focus moves, recorded live with the mouse (at 100, 50 or 25 % speed) or as a start-to-end glide, with smoothing, nudge and movement scale; no keyframes | in review |
 | 6+ | Render queue (background exports that survive edits and restarts) and a second 9:16 / 16:9 export in one click | in review |
+| 9 | Smart guides on the preview (snap to centre, edges, safe margin, thirds and other layers) and keyboard presets (Premiere, Resolve, Kdenlive, Shotcut, CapCut, Final Cut style) with a first-run chooser | in review |
 | 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
 
 ## Features (today)
@@ -144,6 +145,8 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
     - **Start to end**: the camera zooms in on point A, glides smoothly to point B, and zooms out from there. Drag A and B on the preview (a click moves the one nearer the playhead), or type them.
     - The paused preview draws the camera's whole path; the timeline block says "path" or "glide". Preview and export use the same function per frame, so the export matches. Crop, Shorts framing, blur regions and shake all follow the moving camera.
 - **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
+- **Smart guides.** Dragging a layer, text, its crop edges, a zoom focus rectangle or a blur region on the preview snaps it to the frame's centre, edges, a 5 % safe margin, the thirds and the edges and centres of the other layers, within 6 screen pixels at any zoom; a thin accent line (with a small label such as "safe 5% · 96 px") shows what it snapped to. Resizing snaps the edge nearest a guide, and dragging the X / Y fields in the properties snaps too. Hold **Alt** while dragging to place freely, or turn guides off with the tool-bar toggle next to snapping (**Shift+N**; remembered).
+- **Keyboard presets.** The first start asks "Which shortcuts do you want?": Void Editor (default), Adobe Premiere Pro, DaVinci Resolve, Kdenlive, Shotcut, CapCut or Final Cut Pro style. Each maps Void's actions to that editor's well-known defaults (J/K/L, split, ripple delete, markers, in/out, timeline zoom…); see [docs/keymap-presets.md](docs/keymap-presets.md) for every key and what was left at Void's default. Switch any time from the **Keyboard preset** dropdown in the shortcuts window (F1) or **Help → Keyboard presets…**; your own rebinds stay on top of a preset as overrides in `keymap.toml` (switching asks before overwriting them). If you already have a `keymap.toml`, you are not asked.
 - **Configuration.** Data-driven theme and fully remappable keyboard shortcuts.
 
 ## Building (Arch / Artix)
@@ -178,7 +181,7 @@ Options: `--fps N` sets the timeline frame rate (default 60). `--sw` forces soft
 
 ## Usage
 
-- **Tool bar (under the timeline):** split and delete; transitions, zoom and blur; text, text to speech, captions, remove silence and bleep (hover a button for its shortcut); transport; snapping, proxies and scrub audio.
+- **Tool bar (under the timeline):** split and delete; transitions, zoom and blur; text, text to speech, captions, remove silence and bleep (hover a button for its shortcut); transport; snapping, smart guides, proxies and scrub audio.
 - **Media list (left):** imported files. Drag one onto the timeline, or double-click it to append.
 - **Timeline (bottom):**
   - Drag on the ruler or empty space to scrub. Drag clips to move them, and drag clip edges to trim. Hold Ctrl while trimming for a ripple trim; hold Alt to move a clip without its linked audio.

@@ -161,6 +161,41 @@ pub fn dragged(d: &FocusDrag, p: Pos2, canvas: Rect) -> FocusEdit {
     }
 }
 
+/// [`dragged`] with smart guides: a moved rectangle snaps its edges and
+/// centre, a corner or a drawn rectangle snaps the pointer. Returns the edit
+/// and the guide lines the rectangle sits on.
+pub fn snapped(
+    block: &ZoomBlock,
+    d: &FocusDrag,
+    p: Pos2,
+    canvas: Rect,
+    snap: &crate::guides::Snapper,
+) -> (FocusEdit, Vec<crate::guides::Line>) {
+    let to_frac = |r: Rect| crate::preview_handles::to_frac(r, canvas);
+    let rect_of = |edit: &FocusEdit, focus: [f32; 2]| {
+        let z = ZoomBlock { amount: edit.amount.unwrap_or(block.amount), ..block.clone() };
+        to_frac(screen_rect(&z, focus, canvas))
+    };
+    let mut edit = match d.mode {
+        FocusMode::Move { .. } => dragged(d, p, canvas),
+        FocusMode::Corner { .. } | FocusMode::Draw { .. } => {
+            let n = snap.snap_point(frac(p, canvas));
+            dragged(d, canvas.min + Vec2::new(n[0] * canvas.width(), n[1] * canvas.height()), canvas)
+        }
+    };
+    if let (FocusMode::Move { .. }, Some(f)) = (d.mode, edit.focus) {
+        let [dx, dy] = snap.snap_rect(rect_of(&edit, f));
+        edit.focus = Some([(f[0] + dx).clamp(0.0, 1.0), (f[1] + dy).clamp(0.0, 1.0)]);
+    }
+    // Where the rectangle ends up: the edited focus, or (amount only) the
+    // rectangle the corner was dragged from.
+    let focus = edit.focus.unwrap_or(match d.mode {
+        FocusMode::Corner { center } | FocusMode::Move { center } => center,
+        FocusMode::Draw { origin } => origin,
+    });
+    (edit, snap.lines(rect_of(&edit, focus)))
+}
+
 /// The full-zoom rectangle around `focus` on a preview drawn at `canvas`.
 fn screen_rect(z: &ZoomBlock, focus: [f32; 2], canvas: Rect) -> Rect {
     let r = ZoomBlock { focus, motion: None, ..z.clone() }.focus_rect();
@@ -249,7 +284,12 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
                 Some(FocusMotion::Path(_)) => Target::Amount,
                 Some(FocusMotion::Glide { .. }) => glide_end_at(&block, t),
             };
-            (FocusMode::Draw { origin: frac(p, canvas) }, tg)
+            let snap = crate::guides::Snapper::new(
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                canvas,
+                crate::preview_handles::guides_on(app, ui),
+            );
+            (FocusMode::Draw { origin: snap.snap_point(frac(p, canvas)) }, tg)
         };
         app.zoom_drag = Some(FocusDrag { id: block.id, mode, target, start_pointer: p });
     }
@@ -263,7 +303,14 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         // A drawn rectangle that never grew is a click (handled below), not a zoom.
         let drew = !matches!(d.mode, FocusMode::Draw { .. }) || p.distance(d.start_pointer) >= MIN_DRAW_PX;
         if drew {
-            let params = edited(&block, d.target, d.mode, dragged(&d, p, canvas));
+            let snap = crate::guides::Snapper::new(
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                canvas,
+                crate::preview_handles::guides_on(app, ui),
+            );
+            let (edit, lines) = snapped(&block, &d, p, canvas, &snap);
+            app.guide_lines = if done { vec![] } else { lines };
+            let params = edited(&block, d.target, d.mode, edit);
             project.set_zoom(block.id, &params);
             app.apply_live(LABEL, project.clone(), done);
             if matches!(d.mode, FocusMode::Move { .. }) {
@@ -272,6 +319,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         }
         if done {
             app.zoom_drag = None;
+            app.guide_lines.clear();
         }
     } else if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
@@ -334,6 +382,11 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand(3.0), 3.0, dim);
         painter.galley(pos, galley, roles.text);
     }
+    if app.zoom_drag.is_none() {
+        app.guide_lines.clear();
+    }
+    let canvas_px = [app.project.width, app.project.height];
+    crate::guides::paint(ui, &app.theme, canvas, canvas, &app.guide_lines, canvas_px);
 }
 
 /// How a block's focus moves, as the properties' mode switch shows it.
@@ -786,5 +839,41 @@ mod tests {
         assert_eq!(f.focus, p.focus_at(t));
         assert_eq!(mode_of(&p), Mode::Path);
         assert_eq!(mode_of(&f), Mode::Fixed);
+    }
+
+    #[test]
+    fn focus_rectangles_snap_to_guides_unless_alt_is_held() {
+        use crate::guides::{Snapper, Targets};
+        // 2× zoom: the rectangle is half the frame (400×225 on this canvas).
+        let mut b = ZoomBlock::new(1, Time::ZERO, Time::from_seconds(3.0));
+        b.amount = 2.0;
+        b.focus = [0.5, 0.5];
+        let on = Snapper::new(Targets::frame(), canvas(), true);
+        // Moved so its centre is 4 px right of the frame centre: snaps back.
+        let d = FocusDrag {
+            id: 1,
+            mode: FocusMode::Move { center: [0.5, 0.5] },
+            target: Target::Focus,
+            start_pointer: at([0.5, 0.5]),
+        };
+        let p = at([0.5, 0.5]) + Vec2::new(4.0, 0.0);
+        let (e, lines) = snapped(&b, &d, p, canvas(), &on);
+        assert!((e.focus.unwrap()[0] - 0.5).abs() < 1e-5, "{e:?}");
+        assert!(!lines.is_empty());
+        let off = Snapper::new(Targets::frame(), canvas(), false);
+        let (e, lines) = snapped(&b, &d, p, canvas(), &off);
+        assert_eq!(e, dragged(&d, p, canvas()));
+        assert!(lines.is_empty());
+        // Drawing: the pointer 3 px off the right third lands on it.
+        let d = FocusDrag {
+            id: 1,
+            mode: FocusMode::Draw { origin: [0.1, 0.1] },
+            target: Target::Focus,
+            start_pointer: at([0.1, 0.1]),
+        };
+        let p = at([2.0 / 3.0, 2.0 / 3.0]) + Vec2::new(3.0, -2.0);
+        let (e, _) = snapped(&b, &d, p, canvas(), &on);
+        let exact = dragged(&d, at([2.0 / 3.0, 2.0 / 3.0]), canvas());
+        assert!((e.amount.unwrap() - exact.amount.unwrap()).abs() < 1e-4, "{e:?} {exact:?}");
     }
 }

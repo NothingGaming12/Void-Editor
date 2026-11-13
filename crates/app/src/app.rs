@@ -40,6 +40,8 @@ pub struct EditorApp {
     pub timeline: TimelineView,
     pub selection: BTreeSet<ClipId>,
     pub keymap: Keymap,
+    /// The keyboard preset welcome dialog (first run, or Help menu).
+    pub welcome: crate::keymap_presets::Welcome,
     pub(crate) history: History,
     pub snapping: bool,
     show_cheat_sheet: bool,
@@ -85,6 +87,8 @@ pub struct EditorApp {
     pub pending_remove: Option<SourceId>,
     /// A layer being moved / resized on the preview.
     pub transform_drag: Option<crate::preview_handles::TransformDrag>,
+    /// Smart guide lines to draw over the preview (the drag being snapped).
+    pub guide_lines: Vec<crate::guides::Line>,
     /// A zoom block's focus rectangle being dragged on the preview.
     pub zoom_drag: Option<crate::zoom_ui::FocusDrag>,
     /// A camera take being recorded (`R` with a zoom block selected).
@@ -195,6 +199,7 @@ impl EditorApp {
             timeline: TimelineView::default(),
             selection: BTreeSet::new(),
             keymap: Keymap::load(),
+            welcome: Default::default(),
             history: History::default(),
             snapping: true,
             show_cheat_sheet: false,
@@ -235,6 +240,7 @@ impl EditorApp {
             pending_remove: None,
             pending_track_delete: None,
             transform_drag: None,
+            guide_lines: Vec::new(),
             zoom_drag: None,
             camera: None,
             countdown: None,
@@ -261,6 +267,13 @@ impl EditorApp {
             app.show_stats = true;
         } else {
             app.session.recovery = crate::session::scan_recoverable();
+            // First run: ask which shortcuts to use (never in screenshot runs).
+            let keymap_exists = Keymap::user_path().is_some_and(|p| p.exists());
+            if std::env::args().all(|a| a != "--screenshot")
+                && crate::keymap_presets::should_ask(keymap_exists, app.settings.keymap_choice_stored)
+            {
+                app.welcome = crate::keymap_presets::Welcome { open: true, pick: app.keymap.preset() };
+            }
         }
         if let Some(p) = project_path {
             app.open_path(&p);
@@ -766,6 +779,19 @@ impl EditorApp {
             Action::RecordCamera => crate::camera_ui::start(self),
             Action::RecordCameraCountdown => crate::camera_ui::start_countdown(self),
             Action::PlayPause => self.player.toggle(),
+            Action::Play => {
+                if !self.player.is_playing() {
+                    self.player.toggle();
+                }
+            }
+            Action::Pause => {
+                if self.player.is_playing() {
+                    self.player.toggle();
+                }
+            }
+            Action::KeymapPresets => {
+                self.welcome = crate::keymap_presets::Welcome { open: true, pick: self.keymap.preset() };
+            }
             Action::StepBack => self.player.step(-1),
             Action::StepForward => self.player.step(1),
             Action::StepBackSecond => self.player.step(-second),
@@ -907,6 +933,12 @@ impl EditorApp {
             Action::ToggleSnap => {
                 self.snapping = !self.snapping;
                 self.status = Some(format!("Snapping {}", if self.snapping { "on" } else { "off" }));
+            }
+            Action::ToggleGuides => {
+                self.settings.smart_guides = !self.settings.smart_guides;
+                self.settings.save();
+                let on = if self.settings.smart_guides { "on" } else { "off" };
+                self.status = Some(format!("Smart guides {on} (hold Alt while dragging to skip them)"));
             }
             Action::ZoomIn => self.timeline.zoom_keyboard(1.5, at),
             Action::ZoomOut => self.timeline.zoom_keyboard(1.0 / 1.5, at),
@@ -1239,6 +1271,7 @@ impl eframe::App for EditorApp {
         }
         let mut open = self.show_cheat_sheet;
         self.shortcuts.show(&ctx, &mut open, &mut self.keymap, &self.theme);
+        crate::keymap_presets::welcome(self, &ctx);
         self.show_cheat_sheet = open;
         egui::Panel::bottom("transport")
             .exact_size(crate::style::TOOL_BAR_H)
