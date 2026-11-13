@@ -58,6 +58,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.show_queue = true;
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
+            "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
             "bleep" => app.bleep.open(),
             "history" => {
                 use crate::keymap::Action;

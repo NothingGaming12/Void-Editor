@@ -28,6 +28,7 @@ mod history_ui;
 mod icons;
 mod key_props;
 mod keymap;
+mod keymap_presets;
 mod markers_ui;
 mod new_project;
 mod panels;

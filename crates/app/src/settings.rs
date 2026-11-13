@@ -60,6 +60,9 @@ pub struct Settings {
     /// Smart guides: snap layers, crop edges, zoom focus and blur regions
     /// dragged on the preview to the frame's guides and other layers.
     pub smart_guides: bool,
+    /// The first-run "Which shortcuts do you want?" question was answered
+    /// (or skipped); the preset itself lives in keymap.toml.
+    pub keymap_choice_stored: bool,
 }
 
 impl Default for Settings {
@@ -87,6 +90,7 @@ impl Default for Settings {
             camera_rate: 100,
             camera_countdown: crate::camera_ui::DEFAULT_COUNTDOWN,
             smart_guides: true,
+            keymap_choice_stored: false,
         }
     }
 }

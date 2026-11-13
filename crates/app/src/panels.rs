@@ -794,6 +794,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         None,
                         Some((Action::SelectAll, "Select all")),
                         Some((Action::Deselect, "Deselect")),
+                        Some((Action::KeymapPresets, "Keyboard presets…")),
                         None,
                         Some((Action::SaveFrame, "Save frame as PNG…")),
                         None,
@@ -872,7 +873,15 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 );
             });
             ui.menu_button("Help", |ui| {
-                entries(ui, app, &mut run, &[Some((Action::CheatSheet, "Keyboard shortcuts"))]);
+                entries(
+                    ui,
+                    app,
+                    &mut run,
+                    &[
+                        Some((Action::CheatSheet, "Keyboard shortcuts")),
+                        Some((Action::KeymapPresets, "Keyboard presets…")),
+                    ],
+                );
             });
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

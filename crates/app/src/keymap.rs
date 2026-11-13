@@ -13,8 +13,12 @@
 //! ripple_delete = ["Shift+Delete"]
 //! ```
 //! An action listed here replaces its default bindings (`[]` = unbound);
-//! actions not listed keep theirs.
+//! actions not listed keep theirs. The defaults are those of the keyboard
+//! preset (`keymap_presets`), named by an optional top-level
+//! `preset = "premiere"` (absent = Void's own), so custom bindings are kept
+//! as overrides on top of a preset.
 
+use crate::keymap_presets::Preset;
 use egui::{Key, Modifiers};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -48,6 +52,8 @@ macro_rules! actions {
 
 actions! {
     PlayPause,       "play_pause",        "Playback", "Play / pause",                     ["Space"];
+    Play,            "play",              "Playback", "Play forward (L in the editor presets)", [];
+    Pause,           "pause",             "Playback", "Pause (K in the editor presets)",  [];
     StepBack,        "step_back",         "Playback", "Previous frame",                   ["Left"];
     StepForward,     "step_forward",      "Playback", "Next frame",                       ["Right"];
     StepBackSecond,  "step_back_second",  "Playback", "Back 1 second",                    ["Shift+Left"];
@@ -111,6 +117,7 @@ actions! {
     ToggleStats,     "toggle_stats",      "View",     "Performance overlay",              ["F3"];
     ResetStats,      "reset_stats",       "View",     "Reset performance counters",       ["Shift+F3"];
     ReloadTheme,     "reload_theme",      "View",     "Reload theme and keymap",          ["F5"];
+    KeymapPresets,   "keymap_presets",    "View",     "Choose a keyboard preset (Void, Premiere, Resolve, Kdenlive, Shotcut, CapCut, Final Cut)", [];
     NewProject,      "new_project",       "File",     "New project…",                     ["Ctrl+N"];
     OpenProject,     "open_project",      "File",     "Open project…",                    ["Ctrl+O"];
     CloseProject,    "close_project",     "File",     "Close project", [];
@@ -248,6 +255,8 @@ impl Binding {
 #[derive(Deserialize, Default)]
 struct KeymapFile {
     #[serde(default)]
+    preset: Option<String>,
+    #[serde(default)]
     bindings: BTreeMap<String, Vec<String>>,
 }
 
@@ -261,6 +270,7 @@ pub enum Resolve {
 }
 
 pub struct Keymap {
+    preset: Preset,
     bindings: BTreeMap<Action, Vec<Binding>>,
 }
 
@@ -269,13 +279,54 @@ impl Keymap {
         dirs::config_dir().map(|d| d.join("void-editor").join("keymap.toml"))
     }
 
-    /// The built-in bindings only.
+    /// Void's built-in bindings only.
     pub fn defaults() -> Self {
-        Self {
-            bindings: Action::ALL
-                .iter()
-                .map(|&a| (a, a.defaults().iter().map(|s| Binding::parse(s).expect("valid default binding")).collect()))
-                .collect(),
+        Self::for_preset(Preset::Void)
+    }
+
+    /// A preset's bindings: Void's defaults with the preset's keys laid over
+    /// them; a Void key the preset gives to another action is dropped.
+    pub fn for_preset(preset: Preset) -> Self {
+        let parse = |s: &&str| Binding::parse(s).expect("valid built-in binding");
+        let overrides = preset.overrides();
+        let taken: Vec<Binding> = overrides.iter().flat_map(|(_, keys)| keys.iter().map(parse)).collect();
+        let bindings = Action::ALL
+            .iter()
+            .map(|&a| match overrides.iter().find(|(o, _)| *o == a) {
+                Some((_, keys)) => (a, keys.iter().map(parse).collect()),
+                None => (a, a.defaults().iter().map(parse).filter(|b| !taken.contains(b)).collect()),
+            })
+            .collect();
+        Self { preset, bindings }
+    }
+
+    /// The preset these bindings start from.
+    pub fn preset(&self) -> Preset {
+        self.preset
+    }
+
+    /// The actions whose bindings differ from the preset's (custom bindings).
+    pub fn custom_actions(&self) -> Vec<Action> {
+        Action::ALL.iter().copied().filter(|&a| !self.is_default(a)).collect()
+    }
+
+    /// Switch to `preset`. With `keep_custom` every custom binding is laid
+    /// over the new preset again (taking its keys away from other actions);
+    /// otherwise the preset's bindings replace everything.
+    pub fn set_preset(&mut self, preset: Preset, keep_custom: bool) {
+        let custom: Vec<(Action, Vec<Binding>)> = if keep_custom {
+            self.custom_actions().into_iter().map(|a| (a, self.bindings(a).to_vec())).collect()
+        } else {
+            vec![]
+        };
+        *self = Self::for_preset(preset);
+        for (action, list) in custom {
+            for &b in &list {
+                for other in self.users_of(b, action) {
+                    self.bindings.entry(other).or_default().retain(|x| *x != b);
+                }
+            }
+            self.bindings.insert(action, list);
         }
     }
 
@@ -283,7 +334,14 @@ impl Keymap {
     /// Unknown actions and unparsable keys are logged and skipped.
     pub fn from_toml(text: &str) -> Result<Self, String> {
         let file = toml::from_str::<KeymapFile>(text).map_err(|e| e.to_string())?;
-        let mut km = Self::defaults();
+        let preset = match file.preset.as_deref() {
+            None => Preset::Void,
+            Some(id) => Preset::from_id(id).unwrap_or_else(|| {
+                log::error!("keymap: unknown preset `{id}`; using Void's");
+                Preset::Void
+            }),
+        };
+        let mut km = Self::for_preset(preset);
         for (id, keys) in file.bindings {
             let Some(&action) = Action::ALL.iter().find(|a| a.id() == id) else {
                 log::error!("keymap: unknown action `{id}`");
@@ -321,25 +379,32 @@ impl Keymap {
         km
     }
 
-    /// Whether `action` has exactly its default bindings.
-    pub fn is_default(&self, action: Action) -> bool {
-        self.bindings(action)
-            == action.defaults().iter().map(|s| Binding::parse(s).expect("valid default binding")).collect::<Vec<_>>()
+    /// The bindings `action` has in this keymap's preset.
+    fn preset_bindings(&self, action: Action) -> Vec<Binding> {
+        Self::for_preset(self.preset).bindings.remove(&action).unwrap_or_default()
     }
 
-    /// Whether every action has its default bindings.
+    /// Whether `action` has exactly its preset's bindings.
+    pub fn is_default(&self, action: Action) -> bool {
+        self.bindings(action) == self.preset_bindings(action).as_slice()
+    }
+
+    /// Whether every action has its preset's bindings.
     pub fn all_default(&self) -> bool {
-        Action::ALL.iter().all(|&a| self.is_default(a))
+        let base = Self::for_preset(self.preset);
+        Action::ALL.iter().all(|&a| self.bindings(a) == base.bindings(a))
     }
 
     /// Back to the defaults for one action. Another action that now shares a
     /// default key is left alone (the conflict is logged at the next load).
     pub fn reset(&mut self, action: Action) {
-        self.bindings.insert(action, Self::defaults().bindings.remove(&action).unwrap_or_default());
+        let list = self.preset_bindings(action);
+        self.bindings.insert(action, list);
     }
 
+    /// Back to the preset's bindings for every action (the preset stays).
     pub fn reset_all(&mut self) {
-        *self = Self::defaults();
+        *self = Self::for_preset(self.preset);
     }
 
     /// The other actions that already use `binding`.
@@ -409,9 +474,16 @@ impl Keymap {
             let item = std::mem::take(&mut doc["bindings"]);
             doc["bindings"] = toml_edit::Item::Table(item.into_table().map_err(|_| "bad [bindings]")?);
         }
+        // The preset sits above the table; Void's own is the absent key.
+        if self.preset == Preset::Void {
+            doc.remove("preset");
+        } else {
+            doc["preset"] = toml_edit::value(self.preset.id());
+        }
+        let base = Self::for_preset(self.preset);
         let table = doc["bindings"].as_table_mut().ok_or("[bindings] is not a table")?;
         for &action in Action::ALL {
-            if self.is_default(action) {
+            if self.bindings(action) == base.bindings(action) {
                 table.remove(action.id());
             } else {
                 let mut array = toml_edit::Array::new();
@@ -446,7 +518,7 @@ impl Keymap {
         void_core::file::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
     }
 
-    fn conflicts(&self) -> Vec<(Action, Action, Binding)> {
+    pub fn conflicts(&self) -> Vec<(Action, Action, Binding)> {
         let mut seen: Vec<(Binding, Action)> = vec![];
         let mut out = vec![];
         for (&a, list) in &self.bindings {
@@ -655,5 +727,42 @@ mod tests {
         assert!(km.is_default(Action::Split) && !km.is_default(Action::Delete));
         km.reset_all();
         assert!(km.all_default());
+    }
+
+    /// keymap.toml keeps the preset and only the overrides on top of it;
+    /// files from before presets (no `preset` key) are Void's.
+    #[test]
+    fn presets_and_overrides_round_trip_through_keymap_toml() {
+        let mut km = Keymap::for_preset(Preset::Shotcut);
+        assert_eq!(km.render_toml("").unwrap().trim(), "preset = \"shotcut\"\n\n[bindings]");
+        // An override that takes a preset key (X ripple-deletes in Shotcut).
+        km.assign(Action::AddMarker, None, b("X"), Resolve::Replace);
+        let text = km.render_toml("# mine\n").unwrap();
+        assert!(text.contains("# mine") && text.contains("preset = \"shotcut\""), "{text}");
+        assert!(text.contains("add_marker = [\"M\", \"X\"]"), "{text}");
+        assert!(text.contains("ripple_delete = [\"Shift+Delete\", \"Shift+Backspace\"]"), "{text}");
+        assert!(!text.contains("split"), "preset keys are not written: {text}");
+        let back = Keymap::from_toml(&text).unwrap();
+        assert_eq!(back.preset(), Preset::Shotcut);
+        for &a in Action::ALL {
+            assert_eq!(back.bindings(a), km.bindings(a), "{}", a.id());
+        }
+        assert!(back.conflicts().is_empty());
+        // Old files and unknown presets read as Void's.
+        assert_eq!(Keymap::from_toml("[bindings]\nsplit = [\"X\"]").unwrap().preset(), Preset::Void);
+        assert_eq!(Keymap::from_toml("preset = \"vegas\"").unwrap().preset(), Preset::Void);
+        // Reset goes back to the preset, not to Void.
+        km.reset_all();
+        assert_eq!(km.preset(), Preset::Shotcut);
+        assert_eq!(km.bindings(Action::RippleDelete)[0], b("X"));
+        // Keeping a custom binding across a switch takes its key from the new preset's user.
+        let mut km = Keymap::defaults();
+        km.assign(Action::AddZoom, Some(0), b("Ctrl+K"), Resolve::Replace);
+        km.set_preset(Preset::Premiere, true);
+        assert_eq!(km.bindings(Action::AddZoom), &[b("Ctrl+K")]);
+        // Taking Ctrl+K had left split with only S: that edit is custom too and is kept.
+        assert_eq!(km.bindings(Action::Split), &[b("S")]);
+        assert!(km.bindings(Action::ToggleSnap).is_empty(), "Premiere's S went to the kept split");
+        assert!(km.conflicts().is_empty());
     }
 }

@@ -40,6 +40,8 @@ pub struct EditorApp {
     pub timeline: TimelineView,
     pub selection: BTreeSet<ClipId>,
     pub keymap: Keymap,
+    /// The keyboard preset welcome dialog (first run, or Help menu).
+    pub welcome: crate::keymap_presets::Welcome,
     pub(crate) history: History,
     pub snapping: bool,
     show_cheat_sheet: bool,
@@ -197,6 +199,7 @@ impl EditorApp {
             timeline: TimelineView::default(),
             selection: BTreeSet::new(),
             keymap: Keymap::load(),
+            welcome: Default::default(),
             history: History::default(),
             snapping: true,
             show_cheat_sheet: false,
@@ -264,6 +267,13 @@ impl EditorApp {
             app.show_stats = true;
         } else {
             app.session.recovery = crate::session::scan_recoverable();
+            // First run: ask which shortcuts to use (never in screenshot runs).
+            let keymap_exists = Keymap::user_path().is_some_and(|p| p.exists());
+            if std::env::args().all(|a| a != "--screenshot")
+                && crate::keymap_presets::should_ask(keymap_exists, app.settings.keymap_choice_stored)
+            {
+                app.welcome = crate::keymap_presets::Welcome { open: true, pick: app.keymap.preset() };
+            }
         }
         if let Some(p) = project_path {
             app.open_path(&p);
@@ -769,6 +779,19 @@ impl EditorApp {
             Action::RecordCamera => crate::camera_ui::start(self),
             Action::RecordCameraCountdown => crate::camera_ui::start_countdown(self),
             Action::PlayPause => self.player.toggle(),
+            Action::Play => {
+                if !self.player.is_playing() {
+                    self.player.toggle();
+                }
+            }
+            Action::Pause => {
+                if self.player.is_playing() {
+                    self.player.toggle();
+                }
+            }
+            Action::KeymapPresets => {
+                self.welcome = crate::keymap_presets::Welcome { open: true, pick: self.keymap.preset() };
+            }
             Action::StepBack => self.player.step(-1),
             Action::StepForward => self.player.step(1),
             Action::StepBackSecond => self.player.step(-second),
@@ -1248,6 +1271,7 @@ impl eframe::App for EditorApp {
         }
         let mut open = self.show_cheat_sheet;
         self.shortcuts.show(&ctx, &mut open, &mut self.keymap, &self.theme);
+        crate::keymap_presets::welcome(self, &ctx);
         self.show_cheat_sheet = open;
         egui::Panel::bottom("transport")
             .exact_size(crate::style::TOOL_BAR_H)

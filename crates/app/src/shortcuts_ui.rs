@@ -19,6 +19,7 @@
 //! read-only.
 
 use crate::keymap::{Action, Binding, CHEAT_SHEET_SIZE, Keymap, MOUSE, Resolve};
+use crate::keymap_presets::Preset;
 use crate::theme::Theme;
 use egui::{Event, Key, Modifiers, Sense, Stroke, StrokeKind, Vec2};
 use std::path::PathBuf;
@@ -48,6 +49,8 @@ pub struct ShortcutsUi {
     capture: Option<Slot>,
     conflict: Option<Conflict>,
     message: Option<String>,
+    /// A preset switch waiting for Keep / Discard / Cancel (there are custom bindings).
+    switching: Option<Preset>,
     /// Where changes are written (`None` = don't save; tests use a scratch file).
     path: Option<PathBuf>,
 }
@@ -60,7 +63,7 @@ impl Default for ShortcutsUi {
 
 impl ShortcutsUi {
     pub fn with_path(path: Option<PathBuf>) -> Self {
-        Self { query: String::new(), capture: None, conflict: None, message: None, path }
+        Self { query: String::new(), capture: None, conflict: None, message: None, switching: None, path }
     }
 
     /// True while the window waits for a key press: global shortcuts must not fire.
@@ -84,6 +87,11 @@ impl ShortcutsUi {
     pub fn cancel(&mut self) {
         self.capture = None;
         self.conflict = None;
+    }
+
+    /// Write `km` to keymap.toml (the welcome dialog uses it too).
+    pub fn save(&mut self, km: &Keymap) {
+        self.persist(km);
     }
 
     fn persist(&mut self, km: &Keymap) {
@@ -142,6 +150,36 @@ impl ShortcutsUi {
         self.persist(km);
     }
 
+    /// Pick a preset from the dropdown: applied at once when there are no
+    /// custom bindings, else it waits for [`ShortcutsUi::finish_switch`].
+    pub fn choose_preset(&mut self, km: &mut Keymap, preset: Preset) {
+        self.cancel();
+        if preset == km.preset() {
+            return;
+        }
+        if km.custom_actions().is_empty() {
+            km.set_preset(preset, false);
+            self.persist(km);
+        } else {
+            self.switching = Some(preset);
+        }
+    }
+
+    /// Answer the switch warning: `Some(true)` keeps the custom bindings on
+    /// top of the new preset, `Some(false)` drops them, `None` cancels.
+    pub fn finish_switch(&mut self, km: &mut Keymap, keep: Option<bool>) {
+        let Some(preset) = self.switching.take() else { return };
+        if let Some(keep) = keep {
+            km.set_preset(preset, keep);
+            self.persist(km);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pending_switch(&self) -> Option<Preset> {
+        self.switching
+    }
+
     pub fn reset_all(&mut self, km: &mut Keymap) {
         self.cancel();
         km.reset_all();
@@ -188,6 +226,29 @@ impl ShortcutsUi {
 
     fn contents(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme) {
         let r = &theme.roles;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Keyboard preset").color(r.text_hint));
+            let mut pick = km.preset();
+            egui::ComboBox::from_id_salt("keymap-preset").selected_text(pick.name()).width(220.0).show_ui(ui, |ui| {
+                for p in Preset::ALL {
+                    ui.selectable_value(&mut pick, p, p.name());
+                }
+            });
+            if pick != km.preset() {
+                self.choose_preset(km, pick);
+            }
+            let custom = km.custom_actions().len();
+            if custom > 0 {
+                ui.label(
+                    egui::RichText::new(format!("{custom} custom on top"))
+                        .size(crate::style::TEXT_SMALL)
+                        .color(r.text_hint),
+                );
+            }
+        });
+        if let Some(p) = self.switching {
+            self.switch_box(ui, km, theme, p);
+        }
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search actions or keys")
@@ -270,6 +331,37 @@ impl ShortcutsUi {
                     .color(r.text_hint),
             );
         });
+    }
+
+    fn switch_box(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, preset: Preset) {
+        let r = &theme.roles;
+        let n = km.custom_actions().len();
+        egui::Frame::NONE
+            .fill(r.field)
+            .stroke(Stroke::new(1.0, r.warning))
+            .corner_radius(crate::style::RADIUS)
+            .inner_margin(crate::style::S8)
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Switching to {} would overwrite your {n} custom binding{}.",
+                        preset.name(),
+                        if n == 1 { "" } else { "s" }
+                    ))
+                    .color(r.warning),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Keep mine on top").clicked() {
+                        self.finish_switch(km, Some(true));
+                    }
+                    if ui.button("Use the preset only").clicked() {
+                        self.finish_switch(km, Some(false));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.finish_switch(km, None);
+                    }
+                });
+            });
     }
 
     fn conflict_box(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, c: &Conflict) {
@@ -600,5 +692,40 @@ mod tests {
         let first = sizes[1];
         assert!(sizes[1..].iter().all(|s| (*s - first).length() < 1.0), "{sizes:?}");
         assert!(first.y <= CHEAT_SHEET_SIZE.y + 60.0 && first.x <= CHEAT_SHEET_SIZE.x + 60.0, "{first:?}");
+    }
+
+    #[test]
+    fn switching_presets_asks_only_when_custom_bindings_would_be_overwritten() {
+        let path = scratch("presets");
+        let (mut km, mut ui) = (Keymap::defaults(), ui_at(&path));
+        // No custom bindings: applied at once and saved with the preset.
+        ui.choose_preset(&mut km, Preset::Premiere);
+        assert_eq!(ui.pending_switch(), None);
+        assert_eq!(km.preset(), Preset::Premiere);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("preset = \"premiere\""), "{text}");
+        assert_eq!(Keymap::from_toml(&text).unwrap().bindings(Action::Split), &[b("Ctrl+K")]);
+        // A custom key on top of Premiere, then a switch: it waits.
+        ui.begin(slot(Action::AddShake, None));
+        ui.on_press(&mut km, Key::F9, Modifiers::NONE);
+        ui.choose_preset(&mut km, Preset::Resolve);
+        assert_eq!(ui.pending_switch(), Some(Preset::Resolve));
+        assert_eq!(km.preset(), Preset::Premiere, "nothing changes until answered");
+        ui.finish_switch(&mut km, None);
+        assert_eq!(km.preset(), Preset::Premiere);
+        // Keep mine: Resolve, with F9 still adding a shake block.
+        ui.choose_preset(&mut km, Preset::Resolve);
+        ui.finish_switch(&mut km, Some(true));
+        assert_eq!(km.preset(), Preset::Resolve);
+        assert_eq!(km.bindings(Action::AddShake), &[b("F9")]);
+        assert_eq!(km.bindings(Action::Split), &[b("Ctrl+B")]);
+        let back = Keymap::from_toml(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back.preset(), Preset::Resolve);
+        assert_eq!(back.custom_actions(), vec![Action::AddShake]);
+        // Use the preset only: the custom key is gone, and the file has no overrides.
+        ui.choose_preset(&mut km, Preset::Void);
+        ui.finish_switch(&mut km, Some(false));
+        assert!(km.all_default() && km.preset() == Preset::Void);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "[bindings]");
     }
 }
