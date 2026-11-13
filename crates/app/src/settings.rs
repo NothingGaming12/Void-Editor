@@ -57,6 +57,9 @@ pub struct Settings {
     /// Countdown before a camera take started from the button, seconds
     /// (0, 3, 5 or 10).
     pub camera_countdown: u32,
+    /// Smart guides: snap layers, crop edges, zoom focus and blur regions
+    /// dragged on the preview to the frame's guides and other layers.
+    pub smart_guides: bool,
 }
 
 impl Default for Settings {
@@ -83,6 +86,7 @@ impl Default for Settings {
             ramp: Default::default(),
             camera_rate: 100,
             camera_countdown: crate::camera_ui::DEFAULT_COUNTDOWN,
+            smart_guides: true,
         }
     }
 }
@@ -200,5 +204,15 @@ mod tests {
             let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
             assert_eq!(back.camera_countdown, seconds);
         }
+    }
+
+    #[test]
+    fn smart_guides_persist_and_default_to_on() {
+        assert!(Settings::default().smart_guides);
+        let old: Settings = toml::from_str("camera_rate = 50").unwrap();
+        assert!(old.smart_guides, "files from before the setting turn guides on");
+        let s = Settings { smart_guides: false, ..Default::default() };
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.smart_guides);
     }
 }

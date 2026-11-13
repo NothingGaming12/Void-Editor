@@ -67,6 +67,7 @@ actions! {
     SelectAll,       "select_all",        "Editing",  "Select all clips",                 ["Ctrl+A"];
     Deselect,        "deselect",          "Editing",  "Deselect",                         ["Escape"];
     ToggleSnap,      "toggle_snap",       "Editing",  "Toggle snapping",                  ["N"];
+    ToggleGuides,    "toggle_guides",     "Editing",  "Smart guides on / off (snap on the preview; hold Alt to skip)", ["Shift+N"];
     AddText,         "add_text",          "Editing",  "Add text at playhead",             ["T"];
     SpeedUp,         "speed_up",          "Editing",  "Faster (clip speed up a step)",    ["Ctrl+CloseBracket"];
     SpeedDown,       "speed_down",        "Editing",  "Slower (clip speed down a step)",  ["Ctrl+OpenBracket"];

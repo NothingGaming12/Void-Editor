@@ -569,6 +569,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ("Opacity", 0.0..=100.0, 0.5),
                 ];
                 let mut live = None;
+                let mut dragging = [false; 2];
                 for (i, (label, range, speed)) in fields.into_iter().enumerate() {
                     ui.horizontal(|ui| {
                         crate::widgets::row_label(ui, label, r.text_hint);
@@ -584,18 +585,32 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                             if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
                                 live = Some(!resp.dragged() && !resp.has_focus());
                             }
+                            if i < 2 && resp.dragged() {
+                                dragging[i] = true;
+                            }
                         });
                     });
                 }
                 if let Some(done) = live {
                     let mut p = (*project).clone();
-                    let nt = void_core::Transform {
+                    let mut nt = void_core::Transform {
                         x: v[0] / 100.0,
                         y: v[1] / 100.0,
                         scale: v[2] / 100.0,
                         opacity: v[3] / 100.0,
                     };
                     p.set_transform(clip.id, nt);
+                    // Dragging X / Y snaps to the smart guides like a drag on the preview.
+                    if (dragging[0] || dragging[1])
+                        && crate::preview_handles::guides_on(app, ui)
+                        && let Some(r) = crate::preview_handles::visible_frac(app, &p, clip.id)
+                    {
+                        let at = app.player.position();
+                        let targets = crate::preview_handles::guide_targets(app, &project, at, Some(clip.id));
+                        let snap = crate::guides::Snapper::with_threshold(targets, crate::guides::FIELD_SNAP, true);
+                        nt = crate::preview_handles::snap_fields(&snap, nt, r, dragging);
+                        p.set_transform(clip.id, nt);
+                    }
                     app.apply_live("Transform", p, done);
                 }
             }
@@ -1007,6 +1022,10 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         }
         if icon_toggle(ui, &theme, Icon::Snap, app.snapping, || tip(app, "Snapping", Action::ToggleSnap)).clicked() {
             run = Some(Action::ToggleSnap);
+        }
+        let guides = || tip(app, "Smart guides on the preview (hold Alt to skip)", Action::ToggleGuides);
+        if icon_toggle(ui, &theme, Icon::Guides, app.settings.smart_guides, guides).clicked() {
+            run = Some(Action::ToggleGuides);
         }
         gap(ui);
         if icon_button(ui, &theme, Icon::Fit, || tip(app, "Fit the timeline", Action::ZoomFit)).clicked() {

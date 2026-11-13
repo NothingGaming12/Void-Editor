@@ -85,6 +85,29 @@ pub fn dragged(d: &RegionDrag, p: Pos2, canvas: Rect) -> [f32; 4] {
     }
 }
 
+/// [`dragged`] with smart guides: a moved region snaps its edges and centre,
+/// a corner or a drawn region snaps the pointer. Returns the rectangle and
+/// the guide lines it sits on.
+pub fn snapped(
+    d: &RegionDrag,
+    p: Pos2,
+    canvas: Rect,
+    snap: &crate::guides::Snapper,
+) -> ([f32; 4], Vec<crate::guides::Line>) {
+    let r = match d.mode {
+        RegionMode::Move { .. } => {
+            let r = dragged(d, p, canvas);
+            let [dx, dy] = snap.snap_rect(r);
+            [(r[0] + dx).clamp(0.0, 1.0 - r[2]), (r[1] + dy).clamp(0.0, 1.0 - r[3]), r[2], r[3]]
+        }
+        RegionMode::Corner { .. } | RegionMode::Draw { .. } => {
+            let n = snap.snap_point(frac(p, canvas));
+            dragged(d, canvas.min + Vec2::new(n[0] * canvas.width(), n[1] * canvas.height()), canvas)
+        }
+    };
+    (r, snap.lines(r))
+}
+
 fn screen_rect(region: &BlurRegion, canvas: Rect) -> Rect {
     let r = region.rect;
     Rect::from_min_size(
@@ -153,7 +176,13 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             app.blur_region = i;
             drag(i, RegionMode::Move { start: block.regions[i].rect })
         } else {
-            drag(block.regions.len(), RegionMode::Draw { origin: frac(p, canvas).map(|v| v.clamp(0.0, 1.0)) })
+            let snap = crate::guides::Snapper::new(
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                canvas,
+                crate::preview_handles::guides_on(app, ui),
+            );
+            let origin = snap.snap_point(frac(p, canvas)).map(|v| v.clamp(0.0, 1.0));
+            drag(block.regions.len(), RegionMode::Draw { origin })
         });
     }
 
@@ -165,7 +194,13 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         // A drawn region that never grew is a click, not a region.
         let drew = !matches!(d.mode, RegionMode::Draw { .. }) || p.distance(d.start_pointer) >= MIN_DRAW_PX;
         if drew {
-            let rect = dragged(&d, p, canvas);
+            let snap = crate::guides::Snapper::new(
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                canvas,
+                crate::preview_handles::guides_on(app, ui),
+            );
+            let (rect, lines) = snapped(&d, p, canvas, &snap);
+            app.guide_lines = if done { vec![] } else { lines };
             let mut params = block.clone();
             if matches!(d.mode, RegionMode::Draw { .. }) {
                 params.regions.truncate(d.region);
@@ -183,6 +218,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         }
         if done {
             app.blur_drag = None;
+            app.guide_lines.clear();
         }
     } else if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
@@ -248,6 +284,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         );
         painter.galley(pos, galley, roles.text);
     }
+    if app.blur_drag.is_none() {
+        app.guide_lines.clear();
+    }
+    let canvas_px = [app.project.width, app.project.height];
+    crate::guides::paint(ui, &app.theme, screen, canvas, &app.guide_lines, canvas_px);
 }
 
 /// A labelled row, controls right-aligned.
@@ -434,5 +475,28 @@ mod tests {
         assert!(!contains(&region, c, c.left_top() + Vec2::splat(2.0)));
         let boxy = BlurRegion { shape: BlurShape::Rectangle, ..region };
         assert!(contains(&boxy, c, c.left_top() + Vec2::splat(2.0)));
+    }
+
+    #[test]
+    fn regions_snap_to_guides_and_other_layers_unless_alt_is_held() {
+        use crate::guides::{Snapper, Targets};
+        // 400×200 canvas: 6 px = 0.015 across, 0.03 down.
+        let start = [0.4, 0.4, 0.2, 0.2];
+        let d = drag(RegionMode::Move { start }, Pos2::new(300.0, 150.0));
+        let on = Snapper::new(Targets::frame(), canvas(), true);
+        // 2 px right of centred: back on the centre.
+        let (r, lines) = snapped(&d, Pos2::new(302.0, 150.0), canvas(), &on);
+        assert!((r[0] - 0.4).abs() < 1e-5, "{r:?}");
+        assert!(lines.iter().any(|l| l.kind == crate::guides::Kind::Centre));
+        let off = Snapper::new(Targets::frame(), canvas(), false);
+        assert_eq!(
+            snapped(&d, Pos2::new(302.0, 150.0), canvas(), &off).0,
+            dragged(&d, Pos2::new(302.0, 150.0), canvas())
+        );
+        // A corner near another layer's edge lands on it.
+        let layer = Snapper::new(Targets::frame().with_layer([0.72, 0.1, 0.2, 0.2]), canvas(), true);
+        let d = drag(RegionMode::Corner { fixed: [0.4, 0.4] }, Pos2::new(340.0, 130.0));
+        let (r, _) = snapped(&d, Pos2::new(100.0 + 0.72 * 400.0 - 3.0, 145.0), canvas(), &layer);
+        assert!((r[0] + r[2] - 0.72).abs() < 1e-5, "{r:?}");
     }
 }

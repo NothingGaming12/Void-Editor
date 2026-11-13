@@ -85,6 +85,8 @@ pub struct EditorApp {
     pub pending_remove: Option<SourceId>,
     /// A layer being moved / resized on the preview.
     pub transform_drag: Option<crate::preview_handles::TransformDrag>,
+    /// Smart guide lines to draw over the preview (the drag being snapped).
+    pub guide_lines: Vec<crate::guides::Line>,
     /// A zoom block's focus rectangle being dragged on the preview.
     pub zoom_drag: Option<crate::zoom_ui::FocusDrag>,
     /// A camera take being recorded (`R` with a zoom block selected).
@@ -235,6 +237,7 @@ impl EditorApp {
             pending_remove: None,
             pending_track_delete: None,
             transform_drag: None,
+            guide_lines: Vec::new(),
             zoom_drag: None,
             camera: None,
             countdown: None,
@@ -907,6 +910,12 @@ impl EditorApp {
             Action::ToggleSnap => {
                 self.snapping = !self.snapping;
                 self.status = Some(format!("Snapping {}", if self.snapping { "on" } else { "off" }));
+            }
+            Action::ToggleGuides => {
+                self.settings.smart_guides = !self.settings.smart_guides;
+                self.settings.save();
+                let on = if self.settings.smart_guides { "on" } else { "off" };
+                self.status = Some(format!("Smart guides {on} (hold Alt while dragging to skip them)"));
             }
             Action::ZoomIn => self.timeline.zoom_keyboard(1.5, at),
             Action::ZoomOut => self.timeline.zoom_keyboard(1.0 / 1.5, at),

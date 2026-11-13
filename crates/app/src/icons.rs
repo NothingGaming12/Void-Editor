@@ -31,6 +31,7 @@ pub enum Icon {
     Silence,
     // Toggles
     Snap,
+    Guides,
     /// Audio (a speaker).
     Audio,
     Proxy,
@@ -75,6 +76,7 @@ pub const ALL: &[Icon] = &[
     Icon::Bleep,
     Icon::Silence,
     Icon::Snap,
+    Icon::Guides,
     Icon::Audio,
     Icon::Proxy,
     Icon::Import,
@@ -248,6 +250,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 })
                 .collect();
             curve(&pts);
+        }
+        Icon::Guides => {
+            // A frame with a centre cross and a corner: smart guides.
+            closed(&[(0.14, 0.2), (0.86, 0.2), (0.86, 0.8), (0.14, 0.8)]);
+            line(&[(0.5, 0.2), (0.5, 0.8)]);
+            line(&[(0.14, 0.5), (0.86, 0.5)]);
         }
         Icon::Snap => {
             // A horseshoe magnet, poles up.

@@ -7,8 +7,13 @@
 //! edge handle to crop that edge (the rest of the picture stays put; the
 //! uncropped frame is outlined while dragging). Each drag is applied live and
 //! becomes one undo step (`EditorApp::apply_live`).
+//!
+//! Smart guides (`guides`): moves, resizes and crops snap to the frame's
+//! centre, edges, safe margin and thirds and to the other layers on screen
+//! ([`snapped`]); Alt or the toolbar toggle turns that off.
 
 use crate::app::EditorApp;
+use crate::guides::{Axis, Line, Snapper, Targets};
 use egui::{CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 use void_core::{ClipId, Crop, Project, Time, TrackKind, Transform};
@@ -68,6 +73,10 @@ pub struct TransformDrag {
     start: Transform,
     start_crop: Crop,
     start_pointer: Pos2,
+    /// The visible (cropped) picture and the whole picture when the drag
+    /// started, canvas fractions (what smart guides snap).
+    start_rect: [f32; 4],
+    full: [f32; 4],
 }
 
 /// Sizes (canvas pixels) of the pictures of text clips, by clip: text has no
@@ -104,6 +113,33 @@ fn to_screen(r: [f32; 4], canvas: Rect) -> Rect {
         canvas.min + Vec2::new(r[0] * canvas.width(), r[1] * canvas.height()),
         Vec2::new(r[2] * canvas.width(), r[3] * canvas.height()),
     )
+}
+
+/// A screen rectangle as canvas fractions `[x, y, w, h]`.
+pub fn to_frac(r: Rect, canvas: Rect) -> [f32; 4] {
+    [
+        (r.left() - canvas.left()) / canvas.width(),
+        (r.top() - canvas.top()) / canvas.height(),
+        r.width() / canvas.width(),
+        r.height() / canvas.height(),
+    ]
+}
+
+/// Smart-guide targets at `t`: the frame's guides plus the visible picture
+/// of every layer on screen except `except` (the one being dragged).
+pub fn guide_targets(app: &EditorApp, project: &Project, t: Time, except: Option<ClipId>) -> Targets {
+    let texts = text_sizes(app, project, t);
+    let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+    visible_at(project, t)
+        .into_iter()
+        .filter(|id| Some(*id) != except)
+        .filter_map(|id| screen_rect(project, id, unit, &texts))
+        .fold(Targets::frame(), |acc, r| acc.with_layer(to_frac(r, unit)))
+}
+
+/// Whether smart guides snap this frame: on in the settings and Alt not held.
+pub fn guides_on(app: &EditorApp, ui: &egui::Ui) -> bool {
+    app.settings.smart_guides && !ui.input(|i| i.modifiers.alt)
 }
 
 /// Video/image clips visible at `t`, top layer first.
@@ -163,6 +199,89 @@ fn cropped(d: &TransformDrag, p: Pos2) -> Crop {
         Side::Bottom => c.bottom = (c.bottom - dy).clamp(0.0, max - c.top),
     }
     c.clamped()
+}
+
+fn shifted(r: [f32; 4], dx: f32, dy: f32) -> [f32; 4] {
+    [r[0] + dx, r[1] + dy, r[2], r[3]]
+}
+
+fn scaled(r: [f32; 4], c: [f32; 2], k: f32) -> [f32; 4] {
+    [c[0] + (r[0] - c[0]) * k, c[1] + (r[1] - c[1]) * k, r[2] * k, r[3] * k]
+}
+
+/// [`dragged`] and [`cropped`] with smart guides: a move snaps the visible
+/// picture's edges and centre, a resize the edge nearest a guide (about the
+/// whole picture's centre), a crop the edge being cut. Returns the
+/// transform, the crop and the guide lines the result sits on. With the
+/// snapper off this is exactly the unsnapped drag.
+pub fn snapped(d: &TransformDrag, p: Pos2, canvas: Rect, snap: &Snapper) -> (Transform, Crop, Vec<Line>) {
+    let mut t = dragged(d, p, canvas);
+    let mut c = cropped(d, p);
+    let lines = match d.mode {
+        DragMode::Move => {
+            let r = shifted(d.start_rect, t.x - d.start.x, t.y - d.start.y);
+            let [dx, dy] = snap.snap_rect(r);
+            t = Transform { x: t.x + dx, y: t.y + dy, ..t }.clamped();
+            snap.lines(shifted(d.start_rect, t.x - d.start.x, t.y - d.start.y))
+        }
+        DragMode::Scale { .. } => {
+            let center = [d.full[0] + d.full[2] / 2.0, d.full[1] + d.full[3] / 2.0];
+            let k0 = t.scale / d.start.scale.max(1e-6);
+            let k = snap.snap_scale(center, scaled(d.start_rect, center, k0));
+            t = Transform { scale: t.scale * k, ..t }.clamped();
+            let r = scaled(d.start_rect, center, t.scale / d.start.scale.max(1e-6));
+            let mut lines = snap.lines_on(Axis::X, &[r[0], r[0] + r[2]]);
+            lines.extend(snap.lines_on(Axis::Y, &[r[1], r[1] + r[3]]));
+            lines
+        }
+        DragMode::Crop { side, .. } => {
+            let f = d.full;
+            let (axis, edge, size) = match side {
+                Side::Left => (Axis::X, f[0] + c.left * f[2], f[2]),
+                Side::Right => (Axis::X, f[0] + (1.0 - c.right) * f[2], f[2]),
+                Side::Top => (Axis::Y, f[1] + c.top * f[3], f[3]),
+                Side::Bottom => (Axis::Y, f[1] + (1.0 - c.bottom) * f[3], f[3]),
+            };
+            let step = snap.shift(axis, &[edge]) / size.max(1e-6);
+            let max = 1.0 - Crop::MIN_VISIBLE;
+            match side {
+                Side::Left => c.left = (c.left + step).clamp(0.0, max - c.right),
+                Side::Right => c.right = (c.right - step).clamp(0.0, max - c.left),
+                Side::Top => c.top = (c.top + step).clamp(0.0, max - c.bottom),
+                Side::Bottom => c.bottom = (c.bottom - step).clamp(0.0, max - c.top),
+            }
+            c = c.clamped();
+            let edge = match side {
+                Side::Left => f[0] + c.left * f[2],
+                Side::Right => f[0] + (1.0 - c.right) * f[2],
+                Side::Top => f[1] + c.top * f[3],
+                Side::Bottom => f[1] + (1.0 - c.bottom) * f[3],
+            };
+            snap.lines_on(axis, &[edge])
+        }
+    };
+    (t, c, lines)
+}
+
+/// The transform fields' drag handles with smart guides: when the X (`axes[0]`)
+/// or Y field is being dragged, the visible picture `r` (at transform `t`,
+/// canvas fractions) snaps its edges and centre on that axis. Typed values
+/// never get here, so they are kept exactly.
+pub fn snap_fields(snap: &Snapper, t: Transform, r: [f32; 4], axes: [bool; 2]) -> Transform {
+    let [dx, dy] = snap.snap_rect(r);
+    let dx = if axes[0] { dx } else { 0.0 };
+    let dy = if axes[1] { dy } else { 0.0 };
+    Transform { x: t.x + dx, y: t.y + dy, ..t }.clamped()
+}
+
+/// The visible picture of `clip` (canvas fractions) in `project` at the playhead.
+pub fn visible_frac(app: &EditorApp, project: &Project, clip: ClipId) -> Option<[f32; 4]> {
+    let mut texts = TextSizes::new();
+    if let Some(size) = app.player.text_size(clip) {
+        texts.insert(clip, size);
+    }
+    let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+    screen_rect(project, clip, unit, &texts).map(|r| to_frac(r, unit))
 }
 
 /// Colour picking: click the preview to key out the colour under the pointer
@@ -296,8 +415,21 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             && let Some((_, c)) = project.clip(clip)
             && (c.stream == void_core::StreamRef::Video || c.is_text())
         {
-            app.transform_drag =
-                Some(TransformDrag { clip, mode, start: c.transform, start_crop: c.crop, start_pointer: p });
+            let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+            let (Some(start_rect), Some(full)) =
+                (screen_rect(&project, clip, unit, &texts), full_screen_rect(&project, clip, unit, &texts))
+            else {
+                return;
+            };
+            app.transform_drag = Some(TransformDrag {
+                clip,
+                mode,
+                start: c.transform,
+                start_crop: c.crop,
+                start_pointer: p,
+                start_rect: to_frac(start_rect, unit),
+                full: to_frac(full, unit),
+            });
         }
     }
 
@@ -305,25 +437,28 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         && let Some(p) = resp.interact_pointer_pos().or(pointer)
     {
         let done = resp.drag_stopped() || !ui.input(|i| i.pointer.any_down());
+        let snap = Snapper::new(guide_targets(app, &project, t, Some(d.clip)), canvas, guides_on(app, ui));
+        let (transform, crop, lines) = snapped(&d, p, canvas, &snap);
         let mut edited = (*project).clone();
         let label = match d.mode {
             DragMode::Move => {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-                edited.set_transform(d.clip, dragged(&d, p, canvas));
+                edited.set_transform(d.clip, transform);
                 "Move layer"
             }
             DragMode::Scale { .. } => {
-                edited.set_transform(d.clip, dragged(&d, p, canvas));
+                edited.set_transform(d.clip, transform);
                 "Resize layer"
             }
             DragMode::Crop { side, .. } => {
                 let icon = if side.horizontal() { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical };
                 ui.ctx().set_cursor_icon(icon);
-                edited.set_crop(&[d.clip], cropped(&d, p));
+                edited.set_crop(&[d.clip], crop);
                 "Crop layer"
             }
         };
         app.apply_live(label, edited, done);
+        app.guide_lines = if done { vec![] } else { lines };
         if done {
             app.transform_drag = None;
         }
@@ -359,6 +494,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             }
         }
     }
+    if app.transform_drag.is_none() {
+        app.guide_lines.clear();
+    }
+    let canvas_px = [project.width, project.height];
+    crate::guides::paint(ui, &app.theme, screen, canvas, &app.guide_lines, canvas_px);
 }
 
 #[cfg(test)]
@@ -414,6 +554,8 @@ mod tests {
             start: Transform::IDENTITY,
             start_crop: Crop::NONE,
             start_pointer: r.center(),
+            start_rect: [0.0; 4],
+            full: [0.0; 4],
         };
         let t = dragged(&d, r.center() + Vec2::new(96.0, -54.0), canvas);
         assert!((t.x - 0.1).abs() < 1e-5 && (t.y + 0.1).abs() < 1e-5 && t.scale == 1.0, "{t:?}");
@@ -424,6 +566,8 @@ mod tests {
             start: t,
             start_crop: Crop::NONE,
             start_pointer: r.right_bottom(),
+            start_rect: [0.0; 4],
+            full: [0.0; 4],
         };
         let t2 = dragged(&d, r.center() + (r.right_bottom() - r.center()) * 0.5, canvas);
         assert!((t2.scale - 0.5).abs() < 1e-5 && t2.x == t.x, "{t2:?}");
@@ -455,6 +599,8 @@ mod tests {
             start: Transform::IDENTITY,
             start_crop: Crop::NONE,
             start_pointer: r.center(),
+            start_rect: [0.0; 4],
+            full: [0.0; 4],
         };
         let t = dragged(&d, r.center() + Vec2::new(96.0, 54.0), canvas);
         assert!((t.x - 0.1).abs() < 1e-5 && (t.y - 0.1).abs() < 1e-5);
@@ -468,6 +614,8 @@ mod tests {
             start: t,
             start_crop: Crop::NONE,
             start_pointer: moved.right_bottom(),
+            start_rect: [0.0; 4],
+            full: [0.0; 4],
         };
         let t2 = dragged(&d, moved.center() + (moved.right_bottom() - moved.center()) * 2.0, canvas);
         p.set_transform(id, t2);
@@ -493,6 +641,8 @@ mod tests {
             start: Transform::IDENTITY,
             start_crop: Crop::NONE,
             start_pointer: grab,
+            start_rect: [0.0; 4],
+            full: [0.0; 4],
         };
         let c = cropped(&d, grab + Vec2::new(135.0, 40.0));
         assert!((c.left - 0.25).abs() < 1e-5 && c.top == 0.0 && c.right == 0.0, "{c:?}");
@@ -523,5 +673,99 @@ mod tests {
         p.add_track(TrackKind::Video);
         let over = p.place_source_at(src, Time::ZERO, 1)[0];
         assert_eq!(visible_at(&p, Time::from_seconds(1.0)), vec![over, id]);
+    }
+
+    /// A drag of the centred square image on a 960×540 preview, with the
+    /// rectangles smart guides need (as `show` fills them in).
+    fn guided_drag(p: &Project, id: ClipId, mode: DragMode, start_pointer: Pos2) -> TransformDrag {
+        let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+        let (_, c) = p.clip(id).unwrap();
+        TransformDrag {
+            clip: id,
+            mode,
+            start: c.transform,
+            start_crop: c.crop,
+            start_pointer,
+            start_rect: to_frac(screen_rect(p, id, unit, &TextSizes::new()).unwrap(), unit),
+            full: to_frac(full_screen_rect(p, id, unit, &TextSizes::new()).unwrap(), unit),
+        }
+    }
+
+    #[test]
+    fn moving_a_layer_snaps_to_guides_and_alt_skips_them() {
+        let (p, id) = project_with_image();
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 540.0));
+        let d = guided_drag(&p, id, DragMode::Move, Pos2::new(480.0, 270.0));
+        let on = Snapper::new(Targets::frame(), canvas, true);
+        // The 540 px square spans 210..750. Moved 100 px right its left edge
+        // (310) is 10 px from the third (320): no snap; at 108 px (318) it snaps.
+        let (t, _, lines) = snapped(&d, Pos2::new(480.0 + 100.0, 270.0), canvas, &on);
+        assert!((t.x - 100.0 / 960.0).abs() < 1e-5 && lines.iter().all(|l| l.axis == Axis::Y), "{t:?} {lines:?}");
+        let (t, _, lines) = snapped(&d, Pos2::new(480.0 + 108.0, 270.0), canvas, &on);
+        assert!((t.x - 110.0 / 960.0).abs() < 1e-5, "left edge on the third: {t:?}");
+        assert!(lines.iter().any(|l| l.axis == Axis::X && l.kind == crate::guides::Kind::Third), "{lines:?}");
+        // Back near the middle (3 px off): the centre snaps to the frame centre.
+        let (t, _, _) = snapped(&d, Pos2::new(483.0, 268.0), canvas, &on);
+        assert!(t.x.abs() < 1e-6 && t.y.abs() < 1e-6, "{t:?}");
+        // Alt (or the toggle off): exactly the plain drag.
+        let off = Snapper::new(Targets::frame(), canvas, false);
+        let (t, c, lines) = snapped(&d, Pos2::new(483.0, 268.0), canvas, &off);
+        assert_eq!(t, dragged(&d, Pos2::new(483.0, 268.0), canvas));
+        assert_eq!(c, Crop::NONE);
+        assert!(lines.is_empty());
+        // Another layer's edge is a target too.
+        let other = Snapper::new(Targets::frame().with_layer([0.7, 0.0, 0.2, 0.2]), canvas, true);
+        let (t, _, lines) = snapped(&d, Pos2::new(480.0 + 2.0 + (0.7 * 960.0 - 750.0), 270.0), canvas, &other);
+        assert!((750.0 / 960.0 + t.x - 0.7).abs() < 1e-5, "{t:?}");
+        assert!(lines.iter().any(|l| l.kind == crate::guides::Kind::Layer));
+    }
+
+    #[test]
+    fn resizing_and_cropping_snap_the_moving_edge_only() {
+        let (mut p, id) = project_with_image();
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 540.0));
+        let on = Snapper::new(Targets::frame(), canvas, true);
+        // Scale the 540 px square (centred) from its corner: at 0.98 its
+        // bottom sits 5.4 px above the frame bottom, so it snaps to scale 1.
+        let corner = Pos2::new(750.0, 540.0);
+        let d = guided_drag(&p, id, DragMode::Scale { center: Pos2::new(480.0, 270.0) }, corner);
+        let pull = Pos2::new(480.0, 270.0) + (corner - Pos2::new(480.0, 270.0)) * 0.99;
+        let (t, _, lines) = snapped(&d, pull, canvas, &on);
+        assert!((t.scale - 1.0).abs() < 1e-4, "{t:?}");
+        assert!(lines.iter().any(|l| l.kind == crate::guides::Kind::Edge));
+        assert_eq!((t.x, t.y), (0.0, 0.0), "the centre never moves");
+        // Shrunk a lot: the edges land on the safe margin (y: 0.05..0.95 = 0.9 of the height).
+        let pull = Pos2::new(480.0, 270.0) + (corner - Pos2::new(480.0, 270.0)) * 0.905;
+        let (t, _, _) = snapped(&d, pull, canvas, &on);
+        assert!((t.scale - 0.9).abs() < 1e-4, "{t:?}");
+        // Crop: the left edge at 210 + 108 = 318 px snaps to the third (320 px).
+        p.set_transform(id, Transform::IDENTITY);
+        let full = Rect::from_min_size(Pos2::new(210.0, 0.0), Vec2::new(540.0, 540.0));
+        let grab = full.left_center();
+        let d = guided_drag(&p, id, DragMode::Crop { side: Side::Left, full }, grab);
+        let (t, c, lines) = snapped(&d, grab + Vec2::new(108.0, 0.0), canvas, &on);
+        assert!(((210.0 + c.left * 540.0) - 320.0).abs() < 1e-3, "{c:?}");
+        assert_eq!(t, Transform::IDENTITY, "a crop never moves the picture");
+        assert_eq!(lines.len(), 1);
+        // Alt: the unsnapped crop.
+        let off = Snapper::new(Targets::frame(), canvas, false);
+        assert_eq!(
+            snapped(&d, grab + Vec2::new(108.0, 0.0), canvas, &off).1,
+            cropped(&d, grab + Vec2::new(108.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn field_drags_snap_only_the_dragged_axis() {
+        let snap = Snapper::with_threshold(Targets::frame(), crate::guides::FIELD_SNAP, true);
+        let t = Transform { x: 0.004, y: 0.003, ..Transform::IDENTITY };
+        let r = [0.25 + 0.004, 0.25 + 0.003, 0.5, 0.5];
+        let x_only = snap_fields(&snap, t, r, [true, false]);
+        assert!(x_only.x.abs() < 1e-6 && x_only.y == 0.003, "{x_only:?}");
+        let both = snap_fields(&snap, t, r, [true, true]);
+        assert!(both.x.abs() < 1e-6 && both.y.abs() < 1e-6);
+        // Too far for the field threshold: kept.
+        let far = Transform { x: 0.02, ..Transform::IDENTITY };
+        assert_eq!(snap_fields(&snap, far, [0.27, 0.25, 0.5, 0.5], [true, true]).x, 0.02);
     }
 }
