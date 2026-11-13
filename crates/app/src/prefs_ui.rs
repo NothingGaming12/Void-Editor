@@ -1165,7 +1165,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 });
             }
             if open && let Some(p) = &s.project_folder {
-                crate::queue_ui::open_folder(p);
+                app.opener.open_folder(p);
             }
         }
         "autosave_seconds" => {
@@ -1275,7 +1275,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 });
             }
             if open && let Some(p) = &path {
-                crate::queue_ui::open_folder(p);
+                app.opener.open_folder(p);
             }
         }
         "export_mode" => {
@@ -1353,7 +1353,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             if open {
                 let dir = void_captions::model::models_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                crate::queue_ui::open_folder(&dir);
+                app.opener.open_folder(&dir);
             }
         }
         "caption_model" => {
@@ -1388,7 +1388,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 crate::sounds_ui::choose_folder(app);
             }
             if open && let Some(p) = &s.sounds_folder {
-                crate::queue_ui::open_folder(p);
+                app.opener.open_folder(p);
             }
             if s.sounds_folder.is_some() && ui.button("Rescan").clicked() {
                 app.sounds.set_folder(s.sounds_folder.as_deref());
@@ -1630,7 +1630,7 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
         if let Some(dir) = &path
             && ui.add_enabled(dir.is_dir(), egui::Button::new("Open folder")).clicked()
         {
-            crate::queue_ui::open_folder(dir);
+            app.opener.open_folder(dir);
         }
     });
     ui.horizontal(|ui| {
@@ -1739,8 +1739,15 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         }
     }
     crate::widgets::section(ui, theme, "Links");
-    ui.hyperlink_to("Source code (GitHub)", "https://github.com/NothingGaming12/Void-Editor");
-    ui.hyperlink_to("GPL-3.0 licence text", "https://www.gnu.org/licenses/gpl-3.0.html");
+    // Not `hyperlink_to`: egui's open_url does nothing in this build (see `opener`).
+    for (text, url) in [
+        ("Source code (GitHub)", "https://github.com/NothingGaming12/Void-Editor"),
+        ("GPL-3.0 licence text", "https://www.gnu.org/licenses/gpl-3.0.html"),
+    ] {
+        if ui.link(text).on_hover_text(url).clicked() {
+            app.opener.open_url(url);
+        }
+    }
     crate::widgets::section(ui, theme, "Folders");
     let config = dirs::config_dir().unwrap_or_default().join("void-editor");
     let data = dirs::data_dir().unwrap_or_default().join("void-editor");
@@ -1755,7 +1762,7 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
                 .truncate(),
             );
             if ui.add_enabled(dir.is_dir(), egui::Button::new("Open").small()).clicked() {
-                crate::queue_ui::open_folder(&dir);
+                app.opener.open_folder(&dir);
             }
         });
     }

@@ -27,17 +27,6 @@ fn clock(d: std::time::Duration) -> String {
     }
 }
 
-/// Open `dir` in the system file manager.
-pub fn open_folder(dir: &std::path::Path) {
-    #[cfg(windows)]
-    let program = "explorer";
-    #[cfg(not(windows))]
-    let program = "xdg-open";
-    if let Err(e) = std::process::Command::new(program).arg(dir).spawn() {
-        log::warn!("couldn't open {}: {e}", dir.display());
-    }
-}
-
 /// Show the window while `app.show_queue` is on.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.show_queue {
@@ -126,7 +115,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             Act::Remove(id) => app.queue.remove(id),
             Act::Open(id) => {
                 if let Some(dir) = app.queue.job(id).and_then(|j| j.settings.path.parent().map(|p| p.to_path_buf())) {
-                    open_folder(&dir);
+                    app.opener.open_folder(&dir);
                 }
             }
         }

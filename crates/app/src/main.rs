@@ -31,6 +31,7 @@ mod keymap;
 mod keymap_presets;
 mod markers_ui;
 mod new_project;
+mod opener;
 mod panels;
 mod pixels;
 mod prefs_ui;

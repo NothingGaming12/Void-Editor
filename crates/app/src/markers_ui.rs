@@ -40,7 +40,7 @@ pub fn copy_chapters(app: &mut EditorApp, ctx: &egui::Context) {
         app.status = Some("No markers to copy. Press M to add one at the playhead".into());
         return;
     }
-    ctx.copy_text(text);
+    crate::opener::copy_text(ctx, text);
     app.status = Some(format!("Copied {} chapters", app.project.markers.len()));
 }
 

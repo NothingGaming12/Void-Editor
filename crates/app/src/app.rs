@@ -135,6 +135,8 @@ pub struct EditorApp {
     bench_last_autosave: Option<Instant>,
     /// File dialogs (run off the UI thread).
     pub dialogs: crate::file_dialog::Dialogs,
+    /// Opens links and folders (About, Storage, Export, the queue).
+    pub opener: crate::opener::Opener,
 }
 
 /// Drop selected ids that are no longer a clip, a zoom/blur/shake block or a
@@ -294,6 +296,7 @@ impl EditorApp {
             bench_autosave: false,
             bench_last_autosave: None,
             dialogs: crate::file_dialog::Dialogs::new(cc.egui_ctx.clone()),
+            opener: crate::opener::Opener::new(cc.egui_ctx.clone()),
         };
         app.player.set_audio_scrub(app.settings.audio_scrub);
         app.prefs.started = crate::prefs_ui::Started::of(&app.settings);
@@ -1114,6 +1117,9 @@ impl eframe::App for EditorApp {
         crate::camera_ui::step_countdown(self, &ctx);
         crate::camera_ui::step(self, &ctx);
         self.step_anim_preview();
+        if let Some(message) = self.opener.poll() {
+            self.status = Some(message);
+        }
         if let Some((purpose, paths)) = self.dialogs.poll() {
             self.on_dialog(purpose, paths, &ctx);
         }
