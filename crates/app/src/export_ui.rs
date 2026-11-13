@@ -72,6 +72,8 @@ pub struct ExportDialog {
     separate: bool,
     crop: bool,
     offset: f32,
+    /// With Fit framing: a blurred copy of the picture fills the bars.
+    fit_blur: bool,
     pub(crate) software_fallback: bool,
     /// Always encode in software (Preferences > Export > Encoder).
     pub(crate) force_software: bool,
@@ -79,6 +81,9 @@ pub struct ExportDialog {
     pub(crate) dual: bool,
     /// Crop window offset of the second version, -1..1.
     pub(crate) dual_offset: f32,
+    /// The second version fits the whole frame over a blurred background
+    /// instead of cropping.
+    pub(crate) dual_fit: bool,
     /// Size of the second version; `None` = [`other_aspect_size`].
     dual_size: Option<(u32, u32)>,
     /// Mbit/s of the second version in Advanced; `None` = the default.
@@ -140,10 +145,12 @@ impl Default for ExportDialog {
             separate: false,
             crop: true,
             offset: 0.0,
+            fit_blur: false,
             software_fallback: true,
             force_software: false,
             dual: false,
             dual_offset: 0.0,
+            dual_fit: false,
             dual_size: None,
             dual_bitrate: None,
             confirm_replace: None,
@@ -203,6 +210,8 @@ impl ExportDialog {
             chapters: self.chapters,
             dual: self.dual,
             dual_offset: self.dual_offset,
+            fit_blur: self.fit_blur,
+            dual_fit: self.dual_fit,
             dual_resolution: self.dual_size.map_or(String::new(), |(w, h)| format!("{w}x{h}")),
             dual_bitrate_mbps: self.dual_bitrate,
         }
@@ -246,6 +255,8 @@ impl ExportDialog {
         self.chapters = p.chapters;
         self.dual = p.dual;
         self.dual_offset = p.dual_offset.clamp(-1.0, 1.0);
+        self.fit_blur = p.fit_blur;
+        self.dual_fit = p.dual_fit;
         self.dual_size = p.dual_resolution.split_once('x').and_then(|(w, h)| w.parse().ok().zip(h.parse().ok()));
         self.dual_bitrate = p.dual_bitrate_mbps;
     }
@@ -331,7 +342,12 @@ impl ExportDialog {
         let (w, h) = self.second_size(project);
         s.preset = Preset::matching(w, h, s.preset.fps);
         s.bitrate_kbps = (self.mbps_with(&s.preset, self.dual_bitrate) * 1000.0).round() as u32;
-        s.framing = Framing::Crop { offset: self.dual_offset };
+        if self.dual_fit {
+            s.framing = Framing::Fit;
+            s.fit_blur = Some(void_core::BlurFill::default());
+        } else {
+            s.framing = Framing::Crop { offset: self.dual_offset };
+        }
         s.path = with_suffix(&s.path, self.second_suffix(project));
         Some(s)
     }
@@ -387,6 +403,7 @@ impl ExportDialog {
             range: if self.use_marks { marks } else { None },
             separate_audio: self.separate && !self.simple && !self.audio_only,
             framing: if self.crop { Framing::Crop { offset: self.offset } } else { Framing::Fit },
+            fit_blur: (!self.crop && self.fit_blur).then(void_core::BlurFill::default),
             software_fallback: self.software_fallback,
             force_software: self.force_software,
             rate_mode,
@@ -804,8 +821,12 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.radio_value(&mut d.crop, true, "Crop to fill");
-                ui.radio_value(&mut d.crop, false, "Fit (black bars)");
+                ui.radio_value(&mut d.crop, false, "Fit the whole frame");
             });
+            if !d.crop {
+                ui.checkbox(&mut d.fit_blur, "Blurred background instead of black bars")
+                    .on_hover_text("Fills the bars with a blurred, enlarged copy of the picture.");
+            }
             if d.crop {
                 ui.add(egui::Slider::new(&mut d.offset, -1.0..=1.0).text("left to right"));
             }
@@ -862,6 +883,16 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
         }
     });
     ui.end_row();
+
+    label(ui, "Framing");
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut d.dual_fit, false, "Crop to fill");
+        ui.radio_value(&mut d.dual_fit, true, "Fit over a blurred background");
+    });
+    ui.end_row();
+    if d.dual_fit {
+        return;
+    }
 
     label(ui, "Crop window");
     ui.horizontal(|ui| {
@@ -1420,6 +1451,37 @@ mod tests {
         let mut audio = dual_dialog();
         audio.audio_only = true;
         assert_eq!(audio.jobs(&p, None, "clip").len(), 1, "audio has no picture to crop");
+    }
+
+    #[test]
+    fn fit_framing_can_fill_the_bars_with_a_blurred_background() {
+        let p = project();
+        let mut d = ExportDialog::default();
+        d.folder = "/v".into();
+        d.crop = false;
+        assert_eq!(d.settings(&p, None, "clip").fit_blur, None, "black bars by default");
+        d.fit_blur = true;
+        let s = d.settings(&p, None, "clip");
+        assert_eq!((s.framing, s.fit_blur), (Framing::Fit, Some(void_core::BlurFill::default())));
+        // Cropping has no bars to fill.
+        d.crop = true;
+        assert_eq!(d.settings(&p, None, "clip").fit_blur, None);
+        // The second version: fit with the blurred background instead of a crop.
+        let mut d = dual_dialog();
+        d.folder = "/v".into();
+        d.dual_fit = true;
+        let jobs = d.jobs(&p, None, "clip");
+        assert_eq!((jobs[1].framing, jobs[1].fit_blur), (Framing::Fit, Some(void_core::BlurFill::default())));
+        assert_eq!((jobs[0].framing, jobs[0].fit_blur), (Framing::Crop { offset: 0.0 }, None));
+        // Both survive prefs; older files have neither.
+        d.fit_blur = true;
+        let text = toml::to_string(&d.prefs()).unwrap();
+        let mut back = ExportDialog::default();
+        back.apply_prefs(&toml::from_str(&text).unwrap());
+        assert!(back.fit_blur && back.dual_fit);
+        let mut old = ExportDialog::default();
+        old.apply_prefs(&toml::from_str("path = \"/tmp/x.mp4\"").unwrap());
+        assert!(!old.fit_blur && !old.dual_fit);
     }
 
     #[test]

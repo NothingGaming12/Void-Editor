@@ -993,6 +993,74 @@ pub fn color(file: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Blurred-background benchmark projects from one clip in a vertical
+/// 1080x1920 project, at 60 and 120 fps timelines (ten 6 s shots back to
+/// back): `fill-plain-<fps>.void` (a 16:9 clip letterboxed on black, the
+/// baseline), `fill-on-<fps>.void` ("Fit with blurred background" on every
+/// shot) and `fill-many-<fps>.void` (the same on two layers: V2 carries
+/// scaled copies of the shots, also with the fill, and a vignette). For
+/// `void-editor fill-on-60.void --bench-play 25`, `--bench-scrub` and
+/// `export-project`.
+pub fn fill(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{BlurFill, Glow, Transform, Vignette};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let secs = |s: f64| Time::from_seconds(s);
+    let shots = 10usize;
+    let length = 6.0;
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!("wrote {} ({:.1} s)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+    for fps in [60i64, 120] {
+        let build = |video_min: usize, offset: f64, project: &mut Project, id| -> Vec<u64> {
+            let mut videos = vec![];
+            for i in 0..shots {
+                let at = secs(i as f64 * length);
+                let ids = project.place_source_at(id, at, video_min);
+                for t in &mut project.tracks {
+                    for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+                        c.source_in = secs(10.0 + offset + i as f64 * length);
+                        c.duration = secs(length);
+                    }
+                }
+                videos.extend(
+                    ids.into_iter()
+                        .filter(|id| project.clip(*id).is_some_and(|(t, _)| t.kind == void_core::TrackKind::Video)),
+                );
+            }
+            videos
+        };
+        let base = || {
+            let mut p = Project::new(void_core::Rational::new(fps, 1), 1080, 1920);
+            let id = p.add_source(src.clone());
+            let v1 = build(0, 0.0, &mut p, id);
+            (p, id, v1)
+        };
+        let fill = Some(BlurFill::default());
+        let (p, ..) = base();
+        write(p, &format!("fill-plain-{fps}"))?;
+        let (mut p, _, v1) = base();
+        p.set_blur_fill(&v1, fill);
+        write(p, &format!("fill-on-{fps}"))?;
+        let (mut p, id, v1) = base();
+        let v2 = build(1, 5.0, &mut p, id);
+        p.set_blur_fill(&v1, fill);
+        p.set_blur_fill(&v2, fill);
+        for c in p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).filter(|c| v2.contains(&c.id)) {
+            c.transform = Transform { x: 0.0, y: 0.28, scale: 0.45, opacity: 1.0 };
+        }
+        p.set_vignette(&v2, Some(Vignette { amount: 0.3, softness: 0.6 }));
+        p.set_glow(&v1, Some(Glow { threshold: 0.7, amount: 0.3, radius: 0.4 }));
+        write(p, &format!("fill-many-{fps}"))?;
+    }
+    Ok(())
+}
+
 /// Crop benchmark projects from one clip (60 s from the 10 s mark, 60 fps
 /// timeline): `crop.void` (the clip with its top and bottom 12 % cut off,
 /// letterbox style), `crop-cam.void` (the clip full frame on V1 and a second

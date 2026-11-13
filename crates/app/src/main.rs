@@ -21,6 +21,7 @@ mod crop_props;
 mod effects_props;
 mod export_ui;
 mod file_dialog;
+mod fill_props;
 mod frames;
 mod guides;
 mod history;

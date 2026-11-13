@@ -65,6 +65,7 @@ fn layer<'a>(data: &'a [u8], grade: Option<Grade>) -> Layer<'a> {
         vignette: None,
         grade,
         glow: None,
+        fill: None,
     }
 }
 

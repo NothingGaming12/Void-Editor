@@ -222,6 +222,7 @@ fn compositor_blends_layers() {
             vignette: None,
             grade: None,
             glow: None,
+            fill: None,
         },
         Layer {
             slot: 2,
@@ -242,6 +243,7 @@ fn compositor_blends_layers() {
             vignette: None,
             grade: None,
             glow: None,
+            fill: None,
         },
     ];
     let mut comp = Compositor::new();
@@ -268,6 +270,7 @@ fn compositor_blends_layers() {
             vignette: None,
             grade: None,
             glow: None,
+            fill: None,
         },
         Layer {
             slot: 3,
@@ -288,6 +291,7 @@ fn compositor_blends_layers() {
             vignette: None,
             grade: None,
             glow: None,
+            fill: None,
         },
     ];
     comp.draw(&device, &queue, &layers, W, H);

@@ -5,7 +5,7 @@ use void_core::file::{self, ExportPrefs, ViewState};
 use void_core::{
     AnimKind, BlurKind, BlurRegion, BlurShape, BuiltinCaptionStyle, CaptionItem, CaptionStyle, CaptionWord, ChromaKey,
 };
-use void_core::{ColorGrade, Glow, Highlight, LutUse, RampParams, RampPreset, TextAnim, Transform, Vignette};
+use void_core::{BlurFill, ColorGrade, Glow, Highlight, LutUse, RampParams, RampPreset, TextAnim, Transform, Vignette};
 use void_core::{
     Edge, Fingerprint, Project, ProjectFile, Rational, Source, SourceAudio, SourceVideo, Speed, StreamRef, TextAlign,
     TextClip, Time, TrackKind,
@@ -151,6 +151,8 @@ fn complex_project_round_trips_exactly() {
         dual_offset: 0.4,
         dual_resolution: "720x1280".into(),
         dual_bitrate_mbps: Some(9.0),
+        fit_blur: true,
+        dual_fit: true,
     });
     f.proxy_resolution = Some("540p".into());
     let text = file::to_string(&f);
@@ -828,4 +830,37 @@ fn version_17_file_migrates() {
         }
     }
     assert_eq!(file::from_str(&file::to_string(&f)).unwrap(), f);
+}
+
+#[test]
+fn version_18_file_migrates() {
+    // Saved by the real v18 build (main at 32527ab): `void-bench effects`
+    // key-blur (a keyed overlay on V1 and a blur block), paths rewritten to
+    // `/clips/`.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v18.void");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(!f.project.blurs.is_empty());
+    let clips = || f.project.tracks.iter().flat_map(|t| &t.clips);
+    assert!(clips().count() > 2);
+    assert!(clips().all(|c| c.blur_fill.is_none()), "old clips have no blurred background");
+    // Off writes nothing new, so an old project saves byte-for-byte what its own build wrote.
+    let text = file::to_string(&f);
+    assert!(!text.contains("blur_fill"));
+    assert!(f.export.is_none() || !f.export.as_ref().unwrap().fit_blur);
+    // On: saved, loaded back exactly, clamped when hand-edited.
+    let mut p = f.project.clone();
+    let id = p
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .find(|c| !c.is_text() && matches!(c.stream, StreamRef::Video))
+        .map(|c| c.id)
+        .unwrap();
+    assert!(p.set_blur_fill(&[id], Some(BlurFill { strength: 0.8, dim: 0.5, zoom: 1.5 })));
+    let back = file::from_str(&file::to_string(&ProjectFile { project: p.clone(), ..f.clone() })).unwrap().project;
+    assert_eq!(back, p);
+    assert_eq!(back.clip(id).unwrap().1.blur_fill, Some(BlurFill { strength: 0.8, dim: 0.5, zoom: 1.5 }));
+    let wild = file::to_string(&ProjectFile { project: p, ..f.clone() }).replace("zoom: 1.5", "zoom: 99.0");
+    assert_eq!(file::from_str(&wild).unwrap().project.clip(id).unwrap().1.blur_fill.unwrap().zoom, BlurFill::MAX_ZOOM);
 }

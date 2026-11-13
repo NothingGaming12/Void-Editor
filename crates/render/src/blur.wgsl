@@ -19,6 +19,9 @@ struct Params {
     cell: vec4<f32>,
     // Glow: threshold (luma), amount.
     glow: vec4<f32>,
+    // Fill: a layer's transition share (weight, dim, wipe flag) and its wipe mask.
+    mix: vec4<f32>,
+    wipe: vec4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -132,4 +135,47 @@ fn fs_glow_v(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_glow_add(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(textureSampleLevel(src, samp, in.uv, 0.0).rgb * params.glow.y, 0.0);
+}
+
+// Blurred background of a fitted clip. `fs_bg` lays the blurred copy (in
+// `src`, at a quarter of the size) over the target: colour times the
+// darkening `glow.x`, the layer's opacity `glow.y` and its share of a
+// transition (`mix`/`wipe`, as in yuv.wgsl `mixed`).
+@fragment
+fn fs_bg(in: VsOut) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(src, samp, in.uv, 0.0).rgb * params.glow.x * params.mix.y;
+    var w = params.glow.y * params.mix.x;
+    if params.mix.z > 0.5 {
+        w = w * smoothstep(0.0, 1.0, dot(in.uv, params.wipe.xy) + params.wipe.z);
+    }
+    var out = vec4<f32>(c, 1.0) * w;
+    if params.mix.w > 0.5 {
+        // One side of a transition pair: the layer is added over this, so
+        // leave out the part of the frame it covers (`cell` = its rectangle's
+        // corners in output UV, with a pixel of anti-aliasing).
+        let fw = max(fwidth(in.uv), vec2<f32>(1e-6));
+        let lo = clamp((in.uv - params.cell.xy) / fw + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        let hi = clamp((params.cell.zw - in.uv) / fw + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+        out = out * (1.0 - lo.x * lo.y * hi.x * hi.y * params.glow.y);
+    }
+    return out;
+}
+
+// Shorts "fit" bars: the finished picture (`src`, full size) scaled about the
+// output's centre by `cell.z` so that its canvas rectangle (`rect`, in
+// output UV) covers the output.
+@fragment
+fn fs_bg_cover(in: VsOut) -> @location(0) vec4<f32> {
+    let u = (in.uv - vec2<f32>(0.5)) / (params.rect.zw * params.cell.z) + vec2<f32>(0.5);
+    let s = params.rect.xy + u * params.rect.zw;
+    return vec4<f32>(textureSampleLevel(src, samp, s, 0.0).rgb, 1.0);
+}
+
+// The bars themselves: the blurred copy darkened by `glow.x`, wherever the
+// canvas rectangle (`rect`, anti-aliased like a region) isn't.
+@fragment
+fn fs_bg_bars(in: VsOut) -> @location(0) vec4<f32> {
+    let outside = 1.0 - mask(in.uv);
+    let c = textureSampleLevel(src, samp, in.uv, 0.0).rgb * params.glow.x;
+    return vec4<f32>(c, 1.0) * outside;
 }

@@ -110,6 +110,9 @@ struct StoredSettings {
     audio_format: String,
     audio_kbps: Option<u32>,
     audio_only: bool,
+    /// Blurred background in the bars of a fitted frame: `[strength, dim, zoom]`.
+    #[serde(default)]
+    fit_blur: Option<[f32; 3]>,
 }
 
 impl StoredSettings {
@@ -135,6 +138,7 @@ impl StoredSettings {
             audio_format: s.audio_format.key().into(),
             audio_kbps: s.audio_kbps,
             audio_only: s.audio_only,
+            fit_blur: s.fit_blur.map(|f| [f.strength, f.dim, f.zoom]),
         }
     }
 
@@ -159,6 +163,7 @@ impl StoredSettings {
             audio_format: AudioFormat::parse(&self.audio_format).unwrap_or_default(),
             audio_kbps: self.audio_kbps,
             audio_only: self.audio_only,
+            fit_blur: self.fit_blur.map(|[strength, dim, zoom]| void_core::BlurFill { strength, dim, zoom }),
         }
     }
 }
@@ -520,4 +525,24 @@ pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// Container of a path's extension (for tests and the UI).
 pub fn container_of(path: &Path) -> Option<Container> {
     path.extension().and_then(|e| Container::parse(&e.to_string_lossy()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_settings_keep_the_blurred_bars_and_old_files_have_none() {
+        let fill = void_core::BlurFill { strength: 0.4, dim: 0.2, zoom: 1.3 };
+        let s = ExportSettings { framing: Framing::Fit, fit_blur: Some(fill), ..Default::default() };
+        let back = StoredSettings::of(&s).settings();
+        assert_eq!((back.framing, back.fit_blur), (Framing::Fit, Some(fill)));
+        // An index written before the option existed has no such key.
+        let text = ron::to_string(&StoredSettings::of(&ExportSettings::default())).unwrap();
+        assert!(!text.is_empty());
+        let old = text.replace(",fit_blur:None", "");
+        assert!(!old.contains("fit_blur"));
+        let parsed: StoredSettings = ron::from_str(&old).unwrap();
+        assert_eq!(parsed.settings().fit_blur, None);
+    }
 }

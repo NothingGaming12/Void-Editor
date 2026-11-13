@@ -112,6 +112,7 @@ fn previewed(
             vignette: l.vignette,
             grade: l.grade.clone(),
             glow: l.glow,
+            fill: None,
         })
         .collect();
     let mut comp = Compositor::new();

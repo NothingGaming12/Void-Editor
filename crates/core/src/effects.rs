@@ -88,6 +88,43 @@ impl Default for Vignette {
     }
 }
 
+/// "Fit with blurred background": the clip is drawn fitted inside the frame
+/// (nothing cropped) over a blurred, scaled-to-fill copy of itself, so a
+/// 16:9 clip in a 9:16 project fills the screen. Evaluated by the shared
+/// compositor, so preview and export match.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlurFill {
+    /// How blurred the background is, 0 … 1.
+    pub strength: f32,
+    /// How much the background is darkened, 0 (not at all) … 1 (black).
+    pub dim: f32,
+    /// Extra enlargement of the background beyond covering the frame,
+    /// 1 … [`BlurFill::MAX_ZOOM`].
+    pub zoom: f32,
+}
+
+impl BlurFill {
+    /// Largest background zoom.
+    pub const MAX_ZOOM: f32 = 3.0;
+
+    /// Clamp every parameter (hand-edited files, drags).
+    pub fn clamped(self) -> BlurFill {
+        let d = BlurFill::default();
+        BlurFill {
+            strength: unit(self.strength, d.strength),
+            dim: unit(self.dim, d.dim),
+            zoom: if self.zoom.is_finite() { self.zoom.clamp(1.0, Self::MAX_ZOOM) } else { d.zoom },
+        }
+    }
+}
+
+impl Default for BlurFill {
+    fn default() -> Self {
+        BlurFill { strength: 0.6, dim: 0.35, zoom: 1.1 }
+    }
+}
+
 /// A soft bloom around the bright parts of a clip's picture: its pixels
 /// brighter than `threshold` are blurred and added on top of it.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -375,6 +412,14 @@ impl Project {
         self.set_on_video(ids, |c| std::mem::replace(&mut c.glow, glow) != glow)
     }
 
+    /// Set (or with `None` remove) the blurred-background fill of video
+    /// clips (text clips and audio are skipped). Returns whether anything
+    /// changed.
+    pub fn set_blur_fill(&mut self, ids: &[ClipId], fill: Option<BlurFill>) -> bool {
+        let fill = fill.map(BlurFill::clamped);
+        self.set_on_video(ids, |c| std::mem::replace(&mut c.blur_fill, fill) != fill)
+    }
+
     fn set_on_video(&mut self, ids: &[ClipId], mut f: impl FnMut(&mut crate::Clip) -> bool) -> bool {
         let mut changed = false;
         for t in self.tracks.iter_mut().filter(|t| t.kind == crate::TrackKind::Video) {
@@ -553,6 +598,24 @@ mod tests {
         p.set_blur(id, &empty);
         assert_eq!(p.blur(id).unwrap().regions.len(), 1, "a block keeps a region");
         assert!(!p.set_blur(id, &p.blur(id).unwrap().clone()), "unchanged");
+    }
+
+    #[test]
+    fn blur_fill_applies_to_video_clips_clamped_and_survives_splits() {
+        let mut p = Project::default();
+        let text = p.add_text(crate::TextClip::new("x"), secs(0.0), secs(1.0), 0);
+        assert!(!p.set_blur_fill(&[text], Some(BlurFill::default())), "text is skipped");
+        let s = p.add_source(crate::project::tests::src(1, 10.0));
+        let ids = p.append_source(s);
+        assert!(p.set_blur_fill(&ids, Some(BlurFill { strength: 4.0, dim: f32::NAN, zoom: 0.2 })));
+        let c = p.clip(ids[0]).unwrap().1;
+        assert_eq!(c.blur_fill, Some(BlurFill { strength: 1.0, dim: BlurFill::default().dim, zoom: 1.0 }));
+        assert!(p.clip(ids[1]).unwrap().1.blur_fill.is_none(), "audio is skipped");
+        assert!(!p.set_blur_fill(&ids, c.blur_fill), "unchanged");
+        let right = p.split(&[ids[0]], secs(5.0));
+        assert!(p.clip(right[0]).unwrap().1.blur_fill.is_some(), "both halves keep it");
+        assert!(p.set_blur_fill(&[ids[0]], None));
+        assert!(p.clip(ids[0]).unwrap().1.blur_fill.is_none());
     }
 
     #[test]

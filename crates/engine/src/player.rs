@@ -133,6 +133,8 @@ pub struct ShownLayer {
     /// The clip's vignette and glow (never on text).
     pub vignette: Option<void_core::Vignette>,
     pub glow: Option<void_core::Glow>,
+    /// The clip's blurred background (never on text).
+    pub blur_fill: Option<void_core::BlurFill>,
     /// The clip's colour grade with its LUT loaded (never on text).
     pub grade: Option<void_render::Grade>,
     /// One side of a transition: the group and weight for
@@ -164,6 +166,7 @@ fn layer_of(
         crop: clip.map_or(void_core::Crop::NONE, |c| c.crop),
         vignette: clip.and_then(|c| c.vignette),
         glow: clip.and_then(|c| c.glow),
+        blur_fill: clip.and_then(|c| c.blur_fill),
         grade: clip.and_then(|c| crate::grade_of(luts, c)),
         mix,
     }
@@ -801,6 +804,7 @@ impl Player {
                         crop: void_core::Crop::NONE,
                         vignette: None,
                         glow: None,
+                        blur_fill: None,
                         grade: None,
                         mix: None,
                     }]);

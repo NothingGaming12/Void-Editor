@@ -123,6 +123,7 @@ fn blended(
             vignette: None,
             grade: None,
             glow: None,
+            fill: None,
         }
     }
     let layers: Vec<Layer> = match transition {
@@ -244,6 +245,7 @@ fn previewed(
             vignette: None,
             grade: None,
             glow: None,
+            fill: None,
         })
         .collect();
     let mut comp = Compositor::new();
