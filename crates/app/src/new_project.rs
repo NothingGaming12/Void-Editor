@@ -107,9 +107,18 @@ impl Default for NewProjectDialog {
 }
 
 impl NewProjectDialog {
-    /// Open for a new project, starting in `folder`.
-    pub fn open_new(&mut self, folder: PathBuf) {
-        *self = Self { open: true, folder: folder.display().to_string(), ..Default::default() };
+    /// Open for a new project, starting in `folder` with the default `size`
+    /// and frame rate (Preferences > General).
+    pub fn open_new(&mut self, folder: PathBuf, size: (u32, u32), fps: i64) {
+        *self = Self {
+            open: true,
+            folder: folder.display().to_string(),
+            res: RESOLUTIONS.iter().position(|r| (r.1, r.2) == size).unwrap_or(RESOLUTIONS.len()),
+            custom: [size.0, size.1],
+            fps: FRAME_RATES.iter().position(|&f| f == fps).unwrap_or(FRAME_RATES.len()),
+            custom_fps: fps.max(1),
+            ..Default::default()
+        };
     }
 
     /// Open to edit the current project's resolution and frame rate.
@@ -340,7 +349,7 @@ mod tests {
     fn dialog_validates() {
         let dir = std::env::temp_dir();
         let mut d = NewProjectDialog::default();
-        d.open_new(dir.clone());
+        d.open_new(dir.clone(), (1920, 1080), 60);
         d.name = "Test".into();
         d.res = 4; // vertical
         d.fps = 2; // 30

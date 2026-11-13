@@ -42,11 +42,47 @@ pub struct AudioOutput {
     sample_rate: u32,
 }
 
+/// Output device chosen in the Preferences window (`None`: the system default).
+static PREFERRED_DEVICE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Open `name` (an [`output_device_names`] entry) from now on instead of the
+/// system default; `None` goes back to the default. Takes effect the next
+/// time an output is opened (at start-up). A device that is gone falls back
+/// to the default.
+pub fn set_preferred_device(name: Option<String>) {
+    *PREFERRED_DEVICE.lock() = name.filter(|n| !n.is_empty());
+}
+
+/// Names of the output devices of the default host (may take a moment: run
+/// it off the UI thread).
+pub fn output_device_names() -> Vec<String> {
+    let host = cpal::default_host();
+    let Ok(devices) = host.output_devices() else { return vec![] };
+    let mut names: Vec<String> = devices.filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect();
+    names.dedup();
+    names
+}
+
+fn output_device(host: &cpal::Host) -> Option<cpal::Device> {
+    let wanted = PREFERRED_DEVICE.lock().clone();
+    if let Some(name) = wanted {
+        let found = host
+            .output_devices()
+            .ok()
+            .and_then(|mut ds| ds.find(|d| d.description().is_ok_and(|desc| desc.name() == name)));
+        match found {
+            Some(d) => return Some(d),
+            None => log::warn!("audio output \"{name}\" not found; using the default device"),
+        }
+    }
+    host.default_output_device()
+}
+
 impl AudioOutput {
-    /// Open the default output device.
+    /// Open the output device: the preferred one ([`set_preferred_device`]), else the default.
     pub fn open() -> Result<Self> {
         let host = cpal::default_host();
-        let device = host.default_output_device().context("no audio output device")?;
+        let device = output_device(&host).context("no audio output device")?;
         let config = device.default_output_config()?;
         log::info!("audio output: {:?} {config:?}", device.id().ok());
         let shared = Arc::new(Shared {

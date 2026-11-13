@@ -80,6 +80,8 @@ roles!(
 pub struct Theme {
     pub name: String,
     pub roles: Roles,
+    /// The palette the roles were picked from (for swatches in Preferences).
+    pub palette: BTreeMap<String, Color32>,
     pub clip_fill_mix: f32,
     pub selection_alpha: f32,
     pub accent_fill_mix: f32,
@@ -107,21 +109,34 @@ impl Theme {
     /// Load the user theme over the built-in default. Errors are logged and the
     /// default is used, so a typo never stops the app from starting.
     pub fn load() -> Self {
-        let default = Self::parse(DEFAULT_THEME, None).expect("built-in theme is valid");
-        let Some(path) = Self::user_path().filter(|p| p.exists()) else { return default };
-        match std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|s| Self::parse(DEFAULT_THEME, Some(&s)))
-        {
-            Ok(t) => {
-                log::info!("theme: loaded \"{}\" from {}", t.name, path.display());
-                t
-            }
-            Err(e) => {
-                log::error!("theme {}: {e}; using built-in theme", path.display());
-                default
+        Self::load_with_accent("")
+    }
+
+    /// [`Theme::load`], then the accent chosen in Preferences on top (a
+    /// palette name from [`ACCENTS`]; empty = the theme file's own accent).
+    pub fn load_with_accent(accent: &str) -> Self {
+        let mut theme = Self::parse(DEFAULT_THEME, None).expect("built-in theme is valid");
+        let mut user = None;
+        if let Some(path) = Self::user_path().filter(|p| p.exists()) {
+            match std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|s| Self::parse(DEFAULT_THEME, Some(&s)).map(|t| (t, s)))
+            {
+                Ok((t, s)) => {
+                    log::info!("theme: loaded \"{}\" from {}", t.name, path.display());
+                    theme = t;
+                    user = Some(s);
+                }
+                Err(e) => log::error!("theme {}: {e}; using built-in theme", path.display()),
             }
         }
+        if let Some(combined) = with_accent(user.as_deref(), accent) {
+            match Self::parse(DEFAULT_THEME, Some(&combined)) {
+                Ok(t) => theme = t,
+                Err(e) => log::error!("accent {accent}: {e}"),
+            }
+        }
+        theme
     }
 
     /// The built-in theme, ignoring any user file.
@@ -157,6 +172,7 @@ impl Theme {
         Ok(Self {
             name: file.name.clone().unwrap_or_default(),
             roles: Roles::resolve(lookup)?,
+            palette: file.palette.iter().filter_map(|(k, v)| Some((k.clone(), parse_hex(v)?))).collect(),
             clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.3),
             selection_alpha: file.style.get("selection_alpha").copied().unwrap_or(0.2),
             accent_fill_mix: file.style.get("accent_fill_mix").copied().unwrap_or(0.25),
@@ -235,6 +251,35 @@ impl Theme {
     }
 }
 
+/// Accent presets offered in Preferences > Appearance: (palette name, label,
+/// palette name of its hover colour). Empty name = the theme's own.
+pub const ACCENTS: &[(&str, &str, &str)] = &[
+    ("", "Theme", ""),
+    ("mauve", "Mauve", "lavender"),
+    ("lavender", "Lavender", "mauve"),
+    ("blue", "Blue", "sky"),
+    ("sapphire", "Sapphire", "sky"),
+    ("teal", "Teal", "green"),
+    ("green", "Green", "teal"),
+    ("peach", "Peach", "yellow"),
+    ("pink", "Pink", "flamingo"),
+    ("red", "Red", "maroon"),
+];
+
+/// The user's theme text (or nothing) with `[roles] accent` / `accent_hover`
+/// set to the preset `name`; `None` for the theme's own accent.
+fn with_accent(user: Option<&str>, name: &str) -> Option<String> {
+    let (_, _, hover) = ACCENTS.iter().find(|(n, _, _)| !n.is_empty() && *n == name)?;
+    let mut doc = user.and_then(|u| u.parse::<toml_edit::DocumentMut>().ok()).unwrap_or_default();
+    if !doc.contains_table("roles") {
+        doc.insert("roles", toml_edit::table());
+    }
+    let roles = doc.get_mut("roles")?.as_table_mut()?;
+    roles.insert("accent", toml_edit::value(name));
+    roles.insert("accent_hover", toml_edit::value(*hover));
+    Some(doc.to_string())
+}
+
 /// `a` → `b` by `t` (0 = a, 1 = b), in gamma space (what designers expect).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
@@ -271,6 +316,20 @@ mod tests {
         assert_eq!(t.roles.accent, Color32::from_rgb(255, 0, 0));
         assert_eq!(t.roles.clip_audio, Color32::from_rgb(0xce, 0xf1, 0xcb));
         assert_eq!(t.roles.panel, Color32::from_rgb(0x18, 0x12, 0x24));
+    }
+
+    #[test]
+    fn accent_presets_override_the_theme_and_keep_user_roles() {
+        let user = "[roles]\nclip_audio = \"green\"\naccent = \"red\"\n";
+        let t = Theme::parse(DEFAULT_THEME, Some(&with_accent(Some(user), "blue").unwrap())).unwrap();
+        assert_eq!(t.roles.accent, Color32::from_rgb(0x98, 0xbe, 0xfb));
+        assert_eq!(t.roles.accent_hover, *t.palette.get("sky").unwrap());
+        assert_eq!(t.roles.clip_audio, Color32::from_rgb(0xce, 0xf1, 0xcb), "other user roles stay");
+        assert!(with_accent(Some(user), "").is_none(), "empty = the theme's own accent");
+        for (name, _, _) in ACCENTS.iter().filter(|a| !a.0.is_empty()) {
+            let t = Theme::parse(DEFAULT_THEME, Some(&with_accent(None, name).unwrap())).unwrap();
+            assert_eq!(Some(&t.roles.accent), t.palette.get(*name), "{name}");
+        }
     }
 
     #[test]

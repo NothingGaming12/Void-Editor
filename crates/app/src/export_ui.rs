@@ -72,7 +72,9 @@ pub struct ExportDialog {
     separate: bool,
     crop: bool,
     offset: f32,
-    software_fallback: bool,
+    pub(crate) software_fallback: bool,
+    /// Always encode in software (Preferences > Export > Encoder).
+    pub(crate) force_software: bool,
     /// Also export the other aspect as a second queued job.
     pub(crate) dual: bool,
     /// Crop window offset of the second version, -1..1.
@@ -139,6 +141,7 @@ impl Default for ExportDialog {
             crop: true,
             offset: 0.0,
             software_fallback: true,
+            force_software: false,
             dual: false,
             dual_offset: 0.0,
             dual_size: None,
@@ -385,7 +388,7 @@ impl ExportDialog {
             separate_audio: self.separate && !self.simple && !self.audio_only,
             framing: if self.crop { Framing::Crop { offset: self.offset } } else { Framing::Fit },
             software_fallback: self.software_fallback,
-            force_software: false,
+            force_software: self.force_software,
             rate_mode,
             audio_format,
             audio_kbps,
@@ -1080,8 +1083,9 @@ pub fn enqueue(
             n => format!("Added {n} exports to the queue"),
         });
     }
-    // Restored jobs wait for a decision: show them.
-    if app.queue.held() {
+    // Restored jobs wait for a decision: show them (and every new job, if
+    // Preferences > Export says so).
+    if app.queue.held() || (added > 0 && app.settings.queue_show_on_add) {
         app.show_queue = true;
     }
 }

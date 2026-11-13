@@ -112,9 +112,26 @@ impl Model {
     }
 }
 
+/// Folder chosen in the Preferences window (`None`: [`default_models_dir`]).
+static MODELS_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// The models folder: the one set with [`set_models_dir`], else
 /// `~/.local/share/void-editor/models`.
 pub fn models_dir() -> PathBuf {
+    MODELS_DIR.read().ok().and_then(|d| d.clone()).unwrap_or_else(default_models_dir)
+}
+
+/// `~/.local/share/void-editor/models`.
+pub fn default_models_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("models")
+}
+
+/// Use `dir` for models from now on (`None`: the default folder). Models are
+/// not moved; a download in progress keeps its folder.
+pub fn set_models_dir(dir: Option<PathBuf>) {
+    if let Ok(mut d) = MODELS_DIR.write() {
+        *d = dir;
+    }
 }
 
 /// A whisper.cpp model file starts with the magic `ggml` (stored little

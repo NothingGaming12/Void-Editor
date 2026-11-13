@@ -31,8 +31,10 @@ mod keymap;
 mod keymap_presets;
 mod markers_ui;
 mod new_project;
+mod opener;
 mod panels;
 mod pixels;
+mod prefs_ui;
 mod preview_handles;
 mod queue_ui;
 mod ramp_ui;
@@ -123,7 +125,9 @@ fn main() -> Result<()> {
                     max_audio_streams,
                     proxy_res,
                 )?;
-                app.use_proxies = !no_proxies;
+                if no_proxies {
+                    app.use_proxies = false;
+                }
                 app.bench_export = bench_export;
                 app.bench_autosave = bench_autosave;
                 app.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui));

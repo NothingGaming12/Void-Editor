@@ -127,18 +127,42 @@ pub fn scroll_style() -> egui::style::ScrollStyle {
     }
 }
 
+/// Appearance preferences that change sizes: text scale and compact spacing.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Look {
+    /// Multiplies the base text styles (body, buttons, numbers, headings).
+    pub font_scale: f32,
+    /// Tighter item spacing and button padding.
+    pub compact: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { font_scale: 1.0, compact: false }
+    }
+}
+
+/// Text scales offered in Preferences.
+pub const FONT_SCALES: &[f32] = &[0.9, 1.0, 1.1, 1.2, 1.3];
+
 /// Apply the theme's colours and this module's sizes to `ctx` (start-up and F5).
 pub fn apply(ctx: &egui::Context, theme: &Theme) {
+    apply_look(ctx, theme, Look::default());
+}
+
+/// [`apply`] with the appearance preferences.
+pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     let r = &theme.roles;
+    let f = look.font_scale.clamp(0.75, 1.5);
     let mut style = (*ctx.global_style()).clone();
     style.visuals = theme.visuals();
     style.visuals.text_options = text_options(style.visuals.text_options);
     style.text_styles = [
-        (TextStyle::Small, FontId::proportional(TEXT_MICRO)),
-        (TextStyle::Body, FontId::proportional(TEXT_BODY)),
-        (TextStyle::Button, FontId::proportional(TEXT_BODY)),
-        (TextStyle::Monospace, mono(TEXT_BODY - 0.5)),
-        (TextStyle::Heading, semibold(TEXT_TITLE)),
+        (TextStyle::Small, FontId::proportional(TEXT_MICRO * f)),
+        (TextStyle::Body, FontId::proportional(TEXT_BODY * f)),
+        (TextStyle::Button, FontId::proportional(TEXT_BODY * f)),
+        (TextStyle::Monospace, mono((TEXT_BODY - 0.5) * f)),
+        (TextStyle::Heading, semibold(TEXT_TITLE * f)),
     ]
     .into();
     style.drag_value_text_style = TextStyle::Monospace;
@@ -159,6 +183,12 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     s.combo_height = 320.0;
     s.tooltip_width = 380.0;
     s.scroll = scroll_style();
+    if look.compact {
+        s.item_spacing = Vec2::new(S4, S2);
+        s.button_padding = Vec2::new(S6, 1.0);
+        s.interact_size.y = CONTROL_H - 2.0;
+        s.window_margin = Margin::same(S8 as i8);
+    }
 
     let v = &mut style.visuals;
     let radius = CornerRadius::same(RADIUS as u8);
@@ -189,6 +219,21 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The appearance preferences scale text and tighten spacing; the default look is unchanged.
+    #[test]
+    fn looks_scale_text_and_spacing() {
+        let theme = Theme::load_default();
+        let ctx = egui::Context::default();
+        apply(&ctx, &theme);
+        let plain = ctx.global_style();
+        apply_look(&ctx, &theme, Look::default());
+        assert_eq!(ctx.global_style().text_styles, plain.text_styles);
+        apply_look(&ctx, &theme, Look { font_scale: 1.2, compact: true });
+        let big = ctx.global_style();
+        assert!((big.text_styles[&TextStyle::Body].size - TEXT_BODY * 1.2).abs() < 1e-4);
+        assert!(big.spacing.item_spacing.y < plain.spacing.item_spacing.y);
+    }
 
     /// Scroll bars take their own gutter: content never extends under them.
     #[test]
