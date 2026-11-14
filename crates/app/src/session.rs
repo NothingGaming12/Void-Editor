@@ -602,6 +602,11 @@ impl EditorApp {
 
     /// Forget all per-source background state (ids are per project).
     fn reset_media(&mut self) {
+        // Results still on their way (speech, file dialogs) belong to the
+        // old project (audit bug 14).
+        self.generation += 1;
+        self.dialogs.generation = self.generation;
+        self.sounds.stop_preview(&self.player);
         self.proxies.reset();
         self.captions.cancel_job();
         crate::camera_ui::stop(self, false);

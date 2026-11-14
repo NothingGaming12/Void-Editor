@@ -94,6 +94,10 @@ pub struct EditorApp {
     pub freeze: crate::frames::FreezeDialog,
     pub ramp: crate::ramp_ui::RampDialog,
     pub frame_job: Option<crate::frames::FrameJob>,
+    /// Bumped whenever another project replaces the open one (open, close,
+    /// new, restore). Background results tagged with an older value belong
+    /// to a project that is gone and are dropped (audit bug 14).
+    pub generation: u64,
     /// Media item selected in the media list (Delete removes it).
     pub media_selected: Option<SourceId>,
     /// Media waiting for "remove its clips too?" confirmation.
@@ -316,6 +320,7 @@ impl EditorApp {
             freeze: Default::default(),
             ramp: Default::default(),
             frame_job: None,
+            generation: 0,
             media_selected: None,
             pending_remove: None,
             pending_track_delete: None,
@@ -1236,8 +1241,13 @@ impl eframe::App for EditorApp {
         }
         // A background thread panicked: offer its crash report (bug 3).
         crate::report_ui::check_worker_panics(self);
-        if let Some((purpose, paths)) = self.dialogs.poll() {
-            self.on_dialog(purpose, paths, &ctx);
+        match self.dialogs.poll() {
+            Some(Ok((purpose, paths))) => self.on_dialog(purpose, paths, &ctx),
+            Some(Err(purpose)) => {
+                log::info!("dropped a file dialog answer ({purpose:?}) for a project that was closed");
+                self.status = Some("A different project is open now: the file dialog's choice was not used.".into());
+            }
+            None => {}
         }
         self.thumbs.ingest(&ctx, &self.thumb_worker);
         // Hand newly ready proxies to the player.
