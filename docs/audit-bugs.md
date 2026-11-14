@@ -21,19 +21,19 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 
 | # | Finding | Sev | Likelihood | Effort | How found |
 |---|---|---|---|---|---|
-| 1 | Frame rate 0 in a project or source panics on open | S1 | Low (needs a bad file or odd media) | S | Verified (ran) |
-| 2 | Width/height 0 (or out of range) panics in wgpu on open | S1 | Low | S | Verified (ran) |
+| 1 | Frame rate 0 in a project or source panics on open **(fixed, #51)** | S1 | Low (needs a bad file or odd media) | S | Verified (ran) |
+| 2 | Width/height 0 (or out of range) panics in wgpu on open **(fixed, #51)** | S1 | Low | S | Verified (ran) |
 | 3 | A panicking worker thread is never reported: export/queue stuck "Running", picture frozen | S1 | Low–medium | S–M | Reading |
 | 4 | Proxy cache has no size cap (13–37 GB per hour of footage) | S1 (disk full) | Medium–high for long-form | S | Reading |
 | 5 | Clearing proxy/reverse caches in Preferences while an export uses them | S1/S2 | Low | S | Reading |
-| 6 | Duplicate ids in a `.void` load silently; edits hit the wrong clip | S2 | Low | M | Verified (ran) |
+| 6 | Duplicate ids in a `.void` load silently; edits hit the wrong clip **(fixed, #51)** | S2 | Low | M | Verified (ran) |
 | 7 | An open live gesture (`live_before`) isn't closed by undo/redo/other edits, so undo can merge steps or restore a stale snapshot | S2 | Low–medium | S | Reading |
-| 8 | Time overflow on huge times: debug panic, release wraparound | S1 (debug) / S2 | Very low | S | Verified (ran) |
+| 8 | Time overflow on huge times: debug panic, release wraparound **(fixed, #51)** | S1 (debug) / S2 | Very low | S | Verified (ran) |
 | 9 | Two instances share the render queue, export registry and atomic-write temp names without locking | S2 | Low | M | Reading |
 | 10 | VFR / mis-reported `avg_frame_rate` drives frame maths (held frames, reverse ranges, proxies) | S2 | Medium for phone/screen captures | M–L | Verified (tool) for the bad rate; effect from reading |
-| 11 | Odd output sizes give a wrong NV12 layout (`w/2` vs FFmpeg's `ceil`) | S2 | Very low (hand-edited sizes only) | S | Reading |
+| 11 | Odd output sizes give a wrong NV12 layout (`w/2` vs FFmpeg's `ceil`) **(fixed, #51)** | S2 | Very low (hand-edited sizes only) | S | Reading |
 | 12 | Export frame rate is an integer everywhere; a 29.97/23.976 project exports at 30/24 | S2 | Low (New Project only offers integers) | M | Reading |
-| 13 | NaN/inf in floats (hand-edited files, zero-size preview) pass every `clamped()` | S3 | Very low | S | Reading |
+| 13 | NaN/inf in floats (hand-edited files, zero-size preview) pass every `clamped()` **(fixed, #51)** | S3 | Very low | S | Reading |
 | 14 | Background results land in the next project after Open/Close (speech, file-dialog answers) | S3 | Low | S | Reading |
 | 15 | Chapters `.txt` is written when the export *starts* and silently overwrites `<name>.txt` | S4 | Medium (whenever chapters are on) | S | Reading |
 | 16 | A hung decode probe leaves FFmpeg logging muted for the whole session | S4 | Very low | S | Reading |
@@ -45,11 +45,15 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 ## Findings
 
 ### 1. Frame rate 0 in a project or source panics on open (S1, verified)
+**Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
+
 - **Where:** `crates/core/src/time.rs:79` (`mul_div` divides by `fps.num`). `Project::repair` (`crates/core/src/project.rs:531`) never checks `frame_rate`, `Source.video.frame_rate`, `width` or `height`. `probe` (`crates/media/src/probe.rs:89`) stores `avg_frame_rate` as is, and `probe_source` (`crates/engine/src/lib.rs:101`) copies it into the `Source`. Only `VideoDecoder::open_with_threads` (`crates/media/src/decode.rs:76`) falls back to 60 for an invalid rate.
 - **Repro:** in `crates/core/tests/fixtures/v19.void`, change the project `frame_rate.num` to 0 and run `void-editor bad.void --screenshot x.ppm`: `panicked at crates/core/src/time.rs:79:29: attempt to divide by zero`, exit 101, crash file written. The same happens with a *source* `frame_rate: (num: 0, den: 0)` as soon as `Source::held` / `top_video_at` runs.
 - **Fix (S):** in `repair()`, replace an invalid project rate with 60/1 and an invalid source rate with the project rate. In `probe_source`, use `r_frame_rate` and then a 60/1 fallback when `avg_frame_rate` isn't valid (the same rule as the decoder). Add a fixture test.
 
 ### 2. Width/height 0 panics in wgpu on open (S1, verified)
+**Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
+
 - **Where:** `repair()` doesn't clamp `Project::width/height`. The compositor creates a 0×N texture, and wgpu's default error handler panics.
 - **Repro:** set `width: 0` in a v19 fixture and open it: `wgpu error: Validation Error ... Handling wgpu errors as fatal by default`, exit 101.
 - **Fix (S):** clamp to the New Project dialog's rules in `repair()` (16–8192, even). It also closes #11 for hand-edited sizes.
@@ -71,6 +75,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (S):** disable Clear for proxies/reverse while any export or queue job runs, or have `clear_dir` skip files in use. Use a cancel-and-wait for the proxy and reverse managers before deleting.
 
 ### 6. Duplicate ids load silently (S2, verified)
+**Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
+
 - **Where:** `repair()` bumps `next_id` past every id but never checks that ids are unique across clips, tracks, blocks, markers, ramps and transitions.
 - **Repro:** in the v19 fixture, change a clip `id: 5` to `id: 3` (the source's id): `file::from_str` returns Ok. `clip_mut(id)` then finds the first match. Edits, selection, links and undo target the wrong clip, and `prune_selection` can't tell the two apart.
 - **Fix (M):** in `repair()`, collect ids in one set and give every duplicate a new id from `next_id`, fixing the references (`link`, `Clip::ramp`, selection-free). Log a warning.
@@ -81,6 +87,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (S):** close any open live gesture (push it as its own step) at the start of `edit`, `apply_edited`, `undo`, `redo`, `jump_history` and on any selection change. Assert in debug that `live_before` is `None` there.
 
 ### 8. Time arithmetic overflow (S1 debug / S2 release, verified in a debug test)
+**Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
+
 - **Where:** `crates/core/src/time.rs:82-112` uses plain `+`/`-` on `i64`. `repair()` accepts any `start`/`duration`/`source_in`.
 - **Repro:** `start: 9223372036854775000` in a fixture, then `split_all_at`: `attempt to add with overflow` (debug). Release builds wrap silently. Negative durations also load (`duration: -42336000000` loads and plays as nothing).
 - **Fix (S):** clamp times in `repair()` to ±(some hours × 1000), drop clips with `duration <= 0` (or set them to one frame), and consider `saturating_add` in `Time`'s operators.
@@ -97,6 +105,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (M–L):** detect VFR at import (compare `r_frame_rate` and `avg_frame_rate`, or sample packet durations) and either convert on import (an intra CFR "optimized media", like the reverse render) or warn. Count frames from pts in reverse instead of assuming `hi−lo` × fps.
 
 ### 11. Odd output sizes give a wrong NV12 layout (S2, reading)
+**Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
+
 - **Where:** `crates/render/src/nv12.rs:111,133,173,175` size the UV plane `w/2 × h/2`. FFmpeg's rawvideo NV12 expects `ceil(w/2) × ceil(h/2)`. Decode already uses `div_ceil` (`frame.rs:92`, `video.rs:412`).
 - **Effect:** an odd export width/height would pipe frames of the wrong size, which means a garbled picture and frame-count failures. It can only happen through an odd project size from a hand-edited or old file (the dialogs enforce even sizes), "Match project" on such a project, or a future custom size.
 - **Fix (S):** enforce even sizes in `Preset::matching` and `repair()`, and assert even dimensions in `Nv12Converter`.
@@ -107,6 +117,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (M):** make `Preset.fps` a `Rational` (serde-compatible: accept an integer). Until then, refuse fractional project rates in `repair()` with a clear message.
 
 ### 13. NaN and infinity pass the clamps (S3, reading)
+**Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
+
 - **Where:** `Transform::clamped` (`project.rs:295`) and every other `f32::clamp`-based `clamped()`: `NaN.clamp(a, b)` is NaN. RON accepts `NaN`/`inf`. `preview_handles.rs:174` divides by `canvas.width()` without a floor.
 - **Effect:** a NaN reaches shader uniforms, so a layer vanishes or the frame turns black, with no message.
 - **Fix (S):** one helper `finite_or(x, default)` used by every `clamped()`, and `.max(1.0)` on the canvas sizes in drag maths.
