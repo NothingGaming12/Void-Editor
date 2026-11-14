@@ -185,10 +185,14 @@ fn unfinished_jobs_survive_a_restart_held_until_resumed() {
     let bytes = d.0.join("p.wav").metadata().unwrap().len();
     assert!((250_000..400_000).contains(&bytes), "{bytes}");
     // A restart now finds only the cancelled one; discarding drops waiting jobs.
+    // (The old queue goes first: two live queues on one folder are two
+    // windows, and the second one stays empty.)
+    drop(q);
     let mut q = RenderQueue::open(&q_dir);
     assert_eq!(q.jobs().len(), 1);
     assert!(!q.held());
     q.add(&p, "proj", wav_job(&d, "z.wav"), false).unwrap();
+    drop(q);
     let mut q = RenderQueue::open(&q_dir);
     assert!(q.held());
     q.discard_waiting();

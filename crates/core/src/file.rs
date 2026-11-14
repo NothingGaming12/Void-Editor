@@ -761,7 +761,7 @@ mod tests {
     /// (a second instance saving the same file), only those of dead ones.
     #[test]
     fn atomic_writes_keep_live_temps_and_sweep_dead_ones() {
-        let d = std::env::temp_dir().join(format!("void-atomic-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("void-atomic-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let target = d.join("p.void");
@@ -806,8 +806,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("void-atomic-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.void");
-        // A temp file left by a crash mid-write.
-        std::fs::write(dir.join(".p.void.tmp-1"), b"torn").unwrap();
+        // A temp file left by a crash mid-write (of a process that is gone:
+        // pid 1 would be alive, and live writers' temps are kept).
+        std::fs::write(dir.join(".p.void.tmp-4000000000"), b"torn").unwrap();
         write_atomic(&path, b"one").unwrap();
         write_atomic(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
