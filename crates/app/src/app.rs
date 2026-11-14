@@ -283,11 +283,15 @@ impl EditorApp {
             show_history: false,
             proxies: {
                 let ctx = cc.egui_ctx.clone();
-                ProxyManager::new(proxy_res, move || ctx.request_repaint())
+                let m = ProxyManager::new(proxy_res, move || ctx.request_repaint());
+                m.set_cache_limit(settings.proxy_cache_limit());
+                m
             },
             reverse: {
                 let ctx = cc.egui_ctx.clone();
-                void_engine::ReverseManager::new(move || ctx.request_repaint())
+                let m = void_engine::ReverseManager::new(move || ctx.request_repaint());
+                m.set_cache_limit(settings.reverse_cache_limit());
+                m
             },
             reverse_changes: None,
             proxy_changes: None,

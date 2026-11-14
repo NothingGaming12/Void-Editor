@@ -393,6 +393,20 @@ pub const ITEMS: &[Item] = &[
         "sfx sound effects library folder",
     ),
     // Storage
+    row(
+        S::Storage,
+        "proxy_cache_gb",
+        "Proxy cache limit",
+        "Least recently used proxies are deleted beyond this (never the open project's)",
+        "cache size limit disk space proxy gb full",
+    ),
+    row(
+        S::Storage,
+        "reverse_cache_gb",
+        "Reverse render cache limit",
+        "Least recently used reversed clip renders are deleted beyond this (never the open project's)",
+        "cache size limit disk space reverse reversed gb full",
+    ),
     block(row(S::Storage, "cache_proxies", "Proxies", "", "cache disk space clear proxy")),
     block(row(S::Storage, "cache_reverse", "Reverse renders", "", "cache disk space clear reversed")),
     block(row(S::Storage, "cache_peaks", "Waveforms", "", "cache disk space clear peaks audio")),
@@ -485,6 +499,8 @@ plain_fields!(
     project_folder,
     autosave_seconds,
     recent_projects,
+    proxy_cache_gb,
+    reverse_cache_gb,
     language,
     proxy_resolution,
     decoder,
@@ -1055,6 +1071,11 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     if s.audio_scrub != before.audio_scrub {
         app.player.set_audio_scrub(s.audio_scrub);
     }
+    if s.proxy_cache_gb != before.proxy_cache_gb || s.reverse_cache_gb != before.reverse_cache_gb {
+        app.proxies.set_cache_limit(s.proxy_cache_limit());
+        app.reverse.set_cache_limit(s.reverse_cache_limit());
+        app.prefs.sizes_stale = true;
+    }
     if s.use_proxies != before.use_proxies && app.use_proxies != s.use_proxies {
         app.use_proxies = s.use_proxies;
         app.proxy_changes = None;
@@ -1204,6 +1225,20 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             let mut v = s.autosave_seconds;
             if number(ui, &mut v, 5..=3600, " s", 1.0, 0) {
                 change(app, &ctx, |s| s.autosave_seconds = v);
+            }
+        }
+        "proxy_cache_gb" => {
+            let mut v = s.proxy_cache_gb;
+            let range = crate::settings::CACHE_GB_MIN..=crate::settings::CACHE_GB_MAX;
+            if number(ui, &mut v, range, " GB", 0.5, 0) {
+                change(app, &ctx, |s| s.proxy_cache_gb = v);
+            }
+        }
+        "reverse_cache_gb" => {
+            let mut v = s.reverse_cache_gb;
+            let range = crate::settings::CACHE_GB_MIN..=crate::settings::CACHE_GB_MAX;
+            if number(ui, &mut v, range, " GB", 0.5, 0) {
+                change(app, &ctx, |s| s.reverse_cache_gb = v);
             }
         }
         "recent_projects" => {
@@ -1731,10 +1766,16 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
             format!("{} sources", app.project.sources.len()),
             "Kept in memory while a project is open (never on disk); Clear rebuilds them",
         ),
-        "cache_proxies" => (String::new(), "Clear deletes every proxy; the open project's are built again"),
-        "cache_reverse" => {
-            (String::new(), "Clear deletes every render; the open project's reversed clips render again")
-        }
+        "cache_proxies" => (
+            String::new(),
+            "Clear deletes every proxy (playback switches to the originals and the open project's are built again); \
+             files a running build or export is using are kept",
+        ),
+        "cache_reverse" => (
+            String::new(),
+            "Clear deletes every render (the open project's reversed clips render again); renders a running export \
+             is reading are kept",
+        ),
         "cache_peaks" => (String::new(), "Waveform peak files; rebuilt when a source is next opened"),
         "cache_queue" => {
             (String::new(), "Snapshots of queued exports; Clear removes finished, failed and cancelled jobs")
@@ -1742,10 +1783,16 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
         "cache_sounds" => (String::new(), "Index of the Sounds tab folder; rebuilt at the next scan"),
         _ => (String::new(), ""),
     };
+    let limit = match key {
+        "cache_proxies" => Some(app.settings.proxy_cache_limit()),
+        "cache_reverse" => Some(app.settings.reverse_cache_limit()),
+        _ => None,
+    };
     let size = if path.is_some() {
-        match app.prefs.sizes.get(key) {
-            Some(b) => bytes_label(*b),
-            None => "…".to_string(),
+        match (app.prefs.sizes.get(key), limit) {
+            (Some(b), Some(l)) => format!("{} of {}", bytes_label(*b), bytes_label(l)),
+            (Some(b), None) => bytes_label(*b),
+            (None, _) => "…".to_string(),
         }
     } else {
         size
@@ -1760,7 +1807,7 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
             r.text,
         );
         ui.add_sized(
-            [110.0, ui.spacing().interact_size.y],
+            [150.0, ui.spacing().interact_size.y],
             egui::Label::new(RichText::new(size).font(crate::style::mono(crate::style::TEXT_SMALL)).color(r.text)),
         );
         let busy = key == "cache_queue" && app.queue.running();
@@ -1789,11 +1836,24 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
 }
 
 /// Clear one cache, then rebuild what the open project needs.
+///
+/// Proxies and reverse renders (audit bug 5): the running build is aborted
+/// and playback is switched to the originals first, so nothing in this
+/// program is reading what is deleted; files an export or the render queue
+/// holds ([`void_engine::disk_cache::hold`]) and partial files a build is
+/// still writing are kept and the message says so.
 fn clear_cache(app: &mut EditorApp, key: &str) {
+    let mut kept = 0;
+    let mut swept = |r: std::io::Result<void_engine::disk_cache::Swept>| {
+        r.map(|s| {
+            kept = s.kept;
+        })
+    };
     let result = match key {
         "cache_proxies" => {
             app.proxies.reset();
-            let r = clear_dir(app.proxies.cache_dir());
+            app.player.set_proxies(Default::default(), app.use_proxies);
+            let r = swept(void_engine::disk_cache::clear(app.proxies.cache_dir(), &|_| false));
             for src in app.project.sources.clone() {
                 app.proxies.request(&src);
             }
@@ -1802,7 +1862,8 @@ fn clear_cache(app: &mut EditorApp, key: &str) {
         }
         "cache_reverse" => {
             app.reverse.reset();
-            let r = clear_dir(app.reverse.cache_dir());
+            app.player.set_reversed(vec![]);
+            let r = swept(void_engine::disk_cache::clear(app.reverse.cache_dir(), &|_| false));
             app.reverse.request(&app.project);
             app.reverse_changes = None;
             app.refresh_reverse_pending();
@@ -1830,6 +1891,11 @@ fn clear_cache(app: &mut EditorApp, key: &str) {
         },
     };
     app.prefs.message = Some(match result {
+        Ok(()) if kept > 0 => format!(
+            "Cleared, except {kept} file{} in use by a running export or build (cleared next time, or remove them \
+             once it ends).",
+            if kept == 1 { "" } else { "s" }
+        ),
         Ok(()) => "Cleared.".to_string(),
         Err(e) => format!("Couldn't clear everything: {e}"),
     });
@@ -2072,6 +2138,8 @@ mod tests {
         s.compact = true;
         s.update_check = false;
         s.crash_ask = false;
+        s.proxy_cache_gb = 99;
+        s.reverse_cache_gb = 98;
         s.export.simple = false;
         s.export.quality = "high".into();
         s.export.resolution = "1080x1920".into();

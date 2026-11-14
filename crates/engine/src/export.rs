@@ -729,14 +729,18 @@ fn run(
     // Reversed clips export from their renders (the very files the preview
     // plays), so any that are missing are made first.
     let rewritten;
+    let _holds: Vec<crate::disk_cache::InUse>;
     let project: &Project = if project.tracks.iter().any(|t| t.clips.iter().any(|c| c.reverse)) {
         progress.lock().reversing = Some(0.0);
         notify();
-        let ready = crate::reverse::render_all(project, &|| cancel.load(Ordering::Relaxed), &|f| {
+        // The renders stay held (safe from Clear and eviction) until the
+        // export ends.
+        let (ready, holds) = crate::reverse::render_all_held(project, &|| cancel.load(Ordering::Relaxed), &|f| {
             progress.lock().reversing = Some(f);
             notify();
         })
         .context("rendering the reversed clips")?;
+        _holds = holds;
         rewritten = crate::reverse::rewrite(Arc::new(project.clone()), &ready);
         if rewritten.tracks.iter().any(|t| t.clips.iter().any(|c| c.reverse)) {
             bail!("a reversed clip has no render");
