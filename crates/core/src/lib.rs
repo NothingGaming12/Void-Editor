@@ -16,6 +16,7 @@ pub mod lut;
 pub mod markers;
 pub mod project;
 pub mod ramp;
+pub mod repair;
 pub mod shake;
 pub mod shape;
 pub mod text;
@@ -40,6 +41,7 @@ pub use project::{
     TrackId, TrackKind, Transform, VideoHit, VideoKind,
 };
 pub use ramp::{RampError, RampId, RampParams, RampPreset, SpeedRamp, ramp_window};
+pub use repair::{DEFAULT_FPS, MAX_DIM, MIN_DIM, finite_or, sane_dim};
 pub use shake::{
     DEFAULT_SHAKE_SECONDS, MAX_SHAKE_EDGE, MAX_SHAKE_HZ, MIN_SHAKE_HZ, ShakeBlock, ShakeId, ShakeView, cover_scale,
 };

@@ -233,7 +233,35 @@ impl Settings {
 
     /// Parse a settings file (missing keys take defaults; unknown keys go to `extra`).
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
+        toml::from_str::<Self>(text).map(Self::sanitized)
+    }
+
+    /// Every number finite and in range: TOML accepts `nan` and `inf`, and a
+    /// hand-edited file can hold anything. Bad values take the default.
+    pub fn sanitized(mut self) -> Self {
+        let d = Self::default();
+        let f64_in = |x: f64, lo: f64, hi: f64, d: f64| if x.is_finite() { x.clamp(lo, hi) } else { d };
+        self.image_seconds = f64_in(self.image_seconds, 0.1, 3600.0, d.image_seconds);
+        self.transition_seconds = f64_in(self.transition_seconds, 0.05, 60.0, d.transition_seconds);
+        self.silence_threshold_db = if self.silence_threshold_db.is_finite() {
+            self.silence_threshold_db.clamp(-120.0, 0.0)
+        } else {
+            d.silence_threshold_db
+        };
+        self.silence_min_seconds = f64_in(self.silence_min_seconds, 0.0, 600.0, d.silence_min_seconds);
+        self.silence_padding_seconds = f64_in(self.silence_padding_seconds, 0.0, 60.0, d.silence_padding_seconds);
+        self.freeze_seconds = f64_in(self.freeze_seconds, 0.1, 600.0, d.freeze_seconds);
+        self.fade_seconds = f64_in(self.fade_seconds, 0.0, 60.0, d.fade_seconds);
+        self.ui_scale = if self.ui_scale.is_finite() { self.ui_scale.clamp(0.5, 3.0) } else { d.ui_scale };
+        self.font_scale = if self.font_scale.is_finite() { self.font_scale.clamp(0.75, 1.5) } else { d.font_scale };
+        self.project_width = void_core::sane_dim(self.project_width, d.project_width);
+        self.project_height = void_core::sane_dim(self.project_height, d.project_height);
+        if !void_core::Rational::new(self.project_fps, 1).is_sane_fps() {
+            self.project_fps = d.project_fps;
+        }
+        self.export = std::mem::take(&mut self.export).sanitized();
+        self.ramp = self.ramp.clamped();
+        self
     }
 
     /// The file's text: known keys and the unknown ones kept in `extra`.
@@ -270,6 +298,32 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn non_finite_and_absurd_numbers_are_sanitised() {
+        let text = "image_seconds = nan\ntransition_seconds = inf\nsilence_threshold_db = -inf\n\
+                    freeze_seconds = -1.0\nfade_seconds = nan\nui_scale = nan\nfont_scale = 99.0\n\
+                    project_width = 0\nproject_height = 4000000000\nproject_fps = 0\n\
+                    [export]\ncrop_offset = nan\nsize_limit_mb = inf\n";
+        let s = Settings::from_toml(text).unwrap();
+        let d = Settings::default();
+        assert_eq!(s.image_seconds, d.image_seconds);
+        assert_eq!(s.transition_seconds, d.transition_seconds);
+        assert_eq!(s.silence_threshold_db, d.silence_threshold_db);
+        assert_eq!(s.freeze_seconds, 0.1);
+        assert_eq!(s.fade_seconds, d.fade_seconds);
+        assert_eq!(s.ui_scale, d.ui_scale);
+        assert_eq!(s.font_scale, 1.5);
+        assert_eq!((s.project_width, s.project_height, s.project_fps), (1920, 8192, d.project_fps));
+        assert_eq!((s.export.crop_offset, s.export.size_limit_mb), (0.0, d.export.size_limit_mb));
+    }
+
+    #[test]
+    fn garbage_settings_are_an_error_not_a_panic() {
+        for text in ["\0\0", "= = =", "image_seconds = \"x\"", "[[[", "project_fps = 1e999"] {
+            let _ = Settings::from_toml(text);
+        }
+    }
+
     use super::*;
 
     #[test]

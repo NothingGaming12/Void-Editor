@@ -70,8 +70,11 @@ impl Nv12Converter {
         }
     }
 
-    /// Convert `rgb` (the renderer's output texture, even dimensions) and read
-    /// it back into `out` as tightly packed NV12: Y plane, then interleaved CbCr.
+    /// Convert `rgb` (the renderer's output texture) and read it back into `out`
+    /// as tightly packed NV12: Y plane, then interleaved CbCr. The chroma
+    /// plane is `ceil(w/2) x ceil(h/2)`, as FFmpeg's rawvideo NV12 expects, so
+    /// an odd size still has the right layout (export rounds sizes to even
+    /// before it gets here, see `void_engine::export::even_dim`).
     pub fn convert(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rgb: &wgpu::Texture, out: &mut Vec<u8>) {
         let (w, h) = (rgb.width(), rgb.height());
         if self.targets.as_ref().is_none_or(|t| t.width != w || t.height != h) {
@@ -108,7 +111,7 @@ impl Nv12Converter {
             pass.draw(0..3, 0..1);
         }
         for (tex, buf, stride, (tw, th)) in
-            [(&t.y, &t.y_buf, t.y_stride, (w, h)), (&t.uv, &t.uv_buf, t.uv_stride, (w / 2, h / 2))]
+            [(&t.y, &t.y_buf, t.y_stride, (w, h)), (&t.uv, &t.uv_buf, t.uv_stride, (w.div_ceil(2), h.div_ceil(2)))]
         {
             enc.copy_texture_to_buffer(
                 tex.as_image_copy(),
@@ -129,8 +132,9 @@ impl Nv12Converter {
         uvs.map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         out.clear();
-        out.reserve((w * h * 3 / 2) as usize);
-        for (slice, stride, row_bytes, rows) in [(&ys, t.y_stride, w, h), (&uvs, t.uv_stride, w, h / 2)] {
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        out.reserve((w * h + 2 * cw * ch) as usize);
+        for (slice, stride, row_bytes, rows) in [(&ys, t.y_stride, w, h), (&uvs, t.uv_stride, 2 * cw, ch)] {
             let data = slice.get_mapped_range().expect("mapped");
             for r in 0..rows as usize {
                 out.extend_from_slice(&data[r * stride as usize..][..row_bytes as usize]);
@@ -157,7 +161,8 @@ impl Targets {
         };
         let align =
             |bytes: u32| bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let (y_stride, uv_stride) = (align(w), align(w));
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (y_stride, uv_stride) = (align(w), align(2 * cw));
         let buf = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -170,9 +175,9 @@ impl Targets {
             width: w,
             height: h,
             y: tex("nv12 y", w, h, wgpu::TextureFormat::R8Unorm),
-            uv: tex("nv12 uv", w / 2, h / 2, wgpu::TextureFormat::Rg8Unorm),
+            uv: tex("nv12 uv", cw, ch, wgpu::TextureFormat::Rg8Unorm),
             y_buf: buf("nv12 y readback", (y_stride * h) as u64),
-            uv_buf: buf("nv12 uv readback", (uv_stride * h / 2) as u64),
+            uv_buf: buf("nv12 uv readback", (uv_stride * ch) as u64),
             y_stride,
             uv_stride,
         }

@@ -160,6 +160,19 @@ pub struct ViewState {
     pub scroll_y: f32,
 }
 
+impl ViewState {
+    /// Finite values in range (a hand-edited file could hold NaN or huge numbers).
+    pub fn sanitized(mut self) -> Self {
+        let d = Self::default();
+        self.playhead = self.playhead.bounded().max(Time::ZERO);
+        self.px_per_sec =
+            if self.px_per_sec.is_finite() { self.px_per_sec.clamp(0.001, 100_000.0) } else { d.px_per_sec };
+        self.scroll = if self.scroll.is_finite() { self.scroll.clamp(0.0, 3.6e6) } else { 0.0 };
+        self.scroll_y = if self.scroll_y.is_finite() { self.scroll_y.max(0.0) } else { 0.0 };
+        self
+    }
+}
+
 impl Default for ViewState {
     fn default() -> Self {
         Self { playhead: Time::ZERO, px_per_sec: 20.0, scroll: 0.0, scroll_y: 0.0 }
@@ -229,6 +242,22 @@ pub struct ExportPrefs {
     pub size_limit_choice: String,
     /// The custom limit in MB (1 MB = 1 000 000 bytes).
     pub size_limit_mb: f32,
+}
+
+impl ExportPrefs {
+    /// Finite values in range (a hand-edited file could hold NaN or infinity).
+    pub fn sanitized(mut self) -> Self {
+        let d = Self::default();
+        let unit = |x: f32| if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 };
+        self.crop_offset = unit(self.crop_offset);
+        self.dual_offset = unit(self.dual_offset);
+        let rate = |x: Option<f32>| x.filter(|v| v.is_finite() && *v > 0.0).map(|v| v.min(1000.0));
+        self.bitrate_mbps = rate(self.bitrate_mbps);
+        self.dual_bitrate_mbps = rate(self.dual_bitrate_mbps);
+        self.size_limit_mb =
+            if self.size_limit_mb.is_finite() { self.size_limit_mb.clamp(0.1, 1.0e6) } else { d.size_limit_mb };
+        self
+    }
 }
 
 impl Default for ExportPrefs {
@@ -381,8 +410,16 @@ pub fn to_string(file: &ProjectFile) -> String {
     format!("{HEADER}{body}\n")
 }
 
-/// Parse any supported version, migrating to the current schema.
+/// Parse any supported version, migrating to the current schema. Anything
+/// that had to be repaired is dropped silently; see [`from_str_notes`].
 pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
+    from_str_notes(s).map(|(f, _)| f)
+}
+
+/// Like [`from_str`], and also returns a note for each repair made to a
+/// damaged file (see [`crate::repair`]). Never panics on malformed input: it
+/// returns an error, or a repaired project.
+pub fn from_str_notes(s: &str) -> Result<(ProjectFile, Vec<String>), FileError> {
     #[derive(Deserialize)]
     struct Header {
         version: u32,
@@ -396,7 +433,7 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         None => ron::from_str::<Header>(s).map_err(parse)?.version,
     };
     match version {
-        1 => Ok(ron::from_str::<v1::File>(s).map_err(parse)?.migrate()),
+        1 => Ok((ron::from_str::<v1::File>(s).map_err(parse)?.migrate(), vec![])),
         // v2 → v3 only added clip `speed` (default normal) and `keep_pitch`
         // (default on); v3 → v4 only added text clips (`Clip::text`, absent
         // by default); v4 → v5 only added the zoom lane (`Project::zooms`,
@@ -420,8 +457,10 @@ pub fn from_str(s: &str) -> Result<ProjectFile, FileError> {
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;
-            file.project.repair();
-            Ok(file)
+            file.view = file.view.sanitized();
+            file.export = file.export.map(ExportPrefs::sanitized);
+            let notes = file.project.repair();
+            Ok((file, notes))
         }
         v if v > VERSION => Err(FileError::Newer(v)),
         v => Err(FileError::Unknown(v)),
@@ -442,7 +481,12 @@ fn peek_version(s: &str) -> Option<u32> {
 
 /// Read and parse a project file.
 pub fn load(path: &Path) -> Result<ProjectFile, FileError> {
-    from_str(&std::fs::read_to_string(path)?)
+    load_notes(path).map(|(f, _)| f)
+}
+
+/// Read and parse a project file, with the notes of [`from_str_notes`].
+pub fn load_notes(path: &Path) -> Result<(ProjectFile, Vec<String>), FileError> {
+    from_str_notes(&std::fs::read_to_string(path)?)
 }
 
 /// Write `bytes` to `path` atomically: a temp file in the same folder is

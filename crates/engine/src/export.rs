@@ -243,6 +243,14 @@ impl Quality {
     }
 }
 
+/// An output width or height the encoders accept: clamped to 16..=16384 and
+/// rounded down to even (NV12 and H.264/HEVC chroma need even sizes). Every
+/// export size goes through this, so a hand-edited or odd size can never
+/// reach the NV12 converter or `ffmpeg`.
+pub fn even_dim(v: u32) -> u32 {
+    v.clamp(16, 16384) & !1
+}
+
 /// Output size and frame rate.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Preset {
@@ -277,6 +285,7 @@ impl Preset {
     /// The project's own size and frame rate. Bitrate scales from the 1080p60
     /// default by pixel count and by (fps/60)^0.77 (120 fps → 1.7×, as above).
     pub fn matching(width: u32, height: u32, fps: i64) -> Preset {
+        let (width, height) = (even_dim(width), even_dim(height));
         let scale = (width as f64 * height as f64) / (1920.0 * 1080.0) * (fps.max(1) as f64 / 60.0).powf(0.77);
         let kbps = |base: f64| ((base * scale).round() as u32).clamp(2_000, 200_000);
         Preset {
@@ -476,7 +485,15 @@ impl ExportJob {
 }
 
 /// Start exporting `project` in the background. `notify` is called on progress.
-pub fn start_export(project: Arc<Project>, settings: ExportSettings, notify: impl Fn() + Send + 'static) -> ExportJob {
+pub fn start_export(
+    project: Arc<Project>,
+    mut settings: ExportSettings,
+    notify: impl Fn() + Send + 'static,
+) -> ExportJob {
+    // Odd or absurd sizes never reach the NV12 converter or ffmpeg.
+    settings.preset.width = even_dim(settings.preset.width);
+    settings.preset.height = even_dim(settings.preset.height);
+    settings.preset.fps = settings.preset.fps.clamp(1, 1000);
     let progress = Arc::new(Mutex::new(ExportProgress {
         phase: Phase::Preparing,
         frames_done: 0,
@@ -1568,6 +1585,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(export_range(&p, &s), (Time::ZERO, Time::ZERO), "empty project");
+    }
+
+    #[test]
+    fn output_sizes_are_made_even() {
+        assert_eq!(even_dim(1921), 1920);
+        assert_eq!(even_dim(0), 16);
+        assert_eq!(even_dim(u32::MAX), 16384);
+        let p = Preset::matching(1081, 1919, 60);
+        assert_eq!((p.width, p.height), (1080, 1918));
     }
 
     #[test]

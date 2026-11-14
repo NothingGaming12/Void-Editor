@@ -8,6 +8,7 @@
 use crate::effects::{BlurBlock, BlurFill, ChromaKey, Glow, Vignette};
 use crate::file::Fingerprint;
 use crate::markers::Marker;
+use crate::repair::finite_or;
 use crate::text::TextClip;
 use crate::transition::Transition;
 use crate::zoom::ZoomBlock;
@@ -232,12 +233,12 @@ impl Speed {
 
     /// Source time covered by `timeline` time at this speed (floor).
     pub fn source_span(self, timeline: Time) -> Time {
-        Time((timeline.0 as i128 * self.0.num as i128).div_euclid(self.0.den as i128) as i64)
+        Time(crate::time::mul_div(timeline.0, self.0.num as i128, self.0.den as i128))
     }
 
     /// Timeline time needed to play `source` time at this speed (floor).
     pub fn timeline_span(self, source: Time) -> Time {
-        Time((source.0 as i128 * self.0.den as i128).div_euclid(self.0.num as i128) as i64)
+        Time(crate::time::mul_div(source.0, self.0.den as i128, self.0.num as i128))
     }
 
     /// The next step up (`faster`) or down from [`STEPS`](Self::STEPS).
@@ -294,10 +295,10 @@ impl Transform {
     /// Clamp to sane ranges (hand-edited files, extreme drags).
     pub fn clamped(self) -> Transform {
         Transform {
-            x: self.x.clamp(-4.0, 4.0),
-            y: self.y.clamp(-4.0, 4.0),
-            scale: self.scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE),
-            opacity: self.opacity.clamp(0.0, 1.0),
+            x: finite_or(self.x, 0.0).clamp(-4.0, 4.0),
+            y: finite_or(self.y, 0.0).clamp(-4.0, 4.0),
+            scale: finite_or(self.scale, 1.0).clamp(Self::MIN_SCALE, Self::MAX_SCALE),
+            opacity: finite_or(self.opacity, 1.0).clamp(0.0, 1.0),
         }
     }
 }
@@ -493,7 +494,12 @@ impl Default for Project {
 }
 
 impl Project {
+    /// A new project. A frame rate or size outside what the editor supports
+    /// (see [`crate::repair`]) is replaced by the nearest valid one, so a
+    /// project can never be created that would crash the renderer.
     pub fn new(frame_rate: Rational, width: u32, height: u32) -> Self {
+        let frame_rate = if frame_rate.is_sane_fps() { frame_rate } else { crate::repair::DEFAULT_FPS };
+        let (width, height) = (crate::repair::sane_dim(width, 1920), crate::repair::sane_dim(height, 1080));
         let mut p = Self {
             frame_rate,
             width,
@@ -524,55 +530,8 @@ impl Project {
         self.next_id = next;
     }
 
-    /// Make a loaded project consistent: clips sorted per track, speeds in
-    /// range, and the id counter past every id in use (a hand-edited file
-    /// can't cause id reuse).
-    /// Never drops anything.
-    pub fn repair(&mut self) {
-        let mut max = 0u64;
-        for s in &self.sources {
-            max = max.max(s.id as u64);
-        }
-        for t in &mut self.tracks {
-            max = max.max(t.id as u64);
-            t.clips.sort_by_key(|c| c.start);
-            for c in &mut t.clips {
-                max = max
-                    .max(c.id)
-                    .max(c.link.unwrap_or(0))
-                    .max(c.transition_in.map_or(0, |t| t.id))
-                    .max(c.ramp.unwrap_or(0));
-                c.speed = c.speed.checked();
-                c.chroma_key = c.chroma_key.map(ChromaKey::clamped);
-                c.vignette = c.vignette.map(Vignette::clamped);
-                c.glow = c.glow.map(Glow::clamped);
-                c.blur_fill = c.blur_fill.map(BlurFill::clamped);
-                c.crop = c.crop.clamped();
-                if let Some(t) = &mut c.text {
-                    t.style = std::mem::take(&mut t.style).clamped();
-                }
-                if let Some(s) = c.shape.take() {
-                    c.shape = Some(s.clamped());
-                }
-            }
-        }
-        max = self.zooms.iter().fold(max, |m, z| m.max(z.id));
-        max = self.blurs.iter().fold(max, |m, b| m.max(b.id));
-        max = self.shakes.iter().fold(max, |m, b| m.max(b.id));
-        max = self.markers.iter().fold(max, |m, k| m.max(k.id));
-        max = self.ramps.iter().fold(max, |m, r| m.max(r.id));
-        max = self.luts.iter().fold(max, |m, l| m.max(l.id));
-        for r in &mut self.ramps {
-            r.params = r.params.clamped();
-            r.base = r.base.checked();
-        }
-        self.repair_grades();
-        self.fit_markers();
-        self.fit_zooms();
-        self.fit_blurs();
-        self.fit_shakes();
-        self.fit_transitions();
-        self.next_id = self.next_id.max(max + 1);
+    pub(crate) fn peek_next_id(&self) -> u64 {
+        self.next_id
     }
 
     pub fn add_source(&mut self, mut source: Source) -> SourceId {

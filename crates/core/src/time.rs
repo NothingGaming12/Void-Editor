@@ -29,6 +29,14 @@ impl Rational {
     pub fn is_valid(self) -> bool {
         self.num > 0 && self.den > 0
     }
+
+    /// Valid and a plausible frame rate (1 to 1000 fps).
+    pub fn is_sane_fps(self) -> bool {
+        self.is_valid() && self.num <= 1_000_000_000 && self.den <= 1_000_000 && {
+            let f = self.as_f64();
+            (1.0..=1000.0).contains(&f)
+        }
+    }
 }
 
 impl fmt::Display for Rational {
@@ -45,8 +53,18 @@ pub struct Time(pub i64);
 impl Time {
     pub const ZERO: Time = Time(0);
 
+    /// Largest time a loaded file may hold (1000 hours). Loading clamps every
+    /// time to ±`MAX`, so sums of a few of them can't overflow an `i64`.
+    pub const MAX: Time = Time(1000 * 3600 * TICKS_PER_SECOND);
+
+    /// Seconds to time. Saturates at the `i64` range; NaN is 0.
     pub fn from_seconds(s: f64) -> Self {
         Time((s * TICKS_PER_SECOND as f64).round() as i64)
+    }
+
+    /// Clamp into ±[`Time::MAX`] (a value from a file).
+    pub fn bounded(self) -> Time {
+        Time(self.0.clamp(-Self::MAX.0, Self::MAX.0))
     }
 
     pub fn as_seconds(self) -> f64 {
@@ -55,60 +73,70 @@ impl Time {
 
     /// Start time of frame `frame` at frame rate `fps`.
     pub fn from_frame(frame: i64, fps: Rational) -> Self {
-        Time(mul_div(frame, fps.den * TICKS_PER_SECOND, fps.num))
+        Time(mul_div(frame, fps.den as i128 * TICKS_PER_SECOND as i128, fps.num as i128))
     }
 
     /// Index of the frame displayed at this time (floor).
     pub fn to_frame(self, fps: Rational) -> i64 {
-        mul_div(self.0, fps.num, fps.den * TICKS_PER_SECOND)
+        mul_div(self.0, fps.num as i128, fps.den as i128 * TICKS_PER_SECOND as i128)
     }
 
     /// Convert a stream timestamp in `time_base` units to timeline time.
     pub fn from_pts(pts: i64, time_base: Rational) -> Self {
-        Time(mul_div(pts, time_base.num * TICKS_PER_SECOND, time_base.den))
+        Time(mul_div(pts, time_base.num as i128 * TICKS_PER_SECOND as i128, time_base.den as i128))
     }
 
     /// Convert to a stream timestamp in `time_base` units (floor).
     pub fn to_pts(self, time_base: Rational) -> i64 {
-        mul_div(self.0, time_base.den, time_base.num * TICKS_PER_SECOND)
+        mul_div(self.0, time_base.den as i128, time_base.num as i128 * TICKS_PER_SECOND as i128)
     }
 }
 
-/// `a * b / c` with a 128-bit intermediate, rounding toward negative infinity.
-fn mul_div(a: i64, b: i64, c: i64) -> i64 {
-    (a as i128 * b as i128).div_euclid(c as i128) as i64
+/// `a * b / c` with a 128-bit intermediate, rounding toward negative
+/// infinity. Saturates at the `i64` range; a zero `c` (a bad frame rate or
+/// time base from a file) gives 0 instead of panicking.
+pub(crate) fn mul_div(a: i64, b: i128, c: i128) -> i64 {
+    if c == 0 {
+        return 0;
+    }
+    saturate((a as i128).saturating_mul(b).div_euclid(c))
+}
+
+/// An `i128` as an `i64`, saturating.
+pub(crate) fn saturate(x: i128) -> i64 {
+    x.clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
 impl Add for Time {
     type Output = Time;
     fn add(self, rhs: Time) -> Time {
-        Time(self.0 + rhs.0)
+        Time(self.0.saturating_add(rhs.0))
     }
 }
 
 impl Sub for Time {
     type Output = Time;
     fn sub(self, rhs: Time) -> Time {
-        Time(self.0 - rhs.0)
+        Time(self.0.saturating_sub(rhs.0))
     }
 }
 
 impl AddAssign for Time {
     fn add_assign(&mut self, rhs: Time) {
-        self.0 += rhs.0;
+        self.0 = self.0.saturating_add(rhs.0);
     }
 }
 
 impl SubAssign for Time {
     fn sub_assign(&mut self, rhs: Time) {
-        self.0 -= rhs.0;
+        self.0 = self.0.saturating_sub(rhs.0);
     }
 }
 
 impl Neg for Time {
     type Output = Time;
     fn neg(self) -> Time {
-        Time(-self.0)
+        Time(self.0.saturating_neg())
     }
 }
 
@@ -167,5 +195,46 @@ mod tests {
     #[test]
     fn display() {
         assert_eq!(Time::from_seconds(3723.5).to_string(), "1:02:03.500");
+    }
+
+    #[test]
+    fn extreme_values_saturate_instead_of_overflowing() {
+        let max = Time(i64::MAX);
+        assert_eq!(max + Time(1), max);
+        assert_eq!(Time(i64::MIN) - Time(1), Time(i64::MIN));
+        assert_eq!(-Time(i64::MIN), max);
+        let mut t = max;
+        t += max;
+        assert_eq!(t, max);
+        t = Time(i64::MIN);
+        t -= max;
+        assert_eq!(t, Time(i64::MIN));
+        assert_eq!(Time::from_seconds(f64::INFINITY), max);
+        assert_eq!(Time::from_seconds(f64::NAN), Time::ZERO);
+        assert_eq!(Time::from_frame(i64::MAX, FPS60), max);
+        assert_eq!(Time(i64::MIN).to_string().chars().next(), Some('-'));
+    }
+
+    #[test]
+    fn bad_rates_do_not_divide_by_zero() {
+        let zero = Rational::new(0, 0);
+        assert_eq!(Time(TICKS_PER_SECOND).to_frame(Rational::new(60, 0)), 0);
+        assert_eq!(Time::from_frame(5, zero), Time::ZERO);
+        assert_eq!(Time::from_pts(5, Rational::new(1, 0)), Time::ZERO);
+        assert_eq!(Time(5).to_pts(zero), 0);
+        let huge = Rational::new(i64::MAX, i64::MAX);
+        let _ = Time::from_frame(i64::MAX, huge);
+        let _ = Time(i64::MAX).to_frame(huge);
+    }
+
+    #[test]
+    fn sane_fps() {
+        assert!(FPS60.is_sane_fps() && NTSC.is_sane_fps());
+        for bad in [Rational::new(0, 1), Rational::new(60, 0), Rational::new(-60, 1), Rational::new(60, -1)] {
+            assert!(!bad.is_sane_fps(), "{bad:?}");
+        }
+        assert!(!Rational::new(1, 2).is_sane_fps(), "under 1 fps");
+        assert!(!Rational::new(100_000, 1).is_sane_fps(), "over 1000 fps");
+        assert!(!Rational::new(i64::MAX, 1).is_sane_fps());
     }
 }

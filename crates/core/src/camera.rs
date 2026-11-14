@@ -189,6 +189,9 @@ impl FocusPath {
             p.1 = p.1.clamp(-2.0, 3.0);
             p.2 = p.2.clamp(-2.0, 3.0);
         }
+        for p in &mut self.points {
+            p.0 = p.0.bounded();
+        }
         self.points.sort_by_key(|p| p.0);
         (!self.points.is_empty()).then_some(self)
     }

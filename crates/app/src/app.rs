@@ -1736,7 +1736,10 @@ fn bench_queue() -> bool {
 impl EditorApp {
     /// Size of new untitled projects (Preferences > General).
     pub fn default_size(&self) -> (u32, u32) {
-        (self.settings.project_width.clamp(16, 8192), self.settings.project_height.clamp(16, 8192))
+        (
+            void_core::sane_dim(self.settings.project_width, 1920),
+            void_core::sane_dim(self.settings.project_height, 1080),
+        )
     }
 
     /// Load the theme with the chosen accent and apply the appearance

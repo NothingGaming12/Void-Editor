@@ -203,3 +203,30 @@ fn shake_moves_the_picture_and_leaves_text_on_top_steady() {
     // No shake: identical to no shake pass at all.
     assert_eq!(draw(&mut comp, None), still);
 }
+
+/// Odd output sizes read back with FFmpeg's NV12 layout: a full Y plane and a
+/// chroma plane of `ceil(w/2) x ceil(h/2)` interleaved CbCr pairs (audit bug 11).
+#[test]
+fn nv12_layout_of_odd_sizes_matches_ffmpegs() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("no GPU adapter; skipped");
+        return;
+    };
+    let mut conv = void_render::Nv12Converter::new(&device);
+    for (w, h) in [(1920u32, 1080u32), (101, 55), (17, 9), (2, 2), (3, 3)] {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("odd"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mut out = vec![];
+        conv.convert(&device, &queue, &tex, &mut out);
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        assert_eq!(out.len() as u32, w * h + 2 * cw * ch, "{w}x{h}");
+    }
+}
