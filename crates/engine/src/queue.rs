@@ -47,7 +47,7 @@ pub struct QueueJob {
     /// Name of the project it was made from (shown in the list).
     pub project_name: String,
     pub settings: ExportSettings,
-    /// Also write the markers as YouTube chapters when the job starts.
+    /// Also write the markers as YouTube chapters when the job finishes.
     pub chapters: bool,
     /// The project snapshot.
     pub snapshot: PathBuf,
@@ -169,6 +169,7 @@ impl StoredSettings {
             audio_only: self.audio_only,
             fit_blur: self.fit_blur.map(|[strength, dim, zoom]| void_core::BlurFill { strength, dim, zoom }),
             size_limit: self.size_limit,
+            chapters: None, // filled in when the job starts
         }
     }
 }
@@ -473,16 +474,15 @@ impl RenderQueue {
                 return;
             }
         };
+        // The export writes the chapters once the file is done (bug 15).
+        let mut settings = j.settings.clone();
         if j.chapters && !project.markers.is_empty() {
-            let text = match j.settings.range {
+            settings.chapters = Some(match j.settings.range {
                 Some((a, b)) => project.chapters_text_in(a, b),
                 None => project.chapters_text(),
-            };
-            if let Err(e) = std::fs::write(j.settings.path.with_extension("txt"), text) {
-                log::warn!("couldn't write chapters: {e}");
-            }
+            });
         }
-        let run = start_export(Arc::new(project), j.settings.clone(), notify);
+        let run = start_export(Arc::new(project), settings, notify);
         j.progress = Some(run.progress.clone());
         j.run = Some(run);
         j.status = JobStatus::Running;
@@ -587,6 +587,27 @@ mod tests {
             }
         }
         assert!(!q.running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit bug 15: a job's chapters are written only when it succeeds
+    /// (a failed job leaves no `.txt` behind).
+    #[test]
+    fn a_failed_job_writes_no_chapters() {
+        let dir = std::env::temp_dir().join(format!("void-queue-chapters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut q = RenderQueue::open(&dir);
+        let mut p = Project::default();
+        p.markers.push(void_core::Marker { id: 99, time: Time::ZERO, name: "Intro".into() });
+        let out = dir.join("v-panic-for-test.mp4");
+        let id = q.add(&p, "p", ExportSettings { path: out.clone(), ..Default::default() }, true).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until && !q.job(id).unwrap().status.finished() {
+            q.update(false, || {});
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(q.job(id).unwrap().status, JobStatus::Failed(_)));
+        assert!(!out.with_extension("txt").exists(), "no chapters for a failed export");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -349,6 +349,11 @@ pub struct ExportSettings {
     /// its own size, frame rate and bitrates at the start, checks the real
     /// file and re-encodes smaller if it came out over. Video exports only.
     pub size_limit: Option<u64>,
+    /// YouTube chapters text to write next to the file once it is finished
+    /// ([`write_chapters_beside`]); never written for a failed or cancelled
+    /// export (audit bug 15). Not stored with queued jobs: the queue fills
+    /// it in when a job starts.
+    pub chapters: Option<String>,
 }
 
 impl Default for ExportSettings {
@@ -370,8 +375,41 @@ impl Default for ExportSettings {
             audio_kbps: None,
             audio_only: false,
             size_limit: None,
+            chapters: None,
         }
     }
+}
+
+/// Write `text` as the chapters file of the finished export `output`:
+/// `<name>.txt`, or when a different file of that name already exists (the
+/// user's notes, an older export's chapters), the first free `<name>
+/// chapters.txt`, `<name> chapters 2.txt`, ... An existing file with the same
+/// text is reused. Never overwrites anything (audit bug 15). Returns the
+/// file used.
+pub fn write_chapters_beside(output: &Path, text: &str) -> std::io::Result<PathBuf> {
+    let stem = output.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "chapters".into());
+    let dir = output.parent().unwrap_or(Path::new(""));
+    for n in 0.. {
+        let name = match n {
+            0 => format!("{stem}.txt"),
+            1 => format!("{stem} chapters.txt"),
+            n => format!("{stem} chapters {n}.txt"),
+        };
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
+            return Ok(path);
+        }
+        // `create_new` fails if the file appeared meanwhile: never a replace.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("an unbounded range always finds a free name")
 }
 
 /// Estimated size of the finished file in bytes, for the dialog. Video is the
@@ -836,6 +874,18 @@ fn run(
         Ok(())
     });
     unregister(&partial);
+    // Chapters only for a finished file, beside it, never over another file.
+    if result.is_ok()
+        && let Some(text) = &s.chapters
+    {
+        match write_chapters_beside(&s.path, text) {
+            Ok(p) if p.with_extension("") != s.path.with_extension("") => {
+                hw::push_notice(format!("Chapters written to {} (a different .txt was already there)", p.display()));
+            }
+            Ok(_) => {}
+            Err(e) => hw::push_notice(format!("Export done, but the chapters couldn't be written: {e}")),
+        }
+    }
     result
 }
 
@@ -1990,5 +2040,25 @@ mod tests {
         let job = start_export(Arc::new(Project::default()), s, || {});
         assert!(job.cancel_and_wait(Duration::from_secs(5)));
         assert!(matches!(&job.progress.lock().phase, Phase::Failed(e) if e.contains("injected export panic")));
+    }
+
+    /// Audit bug 15: the chapters file never replaces another file.
+    #[test]
+    fn chapters_never_overwrite_an_existing_file() {
+        let d = scratch("chapters");
+        let video = d.join("video.final.mp4");
+        // Free name: `<stem>.txt`.
+        assert_eq!(write_chapters_beside(&video, "0:00 Intro\n").unwrap(), d.join("video.final.txt"));
+        // Same text again: reused, not duplicated.
+        assert_eq!(write_chapters_beside(&video, "0:00 Intro\n").unwrap(), d.join("video.final.txt"));
+        // The user's own notes under that name are left alone.
+        let notes = d.join("clip.txt");
+        std::fs::write(&notes, "my notes").unwrap();
+        let clip = d.join("clip.mp4");
+        assert_eq!(write_chapters_beside(&clip, "0:00 A\n").unwrap(), d.join("clip chapters.txt"));
+        assert_eq!(write_chapters_beside(&clip, "0:00 B\n").unwrap(), d.join("clip chapters 2.txt"));
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "my notes");
+        assert_eq!(std::fs::read_to_string(d.join("clip chapters 2.txt")).unwrap(), "0:00 B\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

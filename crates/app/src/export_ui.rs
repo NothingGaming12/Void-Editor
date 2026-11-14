@@ -484,6 +484,7 @@ impl ExportDialog {
             audio_kbps,
             audio_only: self.audio_only,
             size_limit: self.size_limit(),
+            chapters: None,
         }
     }
 
@@ -1274,14 +1275,11 @@ pub fn start_bench_queued(
 
 /// Write the chapters next to `output` (same name, `.txt`). A failure is
 /// logged, not fatal: the export itself matters more.
-fn write_chapters(output: &Path, project: &void_core::Project, marks: Option<(void_core::Time, void_core::Time)>) {
-    let text = match marks {
+/// The chapters text of an export (all markers, or those between the marks).
+fn chapters_text(project: &void_core::Project, marks: Option<(void_core::Time, void_core::Time)>) -> String {
+    match marks {
         Some((a, b)) => project.chapters_text_in(a, b),
         None => project.chapters_text(),
-    };
-    let path = output.with_extension("txt");
-    if let Err(e) = std::fs::write(&path, text) {
-        log::warn!("couldn't write chapters to {}: {e}", path.display());
     }
 }
 
@@ -1326,9 +1324,10 @@ fn start(
     default_name: &str,
     ctx: &egui::Context,
 ) {
-    let settings = d.settings(&project, marks, default_name);
+    let mut settings = d.settings(&project, marks, default_name);
+    // Written by the export once the file is finished (audit bug 15).
     if d.chapters && !project.markers.is_empty() {
-        write_chapters(&settings.path, &project, marks.filter(|_| d.use_marks));
+        settings.chapters = Some(chapters_text(&project, marks.filter(|_| d.use_marks)));
     }
     let ctx = ctx.clone();
     d.job = Some(export::start_export(project, settings, move || ctx.request_repaint()));
