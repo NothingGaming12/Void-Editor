@@ -379,8 +379,10 @@ fn toggle_preview(app: &mut EditorApp, path: PathBuf, ctx: &egui::Context) {
     };
     let (tx, rx) = crossbeam_channel::bounded(1);
     let (p, c) = (path.clone(), ctx.clone());
-    std::thread::spawn(move || {
-        let _ = tx.send(void_engine::decode_sound_preview(&p, rate));
+    let _ = void_media::guard::spawn("sound-preview", "the sound preview", move || {
+        let r = void_media::guard::catch("the sound preview", || void_engine::decode_sound_preview(&p, rate))
+            .unwrap_or_else(|e| Err(e.into()));
+        let _ = tx.send(r);
         c.request_repaint();
     });
     app.sounds.previewing = Some(path);

@@ -140,9 +140,7 @@ impl ProxyManager {
         let abort_current = Arc::new(AtomicBool::new(false));
         let (s, c, ch, dir, ab) =
             (shared.clone(), cancel.clone(), changes.clone(), cache_dir.clone(), abort_current.clone());
-        std::thread::Builder::new()
-            .name("proxies".into())
-            .spawn(move || worker(s, rx, c, ab, ch, dir, notify))
+        void_media::guard::spawn("proxies", "the proxy builder", move || worker(s, rx, c, ab, ch, dir, notify))
             .expect("spawn proxy thread");
         let resolution = Arc::new(std::sync::atomic::AtomicU32::new(resolution.short_side()));
         Self { shared, wake, cancel, changes, cache_dir, resolution, abort_current }
@@ -419,15 +417,24 @@ fn worker(
         abort_current.store(false, Ordering::Relaxed);
         let started = Instant::now();
         let stop = || cancel.load(Ordering::Relaxed) || abort_current.load(Ordering::Relaxed);
-        let result = build(&job, &cache_dir, &stop, &|p| {
-            // Only report while this job is still wanted (not deleted meanwhile).
-            let mut sh = shared.lock();
-            if let Some(st @ ProxyStatus::Building(_)) = sh.status.get_mut(&job.source) {
-                *st = ProxyStatus::Building(p);
-                drop(sh);
-                changes.fetch_add(1, Ordering::Relaxed);
-                notify();
+        // A panic (audit bug 3) fails this proxy only; the worker goes on.
+        let result = void_media::guard::catch("a proxy build", || {
+            build(&job, &cache_dir, &stop, &|p| {
+                // Only report while this job is still wanted (not deleted meanwhile).
+                let mut sh = shared.lock();
+                if let Some(st @ ProxyStatus::Building(_)) = sh.status.get_mut(&job.source) {
+                    *st = ProxyStatus::Building(p);
+                    drop(sh);
+                    changes.fetch_add(1, Ordering::Relaxed);
+                    notify();
+                }
+            })
+        })
+        .unwrap_or_else(|e| {
+            if let Ok(f) = proxy_path(&cache_dir, &job.path, job.res) {
+                remove_build_leftovers(&f);
             }
+            Err(e.into())
         });
         let still_wanted = matches!(shared.lock().status.get(&job.source), Some(ProxyStatus::Building(_)));
         match result {
@@ -745,18 +752,32 @@ fn spawn_segment(
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let reader = std::thread::spawn(move || {
+        // A plain spawn: its handle is joined, so a panic here shows there.
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<i64>().ok()) {
                 *done.lock() = us.max(0) as f64 / 1e6;
             }
         }
     });
-    std::thread::spawn(move || {
+    let _ = void_media::guard::spawn("proxy-log", "an ffmpeg log reader", move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             log::warn!("ffmpeg: {line}");
         }
     });
     Ok((child, reader))
+}
+
+/// Delete every leftover of one build of `final_path`: the partial file, its
+/// segments and lists (`<stem>.partial*`). Used after a build panicked, when
+/// its own error path never ran.
+pub(crate) fn remove_build_leftovers(final_path: &Path) {
+    let (Some(dir), Some(stem)) = (final_path.parent(), final_path.file_stem()) else { return };
+    let prefix = format!("{}.partial", stem.to_string_lossy());
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 #[cfg(test)]

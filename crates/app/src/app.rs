@@ -1208,9 +1208,13 @@ impl eframe::App for EditorApp {
         }
         // Hardware fallbacks (a backend chosen but unavailable, a decoder
         // that failed mid-file, an export that switched to software).
-        if let Some(message) = void_media::backend::take_notices().pop() {
-            self.status = Some(message);
+        // A worker's internal error (audit bug 3) wins over other notices.
+        let notices = void_media::backend::take_notices();
+        if let Some(message) = notices.iter().find(|m| m.contains("internal error")).or(notices.last()) {
+            self.status = Some(message.clone());
         }
+        // A background thread panicked: offer its crash report (bug 3).
+        crate::report_ui::check_worker_panics(self);
         if let Some((purpose, paths)) = self.dialogs.poll() {
             self.on_dialog(purpose, paths, &ctx);
         }

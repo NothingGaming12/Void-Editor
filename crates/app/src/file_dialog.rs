@@ -229,7 +229,9 @@ impl Dialogs {
         std::thread::Builder::new()
             .name("file-dialog".into())
             .spawn(move || {
-                let paths = f();
+                // A panicking dialog counts as cancelled and must not leave
+                // `open` set, which would block every later dialog (bug 3).
+                let paths = void_media::guard::catch("the file dialog", f).unwrap_or_default();
                 open.store(false, Ordering::Relaxed);
                 let _ = tx.send((purpose, paths));
                 ctx.request_repaint();

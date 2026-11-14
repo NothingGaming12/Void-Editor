@@ -106,7 +106,7 @@ fn spawn(text: &str, voice: &str, speed: u32, pitch: u32, wav: Option<&Path>) ->
     // slow start can never block the UI.
     if let Some(mut stdin) = child.stdin.take() {
         let text = text.to_string();
-        std::thread::spawn(move || {
+        let _ = void_media::guard::spawn("tts-stdin", "the speech writer", move || {
             let _ = stdin.write_all(text.as_bytes());
         });
     }
@@ -370,8 +370,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             let wav = unique_name(&dir, &d.text);
             let (text, voice, speed, pitch) = (d.text.trim().to_string(), d.voice.clone(), d.speed, d.pitch);
             let (tx, rx) = channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(render(&text, &voice, speed, pitch, &wav).map(|()| wav));
+            let _ = void_media::guard::spawn("tts", "text to speech", move || {
+                // A panic becomes an ordinary error in the dialog (audit bug 3).
+                let r = void_media::guard::catch("text to speech", || render(&text, &voice, speed, pitch, &wav))
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                let _ = tx.send(r.map(|()| wav));
             });
             d.rendering = Some(rx);
         }

@@ -208,17 +208,20 @@ pub fn curl_arguments(url: &str, partial: &Path) -> Vec<String> {
 pub fn start_download(model: Model) -> Download {
     let state = Arc::new(Mutex::new(ModelState::Downloading { done: 0, total: model.bytes() }));
     let cancel = Arc::new(AtomicBool::new(false));
-    let (s, c) = (state.clone(), cancel.clone());
-    std::thread::Builder::new()
-        .name("model-download".into())
-        .spawn(move || {
+    let (s, c, s2) = (state.clone(), cancel.clone(), state.clone());
+    void_media::guard::spawn_with(
+        "model-download",
+        "the model download",
+        move || {
             let result = run_download(model, &s, &c);
             *s.lock() = match result {
                 Ok(()) => ModelState::Ready,
                 Err(e) => ModelState::Failed(e),
             };
-        })
-        .expect("spawn download thread");
+        },
+        move |e| *s2.lock() = ModelState::Failed(e.to_string()),
+    )
+    .expect("spawn download thread");
     Download { model, state, cancel }
 }
 

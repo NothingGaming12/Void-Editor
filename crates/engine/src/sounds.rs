@@ -76,10 +76,17 @@ impl SoundLibrary {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (s, c, f) = (shared.clone(), cancel.clone(), folder.to_path_buf());
-        let spawned = std::thread::Builder::new().name("sound-scan".into()).spawn(move || {
-            lower_priority();
-            run_scan(&f, &s, &c);
-        });
+        let s2 = shared.clone();
+        let spawned = void_media::guard::spawn_with(
+            "sound-scan",
+            "the sound library scan",
+            move || {
+                lower_priority();
+                run_scan(&f, &s, &c);
+            },
+            // Show what was found so far as finished rather than scanning forever.
+            move |_| s2.lock().done = true,
+        );
         if let Err(e) = spawned {
             log::error!("sound scan thread: {e}");
             shared.lock().done = true;

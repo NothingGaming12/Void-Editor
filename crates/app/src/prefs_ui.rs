@@ -763,53 +763,38 @@ impl PrefsUi {
 
     /// Start listing what the section needs in the background.
     fn poll(&mut self, app_dirs: Vec<(&'static str, PathBuf)>, wanted: &[&Item]) {
-        if let Some(rx) = &self.sizes_rx
-            && let Ok(sizes) = rx.try_recv()
-        {
+        if let Some(sizes) = take_answer(&mut self.sizes_rx) {
             self.sizes = sizes.into_iter().collect();
-            self.sizes_rx = None;
         }
         if wanted.iter().any(|i| i.section == Section::Storage) && self.sizes_stale && self.sizes_rx.is_none() {
             self.sizes_stale = false;
             let (tx, rx) = channel();
-            std::thread::Builder::new()
-                .name("prefs-sizes".into())
-                .spawn(move || {
-                    let _ = tx.send(app_dirs.into_iter().map(|(k, d)| (k, dir_size(&d))).collect());
-                })
-                .ok();
+            void_media::guard::spawn("prefs-sizes", "a Preferences helper", move || {
+                let _ = tx.send(app_dirs.into_iter().map(|(k, d)| (k, dir_size(&d))).collect());
+            })
+            .ok();
             self.sizes_rx = Some(rx);
         }
-        if let Some(rx) = &self.devices_rx
-            && let Ok(d) = rx.try_recv()
-        {
+        if let Some(d) = take_answer(&mut self.devices_rx) {
             self.devices = Some(d);
-            self.devices_rx = None;
         }
         if wanted.iter().any(|i| i.key == "audio_device") && self.devices.is_none() && self.devices_rx.is_none() {
             let (tx, rx) = channel();
-            std::thread::Builder::new()
-                .name("prefs-devices".into())
-                .spawn(move || {
-                    let _ = tx.send(void_audio::output_device_names());
-                })
-                .ok();
+            void_media::guard::spawn("prefs-devices", "a Preferences helper", move || {
+                let _ = tx.send(void_audio::output_device_names());
+            })
+            .ok();
             self.devices_rx = Some(rx);
         }
-        if let Some(rx) = &self.about_rx
-            && let Ok(a) = rx.try_recv()
-        {
+        if let Some(a) = take_answer(&mut self.about_rx) {
             self.about = Some(a);
-            self.about_rx = None;
         }
         if wanted.iter().any(|i| i.section == Section::About) && self.about.is_none() && self.about_rx.is_none() {
             let (tx, rx) = channel();
-            std::thread::Builder::new()
-                .name("prefs-about".into())
-                .spawn(move || {
-                    let _ = tx.send(gather_about());
-                })
-                .ok();
+            void_media::guard::spawn("prefs-about", "a Preferences helper", move || {
+                let _ = tx.send(gather_about());
+            })
+            .ok();
             self.about_rx = Some(rx);
         }
     }
@@ -817,6 +802,22 @@ impl PrefsUi {
     /// Something is still being gathered in the background (keep repainting).
     fn waiting(&self) -> bool {
         self.sizes_rx.is_some() || self.devices_rx.is_some() || self.about_rx.is_some()
+    }
+}
+
+/// The answer of a background helper, once. A helper that died (a panic
+/// drops its sender) also clears `rx`, so the window stops waiting for it.
+fn take_answer<T>(rx: &mut Option<Receiver<T>>) -> Option<T> {
+    match rx.as_ref()?.try_recv() {
+        Ok(v) => {
+            *rx = None;
+            Some(v)
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            *rx = None;
+            None
+        }
     }
 }
 

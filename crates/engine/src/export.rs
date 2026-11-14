@@ -31,7 +31,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 use void_core::{Project, Rational, SourceId, Time, TrackKind};
 use void_media::backend::{self as hw, Backend, EncodeParams};
-use void_media::{HwAccel, VideoDecoder, VideoFrame};
+use void_media::{HwAccel, VideoDecoder, VideoFrame, guard};
 use void_render::{Compositor, Layer, Nv12Converter, YuvImage};
 
 /// Audio sample rate of exports.
@@ -507,25 +507,52 @@ pub fn start_export(
         fit: None,
     }));
     let cancel = Arc::new(AtomicBool::new(false));
-    let (p, c, s) = (progress.clone(), cancel.clone(), settings.clone());
-    std::thread::Builder::new()
-        .name("export".into())
-        .spawn(move || {
-            let result = run(&project, &s, &p, &c, &notify);
+    let s = settings.clone();
+    spawn_job(progress.clone(), cancel.clone(), notify, move |p, c, n| run(&project, &s, p, c, n));
+    ExportJob { progress, cancel, settings }
+}
+
+/// Run `job` on the export thread and turn its outcome into the final
+/// [`Phase`]. A panic anywhere in it (audit bug 3) ends as
+/// `Phase::Failed("internal error in the export: ...")` instead of a job
+/// stuck in its last phase; `run` has already removed the partial file and
+/// the temp folder by then.
+fn spawn_job(
+    progress: Arc<Mutex<ExportProgress>>,
+    cancel: Arc<AtomicBool>,
+    notify: impl Fn() + Send + 'static,
+    job: impl FnOnce(&Mutex<ExportProgress>, &AtomicBool, &dyn Fn()) -> Result<()> + Send + 'static,
+) {
+    // Shared with the reset below; a Mutex so `notify` needn't be `Sync`.
+    let notify = Arc::new(Mutex::new(notify));
+    let (p, c, nn) = (progress.clone(), cancel, notify.clone());
+    let on_panic = move |e: guard::Panicked| {
+        progress.lock().phase = Phase::Failed(e.to_string());
+        (notify.lock())();
+    };
+    let spawned = guard::spawn_with(
+        "export",
+        "the export",
+        move || {
+            let n = || (nn.lock())();
+            let result = guard::catch("the export", || job(&p, &c, &n)).unwrap_or_else(|e| Err(e.into()));
             let mut pr = p.lock();
             pr.phase = match result {
                 Ok(()) => Phase::Done,
-                Err(_) if c.load(Ordering::Relaxed) => Phase::Cancelled,
+                Err(e) if c.load(Ordering::Relaxed) && !e.is::<guard::Panicked>() => Phase::Cancelled,
                 Err(e) => {
                     log::error!("export failed: {e:#}");
                     Phase::Failed(format!("{e:#}"))
                 }
             };
             drop(pr);
-            notify();
-        })
-        .expect("spawn export thread");
-    ExportJob { progress, cancel, settings }
+            n();
+        },
+        on_panic.clone(),
+    );
+    if let Err(e) = spawned {
+        on_panic(guard::Panicked { what: "the export".into(), message: format!("couldn't start a thread: {e}") });
+    }
 }
 
 /// Timeline range to export: `range` clamped to the timeline, snapped to frames.
@@ -697,6 +724,8 @@ fn run(
     cancel: &AtomicBool,
     notify: &dyn Fn(),
 ) -> Result<()> {
+    #[cfg(test)]
+    test_hooks::maybe_panic(s);
     // Reversed clips export from their renders (the very files the preview
     // plays), so any that are missing are made first.
     let rewritten;
@@ -734,7 +763,7 @@ fn run(
     let job = JOBS.fetch_add(1, Ordering::Relaxed);
     let tmp = work_dir().join(format!("{}-{job}", std::process::id()));
     std::fs::create_dir_all(&tmp)?;
-    let result = (|| {
+    let result = with_cleanup(&partial, &tmp, || {
         // 1. Audio.
         progress.lock().phase = Phase::Audio;
         notify();
@@ -801,13 +830,32 @@ fn run(
         )?;
         std::fs::rename(&partial, &s.path)?;
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
+    });
     unregister(&partial);
-    let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+/// Run the file-writing part of an export. Whatever happens (success, error,
+/// or a panic, which becomes a [`guard::Panicked`] error), the temp folder is
+/// removed afterwards, and so is the partial output unless it succeeded.
+fn with_cleanup(partial: &Path, tmp: &Path, body: impl FnOnce() -> Result<()>) -> Result<()> {
+    let result = guard::catch("the export", body).unwrap_or_else(|e| Err(e.into()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(partial);
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+    result
+}
+
+/// Test-only fault injection: an export whose file name contains
+/// `panic-for-test` panics as it starts.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    pub fn maybe_panic(s: &super::ExportSettings) {
+        if s.path.to_string_lossy().contains("panic-for-test") {
+            panic!("injected export panic");
+        }
+    }
 }
 
 /// Mixed audio files of an export (path, stream title) and the range they cover.
@@ -850,7 +898,13 @@ fn encode_video_file(
     loop {
         *backend = Some(chosen);
         match encode_with(project, s, audio, partial, start, end, total, chosen, progress, cancel, notify) {
-            Err(e) if chosen != Backend::Software && software && !cancel.load(Ordering::Relaxed) => {
+            // An internal error is not the encoder's fault: no retry.
+            Err(e)
+                if chosen != Backend::Software
+                    && software
+                    && !cancel.load(Ordering::Relaxed)
+                    && !e.is::<guard::Panicked>() =>
+            {
                 hw::push_notice(format!(
                     "Export: the {} encoder failed ({}); exporting again with {}",
                     encoder_label(chosen, s.codec),
@@ -893,12 +947,19 @@ fn encode_with(
     notify();
     let mut child = spawn_ffmpeg(s, audio, partial, backend)?;
     let stderr = collect_stderr(&mut child);
-    let video = encode_video(project, s, start, total, &mut child, progress, cancel, notify);
+    // A panic in the compositor or a layer decoder must still kill ffmpeg
+    // (below) rather than leave it finishing a truncated file.
+    let video =
+        guard::catch("the export", || encode_video(project, s, start, total, &mut child, progress, cancel, notify))
+            .unwrap_or_else(|e| Err(e.into()));
     // Close the pipe: ffmpeg sees end of input and finishes the file.
     drop(child.stdin.take());
     if let Err(e) = video {
         let _ = child.kill();
         let status = child.wait();
+        if e.is::<guard::Panicked>() {
+            return Err(e);
+        }
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
         }
@@ -1158,7 +1219,7 @@ fn collect_stderr(child: &mut Child) -> Arc<Mutex<Vec<String>>> {
     let lines = Arc::new(Mutex::new(Vec::new()));
     if let Some(err) = child.stderr.take() {
         let l = lines.clone();
-        std::thread::spawn(move || {
+        let _ = guard::spawn("export-log", "an ffmpeg log reader", move || {
             let mut reader = BufReader::new(err);
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 {
@@ -1850,5 +1911,80 @@ mod tests {
     fn partial_names() {
         assert_eq!(partial_path(Path::new("/a/b.mp4")), PathBuf::from("/a/b.partial.mp4"));
         assert_eq!(partial_path(Path::new("/a/b.mkv")), PathBuf::from("/a/b.partial.mkv"));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("void-export-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Audit bug 3: a panicking export ends as Failed (not stuck in its last
+    /// phase) and the UI is woken.
+    #[test]
+    fn a_panicking_export_job_ends_failed_and_notifies() {
+        let progress = Arc::new(Mutex::new(ExportProgress {
+            phase: Phase::Preparing,
+            frames_done: 0,
+            frames_total: 0,
+            encoder: String::new(),
+            started: Instant::now(),
+            video_started: None,
+            audio_only: false,
+            audio_done: 0.0,
+            reversing: None,
+            fit: None,
+        }));
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = woken.clone();
+        spawn_job(
+            progress.clone(),
+            Arc::new(AtomicBool::new(false)),
+            move || {
+                w.fetch_add(1, Ordering::SeqCst);
+            },
+            |p, _, _| {
+                p.lock().phase = Phase::Video;
+                panic!("fake encoder bug");
+            },
+        );
+        let job = ExportJob { progress, cancel: Arc::new(AtomicBool::new(false)), settings: Default::default() };
+        assert!(job.cancel_and_wait(Duration::from_secs(5)), "the job finished");
+        match &job.progress.lock().phase {
+            Phase::Failed(e) => assert!(e.contains("internal error in the export: fake encoder bug"), "{e}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(woken.load(Ordering::SeqCst) >= 1);
+    }
+
+    /// A panic while the files are being written removes the partial output
+    /// and the temp folder, like an ordinary error does.
+    #[test]
+    fn a_panic_while_writing_removes_the_partial_and_temp_files() {
+        let d = scratch("cleanup");
+        let (partial, tmp) = (d.join("out.partial.mp4"), d.join("tmp"));
+        let r = with_cleanup(&partial, &tmp, || {
+            std::fs::write(&partial, b"half a file").unwrap();
+            std::fs::create_dir_all(&tmp).unwrap();
+            std::fs::write(tmp.join("mix.f32"), b"x").unwrap();
+            panic!("fake panic mid-write");
+        });
+        let e = r.unwrap_err();
+        assert!(e.is::<guard::Panicked>(), "{e:#}");
+        assert!(!partial.exists() && !tmp.exists());
+        // Success keeps the output (here the "partial", as nothing renamed it).
+        assert!(with_cleanup(&partial, &tmp, || Ok(std::fs::write(&partial, b"ok")?)).is_ok());
+        assert!(partial.exists() && !tmp.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The real `start_export` path with an injected panic.
+    #[test]
+    fn start_export_reports_an_injected_panic() {
+        let s = ExportSettings { path: "/nonexistent/panic-for-test.mp4".into(), ..Default::default() };
+        let job = start_export(Arc::new(Project::default()), s, || {});
+        assert!(job.cancel_and_wait(Duration::from_secs(5)));
+        assert!(matches!(&job.progress.lock().phase, Phase::Failed(e) if e.contains("injected export panic")));
     }
 }

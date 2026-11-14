@@ -563,4 +563,30 @@ mod tests {
         let parsed: StoredSettings = ron::from_str(&old).unwrap();
         assert_eq!(parsed.settings().size_limit, None);
     }
+
+    /// Audit bug 3: a job whose export panics is marked failed and the queue
+    /// goes on to the next job instead of staying "Running" forever.
+    #[test]
+    fn a_panicking_job_fails_and_the_next_one_starts() {
+        let dir = std::env::temp_dir().join(format!("void-queue-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut q = RenderQueue::open(&dir);
+        let out = dir.join("out");
+        let s = |name: &str| ExportSettings { path: out.join(name), ..Default::default() };
+        let a = q.add(&Project::default(), "p", s("a-panic-for-test.mp4"), false).unwrap();
+        let b = q.add(&Project::default(), "p", s("b-panic-for-test.mp4"), false).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until && !q.jobs().iter().all(|j| j.status.finished()) {
+            q.update(false, || {});
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for id in [a, b] {
+            match &q.job(id).unwrap().status {
+                JobStatus::Failed(e) => assert!(e.contains("internal error"), "{e}"),
+                other => panic!("job {id}: expected Failed, got {other:?}"),
+            }
+        }
+        assert!(!q.running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

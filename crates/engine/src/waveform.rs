@@ -91,21 +91,22 @@ impl WaveformCache {
         let (requests, rx) = crossbeam_channel::unbounded::<(Key, PathBuf)>();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (p, d, st) = (peaks.clone(), dir.clone(), stop.clone());
-        std::thread::Builder::new()
-            .name("waveforms".into())
-            .spawn(move || {
-                lower_thread_priority();
-                let stopped = || st.load(std::sync::atomic::Ordering::Relaxed);
-                for (key, path) in rx {
-                    if stopped() {
-                        return;
-                    }
-                    if let Err(e) = generate(&p, &d, key, &path, &notify, &stopped) {
-                        log::warn!("waveform for {} stream {}: {e:#}", path.display(), key.1);
-                    }
+        void_media::guard::spawn("waveforms", "the waveform builder", move || {
+            lower_thread_priority();
+            let stopped = || st.load(std::sync::atomic::Ordering::Relaxed);
+            for (key, path) in rx {
+                if stopped() {
+                    return;
                 }
-            })
-            .expect("spawn waveform thread");
+                // A panic fails this waveform only (audit bug 3).
+                let r = void_media::guard::catch("a waveform", || generate(&p, &d, key, &path, &notify, &stopped))
+                    .unwrap_or_else(|e| Err(e.into()));
+                if let Err(e) = r {
+                    log::warn!("waveform for {} stream {}: {e:#}", path.display(), key.1);
+                }
+            }
+        })
+        .expect("spawn waveform thread");
         Self { peaks, requests, dir, stop }
     }
 

@@ -9,6 +9,7 @@ pub mod audio;
 pub mod backend;
 pub mod decode;
 pub mod frame;
+pub mod guard;
 pub mod hwaccel;
 pub mod probe;
 

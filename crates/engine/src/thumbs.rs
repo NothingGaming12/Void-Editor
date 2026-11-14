@@ -33,16 +33,17 @@ impl ThumbnailWorker {
     pub fn new(notify: impl Fn() + Send + 'static) -> Self {
         let (requests, rx) = crossbeam_channel::unbounded::<(SourceId, PathBuf, Time, bool)>();
         let (tx, results) = crossbeam_channel::unbounded();
-        std::thread::Builder::new()
-            .name("thumbnails".into())
-            .spawn(move || {
-                for (id, path, duration, image) in rx {
-                    if let Err(e) = generate(id, &path, duration, image, &tx, &notify) {
-                        log::warn!("thumbnails for {}: {e:#}", path.display());
-                    }
+        void_media::guard::spawn("thumbnails", "the thumbnail builder", move || {
+            for (id, path, duration, image) in rx {
+                // A panic fails this source's thumbnails only (audit bug 3).
+                let r = void_media::guard::catch("thumbnails", || generate(id, &path, duration, image, &tx, &notify))
+                    .unwrap_or_else(|e| Err(e.into()));
+                if let Err(e) = r {
+                    log::warn!("thumbnails for {}: {e:#}", path.display());
                 }
-            })
-            .expect("spawn thumbnail thread");
+            }
+        })
+        .expect("spawn thumbnail thread");
         Self { requests, results }
     }
 

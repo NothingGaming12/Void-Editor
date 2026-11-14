@@ -351,9 +351,21 @@ pub fn start_detection(prober: Arc<dyn Prober>, cache: Option<PathBuf>, force: b
         s.detection = Some(Detection { fingerprint: fingerprint.clone(), decode, encode: vec![], encode_done: false });
         s.generation
     };
-    std::thread::Builder::new()
-        .name("hw-detect".into())
-        .spawn(move || {
+    // A panic ends detection with no encoders found (software is used)
+    // instead of "detecting" forever (audit bug 3).
+    let reset = move |_| {
+        let mut s = state();
+        if s.generation == generation {
+            s.detecting = false;
+            if let Some(d) = &mut s.detection {
+                d.encode_done = true;
+            }
+        }
+    };
+    crate::guard::spawn_with(
+        "hw-detect",
+        "hardware encoder detection",
+        move || {
             let encode = detect::detect_encode(&prober, detect::ENCODE_TIMEOUT);
             log::info!("hardware encoders probed in {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
             let mut s = state();
@@ -369,8 +381,10 @@ pub fn start_detection(prober: Arc<dyn Prober>, cache: Option<PathBuf>, force: b
                     detect::save_cache(path, d);
                 }
             }
-        })
-        .ok();
+        },
+        reset,
+    )
+    .ok();
 }
 
 /// Default location of the detection cache inside the app's cache folder.

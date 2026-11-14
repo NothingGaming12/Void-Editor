@@ -458,7 +458,8 @@ impl Updates {
         self.rx = Some(rx);
         let http = self.http.clone();
         let running = self.running.clone();
-        let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
+        // A panic drops `tx`; `tick` then forgets the check (retried later).
+        let spawned = void_media::guard::spawn("update-check", "the update check", move || {
             std::thread::sleep(delay);
             let r = check(http.as_ref(), &running);
             let _ = tx.send(r);

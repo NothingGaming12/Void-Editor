@@ -110,10 +110,7 @@ impl Writer {
         let (tx, rx) = crossbeam_channel::unbounded::<Msg>();
         let stats = Arc::new(Mutex::new(AutosaveStats::default()));
         let st = stats.clone();
-        std::thread::Builder::new()
-            .name("autosave".into())
-            .spawn(move || writer(rx, st))
-            .expect("spawn autosave thread");
+        void_media::guard::spawn("autosave", "autosave", move || writer(rx, st)).expect("spawn autosave thread");
         Self { tx, stats }
     }
 
@@ -131,7 +128,12 @@ fn writer(rx: Receiver<Msg>, stats: Arc<Mutex<AutosaveStats>>) {
         match msg {
             Msg::Write(path, file) => {
                 let started = Instant::now();
-                let text = file::to_string(&file);
+                // A panic fails this one autosave (reported below), not the
+                // writer: later autosaves and flushes keep working (bug 3).
+                let Ok(text) = void_media::guard::catch("autosave", || file::to_string(&file)) else {
+                    stats.lock().error = Some(format!("autosave {}: internal error", path.display()));
+                    continue;
+                };
                 let result = path
                     .parent()
                     .map_or(Ok(()), std::fs::create_dir_all)

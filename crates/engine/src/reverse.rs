@@ -338,9 +338,7 @@ impl ReverseManager {
         let changes = Arc::new(AtomicU64::new(0));
         let (s, c, a, ch, d) =
             (shared.clone(), cancel.clone(), abort_current.clone(), changes.clone(), cache_dir.clone());
-        std::thread::Builder::new()
-            .name("reverse".into())
-            .spawn(move || worker(s, rx, c, a, ch, d, notify))
+        void_media::guard::spawn("reverse", "the reversed clip renderer", move || worker(s, rx, c, a, ch, d, notify))
             .expect("spawn reverse thread");
         Self { shared, wake, cancel, abort_current, changes, cache_dir }
     }
@@ -642,12 +640,16 @@ fn build(src: &Source, need: &Need, dir: &Path, stop: &dyn Fn() -> bool, progres
     std::fs::create_dir_all(dir)?;
     let final_path = render_path(dir, src, need)?;
     let partial = final_path.with_extension(format!("partial.{}", extension(need.part)));
-    let result = match need.part {
+    // A panic (audit bug 3) fails this render only: the worker goes on with
+    // the next one, an export reports it.
+    let result = void_media::guard::catch("a reversed clip render", || match need.part {
         Part::Video => build_video(src, need, &partial, stop, progress),
         Part::Audio(stream) => build_audio(src, need, stream, &partial, stop),
-    };
+    })
+    .unwrap_or_else(|e| Err(e.into()));
     if let Err(e) = result {
         let _ = std::fs::remove_file(&partial);
+        crate::proxy::remove_build_leftovers(&final_path);
         return Err(e);
     }
     std::fs::rename(&partial, &final_path)?;
@@ -838,7 +840,7 @@ fn spawn_segment(
     die_with_parent(&mut cmd);
     let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
     let stderr = child.stderr.take().unwrap();
-    std::thread::spawn(move || {
+    let _ = void_media::guard::spawn("reverse-log", "an ffmpeg log reader", move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             log::warn!("ffmpeg: {line}");
         }
