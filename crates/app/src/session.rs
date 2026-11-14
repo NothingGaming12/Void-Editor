@@ -542,16 +542,17 @@ impl EditorApp {
 
     pub fn open_path(&mut self, path: &Path) {
         let started = Instant::now();
-        match file::load(path) {
-            Ok(f) => {
+        match file::load_notes(path) {
+            Ok((f, notes)) => {
                 self.session.discard_autosave();
                 self.load_file(f, Some(path.to_path_buf()), false);
                 let missing = self.session.relink.as_ref().map_or(0, |r| r.issues.len());
                 self.status = Some(format!(
-                    "Opened {} ({:.0} ms){}",
+                    "Opened {} ({:.0} ms){}{}",
                     file_name(path),
                     started.elapsed().as_secs_f64() * 1000.0,
-                    if missing > 0 { format!(", {missing} media file(s) missing") } else { String::new() }
+                    if missing > 0 { format!(", {missing} media file(s) missing") } else { String::new() },
+                    repair_summary(&notes)
                 ));
             }
             Err(e) => self.status = Some(format!("Couldn't open {}: {e}", file_name(path))),
@@ -682,6 +683,17 @@ impl EditorApp {
             Err(e) => self.status = Some(format!("Couldn't restore {}: {e}", r.autosave.display())),
         }
     }
+}
+
+/// What to add to the status line after a file needed repairs ("" when it didn't).
+fn repair_summary(notes: &[String]) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    for n in notes {
+        log::warn!("project repaired: {n}");
+    }
+    format!(". The file was damaged and has been repaired: {}", notes.join(" "))
 }
 
 /// Keyboard default for a dialog: focus `button` when nothing has focus, so

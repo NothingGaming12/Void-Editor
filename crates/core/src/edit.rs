@@ -526,7 +526,7 @@ impl Project {
 
     /// Set clip volume (dB) on `ids`. Returns true if anything changed.
     pub fn set_clip_gain(&mut self, ids: &[ClipId], gain_db: f32) -> bool {
-        let gain_db = gain_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+        let gain_db = crate::finite_or(gain_db, 0.0).clamp(MIN_GAIN_DB, MAX_GAIN_DB);
         let mut changed = false;
         for &id in ids {
             if let Some(c) = self.clip_mut(id)
@@ -560,7 +560,7 @@ impl Project {
 
     /// Set a track's volume (dB).
     pub fn set_track_volume(&mut self, id: TrackId, volume_db: f32) -> bool {
-        let v = volume_db.clamp(MIN_GAIN_DB, MAX_GAIN_DB);
+        let v = crate::finite_or(volume_db, 0.0).clamp(MIN_GAIN_DB, MAX_GAIN_DB);
         match self.track_mut(id) {
             Some(t) if t.volume_db != v => {
                 t.volume_db = v;

@@ -90,6 +90,9 @@ pub struct ExportDialog {
     pub(crate) dual_fit: bool,
     /// Size of the second version; `None` = [`other_aspect_size`].
     dual_size: Option<(u32, u32)>,
+    /// Set when a size read from the project file had to be rounded to an
+    /// even number of pixels; shown under the resolution.
+    size_note: Option<String>,
     /// Mbit/s of the second version in Advanced; `None` = the default.
     dual_bitrate: Option<f32>,
     /// "Fit under a size limit": each video output picks its own size, frame
@@ -164,6 +167,7 @@ impl Default for ExportDialog {
             dual_offset: 0.0,
             dual_fit: false,
             dual_size: None,
+            size_note: None,
             dual_bitrate: None,
             fit_size: false,
             fit_choice: size_fit::SIZE_PRESETS[0].id.to_string(),
@@ -250,6 +254,14 @@ impl ExportDialog {
             Some((w, h)) => w.parse().ok().zip(h.parse().ok()),
             None => legacy.map(|(size, _)| size),
         };
+        self.size_note = None;
+        if let Some((w, h)) = self.size {
+            let (ew, eh) = (void_engine::export::even_dim(w), void_engine::export::even_dim(h));
+            if (ew, eh) != (w, h) {
+                self.size_note = Some(rounded_note(w, h, ew, eh));
+                self.size = Some((ew, eh));
+            }
+        }
         self.fps = p.fps.parse().ok().or(legacy.map(|(_, fps)| fps)).filter(|f| *f > 0);
         self.codec = Codec::parse(&p.codec);
         self.bitrate = p.bitrate_mbps;
@@ -271,7 +283,11 @@ impl ExportDialog {
         self.dual_offset = p.dual_offset.clamp(-1.0, 1.0);
         self.fit_blur = p.fit_blur;
         self.dual_fit = p.dual_fit;
-        self.dual_size = p.dual_resolution.split_once('x').and_then(|(w, h)| w.parse().ok().zip(h.parse().ok()));
+        self.dual_size = p
+            .dual_resolution
+            .split_once('x')
+            .and_then(|(w, h)| w.parse::<u32>().ok().zip(h.parse::<u32>().ok()))
+            .map(|(w, h)| (void_engine::export::even_dim(w), void_engine::export::even_dim(h)));
         self.dual_bitrate = p.dual_bitrate_mbps;
         self.fit_size = p.size_limit;
         // An id that is gone (a preset Discord dropped) falls back to the first one.
@@ -1125,6 +1141,11 @@ fn crop_preview(
     p.rect_stroke(frame, 2.0, egui::Stroke::new(1.0, r.border), egui::StrokeKind::Inside);
 }
 
+/// "1921×1080 was rounded to 1920×1080: encoders need even sizes."
+fn rounded_note(w: u32, h: u32, ew: u32, eh: u32) -> String {
+    format!("{w}×{h} was rounded to {ew}×{eh}: video sizes must be even and between 16 and 16384.")
+}
+
 /// Resolution and frame rate dropdowns.
 fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, project: &void_core::Project) {
     let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
@@ -1142,6 +1163,11 @@ fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, p
         }
     });
     ui.end_row();
+    if let Some(note) = d.size_note.clone() {
+        ui.label("");
+        ui.label(RichText::new(note).color(r.warning).size(crate::style::TEXT_SMALL));
+        ui.end_row();
+    }
 
     label(ui, "Frame rate");
     let project_fps = (project.frame_rate.num as f64 / project.frame_rate.den.max(1) as f64).round() as i64;
@@ -1155,6 +1181,7 @@ fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, p
     });
     ui.end_row();
     if (d.size, d.fps) != before {
+        d.size_note = None;
         d.bitrate = None; // back to the default for the new size
     }
 }
@@ -1555,6 +1582,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn odd_sizes_from_a_project_file_are_rounded_and_explained() {
+        let mut d = ExportDialog::default();
+        let prefs = void_core::file::ExportPrefs {
+            resolution: "1921x1081".into(),
+            dual_resolution: "1081x1919".into(),
+            ..Default::default()
+        };
+        d.apply_prefs(&prefs);
+        assert_eq!(d.size, Some((1920, 1080)));
+        assert_eq!(d.dual_size, Some((1080, 1918)));
+        let note = d.size_note.clone().expect("the dialog says why the size changed");
+        assert!(note.contains("1921×1081") && note.contains("1920×1080"), "{note}");
+        let p = project();
+        let (w, h) = d.output_size(&p);
+        assert!(w % 2 == 0 && h % 2 == 0);
+        // Absurd sizes too.
+        d.apply_prefs(&void_core::file::ExportPrefs { resolution: "0x99999999999".into(), ..Default::default() });
+        assert_eq!(d.size, None, "unparsable stays 'match project'");
+        d.apply_prefs(&void_core::file::ExportPrefs { resolution: "0x99999".into(), ..Default::default() });
+        assert_eq!(d.size, Some((16, 16384)));
     }
 
     #[test]
