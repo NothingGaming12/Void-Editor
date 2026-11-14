@@ -1,0 +1,155 @@
+# Bug audit (audit-bugs, 2026-11-13)
+
+Read-only audit of `main` at 6182313. Nothing was fixed. Each finding has a severity, a likelihood, where it is, how to reproduce, a suggested fix with effort (S < half a day, M ≈ a day, L = several days), and how it was found:
+
+- **Verified (ran)**: reproduced by running the real app or a throwaway test (not committed).
+- **Verified (tool)**: confirmed with `ffprobe` or by tracing the exact code path to the failure.
+- **Reading**: found by reading only. Plausible, not reproduced.
+
+Baseline on this machine: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` all pass (695 passed, 0 failed, 1 ignored). No benchmarks were run, as asked.
+
+Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI glitch · **S4** minor.
+
+## Assumptions
+
+- Projects normally come from the app, so a hand-edited or corrupt `.void` is uncommon. It still matters, because a file that crashes the app on open also crashes it from the recent list, from a double-click, or after an autosave restore. Once a crash happens the user can't fix the file from inside the app.
+- "Worker thread panics" are rated on the assumption that some future bug will panic in a worker. The audit found no specific panic path in the workers beyond the ones listed here.
+- The NVIDIA path was audited by reading only. There is no NVIDIA hardware here, and CLAUDE.md already says it is untested.
+- Areas not covered in depth, for lack of time: the captions planner's word mapping, the camera recorder's sample timing, the Rubber Band chain reader, the cut-menu and shortcuts-window UI code, and the text rasterizer. These are well tested (see CLAUDE.md) and were only skimmed.
+
+## Summary table (ranked)
+
+| # | Finding | Sev | Likelihood | Effort | How found |
+|---|---|---|---|---|---|
+| 1 | Frame rate 0 in a project or source panics on open | S1 | Low (needs a bad file or odd media) | S | Verified (ran) |
+| 2 | Width/height 0 (or out of range) panics in wgpu on open | S1 | Low | S | Verified (ran) |
+| 3 | A panicking worker thread is never reported: export/queue stuck "Running", picture frozen | S1 | Low–medium | S–M | Reading |
+| 4 | Proxy cache has no size cap (13–37 GB per hour of footage) | S1 (disk full) | Medium–high for long-form | S | Reading |
+| 5 | Clearing proxy/reverse caches in Preferences while an export uses them | S1/S2 | Low | S | Reading |
+| 6 | Duplicate ids in a `.void` load silently; edits hit the wrong clip | S2 | Low | M | Verified (ran) |
+| 7 | An open live gesture (`live_before`) isn't closed by undo/redo/other edits, so undo can merge steps or restore a stale snapshot | S2 | Low–medium | S | Reading |
+| 8 | Time overflow on huge times: debug panic, release wraparound | S1 (debug) / S2 | Very low | S | Verified (ran) |
+| 9 | Two instances share the render queue, export registry and atomic-write temp names without locking | S2 | Low | M | Reading |
+| 10 | VFR / mis-reported `avg_frame_rate` drives frame maths (held frames, reverse ranges, proxies) | S2 | Medium for phone/screen captures | M–L | Verified (tool) for the bad rate; effect from reading |
+| 11 | Odd output sizes give a wrong NV12 layout (`w/2` vs FFmpeg's `ceil`) | S2 | Very low (hand-edited sizes only) | S | Reading |
+| 12 | Export frame rate is an integer everywhere; a 29.97/23.976 project exports at 30/24 | S2 | Low (New Project only offers integers) | M | Reading |
+| 13 | NaN/inf in floats (hand-edited files, zero-size preview) pass every `clamped()` | S3 | Very low | S | Reading |
+| 14 | Background results land in the next project after Open/Close (speech, file-dialog answers) | S3 | Low | S | Reading |
+| 15 | Chapters `.txt` is written when the export *starts* and silently overwrites `<name>.txt` | S4 | Medium (whenever chapters are on) | S | Reading |
+| 16 | A hung decode probe leaves FFmpeg logging muted for the whole session | S4 | Very low | S | Reading |
+| 17 | `pid_alive` via `/proc`: pid reuse keeps stale partials/autosaves; always false on Windows | S2 on Windows, S4 on Linux | Certain on Windows | S | Reading |
+| 18 | History stores full `Project` clones (docs say `Arc`); every edit clones the project twice | S4 (memory/perf) | Grows with project size | M | Reading |
+| 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost | S4 (by design) | Only after another bug | S | Reading |
+| 20 | Proxies and reverse renders need the `nice` and `ionice` binaries | S2 where missing | Low on Linux, certain on Windows | S | Reading |
+
+## Findings
+
+### 1. Frame rate 0 in a project or source panics on open (S1, verified)
+- **Where:** `crates/core/src/time.rs:79` (`mul_div` divides by `fps.num`). `Project::repair` (`crates/core/src/project.rs:531`) never checks `frame_rate`, `Source.video.frame_rate`, `width` or `height`. `probe` (`crates/media/src/probe.rs:89`) stores `avg_frame_rate` as is, and `probe_source` (`crates/engine/src/lib.rs:101`) copies it into the `Source`. Only `VideoDecoder::open_with_threads` (`crates/media/src/decode.rs:76`) falls back to 60 for an invalid rate.
+- **Repro:** in `crates/core/tests/fixtures/v19.void`, change the project `frame_rate.num` to 0 and run `void-editor bad.void --screenshot x.ppm`: `panicked at crates/core/src/time.rs:79:29: attempt to divide by zero`, exit 101, crash file written. The same happens with a *source* `frame_rate: (num: 0, den: 0)` as soon as `Source::held` / `top_video_at` runs.
+- **Fix (S):** in `repair()`, replace an invalid project rate with 60/1 and an invalid source rate with the project rate. In `probe_source`, use `r_frame_rate` and then a 60/1 fallback when `avg_frame_rate` isn't valid (the same rule as the decoder). Add a fixture test.
+
+### 2. Width/height 0 panics in wgpu on open (S1, verified)
+- **Where:** `repair()` doesn't clamp `Project::width/height`. The compositor creates a 0×N texture, and wgpu's default error handler panics.
+- **Repro:** set `width: 0` in a v19 fixture and open it: `wgpu error: Validation Error ... Handling wgpu errors as fatal by default`, exit 101.
+- **Fix (S):** clamp to the New Project dialog's rules in `repair()` (16–8192, even). It also closes #11 for hand-edited sizes.
+
+### 3. Worker-thread panics are never reported (S1, reading)
+- **Where:** no `catch_unwind` around any long-lived worker: export (`crates/engine/src/export.rs:495`), video lanes (`video_thread.rs`), audio, proxies, reverse, waveform, text raster, captions job, freeze/frame-PNG threads. The panic hook (`crates/app/src/crash.rs:147`) records non-main panics and lets the program go on.
+- **Effect:** if the export thread panics, `ExportProgress::phase` stays `Encoding` forever. The dialog shows a frozen bar. A queued job stays `Running`, so `RenderQueue::update` never starts the next job until restart. The partial file and the temp dir stay until the next start. If a video lane panics, the player keeps waiting for that lane's first frame (play never starts) or shows a frozen layer, with no message.
+- **Repro idea:** inject a panic in `encode_video_file` (test-only hook) and watch the queue.
+- **Fix (S–M):** a small `spawn_guarded(name, body, on_panic)` helper in `void-engine` that wraps the body in `catch_unwind` and maps a panic to `Phase::Failed("internal error: …")` (export, queue) or a status notice (`backend::push_notice`) plus a restart of the lane (player). Use it for every worker spawn.
+
+### 4. Proxy cache grows without limit (S1 disk full, reading)
+- **Where:** `crates/engine/src/proxy.rs`: no prune. Only `reverse.rs:616` prunes (40 GB LRU).
+- **Effect:** 720p proxies are 10.7–17.3 GB per hour of footage. For a long-form creator recording 1–2 h a week that's roughly 1 TB a year in `~/.cache`. A full disk then makes saves, autosaves and exports fail. Saves are atomic, so the old file survives, but the user gets errors everywhere.
+- **Fix (S):** reuse reverse's `prune(dir, cap)` with a cap setting (default e.g. 100 GB, shown in Preferences > Storage) and touch the mtime on use like reverse does. Never prune proxies of the open project.
+
+### 5. Clearing caches while they are in use (S1/S2, reading)
+- **Where:** `crates/app/src/prefs_ui.rs:1791` `clear_cache`. Only `cache_queue` is disabled while the queue runs (line 1765).
+- **Effect:** "Clear reverse renders" during a plain or queued export that is in its *reversing* phase deletes renders and partials under it, so the export fails ("a reversed clip has no render" or a decode error). Clearing proxies during a proxy build deletes the `.partial` the ffmpeg child is writing. `ProxyManager::reset` should abort the build; check that it waits. On Linux an already-open decoder keeps playing the deleted inode. On Windows the deletes will fail.
+- **Fix (S):** disable Clear for proxies/reverse while any export or queue job runs, or have `clear_dir` skip files in use. Use a cancel-and-wait for the proxy and reverse managers before deleting.
+
+### 6. Duplicate ids load silently (S2, verified)
+- **Where:** `repair()` bumps `next_id` past every id but never checks that ids are unique across clips, tracks, blocks, markers, ramps and transitions.
+- **Repro:** in the v19 fixture, change a clip `id: 5` to `id: 3` (the source's id): `file::from_str` returns Ok. `clip_mut(id)` then finds the first match. Edits, selection, links and undo target the wrong clip, and `prune_selection` can't tell the two apart.
+- **Fix (M):** in `repair()`, collect ids in one set and give every duplicate a new id from `next_id`, fixing the references (`link`, `Clip::ramp`, selection-free). Log a warning.
+
+### 7. Live gestures not closed by other history operations (S2, reading)
+- **Where:** `crates/app/src/app.rs:702-728` (`apply_live` / `finish_live` / `apply_edited`) and `undo`/`redo`/`jump_history` (`:768-792`). Fields compute `done = !dragged && !has_focus` (for example `panels.rs:317`, `crop_props.rs:42`). If the field stops being drawn while it has focus (a selection change, the panel switching sections, a timeline click on another clip), `lost_focus` is never reported, so `live_before` stays `Some`.
+- **Effect:** the next live gesture, whatever its label, closes with the *stale* `before` and label. Two edits merge into one undo step under the wrong name. If an undo, redo or timeline edit happened in between, the step restores a snapshot from before that undo, so undoing re-applies or drops unrelated changes. Undo can't run *while* a field is focused (`handle_keys` checks `egui_wants_keyboard_input`), which keeps this rare.
+- **Fix (S):** close any open live gesture (push it as its own step) at the start of `edit`, `apply_edited`, `undo`, `redo`, `jump_history` and on any selection change. Assert in debug that `live_before` is `None` there.
+
+### 8. Time arithmetic overflow (S1 debug / S2 release, verified in a debug test)
+- **Where:** `crates/core/src/time.rs:82-112` uses plain `+`/`-` on `i64`. `repair()` accepts any `start`/`duration`/`source_in`.
+- **Repro:** `start: 9223372036854775000` in a fixture, then `split_all_at`: `attempt to add with overflow` (debug). Release builds wrap silently. Negative durations also load (`duration: -42336000000` loads and plays as nothing).
+- **Fix (S):** clamp times in `repair()` to ±(some hours × 1000), drop clips with `duration <= 0` (or set them to one frame), and consider `saturating_add` in `Time`'s operators.
+
+### 9. Several instances share files without locking (S2, reading)
+- **Where:** `crates/engine/src/queue.rs` (`index.ron`: "last writer wins"), `export.rs` `register`/`unregister`/`cleanup_stale` (read-modify-write of `in-progress.txt`), and `crates/core/src/file.rs:455` (`write_atomic` deletes *any* `.name.tmp-*` first, including another process's temp file in the middle of a write).
+- **Effect:** two windows that both resume a restored queue run the same job and write the same `.partial` file, which ends up corrupt. A registry entry can be lost, which leaves a partial behind. Two instances saving the same project can make one rename fail.
+- **Fix (M):** an advisory lock file (`flock`, or `LockFile` on Windows) for the queue folder and the registry. In `write_atomic`, only remove temps whose pid suffix is dead.
+
+### 10. Variable or mis-reported frame rates (S2, ffprobe + reading)
+- **Where:** `Source.video.frame_rate` is `avg_frame_rate`, used for `Source::held` (`project.rs:78`), reverse ranges (`reverse.rs:173`, `:723`) and the bitrate risk. `decode.rs:376/466` steps frames by it.
+- **Evidence:** `ffprobe` on a raw `.h264` elementary stream encoded at 30 fps reports `avg_frame_rate=60/1`. Phone and screen recordings are often VFR.
+- **Effect (reading):** held edge frames, reverse render frame counts ("accepted only if the probed frame count equals the expected one", so a VFR source's reverse may always fail) and frame stepping assume a constant rate. Seeking uses pts, so ordinary playback is mostly fine.
+- **Fix (M–L):** detect VFR at import (compare `r_frame_rate` and `avg_frame_rate`, or sample packet durations) and either convert on import (an intra CFR "optimized media", like the reverse render) or warn. Count frames from pts in reverse instead of assuming `hi−lo` × fps.
+
+### 11. Odd output sizes give a wrong NV12 layout (S2, reading)
+- **Where:** `crates/render/src/nv12.rs:111,133,173,175` size the UV plane `w/2 × h/2`. FFmpeg's rawvideo NV12 expects `ceil(w/2) × ceil(h/2)`. Decode already uses `div_ceil` (`frame.rs:92`, `video.rs:412`).
+- **Effect:** an odd export width/height would pipe frames of the wrong size, which means a garbled picture and frame-count failures. It can only happen through an odd project size from a hand-edited or old file (the dialogs enforce even sizes), "Match project" on such a project, or a future custom size.
+- **Fix (S):** enforce even sizes in `Preset::matching` and `repair()`, and assert even dimensions in `Nv12Converter`.
+
+### 12. Export frame rate is an integer (S2, reading)
+- **Where:** `Preset.fps: i64` (`export.rs:252`), `export_ui.rs:350/1147` rounds the project rate, and `export_range` uses `Rational::new(fps, 1)`.
+- **Effect:** a 30000/1001 project (v1 files, hand edits, a future NTSC option) exports at 30 fps. Audio and length stay right, but the file isn't 29.97, and frame sampling drifts against the preview's frame grid by one frame every ~33 s.
+- **Fix (M):** make `Preset.fps` a `Rational` (serde-compatible: accept an integer). Until then, refuse fractional project rates in `repair()` with a clear message.
+
+### 13. NaN and infinity pass the clamps (S3, reading)
+- **Where:** `Transform::clamped` (`project.rs:295`) and every other `f32::clamp`-based `clamped()`: `NaN.clamp(a, b)` is NaN. RON accepts `NaN`/`inf`. `preview_handles.rs:174` divides by `canvas.width()` without a floor.
+- **Effect:** a NaN reaches shader uniforms, so a layer vanishes or the frame turns black, with no message.
+- **Fix (S):** one helper `finite_or(x, default)` used by every `clamped()`, and `.max(1.0)` on the canvas sizes in drag maths.
+
+### 14. Background results land in the next project (S3, reading)
+- **Where:** `session.rs:599` `reset_media` cancels captions, camera, silence, proxies, reverse, thumbnails and waveforms. It does **not** cover the TTS render (`app.rs:497` `add_speech` adds to whatever project is open when the WAV is ready, with the file in the *old* project's `media/` folder), pending file-dialog answers (for example `Purpose::FramePng(at)` or a LUT locate answered after Open), or the sound preview. Freeze frame is safe (it compares the whole clip).
+- **Fix (S):** a per-project generation counter. Background results carry it and are dropped on mismatch.
+
+### 15. Chapters file written at start, overwriting silently (S4, reading)
+- **Where:** `queue.rs:476-484` and `export_ui::write_chapters`. `with_extension("txt")` also replaces `video.final.mp4` with `video.final.txt`.
+- **Effect:** a cancelled or failed export leaves a `.txt` behind, and an existing `<name>.txt` (perhaps the user's own notes) is overwritten without the replace prompt.
+- **Fix (S):** write it after the rename on success, and include it in the dialog's replace check.
+
+### 16. Muted FFmpeg log after a hung probe (S4, reading)
+- **Where:** `crates/media/src/backend/detect.rs:210` (`QuietLog`, process-global `av_log_set_level`). `detect_decode` abandons a probe thread after its timeout, but the thread keeps its `QuietLog`.
+- **Effect:** FFmpeg errors from playback and export are muted for the rest of the session, so bug reports lose their decode errors.
+- **Fix (S):** set the level only around the device-create call, or restore it from the detection thread on timeout.
+
+### 17. Process liveness via `/proc` (S2 on Windows, reading)
+- **Where:** `export.rs:638` and `session.rs:49`.
+- **Effect:** on Linux, pid reuse after a reboot can make a stale partial or autosave look "alive", so it is kept forever (or an autosave is never offered). On Windows `/proc` doesn't exist, so every pid is "dead": `cleanup_stale` deletes another running instance's partial and its temp dirs, and recovery offers (then deletes) a live window's autosave.
+- **Fix (S):** one `void_core`/`void_engine` `process_alive(pid, start_time)` that records the process start time with the pid (Linux: `/proc/<pid>/stat` field 22; Windows: `OpenProcess` + `GetProcessTimes`).
+
+### 18. Undo memory and per-edit cost (S4, reading)
+- **Where:** `history.rs:9` stores `(String, Project)`. `EditorApp::edit` clones once and `commit` clones again for `Arc::new(self.project.clone())` (`app.rs:691`, `:759`). CLAUDE.md says "`Arc<Project>` per edit".
+- **Effect:** a 450-clip project with recorded camera paths and word-timed captions is several MB, and 500 steps of it is a few GB in the worst case. Each edit costs two deep copies on the UI thread.
+- **Fix (M):** keep `Arc<Project>` as the working copy with `Arc::make_mut` in `edit`, so history and the player share the snapshots. This is a refactor in its own right (see the code audit).
+
+### 19. A main-thread panic exits at once (S4, by design)
+- **Where:** `crash.rs:185`.
+- **Effect:** `on_exit` doesn't run. A running export's ffmpeg dies with the process (PDEATHSIG), its partial is removed at the next start, and edits from the last ≤2 s (`AUTOSAVE_IDLE`) are lost. This is acceptable, but the crash dialog could say that the autosave was restored.
+
+### 20. `nice`/`ionice` required (S2 where missing, reading)
+- **Where:** `proxy.rs:666`, `reverse.rs:671`.
+- **Effect:** where `ionice` isn't installed (minimal containers, any non-Linux system), every proxy and reverse render fails.
+- **Fix (S):** set the priority on the child with `setpriority`/`ioprio_set` in `pre_exec` (Linux) or a priority class (Windows), and run `ffmpeg` directly.
+
+## Areas checked with no finding
+- **Size-limit planner** (`size_fit.rs`): guards an empty or zero range, fps ≥ 1 and audio ≥ 1, the retry count is bounded, the partial is reused per attempt and removed on failure.
+- **Ramps**: `PIECE_SECONDS × fps` is floored at one frame. `merge_ramp`'s `unwrap`s only run on non-empty piece lists (`ramp_pieces` and `fit_ramps` drop empty ramps).
+- **Shapes**: the uniform pool grows to the peak shape count and is reused. An empty shape list returns before any GPU work.
+- **Zoom/blur/shake ops**: every `unwrap` follows a successful lookup of the same id.
+- **Update checker**: `curl -q` is the first argument (no `.curlrc`), HTTPS only, release links are checked against the repository URL, failures are silent and retried.
+- **Crash hook**: re-entrancy guard, `try_lock` on the log and backends, and a `catch_unwind` around the report.
+- **Child processes**: ffmpeg (export, proxy, reverse), curl (models) and the probes all read stderr on a thread (no pipe deadlock) and set `PR_SET_PDEATHSIG`. The probe encoders are killed on timeout.
+- **Export cancel/disk full**: errors remove the partial, unregister it and delete the temp dir.
