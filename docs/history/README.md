@@ -1,0 +1,26 @@
+# History and design notes
+
+Per-phase and per-feature design notes, decisions, gotchas and benchmark results, moved out of `CLAUDE.md` so that file stays small. The text is verbatim from `CLAUDE.md` at 6182313 (nothing was deleted); search these files with `grep -rn` when you touch an area. Where a note and the code disagree, the code wins; fix the note.
+
+| File | Read it when you touch |
+|---|---|
+| [requirements.md](requirements.md) | the owner's original requirements list |
+| [phases.md](phases.md) | the phase list (stale "in review" labels) and the old open items |
+| [architecture-and-keys.md](architecture-and-keys.md) | the original architecture table, full crate/module map, build commands, every default key and timeline mouse gesture |
+| [benchmarks-early.md](benchmarks-early.md) | Phase 0-2 numbers, the VAAPI bitrate ceiling, the adaptive decoder policy, catch-up |
+| [color-pipeline.md](color-pipeline.md) | anything about YUV to RGB, tags, output formats ("too dark" bug) |
+| [timeline-and-playback.md](timeline-and-playback.md) | the video worker, scrub logic, frame cache, edit ops, links, ripple, undo, cut-heavy playback, pre-roll |
+| [proxies.md](proxies.md) | proxy format, generation, cache keys, playback source policy |
+| [audio.md](audio.md) | mixer, waveforms, meter, bleep, text to speech, sound browser, silence removal |
+| [export.md](export.md) | export pipeline, dialog, encoders, render queue, dual export, size limit fitting |
+| [projects-and-media.md](projects-and-media.md) | the `.void` format and migrations, autosave, relink, media types, stills, onboarding, update check, reports |
+| [layers-and-crop.md](layers-and-crop.md) | multi-track compositing, transforms, tracks, crop |
+| [speed-and-reverse.md](speed-and-reverse.md) | clip speed, speed ramps, reversed clips |
+| [text-and-captions.md](text-and-captions.md) | text clips, rasterizer, whisper captions, text animations, caption styles |
+| [effects.md](effects.md) | zoom lane, camera follow, blur and black box, chroma key, vignette/glow/shake, colour grading and LUTs, blurred background fill, shapes |
+| [transitions.md](transitions.md) | cut transitions, the A/B resolver, edge fades |
+| [small-tools.md](small-tools.md) | markers, freeze frame, frame to PNG, undo history window |
+| [hardware-backends.md](hardware-backends.md) | VAAPI / NVIDIA / software layer, detection, fallbacks |
+| [ui.md](ui.md) | theme, style, widgets, icons, shortcuts window, keyboard presets, guides, Preferences, UI fix rounds |
+
+Related design docs: [../camera-follow-design.md](../camera-follow-design.md), [../keymap-presets.md](../keymap-presets.md). Audits: [../audit-bugs.md](../audit-bugs.md), [../audit-code.md](../audit-code.md).
