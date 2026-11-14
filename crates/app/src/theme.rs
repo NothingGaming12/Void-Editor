@@ -27,8 +27,9 @@ macro_rules! roles {
     ($($name:ident),* $(,)?) => {
         /// Resolved role colours. (Some roles are for features landing in later
         /// phases: proxy status, text clips, zoom and blur lane blocks.)
-        #[allow(dead_code)]
         #[derive(Clone, Debug)]
+        // `gridline` is a theme-file key that nothing paints yet.
+        #[allow(dead_code)]
         pub struct Roles { $(pub $name: Color32,)* }
 
         impl Roles {
@@ -76,7 +77,6 @@ roles!(
     proxy_building,
 );
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub name: String,
@@ -89,7 +89,6 @@ pub struct Theme {
 }
 
 /// What a clip represents, for picking its colour.
-#[allow(dead_code)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ClipKind {
     Video,
@@ -142,7 +141,7 @@ impl Theme {
     }
 
     /// The built-in theme, ignoring any user file.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn load_default() -> Self {
         Self::parse(DEFAULT_THEME, None).expect("built-in theme is valid")
     }
@@ -201,7 +200,6 @@ impl Theme {
     }
 
     /// Translucent accent for selections and ranges.
-    #[allow(dead_code)]
     pub fn selection_fill(&self) -> Color32 {
         with_alpha(self.roles.accent, self.selection_alpha)
     }

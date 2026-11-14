@@ -149,11 +149,7 @@ pub fn unique_name(dir: &Path, text: &str) -> PathBuf {
         .take(32)
         .collect();
     let base = if slug.is_empty() { "speech".to_string() } else { format!("speech-{slug}") };
-    let first = dir.join(format!("{base}.wav"));
-    if !first.exists() {
-        return first;
-    }
-    (2..).map(|n| dir.join(format!("{base}-{n}.wav"))).find(|p| !p.exists()).unwrap()
+    crate::fs_util::unique_path(dir, &base, "wav")
 }
 
 /// The dialog's state.

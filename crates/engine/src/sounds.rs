@@ -81,7 +81,7 @@ impl SoundLibrary {
             "sound-scan",
             "the sound library scan",
             move || {
-                lower_priority();
+                void_media::process::lower_thread_priority();
                 run_scan(&f, &s, &c);
             },
             // Show what was found so far as finished rather than scanning forever.
@@ -112,15 +112,6 @@ impl SoundLibrary {
 impl Drop for SoundLibrary {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-    }
-}
-
-fn lower_priority() {
-    #[cfg(target_os = "linux")]
-    // SAFETY: setpriority on the calling thread's id; failure is harmless.
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
     }
 }
 

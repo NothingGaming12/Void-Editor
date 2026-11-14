@@ -269,15 +269,7 @@ pub fn luts_dir(project_file: Option<&Path>) -> PathBuf {
 /// A file name in `dir` that doesn't exist yet: `name.cube`, `name-2.cube`, …
 fn unique_in(dir: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
     let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut n = 1;
-    loop {
-        let name = if n == 1 { format!("{stem}.cube") } else { format!("{stem}-{n}.cube") };
-        let p = dir.join(name);
-        if !p.exists() {
-            return p;
-        }
-        n += 1;
-    }
+    crate::fs_util::unique_path(dir, &stem, "cube")
 }
 
 impl EditorApp {

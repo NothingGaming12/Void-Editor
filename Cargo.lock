@@ -3270,7 +3270,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
- "log",
  "void-captions",
  "void-core",
  "void-engine",
@@ -3284,7 +3283,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
- "libc",
  "log",
  "parking_lot",
  "void-core",
@@ -3309,7 +3307,6 @@ dependencies = [
  "dirs",
  "eframe",
  "egui",
- "egui-wgpu",
  "env_logger",
  "log",
  "parking_lot",
@@ -3356,10 +3353,10 @@ dependencies = [
  "anyhow",
  "ffmpeg-next",
  "ffmpeg-sys-next",
+ "libc",
  "log",
  "ron",
  "serde",
- "thiserror 2.0.21",
  "void-core",
 ]
 
@@ -3368,7 +3365,6 @@ name = "void-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "log",
  "pollster 1.0.1",
  "void-core",
  "wgpu",

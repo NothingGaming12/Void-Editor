@@ -21,7 +21,6 @@ void-captions.workspace = true
 void-audio.workspace = true
 eframe.workspace = true
 egui.workspace = true
-egui-wgpu.workspace = true
 wgpu.workspace = true
 anyhow.workspace = true
 log.workspace = true

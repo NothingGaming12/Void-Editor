@@ -92,7 +92,7 @@ impl WaveformCache {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (p, d, st) = (peaks.clone(), dir.clone(), stop.clone());
         void_media::guard::spawn("waveforms", "the waveform builder", move || {
-            lower_thread_priority();
+            void_media::process::lower_thread_priority();
             let stopped = || st.load(std::sync::atomic::Ordering::Relaxed);
             for (key, path) in rx {
                 if stopped() {
@@ -222,16 +222,6 @@ fn generate(
     peaks.lock().insert(key, Arc::new(Peaks::from_level0(level0, true)));
     notify();
     Ok(())
-}
-
-/// Background work: lower this thread's CPU priority (Linux: per-thread nice).
-fn lower_thread_priority() {
-    #[cfg(target_os = "linux")]
-    // SAFETY: setpriority on the calling thread's id; failure is harmless.
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
-    }
 }
 
 #[cfg(test)]

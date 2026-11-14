@@ -232,15 +232,8 @@ fn run_download(model: Model, state: &Mutex<ModelState>, cancel: &AtomicBool) ->
     let partial = dir.join(format!("{}.partial", model.file_name()));
     let mut cmd = Command::new("curl");
     cmd.args(curl_arguments(&model.url(), &partial)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    #[cfg(target_os = "linux")]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        // The child dies with the app, like every other child process here.
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            Ok(())
-        });
-    }
+    // The child dies with the app, like every other child process here.
+    void_media::process::die_with_parent(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("couldn't run curl ({e}); install curl to download models"))?;
     loop {
         if cancel.load(Ordering::SeqCst) {
