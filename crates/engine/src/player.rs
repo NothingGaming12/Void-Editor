@@ -17,7 +17,7 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 use void_audio::AudioOutput;
 use void_core::{Project, Rational, Time, TrackId, TrackKind, Transform};
@@ -28,6 +28,11 @@ const SCRUB_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40)
 
 /// Frames buffered between the decode thread and the UI (~266 ms at 120 fps).
 const FRAME_QUEUE: usize = 32;
+
+/// Worker restarts after a panic (audit bug 3) before a crashing layer is
+/// left out instead (until the next edit starts it again): a bug that panics
+/// on every frame must not spin.
+const MAX_RESTARTS: u32 = 8;
 
 /// Counters for the stats overlay and benchmarks.
 #[derive(Clone, Debug, Default)]
@@ -71,6 +76,33 @@ struct Audio {
     output: Arc<AudioOutput>,
     cmds: Sender<AudioCmd>,
     acked_gen: Arc<AtomicU64>,
+    /// Set when the mixer thread panicked (it is restarted by `Player::heal`).
+    dead: Arc<AtomicBool>,
+}
+
+impl Audio {
+    /// Start the realtime mixer thread on `output`.
+    fn start(
+        output: Arc<AudioOutput>,
+        acked_gen: Arc<AtomicU64>,
+        meter: Arc<parking_lot::Mutex<audio_thread::MeterHistory>>,
+        stats: Arc<DecodeStats>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        let (cmds, rx) = crossbeam_channel::unbounded();
+        let dead = Arc::new(AtomicBool::new(false));
+        let (out, ack, m, d) = (output.clone(), acked_gen.clone(), meter.clone(), dead.clone());
+        void_media::guard::spawn_with(
+            "audio-mix",
+            "the audio mixer",
+            move || audio_thread::run(out, rx, ack, m, stats),
+            move |_| {
+                d.store(true, Ordering::Release);
+                notify();
+            },
+        )?;
+        Ok(Self { output, cmds, acked_gen, meter, dead })
+    }
 }
 
 /// Linear-interpolating resample of a mono clip from `from` Hz to `to` Hz,
@@ -113,6 +145,8 @@ struct Lane {
     /// Generation of `current`. While paused, frames from this or any newer
     /// generation are shown (scrub previews included).
     current_generation: u64,
+    /// Set when the worker panicked (it is restarted by `Player::heal`).
+    dead: Arc<AtomicBool>,
 }
 
 /// A layer on screen, for the compositor.
@@ -220,6 +254,11 @@ pub struct Player {
     /// Some video clip fades from or to black: the opacity changes with the
     /// clock even when no new picture arrives (stills, held frames).
     has_fades: bool,
+    /// Workers restarted after a panic.
+    restarts: u32,
+    /// Test fault injection: this many lane starts panic at once.
+    #[cfg(test)]
+    panic_lanes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Player {
@@ -234,25 +273,21 @@ impl Player {
     pub fn new(accel: HwAccel, notify: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let decode_stats = Arc::new(DecodeStats::default());
 
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(notify);
         let audio = match AudioOutput::open() {
-            Ok(output) => {
-                let output = Arc::new(output);
-                let (cmds, rx) = crossbeam_channel::unbounded();
-                let acked_gen = Arc::new(AtomicU64::new(0));
-                let meter = Arc::new(parking_lot::Mutex::new(audio_thread::MeterHistory::default()));
-                let (out, ack, m, st) = (output.clone(), acked_gen.clone(), meter.clone(), decode_stats.clone());
-                std::thread::Builder::new()
-                    .name("audio-mix".into())
-                    .spawn(move || audio_thread::run(out, rx, ack, m, st))?;
-                Some(Audio { output, cmds, acked_gen, meter })
-            }
+            Ok(output) => Some(Audio::start(
+                Arc::new(output),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(parking_lot::Mutex::new(audio_thread::MeterHistory::default())),
+                decode_stats.clone(),
+                notify.clone(),
+            )?),
             Err(e) => {
                 log::warn!("no audio output, using wall clock: {e:#}");
                 None
             }
         };
 
-        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(notify);
         let text_notify = notify.clone();
         Ok(Self {
             edited: Arc::new(Project::default()),
@@ -279,7 +314,84 @@ impl Player {
             texts: crate::TextPictures::new(move || text_notify()),
             has_text: false,
             has_fades: false,
+            restarts: 0,
+            #[cfg(test)]
+            panic_lanes: Default::default(),
         })
+    }
+
+    /// Workers restarted after a panic since the player started.
+    pub fn worker_restarts(&self) -> u32 {
+        self.restarts
+    }
+
+    /// Restart workers that panicked (audit bug 3): a video layer that died
+    /// would otherwise freeze its picture or hold playback waiting for its
+    /// first frame, and a dead mixer would leave playback silent. The guard
+    /// has already logged it and queued a status notice. Cheap when nothing
+    /// died: one atomic load per worker.
+    fn heal(&mut self) {
+        let lane_died = self.lanes.iter().any(|l| l.dead.load(Ordering::Acquire));
+        let audio_died = self.audio.as_ref().is_some_and(|a| a.dead.load(Ordering::Acquire));
+        if !lane_died && !audio_died {
+            return;
+        }
+        let give_up = self.restarts >= MAX_RESTARTS;
+        let mut lanes = std::mem::take(&mut self.lanes);
+        for l in &mut lanes {
+            if !l.dead.load(Ordering::Acquire) || give_up {
+                continue;
+            }
+            match self.spawn_lane(l.track, l.sub) {
+                Ok(mut fresh) => {
+                    self.restarts += 1;
+                    log::warn!("restarted the video worker of track {} after a panic", l.track);
+                    let _ =
+                        fresh.cmds.send(VideoCmd::Project { play: self.project.clone(), edited: self.edited.clone() });
+                    fresh.current = l.current.take();
+                    *l = fresh;
+                }
+                Err(e) => log::error!("couldn't restart the video worker of track {}: {e:#}", l.track),
+            }
+        }
+        if give_up {
+            // Leave crashing layers out; the next edit (`sync_lanes`) tries again.
+            let before = lanes.len();
+            lanes.retain(|l| !l.dead.load(Ordering::Acquire));
+            if lanes.len() != before {
+                void_media::backend::push_notice("A video layer keeps failing and is hidden until the next edit.");
+            }
+        }
+        self.lanes = lanes;
+        if audio_died
+            && !give_up
+            && let Some(a) = &self.audio
+        {
+            match Audio::start(
+                a.output.clone(),
+                a.acked_gen.clone(),
+                a.meter.clone(),
+                self.decode_stats.clone(),
+                self.notify.clone(),
+            ) {
+                Ok(fresh) => {
+                    self.restarts += 1;
+                    log::warn!("restarted the audio mixer after a panic");
+                    let _ = fresh.cmds.send(AudioCmd::Project(self.project.clone()));
+                    self.audio = Some(fresh);
+                }
+                Err(e) => {
+                    log::error!("couldn't restart the audio mixer, using the wall clock: {e:#}");
+                    self.audio = None;
+                }
+            }
+        } else if audio_died && give_up {
+            self.audio = None; // the wall clock keeps the picture going
+        }
+        // Pick up where we were (restarts playback from here when playing).
+        let pos = self.position();
+        self.seek(pos);
+        self.fresh = true;
     }
 
     /// Ready proxies (from the [`crate::ProxyManager`]) and whether to use them.
@@ -377,11 +489,27 @@ impl Player {
         let (cmds, rx) = crossbeam_channel::unbounded();
         let (tx, frames) = crossbeam_channel::bounded(FRAME_QUEUE);
         let (stats, notify, accel) = (self.decode_stats.clone(), self.notify.clone(), self.accel);
-        std::thread::Builder::new()
-            .name(format!("video-decode-{track}{}", if sub == 0 { "" } else { "b" }))
-            .spawn(move || video_thread::run(track, sub, accel, rx, tx, stats, move || notify()))?;
+        let dead = Arc::new(AtomicBool::new(false));
+        let (d, wake) = (dead.clone(), notify.clone());
+        #[cfg(test)]
+        let inject = self.panic_lanes.clone();
+        void_media::guard::spawn_with(
+            format!("video-decode-{track}{}", if sub == 0 { "" } else { "b" }),
+            "a video layer decoder",
+            move || {
+                #[cfg(test)]
+                if inject.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                    panic!("injected video worker panic");
+                }
+                video_thread::run(track, sub, accel, rx, tx, stats, move || notify())
+            },
+            move |_| {
+                d.store(true, Ordering::Release);
+                wake();
+            },
+        )?;
         let _ = cmds.send(VideoCmd::Proxies { ready: self.proxies.0.clone(), enabled: self.proxies.1 });
-        Ok(Lane { track, sub, cmds, frames, upcoming: VecDeque::new(), current: None, current_generation: 0 })
+        Ok(Lane { track, sub, cmds, frames, upcoming: VecDeque::new(), current: None, current_generation: 0, dead })
     }
 
     fn broadcast(&self, cmd: impl Fn() -> VideoCmd) {
@@ -636,6 +764,7 @@ impl Player {
     /// Advance to the frame due now. Call once per UI frame; returns true if the
     /// picture changed.
     pub fn update(&mut self) -> bool {
+        self.heal();
         if self.playing && self.position() >= self.duration() {
             self.pause();
         }
@@ -921,5 +1050,53 @@ mod preview_tests {
             assert!(st.chunks(2).all(|f| f[0] == f[1]));
         }
         assert!(mono_to_stereo(&[], 48_000, 44_100).is_empty());
+    }
+
+    /// Audit bug 3: a video worker that panics is restarted, so the layer
+    /// shows pictures again instead of freezing (or holding playback).
+    #[test]
+    fn a_panicking_video_worker_is_restarted() {
+        use super::Player;
+        use std::sync::Arc;
+        use void_core::{Project, Rational, Source, SourceVideo, Time};
+        let mut player = match Player::new(void_media::HwAccel::Software, || {}) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("SKIPPED: no player ({e:#})");
+                return;
+            }
+        };
+        player.panic_lanes.store(1, std::sync::atomic::Ordering::SeqCst);
+        let before = void_media::guard::panic_count();
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        // Any existing file: the worker panics before it opens it.
+        let src = p.add_source(Source {
+            id: 0,
+            path: concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
+            name: "x.mp4".into(),
+            duration: Time::from_seconds(10.0),
+            video: Some(SourceVideo {
+                width: 1920,
+                height: 1080,
+                frame_rate: Rational::new(60, 1),
+                codec: "h264".into(),
+                bit_rate: 0,
+                kind: Default::default(),
+            }),
+            audio: vec![],
+            fingerprint: None,
+        });
+        p.place_source_at(src, Time::ZERO, 0);
+        player.set_project(Arc::new(p));
+        assert_eq!(player.layer_count(), 1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while player.worker_restarts() == 0 && std::time::Instant::now() < until {
+            player.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(player.worker_restarts(), 1, "the dead lane was restarted");
+        assert!(void_media::guard::panic_count() > before);
+        assert_eq!(player.layer_count(), 1);
+        assert!(player.lanes.iter().all(|l| !l.dead.load(std::sync::atomic::Ordering::SeqCst)));
     }
 }

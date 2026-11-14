@@ -60,3 +60,14 @@ No model or file-format change (no `.void` bump). **Privacy is a hard rule: noth
 - Floats: `finite_or` plus the existing `is_finite` checks; `Transform::clamped`, gain/volume setters, `ViewState`, `ExportPrefs` and `Settings` (`sanitized()`) all reject NaN and infinity. The keymap has no numbers.
 - Export sizes: `export::even_dim` (16..=16384, even) in `Preset::matching` and `start_export`; the dialog shows a note when a size from the project file was rounded; the NV12 converter uses FFmpeg's `ceil(w/2) x ceil(h/2)` chroma layout.
 - Tests: `crates/core/tests/robustness.rs` (malformed, extreme and byte-flipped files).
+
+## Runtime safety (audit bugs 3, 4, 5, 7, 9, 14, 15; PR #52)
+
+- **Worker panics** (`void_media::guard`): spawn background threads with `guard::spawn` / `spawn_with`, or wrap per-item work in `guard::catch`. A panic is logged, counted (`panic_count`), shown in the status bar and turned into a `Panicked` error; the crash hook still writes the report, and the app offers it once per run ("A background task failed"). Owners map it to their failed state: export/queue `Phase::Failed` (partial and temp removed, ffmpeg killed, no software retry), player lanes and the mixer restart (8 restarts, then the layer is hidden until the next edit), request loops fail one item.
+- **Open field edits** (`History::live`): `push`/`undo`/`redo`/`jump` close an open gesture as its own step first; `EditorApp::close_abandoned_live` closes one whose widget lost focus without reporting done (no focus, no drag, no button down).
+- **Disk caches** (`void_engine::disk_cache`): `hold` marks a file in use (exports hold their reverse renders); `prune` (LRU by mtime, `touch` on hits) and `clear` skip held, `.partial` and protected files. Limits: `proxy_cache_gb` 20, `reverse_cache_gb` 40 (Preferences > Storage); the managers start unlimited until the app sets them. A proxy is skipped with a status message when free space minus 2 GB is below its estimate (17.3 GB/h at 720p, scaled by pixels).
+- **Project generation**: `EditorApp::generation` bumps in `reset_media`; file-dialog answers and speech renders carry it and project-bound stale ones are dropped.
+- **Chapters** are written by the export after success (`write_chapters_beside`: `<name>.txt`, else `<name> chapters[ N].txt`, never replacing).
+- **Two windows** (`void_engine::lock`, flock): the first owns the render queue (the second's queue is off), the export registry is locked, `write_atomic` temps are `<pid>-<n>` and only dead processes' are swept. Windows: locks always granted and free space unknown until the port.
+- Bench (back to back with main): LATE 0 and underruns 0 everywhere; UI work p95 unchanged at 1080p60 and 120 fps; numbers in PR #52.
+

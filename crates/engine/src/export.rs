@@ -31,7 +31,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 use void_core::{Project, Rational, SourceId, Time, TrackKind};
 use void_media::backend::{self as hw, Backend, EncodeParams};
-use void_media::{HwAccel, VideoDecoder, VideoFrame};
+use void_media::{HwAccel, VideoDecoder, VideoFrame, guard};
 use void_render::{Compositor, Layer, Nv12Converter, YuvImage};
 
 /// Audio sample rate of exports.
@@ -349,6 +349,11 @@ pub struct ExportSettings {
     /// its own size, frame rate and bitrates at the start, checks the real
     /// file and re-encodes smaller if it came out over. Video exports only.
     pub size_limit: Option<u64>,
+    /// YouTube chapters text to write next to the file once it is finished
+    /// ([`write_chapters_beside`]); never written for a failed or cancelled
+    /// export (audit bug 15). Not stored with queued jobs: the queue fills
+    /// it in when a job starts.
+    pub chapters: Option<String>,
 }
 
 impl Default for ExportSettings {
@@ -370,8 +375,41 @@ impl Default for ExportSettings {
             audio_kbps: None,
             audio_only: false,
             size_limit: None,
+            chapters: None,
         }
     }
+}
+
+/// Write `text` as the chapters file of the finished export `output`:
+/// `<name>.txt`, or when a different file of that name already exists (the
+/// user's notes, an older export's chapters), the first free `<name>
+/// chapters.txt`, `<name> chapters 2.txt`, ... An existing file with the same
+/// text is reused. Never overwrites anything (audit bug 15). Returns the
+/// file used.
+pub fn write_chapters_beside(output: &Path, text: &str) -> std::io::Result<PathBuf> {
+    let stem = output.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "chapters".into());
+    let dir = output.parent().unwrap_or(Path::new(""));
+    for n in 0.. {
+        let name = match n {
+            0 => format!("{stem}.txt"),
+            1 => format!("{stem} chapters.txt"),
+            n => format!("{stem} chapters {n}.txt"),
+        };
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
+            return Ok(path);
+        }
+        // `create_new` fails if the file appeared meanwhile: never a replace.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("an unbounded range always finds a free name")
 }
 
 /// Estimated size of the finished file in bytes, for the dialog. Video is the
@@ -507,25 +545,52 @@ pub fn start_export(
         fit: None,
     }));
     let cancel = Arc::new(AtomicBool::new(false));
-    let (p, c, s) = (progress.clone(), cancel.clone(), settings.clone());
-    std::thread::Builder::new()
-        .name("export".into())
-        .spawn(move || {
-            let result = run(&project, &s, &p, &c, &notify);
+    let s = settings.clone();
+    spawn_job(progress.clone(), cancel.clone(), notify, move |p, c, n| run(&project, &s, p, c, n));
+    ExportJob { progress, cancel, settings }
+}
+
+/// Run `job` on the export thread and turn its outcome into the final
+/// [`Phase`]. A panic anywhere in it (audit bug 3) ends as
+/// `Phase::Failed("internal error in the export: ...")` instead of a job
+/// stuck in its last phase; `run` has already removed the partial file and
+/// the temp folder by then.
+fn spawn_job(
+    progress: Arc<Mutex<ExportProgress>>,
+    cancel: Arc<AtomicBool>,
+    notify: impl Fn() + Send + 'static,
+    job: impl FnOnce(&Mutex<ExportProgress>, &AtomicBool, &dyn Fn()) -> Result<()> + Send + 'static,
+) {
+    // Shared with the reset below; a Mutex so `notify` needn't be `Sync`.
+    let notify = Arc::new(Mutex::new(notify));
+    let (p, c, nn) = (progress.clone(), cancel, notify.clone());
+    let on_panic = move |e: guard::Panicked| {
+        progress.lock().phase = Phase::Failed(e.to_string());
+        (notify.lock())();
+    };
+    let spawned = guard::spawn_with(
+        "export",
+        "the export",
+        move || {
+            let n = || (nn.lock())();
+            let result = guard::catch("the export", || job(&p, &c, &n)).unwrap_or_else(|e| Err(e.into()));
             let mut pr = p.lock();
             pr.phase = match result {
                 Ok(()) => Phase::Done,
-                Err(_) if c.load(Ordering::Relaxed) => Phase::Cancelled,
+                Err(e) if c.load(Ordering::Relaxed) && !e.is::<guard::Panicked>() => Phase::Cancelled,
                 Err(e) => {
                     log::error!("export failed: {e:#}");
                     Phase::Failed(format!("{e:#}"))
                 }
             };
             drop(pr);
-            notify();
-        })
-        .expect("spawn export thread");
-    ExportJob { progress, cancel, settings }
+            n();
+        },
+        on_panic.clone(),
+    );
+    if let Err(e) = spawned {
+        on_panic(guard::Panicked { what: "the export".into(), message: format!("couldn't start a thread: {e}") });
+    }
 }
 
 /// Timeline range to export: `range` clamped to the timeline, snapped to frames.
@@ -635,7 +700,14 @@ fn registry() -> PathBuf {
 
 /// Registry lines are `<pid>\t<partial path>`, so a second running instance's
 /// export is never mistaken for a stale one.
+/// Serializes the registry's read-modify-write between running windows
+/// (audit bug 9): without it two exports starting together lose an entry.
+fn registry_lock() -> Option<crate::lock::FileLock> {
+    crate::lock::lock(&work_dir().join("in-progress.lock")).ok()
+}
+
 fn register(path: &Path) {
+    let _lock = registry_lock();
     let _ = std::fs::create_dir_all(work_dir());
     let mut list = std::fs::read_to_string(registry()).unwrap_or_default();
     list.push_str(&format!("{}\t{}\n", std::process::id(), path.display()));
@@ -643,6 +715,7 @@ fn register(path: &Path) {
 }
 
 fn unregister(path: &Path) {
+    let _lock = registry_lock();
     let Ok(list) = std::fs::read_to_string(registry()) else { return };
     let rest: String = list
         .lines()
@@ -660,6 +733,7 @@ fn pid_alive(pid: &str) -> bool {
 /// died (killed, crashed). Exports of other running instances are kept.
 /// Call at startup.
 pub fn cleanup_stale() {
+    let _lock = registry_lock();
     if let Ok(list) = std::fs::read_to_string(registry()) {
         let mut keep = String::new();
         for line in list.lines().filter(|l| !l.is_empty()) {
@@ -697,17 +771,23 @@ fn run(
     cancel: &AtomicBool,
     notify: &dyn Fn(),
 ) -> Result<()> {
+    #[cfg(test)]
+    test_hooks::maybe_panic(s);
     // Reversed clips export from their renders (the very files the preview
     // plays), so any that are missing are made first.
     let rewritten;
+    let _holds: Vec<crate::disk_cache::InUse>;
     let project: &Project = if project.tracks.iter().any(|t| t.clips.iter().any(|c| c.reverse)) {
         progress.lock().reversing = Some(0.0);
         notify();
-        let ready = crate::reverse::render_all(project, &|| cancel.load(Ordering::Relaxed), &|f| {
+        // The renders stay held (safe from Clear and eviction) until the
+        // export ends.
+        let (ready, holds) = crate::reverse::render_all_held(project, &|| cancel.load(Ordering::Relaxed), &|f| {
             progress.lock().reversing = Some(f);
             notify();
         })
         .context("rendering the reversed clips")?;
+        _holds = holds;
         rewritten = crate::reverse::rewrite(Arc::new(project.clone()), &ready);
         if rewritten.tracks.iter().any(|t| t.clips.iter().any(|c| c.reverse)) {
             bail!("a reversed clip has no render");
@@ -734,7 +814,7 @@ fn run(
     let job = JOBS.fetch_add(1, Ordering::Relaxed);
     let tmp = work_dir().join(format!("{}-{job}", std::process::id()));
     std::fs::create_dir_all(&tmp)?;
-    let result = (|| {
+    let result = with_cleanup(&partial, &tmp, || {
         // 1. Audio.
         progress.lock().phase = Phase::Audio;
         notify();
@@ -801,13 +881,44 @@ fn run(
         )?;
         std::fs::rename(&partial, &s.path)?;
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
+    });
     unregister(&partial);
-    let _ = std::fs::remove_dir_all(&tmp);
+    // Chapters only for a finished file, beside it, never over another file.
+    if result.is_ok()
+        && let Some(text) = &s.chapters
+    {
+        match write_chapters_beside(&s.path, text) {
+            Ok(p) if p.with_extension("") != s.path.with_extension("") => {
+                hw::push_notice(format!("Chapters written to {} (a different .txt was already there)", p.display()));
+            }
+            Ok(_) => {}
+            Err(e) => hw::push_notice(format!("Export done, but the chapters couldn't be written: {e}")),
+        }
+    }
     result
+}
+
+/// Run the file-writing part of an export. Whatever happens (success, error,
+/// or a panic, which becomes a [`guard::Panicked`] error), the temp folder is
+/// removed afterwards, and so is the partial output unless it succeeded.
+fn with_cleanup(partial: &Path, tmp: &Path, body: impl FnOnce() -> Result<()>) -> Result<()> {
+    let result = guard::catch("the export", body).unwrap_or_else(|e| Err(e.into()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(partial);
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+    result
+}
+
+/// Test-only fault injection: an export whose file name contains
+/// `panic-for-test` panics as it starts.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    pub fn maybe_panic(s: &super::ExportSettings) {
+        if s.path.to_string_lossy().contains("panic-for-test") {
+            panic!("injected export panic");
+        }
+    }
 }
 
 /// Mixed audio files of an export (path, stream title) and the range they cover.
@@ -850,7 +961,13 @@ fn encode_video_file(
     loop {
         *backend = Some(chosen);
         match encode_with(project, s, audio, partial, start, end, total, chosen, progress, cancel, notify) {
-            Err(e) if chosen != Backend::Software && software && !cancel.load(Ordering::Relaxed) => {
+            // An internal error is not the encoder's fault: no retry.
+            Err(e)
+                if chosen != Backend::Software
+                    && software
+                    && !cancel.load(Ordering::Relaxed)
+                    && !e.is::<guard::Panicked>() =>
+            {
                 hw::push_notice(format!(
                     "Export: the {} encoder failed ({}); exporting again with {}",
                     encoder_label(chosen, s.codec),
@@ -893,12 +1010,19 @@ fn encode_with(
     notify();
     let mut child = spawn_ffmpeg(s, audio, partial, backend)?;
     let stderr = collect_stderr(&mut child);
-    let video = encode_video(project, s, start, total, &mut child, progress, cancel, notify);
+    // A panic in the compositor or a layer decoder must still kill ffmpeg
+    // (below) rather than leave it finishing a truncated file.
+    let video =
+        guard::catch("the export", || encode_video(project, s, start, total, &mut child, progress, cancel, notify))
+            .unwrap_or_else(|e| Err(e.into()));
     // Close the pipe: ffmpeg sees end of input and finishes the file.
     drop(child.stdin.take());
     if let Err(e) = video {
         let _ = child.kill();
         let status = child.wait();
+        if e.is::<guard::Panicked>() {
+            return Err(e);
+        }
         if cancel.load(Ordering::Relaxed) {
             bail!("cancelled");
         }
@@ -1158,7 +1282,7 @@ fn collect_stderr(child: &mut Child) -> Arc<Mutex<Vec<String>>> {
     let lines = Arc::new(Mutex::new(Vec::new()));
     if let Some(err) = child.stderr.take() {
         let l = lines.clone();
-        std::thread::spawn(move || {
+        let _ = guard::spawn("export-log", "an ffmpeg log reader", move || {
             let mut reader = BufReader::new(err);
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap_or(0) > 0 {
@@ -1850,5 +1974,100 @@ mod tests {
     fn partial_names() {
         assert_eq!(partial_path(Path::new("/a/b.mp4")), PathBuf::from("/a/b.partial.mp4"));
         assert_eq!(partial_path(Path::new("/a/b.mkv")), PathBuf::from("/a/b.partial.mkv"));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("void-export-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Audit bug 3: a panicking export ends as Failed (not stuck in its last
+    /// phase) and the UI is woken.
+    #[test]
+    fn a_panicking_export_job_ends_failed_and_notifies() {
+        let progress = Arc::new(Mutex::new(ExportProgress {
+            phase: Phase::Preparing,
+            frames_done: 0,
+            frames_total: 0,
+            encoder: String::new(),
+            started: Instant::now(),
+            video_started: None,
+            audio_only: false,
+            audio_done: 0.0,
+            reversing: None,
+            fit: None,
+        }));
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = woken.clone();
+        spawn_job(
+            progress.clone(),
+            Arc::new(AtomicBool::new(false)),
+            move || {
+                w.fetch_add(1, Ordering::SeqCst);
+            },
+            |p, _, _| {
+                p.lock().phase = Phase::Video;
+                panic!("fake encoder bug");
+            },
+        );
+        let job = ExportJob { progress, cancel: Arc::new(AtomicBool::new(false)), settings: Default::default() };
+        assert!(job.cancel_and_wait(Duration::from_secs(5)), "the job finished");
+        match &job.progress.lock().phase {
+            Phase::Failed(e) => assert!(e.contains("internal error in the export: fake encoder bug"), "{e}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(woken.load(Ordering::SeqCst) >= 1);
+    }
+
+    /// A panic while the files are being written removes the partial output
+    /// and the temp folder, like an ordinary error does.
+    #[test]
+    fn a_panic_while_writing_removes_the_partial_and_temp_files() {
+        let d = scratch("cleanup");
+        let (partial, tmp) = (d.join("out.partial.mp4"), d.join("tmp"));
+        let r = with_cleanup(&partial, &tmp, || {
+            std::fs::write(&partial, b"half a file").unwrap();
+            std::fs::create_dir_all(&tmp).unwrap();
+            std::fs::write(tmp.join("mix.f32"), b"x").unwrap();
+            panic!("fake panic mid-write");
+        });
+        let e = r.unwrap_err();
+        assert!(e.is::<guard::Panicked>(), "{e:#}");
+        assert!(!partial.exists() && !tmp.exists());
+        // Success keeps the output (here the "partial", as nothing renamed it).
+        assert!(with_cleanup(&partial, &tmp, || Ok(std::fs::write(&partial, b"ok")?)).is_ok());
+        assert!(partial.exists() && !tmp.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The real `start_export` path with an injected panic.
+    #[test]
+    fn start_export_reports_an_injected_panic() {
+        let s = ExportSettings { path: "/nonexistent/panic-for-test.mp4".into(), ..Default::default() };
+        let job = start_export(Arc::new(Project::default()), s, || {});
+        assert!(job.cancel_and_wait(Duration::from_secs(5)));
+        assert!(matches!(&job.progress.lock().phase, Phase::Failed(e) if e.contains("injected export panic")));
+    }
+
+    /// Audit bug 15: the chapters file never replaces another file.
+    #[test]
+    fn chapters_never_overwrite_an_existing_file() {
+        let d = scratch("chapters");
+        let video = d.join("video.final.mp4");
+        // Free name: `<stem>.txt`.
+        assert_eq!(write_chapters_beside(&video, "0:00 Intro\n").unwrap(), d.join("video.final.txt"));
+        // Same text again: reused, not duplicated.
+        assert_eq!(write_chapters_beside(&video, "0:00 Intro\n").unwrap(), d.join("video.final.txt"));
+        // The user's own notes under that name are left alone.
+        let notes = d.join("clip.txt");
+        std::fs::write(&notes, "my notes").unwrap();
+        let clip = d.join("clip.mp4");
+        assert_eq!(write_chapters_beside(&clip, "0:00 A\n").unwrap(), d.join("clip chapters.txt"));
+        assert_eq!(write_chapters_beside(&clip, "0:00 B\n").unwrap(), d.join("clip chapters 2.txt"));
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "my notes");
+        assert_eq!(std::fs::read_to_string(d.join("clip chapters 2.txt")).unwrap(), "0:00 B\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

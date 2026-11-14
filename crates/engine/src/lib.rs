@@ -4,7 +4,9 @@
 mod audio_render;
 mod audio_thread;
 mod cache;
+pub mod disk_cache;
 pub mod export;
+pub mod lock;
 pub mod media_link;
 mod player;
 mod proxy;
@@ -22,7 +24,10 @@ mod waveform;
 
 pub use audio_render::{MixLevels, TimelineAudio};
 pub use player::{Player, PlayerStats, ShownLayer};
-pub use proxy::{ProxyManager, ProxyResolution, ProxyStatus, fingerprint, playback_risk, proxy_path};
+pub use proxy::{
+    ProxyManager, ProxyResolution, ProxyStatus, fingerprint, low_space_message as proxy_low_space_message,
+    playback_risk, proxy_path,
+};
 pub use reverse::{ReverseManager, ReverseStatus};
 pub use sounds::{
     Snapshot as SoundSnapshot, SoundEntry, SoundLibrary, cache_path as sound_cache_path,

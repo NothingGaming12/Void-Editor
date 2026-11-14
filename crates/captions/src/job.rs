@@ -69,9 +69,11 @@ impl CaptionJob {
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
         let (p, c, r) = (progress.clone(), cancel.clone(), result.clone());
-        std::thread::Builder::new()
-            .name("captions".into())
-            .spawn(move || {
+        let p2 = progress.clone();
+        void_media::guard::spawn_with(
+            "captions",
+            "auto captions",
+            move || {
                 let outcome = run(&request, &p, &c);
                 let mut g = p.lock();
                 match outcome {
@@ -84,8 +86,11 @@ impl CaptionJob {
                     Err(e) if e.is::<Cancelled>() => g.state = JobState::Cancelled,
                     Err(e) => g.state = JobState::Failed(format!("{e:#}")),
                 }
-            })
-            .expect("spawn captions thread");
+            },
+            // Audit bug 3: a panic ends the job as failed, not "Transcribing" forever.
+            move |e| p2.lock().state = JobState::Failed(e.to_string()),
+        )
+        .expect("spawn captions thread");
         CaptionJob { progress, cancel, result }
     }
 

@@ -125,6 +125,8 @@ pub struct ProxyManager {
     resolution: Arc<std::sync::atomic::AtomicU32>,
     /// Ask the running build to stop (resolution changed).
     abort_current: Arc<AtomicBool>,
+    /// Size limit of the cache in bytes (Preferences > Storage).
+    limit: Arc<AtomicU64>,
 }
 
 impl ProxyManager {
@@ -138,14 +140,28 @@ impl ProxyManager {
         let cancel = Arc::new(AtomicBool::new(false));
         let changes = Arc::new(AtomicU64::new(0));
         let abort_current = Arc::new(AtomicBool::new(false));
-        let (s, c, ch, dir, ab) =
-            (shared.clone(), cancel.clone(), changes.clone(), cache_dir.clone(), abort_current.clone());
-        std::thread::Builder::new()
-            .name("proxies".into())
-            .spawn(move || worker(s, rx, c, ab, ch, dir, notify))
+        // No limit until the owner sets one (`set_cache_limit`): evicting with a
+        // default before the user's larger limit arrives would lose proxies.
+        let limit = Arc::new(AtomicU64::new(u64::MAX));
+        let (s, c, ch, dir, ab, l) =
+            (shared.clone(), cancel.clone(), changes.clone(), cache_dir.clone(), abort_current.clone(), limit.clone());
+        void_media::guard::spawn("proxies", "the proxy builder", move || worker(s, rx, c, ab, ch, dir, l, notify))
             .expect("spawn proxy thread");
         let resolution = Arc::new(std::sync::atomic::AtomicU32::new(resolution.short_side()));
-        Self { shared, wake, cancel, changes, cache_dir, resolution, abort_current }
+        Self { shared, wake, cancel, changes, cache_dir, resolution, abort_current, limit }
+    }
+
+    /// Set the cache size limit (bytes): the least recently used proxies go
+    /// (on the worker) until the cache fits, never the open project's ones
+    /// (audit bug 4).
+    pub fn set_cache_limit(&self, bytes: u64) {
+        self.limit.store(bytes, Ordering::Relaxed);
+        let _ = self.wake.send(());
+    }
+
+    /// The cache size limit in bytes.
+    pub fn cache_limit(&self) -> u64 {
+        self.limit.load(Ordering::Relaxed)
     }
 
     pub fn resolution(&self) -> ProxyResolution {
@@ -189,6 +205,8 @@ impl ProxyManager {
         let mut sh = self.shared.lock();
         sh.sources.insert(source.id, source.clone());
         if final_path.exists() {
+            // Recently used proxies are the last to be evicted.
+            crate::disk_cache::touch(&final_path);
             sh.status.insert(source.id, ProxyStatus::Ready(final_path));
         } else if !sh.queue.iter().any(|j| j.source == source.id) {
             let risk = playback_risk(&video.codec, video.bit_rate, video.frame_rate.as_f64());
@@ -385,6 +403,7 @@ pub fn fingerprint(path: &Path) -> Result<Fingerprint> {
     Ok(fp)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn worker(
     shared: Arc<Mutex<Shared>>,
     wake: crossbeam_channel::Receiver<()>,
@@ -392,6 +411,7 @@ fn worker(
     abort_current: Arc<AtomicBool>,
     changes: Arc<AtomicU64>,
     cache_dir: PathBuf,
+    limit: Arc<AtomicU64>,
     notify: impl Fn(),
 ) {
     let set = |id: SourceId, st: ProxyStatus| {
@@ -399,10 +419,25 @@ fn worker(
         changes.fetch_add(1, Ordering::Relaxed);
         notify();
     };
+    // Keep the cache under its limit (at start, after each build, and when
+    // the limit changes: every wake-up). The open project's proxies stay.
+    let fit = || {
+        let keep: Vec<PathBuf> = shared
+            .lock()
+            .status
+            .values()
+            .filter_map(|s| match s {
+                ProxyStatus::Ready(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        crate::disk_cache::prune(&cache_dir, limit.load(Ordering::Relaxed), &|p| keep.iter().any(|k| k == p))
+    };
     loop {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
+        fit();
         // Highest playback risk first; ties in import order.
         let job = {
             let mut sh = shared.lock();
@@ -415,19 +450,39 @@ fn worker(
             }
             continue;
         };
+        // Room on the disk for this proxy, after keeping the cache in its
+        // limit? A full disk would break saves and exports too (audit bug 4).
+        let need = crate::disk_cache::proxy_estimate(job.duration.as_seconds(), job.res.short_side());
+        let free = crate::disk_cache::free_space(&cache_dir);
+        if !crate::disk_cache::room_for(free, need) {
+            let name = job.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let msg = low_space_message(&name, need, free.unwrap_or(0));
+            hw::push_notice(msg.clone());
+            set(job.source, ProxyStatus::Failed(msg));
+            continue;
+        }
         set(job.source, ProxyStatus::Building(0.0));
         abort_current.store(false, Ordering::Relaxed);
         let started = Instant::now();
         let stop = || cancel.load(Ordering::Relaxed) || abort_current.load(Ordering::Relaxed);
-        let result = build(&job, &cache_dir, &stop, &|p| {
-            // Only report while this job is still wanted (not deleted meanwhile).
-            let mut sh = shared.lock();
-            if let Some(st @ ProxyStatus::Building(_)) = sh.status.get_mut(&job.source) {
-                *st = ProxyStatus::Building(p);
-                drop(sh);
-                changes.fetch_add(1, Ordering::Relaxed);
-                notify();
+        // A panic (audit bug 3) fails this proxy only; the worker goes on.
+        let result = void_media::guard::catch("a proxy build", || {
+            build(&job, &cache_dir, &stop, &|p| {
+                // Only report while this job is still wanted (not deleted meanwhile).
+                let mut sh = shared.lock();
+                if let Some(st @ ProxyStatus::Building(_)) = sh.status.get_mut(&job.source) {
+                    *st = ProxyStatus::Building(p);
+                    drop(sh);
+                    changes.fetch_add(1, Ordering::Relaxed);
+                    notify();
+                }
+            })
+        })
+        .unwrap_or_else(|e| {
+            if let Ok(f) = proxy_path(&cache_dir, &job.path, job.res) {
+                remove_build_leftovers(&f);
             }
+            Err(e.into())
         });
         let still_wanted = matches!(shared.lock().status.get(&job.source), Some(ProxyStatus::Building(_)));
         match result {
@@ -455,6 +510,18 @@ fn worker(
             Err(_) => {}
         }
     }
+}
+
+/// The status-bar and proxy-status text when a proxy is skipped for space.
+pub fn low_space_message(name: &str, need: u64, free: u64) -> String {
+    use crate::disk_cache::{SPACE_MARGIN, size_label};
+    format!(
+        "Low disk space: no proxy for {name} (it needs about {}, {} is free and {} is kept spare). It plays from \
+         the original; free some space or lower the proxy cache limit in Preferences > Storage, then rebuild it.",
+        size_label(need),
+        size_label(free),
+        size_label(SPACE_MARGIN)
+    )
 }
 
 /// One encode job for a time range of the source.
@@ -745,18 +812,32 @@ fn spawn_segment(
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let reader = std::thread::spawn(move || {
+        // A plain spawn: its handle is joined, so a panic here shows there.
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<i64>().ok()) {
                 *done.lock() = us.max(0) as f64 / 1e6;
             }
         }
     });
-    std::thread::spawn(move || {
+    let _ = void_media::guard::spawn("proxy-log", "an ffmpeg log reader", move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             log::warn!("ffmpeg: {line}");
         }
     });
     Ok((child, reader))
+}
+
+/// Delete every leftover of one build of `final_path`: the partial file, its
+/// segments and lists (`<stem>.partial*`). Used after a build panicked, when
+/// its own error path never ran.
+pub(crate) fn remove_build_leftovers(final_path: &Path) {
+    let (Some(dir), Some(stem)) = (final_path.parent(), final_path.file_stem()) else { return };
+    let prefix = format!("{}.partial", stem.to_string_lossy());
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 #[cfg(test)]

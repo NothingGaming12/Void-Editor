@@ -322,9 +322,11 @@ impl SilenceJob {
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
         let (p, c, r) = (progress.clone(), cancel.clone(), result.clone());
-        std::thread::Builder::new()
-            .name("silence".into())
-            .spawn(move || {
+        let p2 = progress.clone();
+        void_media::guard::spawn_with(
+            "silence",
+            "the silence analysis",
+            move || {
                 let outcome = run(pieces, &p, &c);
                 let mut g = p.lock();
                 match outcome {
@@ -336,8 +338,10 @@ impl SilenceJob {
                     Err(e) if e.is::<CancelledError>() => g.state = State::Cancelled,
                     Err(e) => g.state = State::Failed(format!("{e:#}")),
                 }
-            })
-            .expect("spawn silence thread");
+            },
+            move |e| p2.lock().state = State::Failed(e.to_string()),
+        )
+        .expect("spawn silence thread");
         SilenceJob { progress, cancel, result }
     }
 

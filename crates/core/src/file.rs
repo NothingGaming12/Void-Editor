@@ -496,15 +496,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let prefix = format!(".{name}.tmp-");
-    // Temp files left by a crash mid-write of this same file.
+    // Temp files left by a crash mid-write of this same file. Only those of
+    // processes that are gone: another running instance (or another thread
+    // of this one) may be in the middle of its own write (audit bug 9).
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with(&prefix) {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if let Some(rest) = n.strip_prefix(&prefix)
+                && !temp_owner_alive(rest)
+            {
                 let _ = std::fs::remove_file(e.path());
             }
         }
     }
-    let tmp = dir.join(format!("{prefix}{}", std::process::id()));
+    // `<pid>-<n>`: unique per process and per write.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{prefix}{}-{n}", std::process::id()));
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -520,6 +528,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Whether the process that named a temp file `<pid>[-<n>]` may still be
+/// writing it. Without `/proc` (not Linux) nothing can be told, so every
+/// temp counts as alive and is left alone (a stray temp is harmless; a
+/// deleted one in the middle of a write is not).
+fn temp_owner_alive(suffix: &str) -> bool {
+    let pid = suffix.split('-').next().unwrap_or("");
+    let Ok(pid) = pid.parse::<u32>() else { return false };
+    let proc = Path::new("/proc");
+    !proc.is_dir() || proc.join(pid.to_string()).exists()
 }
 
 /// `target` relative to `base_dir` (both made absolute lexically).
@@ -738,6 +757,27 @@ mod v1 {
 mod tests {
     use super::*;
 
+    /// Audit bug 9: a write never deletes another live process's temp file
+    /// (a second instance saving the same file), only those of dead ones.
+    #[test]
+    fn atomic_writes_keep_live_temps_and_sweep_dead_ones() {
+        let d = std::env::temp_dir().join(format!("void-atomic-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let target = d.join("p.void");
+        let live = d.join(format!(".p.void.tmp-{}-999", std::process::id()));
+        let dead = d.join(".p.void.tmp-4000000000");
+        std::fs::write(&live, "another write in progress").unwrap();
+        std::fs::write(&dead, "left by a crash").unwrap();
+        write_atomic(&target, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert!(live.exists(), "a running writer's temp is left alone");
+        if Path::new("/proc").is_dir() {
+            assert!(!dead.exists(), "a dead process's temp is swept");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn relative_paths() {
         let r = |b: &str, t: &str| relative_path(Path::new(b), Path::new(t)).map(|p| p.display().to_string());
@@ -766,8 +806,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("void-atomic-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.void");
-        // A temp file left by a crash mid-write.
-        std::fs::write(dir.join(".p.void.tmp-1"), b"torn").unwrap();
+        // A temp file left by a crash mid-write (of a process that is gone:
+        // pid 1 would be alive, and live writers' temps are kept).
+        std::fs::write(dir.join(".p.void.tmp-4000000000"), b"torn").unwrap();
         write_atomic(&path, b"one").unwrap();
         write_atomic(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");

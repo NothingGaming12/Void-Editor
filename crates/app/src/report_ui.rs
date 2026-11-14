@@ -20,6 +20,13 @@ pub struct ReportDialog {
     crash_file: Option<PathBuf>,
     /// The link last built and the text it was built from (hash).
     link: Option<(u64, report::IssueLink)>,
+    /// The crash dialog shows a background thread's panic from this run
+    /// (the program kept going), not the last run's crash.
+    live: bool,
+    /// Worker panics already looked at ([`void_media::guard::panic_count`]).
+    seen_panics: u64,
+    /// A live report was offered this run (once is enough).
+    offered_live: bool,
 }
 
 fn hash(s: &str) -> u64 {
@@ -58,6 +65,7 @@ impl ReportDialog {
         self.text = text;
         self.crash_file = Some(file);
         self.link = None;
+        self.live = false;
         true
     }
 
@@ -91,6 +99,28 @@ pub fn offer_last_crash(app: &mut EditorApp) {
     }
 }
 
+/// Every frame (one atomic load): when a background thread panicked this run
+/// (audit bug 3; the guard already put the error in the status bar), offer
+/// the crash report the panic hook just wrote, once per run, unless the user
+/// switched crash questions off or a dialog is already open.
+pub fn check_worker_panics(app: &mut EditorApp) {
+    let n = void_media::guard::panic_count();
+    if n == app.report.seen_panics {
+        return;
+    }
+    app.report.seen_panics = n;
+    if app.report.offered_live || app.report.open || !app.settings.crash_ask {
+        return;
+    }
+    let Some(dir) = crate::crash::dir() else { return };
+    if let Some(newest) = crate::crash::pending(&dir).first()
+        && app.report.open_crash(newest.clone())
+    {
+        app.report.live = true;
+        app.report.offered_live = true;
+    }
+}
+
 /// Draw the dialog (call every frame; cheap when closed).
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.report.open {
@@ -99,7 +129,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let theme = app.theme.clone();
     let r = theme.roles.clone();
     let crash = app.report.kind() == Kind::Crash;
-    let title = if crash { "Void Editor crashed last time" } else { "Report a bug" };
+    let live = crash && app.report.live;
+    let title = match (crash, live) {
+        (true, true) => "A background task failed",
+        (true, false) => "Void Editor crashed last time",
+        _ => "Report a bug",
+    };
     let (mut open_issue, mut copy, mut reset, mut dismiss, mut never, mut folder) =
         (false, false, false, false, false, false);
     let mut keep_open = true;
@@ -110,7 +145,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         crate::widgets::dialog_spacing(ui);
         ui.set_width(660.0);
         let hint = |t: String| egui::RichText::new(t).size(crate::style::TEXT_SMALL).color(r.text_hint);
-        let intro = if crash {
+        let intro = if live {
+            "A background task stopped after an internal error; Void Editor kept running and the status bar says \
+             which. This report was written on your computer when it happened. Nothing has been sent."
+        } else if crash {
             "Sorry about that. This report was written on your computer when the crash happened. Nothing has been sent."
         } else {
             "This report is built on your computer from the facts below and the last log lines."

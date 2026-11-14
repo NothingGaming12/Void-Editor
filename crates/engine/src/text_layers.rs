@@ -103,7 +103,7 @@ impl TextPictures {
         });
         let (jobs, rx) = crossbeam_channel::unbounded();
         let s = shared.clone();
-        let _ = std::thread::Builder::new().name("text-raster".into()).spawn(move || worker(s, rx, notify));
+        let _ = void_media::guard::spawn("text-raster", "the text renderer", move || worker(s, rx, notify));
         Self { shared, jobs }
     }
 
@@ -182,7 +182,12 @@ impl TextPictures {
 fn worker(shared: Arc<Shared>, jobs: Receiver<Job>, notify: impl Fn()) {
     while let Ok(job) = jobs.recv() {
         let started = std::time::Instant::now();
-        let picture = render_picture(&job.clip, job.canvas, 1.0);
+        // A panic leaves the key pending, so this one text isn't retried
+        // every frame; the others keep drawing (audit bug 3).
+        let Ok(picture) = void_media::guard::catch("a text picture", || render_picture(&job.clip, job.canvas, 1.0))
+        else {
+            continue;
+        };
         log::debug!("text picture drawn in {:?}", started.elapsed());
         shared.pictures.lock().put(job.key, picture);
         shared.pending.lock().remove(&job.key);

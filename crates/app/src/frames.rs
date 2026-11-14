@@ -195,13 +195,14 @@ fn start_freeze(app: &mut EditorApp, id: ClipId, seconds: f64, ctx: &egui::Conte
     std::thread::Builder::new()
         .name("freeze-frame".into())
         .spawn(move || {
-            let result = (|| -> anyhow::Result<PathBuf> {
+            let result = void_media::guard::catch("the freeze frame", || -> anyhow::Result<PathBuf> {
                 let image = render_frame(&alone, at, w, h, Framing::Crop { offset: 0.0 })?;
                 std::fs::create_dir_all(&dir)?;
                 let path = unique_path(&dir, &format!("freeze-{}-f{frame}", slug(&stem)), "png");
                 image.write_png(&path)?;
                 Ok(path)
-            })();
+            })
+            .unwrap_or_else(|e| Err(e.into()));
             let _ = tx.send(result.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         })
@@ -320,11 +321,12 @@ pub fn write_frame(app: &mut EditorApp, path: &Path, at: Time, ctx: &egui::Conte
     std::thread::Builder::new()
         .name("frame-png".into())
         .spawn(move || {
-            let result = (|| -> anyhow::Result<PathBuf> {
+            let result = void_media::guard::catch("the frame export", || -> anyhow::Result<PathBuf> {
                 let image = render_frame(&project, at, project.width, project.height, Framing::Crop { offset: 0.0 })?;
                 image.write_png(&out)?;
                 Ok(out)
-            })();
+            })
+            .unwrap_or_else(|e| Err(e.into()));
             let _ = tx.send(result.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         })

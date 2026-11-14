@@ -156,9 +156,12 @@ impl TimelineAudio {
         let (requests, rx) = crossbeam_channel::unbounded::<PrepareRequest>();
         let (tx, ready) = crossbeam_channel::unbounded();
         let rate = self.rate;
-        let spawned = std::thread::Builder::new().name("audio-prefetch".into()).spawn(move || {
+        let spawned = void_media::guard::spawn("audio-prefetch", "the audio file opener", move || {
             for req in rx {
-                let reader = ClipReader::prepared(&req, rate);
+                // A panic marks this clip's audio as failed (silent), not the thread.
+                let reader = void_media::guard::catch("opening an audio clip", || ClipReader::prepared(&req, rate))
+                    .ok()
+                    .flatten();
                 if tx.send((req.key, reader)).is_err() {
                     return;
                 }

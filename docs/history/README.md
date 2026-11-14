@@ -13,7 +13,7 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 | [proxies.md](proxies.md) | proxy format, generation, cache keys, playback source policy |
 | [audio.md](audio.md) | mixer, waveforms, meter, bleep, text to speech, sound browser, silence removal |
 | [export.md](export.md) | export pipeline, dialog, encoders, render queue, dual export, size limit fitting |
-| [projects-and-media.md](projects-and-media.md) | the `.void` format and migrations, autosave, relink, media types, stills, onboarding, update check, reports |
+| [projects-and-media.md](projects-and-media.md) | the `.void` format and migrations, autosave, relink, media types, stills, onboarding, update check, reports, load robustness, runtime safety (worker panics, cache limits and in-use files, locks between windows) |
 | [layers-and-crop.md](layers-and-crop.md) | multi-track compositing, transforms, tracks, crop |
 | [speed-and-reverse.md](speed-and-reverse.md) | clip speed, speed ramps, reversed clips |
 | [text-and-captions.md](text-and-captions.md) | text clips, rasterizer, whisper captions, text animations, caption styles |

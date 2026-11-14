@@ -202,12 +202,40 @@ pub enum Purpose {
     Locate(void_core::SourceId),
 }
 
+impl Purpose {
+    /// Whether the answer belongs to the project that was open when the
+    /// dialog was shown (a frame time, a LUT or source id, an import into
+    /// it). Such answers are dropped when another project is open by the
+    /// time the dialog closes (audit bug 14); folder choices and Open Project
+    /// are not tied to a project.
+    pub fn project_bound(&self) -> bool {
+        !matches!(
+            self,
+            Purpose::OpenProject
+                | Purpose::ExportFolder
+                | Purpose::ProjectFolder
+                | Purpose::SoundsFolder
+                | Purpose::ProjectsFolder
+                | Purpose::ModelsFolder
+        )
+    }
+}
+
+/// Keep `answer` (shown during project `shown_in`) if it is still for the
+/// project open now (`current`); see [`Purpose::project_bound`].
+pub fn still_current(answer: &Purpose, shown_in: u64, current: u64) -> bool {
+    shown_in == current || !answer.project_bound()
+}
+
 /// Runs file dialogs on a worker thread so the window keeps repainting (and
 /// the compositor never sees it as "not responding"). One dialog at a time;
 /// answers are picked up with [`Dialogs::poll`] on a later frame.
 pub struct Dialogs {
-    tx: crossbeam_channel::Sender<(Purpose, Vec<PathBuf>)>,
-    rx: crossbeam_channel::Receiver<(Purpose, Vec<PathBuf>)>,
+    tx: crossbeam_channel::Sender<(Purpose, Vec<PathBuf>, u64)>,
+    rx: crossbeam_channel::Receiver<(Purpose, Vec<PathBuf>, u64)>,
+    /// The project generation now (`EditorApp::generation`); answers carry
+    /// the one they were asked in.
+    pub generation: u64,
     open: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ctx: egui::Context,
 }
@@ -215,7 +243,7 @@ pub struct Dialogs {
 impl Dialogs {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
-        Self { tx, rx, open: Default::default(), ctx }
+        Self { tx, rx, generation: 0, open: Default::default(), ctx }
     }
 
     /// Show a dialog: `f` runs on a worker thread and returns the chosen paths
@@ -225,20 +253,45 @@ impl Dialogs {
         if self.open.swap(true, Ordering::Relaxed) {
             return;
         }
-        let (tx, open, ctx) = (self.tx.clone(), self.open.clone(), self.ctx.clone());
+        let (tx, open, ctx, generation) = (self.tx.clone(), self.open.clone(), self.ctx.clone(), self.generation);
         std::thread::Builder::new()
             .name("file-dialog".into())
             .spawn(move || {
-                let paths = f();
+                // A panicking dialog counts as cancelled and must not leave
+                // `open` set, which would block every later dialog (bug 3).
+                let paths = void_media::guard::catch("the file dialog", f).unwrap_or_default();
                 open.store(false, Ordering::Relaxed);
-                let _ = tx.send((purpose, paths));
+                let _ = tx.send((purpose, paths, generation));
                 ctx.request_repaint();
             })
             .expect("spawn dialog thread");
     }
 
-    /// An answer, if a dialog closed since the last call.
-    pub fn poll(&self) -> Option<(Purpose, Vec<PathBuf>)> {
-        self.rx.try_recv().ok()
+    /// An answer, if a dialog closed since the last call. `Err` carries
+    /// an answer dropped because another project was opened meanwhile.
+    pub fn poll(&self) -> Option<Result<(Purpose, Vec<PathBuf>), Purpose>> {
+        let (purpose, paths, shown_in) = self.rx.try_recv().ok()?;
+        Some(if still_current(&purpose, shown_in, self.generation) { Ok((purpose, paths)) } else { Err(purpose) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Audit bug 14: an answer for a project that was closed meanwhile is
+    /// dropped; folder choices and Open Project still count.
+    #[test]
+    fn stale_project_answers_are_dropped() {
+        let frame = Purpose::FramePng(void_core::Time::ZERO);
+        assert!(still_current(&frame, 3, 3));
+        assert!(!still_current(&frame, 2, 3), "asked in project 2, answered in 3");
+        for bound in [Purpose::Import, Purpose::LocateLut(1), Purpose::Locate(1), Purpose::Chapters, Purpose::ImportLut]
+        {
+            assert!(bound.project_bound() && !still_current(&bound, 0, 1), "{bound:?}");
+        }
+        for free in [Purpose::OpenProject, Purpose::ExportFolder, Purpose::SoundsFolder, Purpose::ModelsFolder] {
+            assert!(!free.project_bound() && still_current(&free, 0, 1), "{free:?}");
+        }
     }
 }

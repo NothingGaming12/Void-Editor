@@ -49,7 +49,11 @@ pub(crate) fn engine() -> &'static Mutex<Engine> {
 /// Load the system fonts on a background thread (idempotent).
 pub fn warm_up() {
     let _ = std::thread::Builder::new().name("fonts".into()).spawn(|| {
-        engine();
+        // Caught and logged (this crate has no status bar to report to); the
+        // first text draw then loads the fonts again on its own thread.
+        if std::panic::catch_unwind(engine).is_err() {
+            log::error!("loading the system fonts panicked");
+        }
     });
 }
 

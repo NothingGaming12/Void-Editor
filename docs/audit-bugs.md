@@ -23,19 +23,19 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 |---|---|---|---|---|---|
 | 1 | Frame rate 0 in a project or source panics on open **(fixed, #51)** | S1 | Low (needs a bad file or odd media) | S | Verified (ran) |
 | 2 | Width/height 0 (or out of range) panics in wgpu on open **(fixed, #51)** | S1 | Low | S | Verified (ran) |
-| 3 | A panicking worker thread is never reported: export/queue stuck "Running", picture frozen | S1 | Low–medium | S–M | Reading |
-| 4 | Proxy cache has no size cap (13–37 GB per hour of footage) | S1 (disk full) | Medium–high for long-form | S | Reading |
-| 5 | Clearing proxy/reverse caches in Preferences while an export uses them | S1/S2 | Low | S | Reading |
+| 3 | A panicking worker thread is never reported: export/queue stuck "Running", picture frozen **(fixed, #52)** | S1 | Low–medium | S–M | Reading |
+| 4 | Proxy cache has no size cap (13–37 GB per hour of footage) **(fixed, #52)** | S1 (disk full) | Medium–high for long-form | S | Reading |
+| 5 | Clearing proxy/reverse caches in Preferences while an export uses them **(fixed, #52)** | S1/S2 | Low | S | Reading |
 | 6 | Duplicate ids in a `.void` load silently; edits hit the wrong clip **(fixed, #51)** | S2 | Low | M | Verified (ran) |
-| 7 | An open live gesture (`live_before`) isn't closed by undo/redo/other edits, so undo can merge steps or restore a stale snapshot | S2 | Low–medium | S | Reading |
+| 7 | An open live gesture (`live_before`) isn't closed by undo/redo/other edits, so undo can merge steps or restore a stale snapshot **(fixed, #52)** | S2 | Low–medium | S | Reading |
 | 8 | Time overflow on huge times: debug panic, release wraparound **(fixed, #51)** | S1 (debug) / S2 | Very low | S | Verified (ran) |
-| 9 | Two instances share the render queue, export registry and atomic-write temp names without locking | S2 | Low | M | Reading |
+| 9 | Two instances share the render queue, export registry and atomic-write temp names without locking **(fixed, #52)** | S2 | Low | M | Reading |
 | 10 | VFR / mis-reported `avg_frame_rate` drives frame maths (held frames, reverse ranges, proxies) | S2 | Medium for phone/screen captures | M–L | Verified (tool) for the bad rate; effect from reading |
 | 11 | Odd output sizes give a wrong NV12 layout (`w/2` vs FFmpeg's `ceil`) **(fixed, #51)** | S2 | Very low (hand-edited sizes only) | S | Reading |
 | 12 | Export frame rate is an integer everywhere; a 29.97/23.976 project exports at 30/24 | S2 | Low (New Project only offers integers) | M | Reading |
 | 13 | NaN/inf in floats (hand-edited files, zero-size preview) pass every `clamped()` **(fixed, #51)** | S3 | Very low | S | Reading |
-| 14 | Background results land in the next project after Open/Close (speech, file-dialog answers) | S3 | Low | S | Reading |
-| 15 | Chapters `.txt` is written when the export *starts* and silently overwrites `<name>.txt` | S4 | Medium (whenever chapters are on) | S | Reading |
+| 14 | Background results land in the next project after Open/Close (speech, file-dialog answers) **(fixed, #52)** | S3 | Low | S | Reading |
+| 15 | Chapters `.txt` is written when the export *starts* and silently overwrites `<name>.txt` **(fixed, #52)** | S4 | Medium (whenever chapters are on) | S | Reading |
 | 16 | A hung decode probe leaves FFmpeg logging muted for the whole session | S4 | Very low | S | Reading |
 | 17 | `pid_alive` via `/proc`: pid reuse keeps stale partials/autosaves; always false on Windows | S2 on Windows, S4 on Linux | Certain on Windows | S | Reading |
 | 18 | History stores full `Project` clones (docs say `Arc`); every edit clones the project twice | S4 (memory/perf) | Grows with project size | M | Reading |
@@ -59,17 +59,23 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (S):** clamp to the New Project dialog's rules in `repair()` (16–8192, even). It also closes #11 for hand-edited sizes.
 
 ### 3. Worker-thread panics are never reported (S1, reading)
+**Fixed in [#52](https://github.com/NothingGaming12/Void-Editor/pull/52)** (`fix-runtime-safety`): `void_media::guard` (`catch`, `spawn`, `spawn_with`) around every worker; export/queue jobs end Failed with files cleaned, player lanes and the mixer restart, request-loop workers fail one item; see `crates/media/src/guard.rs`. The text below is the original finding.
+
 - **Where:** no `catch_unwind` around any long-lived worker: export (`crates/engine/src/export.rs:495`), video lanes (`video_thread.rs`), audio, proxies, reverse, waveform, text raster, captions job, freeze/frame-PNG threads. The panic hook (`crates/app/src/crash.rs:147`) records non-main panics and lets the program go on.
 - **Effect:** if the export thread panics, `ExportProgress::phase` stays `Encoding` forever. The dialog shows a frozen bar. A queued job stays `Running`, so `RenderQueue::update` never starts the next job until restart. The partial file and the temp dir stay until the next start. If a video lane panics, the player keeps waiting for that lane's first frame (play never starts) or shows a frozen layer, with no message.
 - **Repro idea:** inject a panic in `encode_video_file` (test-only hook) and watch the queue.
 - **Fix (S–M):** a small `spawn_guarded(name, body, on_panic)` helper in `void-engine` that wraps the body in `catch_unwind` and maps a panic to `Phase::Failed("internal error: …")` (export, queue) or a status notice (`backend::push_notice`) plus a restart of the lane (player). Use it for every worker spawn.
 
 ### 4. Proxy cache grows without limit (S1 disk full, reading)
+**Fixed in [#52](https://github.com/NothingGaming12/Void-Editor/pull/52)** (`fix-runtime-safety`): LRU limits for proxies (default 20 GB) and reverse renders (40 GB) in Preferences > Storage, never evicting the open project's or in-use files, plus a low-disk check before each proxy; see `crates/engine/src/disk_cache.rs`. The text below is the original finding.
+
 - **Where:** `crates/engine/src/proxy.rs`: no prune. Only `reverse.rs:616` prunes (40 GB LRU).
 - **Effect:** 720p proxies are 10.7–17.3 GB per hour of footage. For a long-form creator recording 1–2 h a week that's roughly 1 TB a year in `~/.cache`. A full disk then makes saves, autosaves and exports fail. Saves are atomic, so the old file survives, but the user gets errors everywhere.
 - **Fix (S):** reuse reverse's `prune(dir, cap)` with a cap setting (default e.g. 100 GB, shown in Preferences > Storage) and touch the mtime on use like reverse does. Never prune proxies of the open project.
 
 ### 5. Clearing caches while they are in use (S1/S2, reading)
+**Fixed in [#52](https://github.com/NothingGaming12/Void-Editor/pull/52)** (`fix-runtime-safety`): `disk_cache::hold` marks files in use (exports hold their reverse renders); Clear and eviction skip held and partial files, and Clear releases playback first; see `crates/engine/src/disk_cache.rs`. The text below is the original finding.
+
 - **Where:** `crates/app/src/prefs_ui.rs:1791` `clear_cache`. Only `cache_queue` is disabled while the queue runs (line 1765).
 - **Effect:** "Clear reverse renders" during a plain or queued export that is in its *reversing* phase deletes renders and partials under it, so the export fails ("a reversed clip has no render" or a decode error). Clearing proxies during a proxy build deletes the `.partial` the ffmpeg child is writing. `ProxyManager::reset` should abort the build; check that it waits. On Linux an already-open decoder keeps playing the deleted inode. On Windows the deletes will fail.
 - **Fix (S):** disable Clear for proxies/reverse while any export or queue job runs, or have `clear_dir` skip files in use. Use a cancel-and-wait for the proxy and reverse managers before deleting.
@@ -82,6 +88,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (M):** in `repair()`, collect ids in one set and give every duplicate a new id from `next_id`, fixing the references (`link`, `Clip::ramp`, selection-free). Log a warning.
 
 ### 7. Live gestures not closed by other history operations (S2, reading)
+**Fixed in [#52](https://github.com/NothingGaming12/Void-Editor/pull/52)** (`fix-runtime-safety`): The open gesture lives in `History` and is closed as its own step by every push/undo/redo/jump, by a different gesture, and at the next frame when its widget lost focus; see `crates/app/src/history.rs`. The text below is the original finding.
+
 - **Where:** `crates/app/src/app.rs:702-728` (`apply_live` / `finish_live` / `apply_edited`) and `undo`/`redo`/`jump_history` (`:768-792`). Fields compute `done = !dragged && !has_focus` (for example `panels.rs:317`, `crop_props.rs:42`). If the field stops being drawn while it has focus (a selection change, the panel switching sections, a timeline click on another clip), `lost_focus` is never reported, so `live_before` stays `Some`.
 - **Effect:** the next live gesture, whatever its label, closes with the *stale* `before` and label. Two edits merge into one undo step under the wrong name. If an undo, redo or timeline edit happened in between, the step restores a snapshot from before that undo, so undoing re-applies or drops unrelated changes. Undo can't run *while* a field is focused (`handle_keys` checks `egui_wants_keyboard_input`), which keeps this rare.
 - **Fix (S):** close any open live gesture (push it as its own step) at the start of `edit`, `apply_edited`, `undo`, `redo`, `jump_history` and on any selection change. Assert in debug that `live_before` is `None` there.
@@ -94,6 +102,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (S):** clamp times in `repair()` to ±(some hours × 1000), drop clips with `duration <= 0` (or set them to one frame), and consider `saturating_add` in `Time`'s operators.
 
 ### 9. Several instances share files without locking (S2, reading)
+**Fixed in [#52](https://github.com/NothingGaming12/Void-Editor/pull/52)** (`fix-runtime-safety`): `void_engine::lock` (flock): the first window owns the render queue, the export registry is locked around its read-modify-write, and `write_atomic` only sweeps temps of dead processes; see `crates/engine/src/lock.rs`. The text below is the original finding.
+
 - **Where:** `crates/engine/src/queue.rs` (`index.ron`: "last writer wins"), `export.rs` `register`/`unregister`/`cleanup_stale` (read-modify-write of `in-progress.txt`), and `crates/core/src/file.rs:455` (`write_atomic` deletes *any* `.name.tmp-*` first, including another process's temp file in the middle of a write).
 - **Effect:** two windows that both resume a restored queue run the same job and write the same `.partial` file, which ends up corrupt. A registry entry can be lost, which leaves a partial behind. Two instances saving the same project can make one rename fail.
 - **Fix (M):** an advisory lock file (`flock`, or `LockFile` on Windows) for the queue folder and the registry. In `write_atomic`, only remove temps whose pid suffix is dead.
@@ -124,10 +134,14 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Fix (S):** one helper `finite_or(x, default)` used by every `clamped()`, and `.max(1.0)` on the canvas sizes in drag maths.
 
 ### 14. Background results land in the next project (S3, reading)
+**Fixed in [#52](https://github.com/NothingGaming12/Void-Editor/pull/52)** (`fix-runtime-safety`): `EditorApp::generation` tags file-dialog answers and speech renders; stale project-bound ones are dropped; see `crates/app/src/file_dialog.rs`. The text below is the original finding.
+
 - **Where:** `session.rs:599` `reset_media` cancels captions, camera, silence, proxies, reverse, thumbnails and waveforms. It does **not** cover the TTS render (`app.rs:497` `add_speech` adds to whatever project is open when the WAV is ready, with the file in the *old* project's `media/` folder), pending file-dialog answers (for example `Purpose::FramePng(at)` or a LUT locate answered after Open), or the sound preview. Freeze frame is safe (it compares the whole clip).
 - **Fix (S):** a per-project generation counter. Background results carry it and are dropped on mismatch.
 
 ### 15. Chapters file written at start, overwriting silently (S4, reading)
+**Fixed in [#52](https://github.com/NothingGaming12/Void-Editor/pull/52)** (`fix-runtime-safety`): The export writes chapters after success via `export::write_chapters_beside` (a unique name, never a replace); see `crates/engine/src/export.rs`. The text below is the original finding.
+
 - **Where:** `queue.rs:476-484` and `export_ui::write_chapters`. `with_extension("txt")` also replaces `video.final.mp4` with `video.final.txt`.
 - **Effect:** a cancelled or failed export leaves a `.txt` behind, and an existing `<name>.txt` (perhaps the user's own notes) is overwritten without the replace prompt.
 - **Fix (S):** write it after the rename on success, and include it in the dialog's replace check.

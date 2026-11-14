@@ -60,8 +60,6 @@ const HANDLE_PAD: Time = Time(void_core::time::TICKS_PER_SECOND);
 const SEGMENT_BYTES: u64 = 360 << 20;
 /// Segments encoded at once.
 const PARALLEL: usize = 2;
-/// Oldest renders are deleted at start-up beyond this much disk.
-const CACHE_CAP: u64 = 40 << 30;
 
 /// Which stream of a source a render holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -323,6 +321,8 @@ pub struct ReverseManager {
     abort_current: Arc<AtomicBool>,
     changes: Arc<AtomicU64>,
     cache_dir: PathBuf,
+    /// Size limit of the cache in bytes (Preferences > Storage).
+    limit: Arc<AtomicU64>,
 }
 
 impl ReverseManager {
@@ -330,19 +330,28 @@ impl ReverseManager {
     pub fn new(notify: impl Fn() + Send + 'static) -> Self {
         let cache_dir = cache_dir();
         remove_partials(&cache_dir);
-        prune(&cache_dir, CACHE_CAP);
+        // No limit until the owner sets one (`set_cache_limit`), see `ProxyManager`.
+        let limit = Arc::new(AtomicU64::new(u64::MAX));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (wake, rx) = crossbeam_channel::unbounded::<()>();
         let cancel = Arc::new(AtomicBool::new(false));
         let abort_current = Arc::new(AtomicBool::new(false));
         let changes = Arc::new(AtomicU64::new(0));
-        let (s, c, a, ch, d) =
-            (shared.clone(), cancel.clone(), abort_current.clone(), changes.clone(), cache_dir.clone());
-        std::thread::Builder::new()
-            .name("reverse".into())
-            .spawn(move || worker(s, rx, c, a, ch, d, notify))
-            .expect("spawn reverse thread");
-        Self { shared, wake, cancel, abort_current, changes, cache_dir }
+        let (s, c, a, ch, d, l) =
+            (shared.clone(), cancel.clone(), abort_current.clone(), changes.clone(), cache_dir.clone(), limit.clone());
+        void_media::guard::spawn("reverse", "the reversed clip renderer", move || {
+            worker(s, rx, c, a, ch, d, l, notify)
+        })
+        .expect("spawn reverse thread");
+        Self { shared, wake, cancel, abort_current, changes, cache_dir, limit }
+    }
+
+    /// Set the cache size limit (bytes): the least recently used renders go
+    /// (on the worker) until the cache fits, never the open project's ones or
+    /// any an export is reading (audit bug 4).
+    pub fn set_cache_limit(&self, bytes: u64) {
+        self.limit.store(bytes, Ordering::Relaxed);
+        let _ = self.wake.send(());
     }
 
     /// Make sure everything `project` needs gets rendered: reuse renders on
@@ -455,12 +464,36 @@ pub fn render_all(project: &Project, stop: &dyn Fn() -> bool, progress: &dyn Fn(
     render_all_in(&cache_dir(), project, stop, progress)
 }
 
+/// [`render_all`] for an export: every render it returns is also held in
+/// use ([`crate::disk_cache::hold`]) until the holds are dropped, so clearing
+/// the cache or evicting can't delete them while the export reads them
+/// (audit bug 5). Each one is held as soon as it is found or made.
+pub fn render_all_held(
+    project: &Project,
+    stop: &dyn Fn() -> bool,
+    progress: &dyn Fn(f32),
+) -> Result<(Vec<Ready>, Vec<crate::disk_cache::InUse>)> {
+    let mut holds = vec![];
+    let ready = render_all_into(&cache_dir(), project, stop, progress, &mut holds)?;
+    Ok((ready, holds))
+}
+
 /// [`render_all`] with the renders kept in `dir`.
 pub fn render_all_in(
     dir: &Path,
     project: &Project,
     stop: &dyn Fn() -> bool,
     progress: &dyn Fn(f32),
+) -> Result<Vec<Ready>> {
+    render_all_into(dir, project, stop, progress, &mut vec![])
+}
+
+fn render_all_into(
+    dir: &Path,
+    project: &Project,
+    stop: &dyn Fn() -> bool,
+    progress: &dyn Fn(f32),
+    holds: &mut Vec<crate::disk_cache::InUse>,
 ) -> Result<Vec<Ready>> {
     let dir = dir.to_path_buf();
     std::fs::create_dir_all(&dir)?;
@@ -479,12 +512,14 @@ pub fn render_all_in(
                 Ready::new(need.clone(), path)
             }
         };
+        holds.push(crate::disk_cache::hold(&r.path));
         ready.push(r);
         progress((i + 1) as f32 / total);
     }
     Ok(ready)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn worker(
     shared: Arc<Mutex<Shared>>,
     wake: crossbeam_channel::Receiver<()>,
@@ -492,16 +527,24 @@ fn worker(
     abort_current: Arc<AtomicBool>,
     changes: Arc<AtomicU64>,
     dir: PathBuf,
+    limit: Arc<AtomicU64>,
     notify: impl Fn(),
 ) {
     let bump = || {
         changes.fetch_add(1, Ordering::Relaxed);
         notify();
     };
+    // Keep the cache under its limit (at start, after each render, and when
+    // the limit changes: every wake-up). The open project's renders stay.
+    let fit = || {
+        let keep: Vec<PathBuf> = shared.lock().ready.iter().map(|r| r.path.clone()).collect();
+        crate::disk_cache::prune(&dir, limit.load(Ordering::Relaxed), &|p| keep.iter().any(|k| k == p));
+    };
     loop {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
+        fit();
         let job = {
             let mut sh = shared.lock();
             // Whatever the playhead is likely to need first isn't known here;
@@ -597,9 +640,7 @@ fn find_cached(dir: &Path, src: &Source, need: &Need) -> Option<Ready> {
         .min_by_key(|(len, ..)| *len)?;
     let (_, path, found) = best;
     // Recently used renders are the last to go when the cache is pruned.
-    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
-        let _ = f.set_modified(std::time::SystemTime::now());
-    }
+    crate::disk_cache::touch(&path);
     Some(Ready::new(found, path))
 }
 
@@ -612,29 +653,6 @@ fn remove_partials(dir: &Path) {
     }
 }
 
-/// Delete the least recently used renders until the cache fits `cap` bytes.
-fn prune(dir: &Path, cap: u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let m = e.metadata().ok()?;
-            Some((m.modified().ok()?, m.len(), e.path()))
-        })
-        .collect();
-    let mut total: u64 = files.iter().map(|f| f.1).sum();
-    files.sort();
-    for (_, len, path) in files {
-        if total <= cap {
-            break;
-        }
-        log::info!("reverse cache over its cap: removing {}", path.display());
-        if std::fs::remove_file(&path).is_ok() {
-            total -= len;
-        }
-    }
-}
-
 // ---- building -------------------------------------------------------------
 
 /// Render `need` into the cache; returns the finished file.
@@ -642,12 +660,16 @@ fn build(src: &Source, need: &Need, dir: &Path, stop: &dyn Fn() -> bool, progres
     std::fs::create_dir_all(dir)?;
     let final_path = render_path(dir, src, need)?;
     let partial = final_path.with_extension(format!("partial.{}", extension(need.part)));
-    let result = match need.part {
+    // A panic (audit bug 3) fails this render only: the worker goes on with
+    // the next one, an export reports it.
+    let result = void_media::guard::catch("a reversed clip render", || match need.part {
         Part::Video => build_video(src, need, &partial, stop, progress),
         Part::Audio(stream) => build_audio(src, need, stream, &partial, stop),
-    };
+    })
+    .unwrap_or_else(|e| Err(e.into()));
     if let Err(e) = result {
         let _ = std::fs::remove_file(&partial);
+        crate::proxy::remove_build_leftovers(&final_path);
         return Err(e);
     }
     std::fs::rename(&partial, &final_path)?;
@@ -838,7 +860,7 @@ fn spawn_segment(
     die_with_parent(&mut cmd);
     let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
     let stderr = child.stderr.take().unwrap();
-    std::thread::spawn(move || {
+    let _ = void_media::guard::spawn("reverse-log", "an ffmpeg log reader", move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             log::warn!("ffmpeg: {line}");
         }
@@ -1149,5 +1171,41 @@ mod tests {
         assert_eq!(render_size(1080, 1920), (1080, 1920));
         assert_eq!(render_size(3840, 2160), (1920, 1080));
         assert_eq!(render_size(1281, 721), (1280, 720));
+    }
+
+    /// Audit bug 5: renders an export uses are held, so Clear (and eviction)
+    /// keep them until the export lets go; then they can be cleared.
+    #[test]
+    fn renders_an_export_uses_survive_clear_until_released() {
+        let dir = std::env::temp_dir().join(format!("void-reverse-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut p, v) = project();
+        // A real file for the source (renders are keyed by its content).
+        let src_file = dir.join("src.mp4");
+        std::fs::write(&src_file, vec![7u8; 4096]).unwrap();
+        p.sources[0].path = src_file.clone();
+        assert!(p.set_reverse(&[v[0]], true));
+        // Every render is already in the cache: no ffmpeg needed.
+        let mut made = vec![];
+        for need in needs(&p) {
+            let path = render_path(&dir, &p.sources[0], &need).unwrap();
+            std::fs::write(&path, b"render").unwrap();
+            made.push(path);
+        }
+        assert!(!made.is_empty());
+        let mut holds = vec![];
+        let ready = render_all_into(&dir, &p, &|| false, &|_| {}, &mut holds).unwrap();
+        assert_eq!(ready.len(), made.len());
+        std::fs::remove_file(&src_file).unwrap();
+        let swept = crate::disk_cache::clear(&dir, &|_| false).unwrap();
+        assert_eq!(swept.kept, made.len());
+        assert!(made.iter().all(|m| m.exists()), "held renders are kept");
+        let pruned = crate::disk_cache::prune(&dir, 0, &|_| false);
+        assert_eq!(pruned.removed, 0, "and never evicted");
+        drop(holds);
+        crate::disk_cache::clear(&dir, &|_| false).unwrap();
+        assert!(made.iter().all(|m| !m.exists()), "released: cleared");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

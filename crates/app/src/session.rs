@@ -110,10 +110,7 @@ impl Writer {
         let (tx, rx) = crossbeam_channel::unbounded::<Msg>();
         let stats = Arc::new(Mutex::new(AutosaveStats::default()));
         let st = stats.clone();
-        std::thread::Builder::new()
-            .name("autosave".into())
-            .spawn(move || writer(rx, st))
-            .expect("spawn autosave thread");
+        void_media::guard::spawn("autosave", "autosave", move || writer(rx, st)).expect("spawn autosave thread");
         Self { tx, stats }
     }
 
@@ -131,7 +128,12 @@ fn writer(rx: Receiver<Msg>, stats: Arc<Mutex<AutosaveStats>>) {
         match msg {
             Msg::Write(path, file) => {
                 let started = Instant::now();
-                let text = file::to_string(&file);
+                // A panic fails this one autosave (reported below), not the
+                // writer: later autosaves and flushes keep working (bug 3).
+                let Ok(text) = void_media::guard::catch("autosave", || file::to_string(&file)) else {
+                    stats.lock().error = Some(format!("autosave {}: internal error", path.display()));
+                    continue;
+                };
                 let result = path
                     .parent()
                     .map_or(Ok(()), std::fs::create_dir_all)
@@ -440,6 +442,7 @@ impl EditorApp {
     }
 
     pub fn save_to(&mut self, path: &Path) -> bool {
+        self.close_live();
         let started = Instant::now();
         let mut f = self.project_file();
         f.set_relative_paths(path);
@@ -565,8 +568,9 @@ impl EditorApp {
         let (issues, paths_changed) = resolve_media(&mut f, path.as_deref());
         self.reset_media();
         self.project = f.project;
+        // A fresh history: an open field edit of the old project is dropped
+        // with it, never applied to the new one (bug 7).
         self.history = Default::default();
-        self.live_before = None;
         self.selection.clear();
         self.fit_pending = false;
         self.timeline.px_per_sec = f.view.px_per_sec;
@@ -598,6 +602,11 @@ impl EditorApp {
 
     /// Forget all per-source background state (ids are per project).
     fn reset_media(&mut self) {
+        // Results still on their way (speech, file dialogs) belong to the
+        // old project (audit bug 14).
+        self.generation += 1;
+        self.dialogs.generation = self.generation;
+        self.sounds.stop_preview(&self.player);
         self.proxies.reset();
         self.captions.cancel_job();
         crate::camera_ui::stop(self, false);

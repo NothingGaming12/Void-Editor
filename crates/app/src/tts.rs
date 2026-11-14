@@ -106,7 +106,7 @@ fn spawn(text: &str, voice: &str, speed: u32, pitch: u32, wav: Option<&Path>) ->
     // slow start can never block the UI.
     if let Some(mut stdin) = child.stdin.take() {
         let text = text.to_string();
-        std::thread::spawn(move || {
+        let _ = void_media::guard::spawn("tts-stdin", "the speech writer", move || {
             let _ = stdin.write_all(text.as_bytes());
         });
     }
@@ -169,8 +169,9 @@ pub struct TtsDialog {
     error: Option<String>,
     /// The preview that is playing, if any.
     preview: Option<Child>,
-    /// A render in progress; the answer is the new file.
-    rendering: Option<Receiver<Result<PathBuf, String>>>,
+    /// A render in progress and the project generation it was started in;
+    /// the answer is the new file.
+    rendering: Option<(u64, Receiver<Result<PathBuf, String>>)>,
 }
 
 impl Default for TtsDialog {
@@ -253,8 +254,17 @@ impl Drop for TtsDialog {
 /// Show the dialog; a finished render is imported and placed here.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     // A finished render becomes a clip.
-    if let Some(rx) = &app.tts.rendering {
+    if let Some((generation, rx)) = &app.tts.rendering {
+        let stale = *generation != app.generation;
         match rx.try_recv() {
+            // Rendered for a project that has since been closed (audit bug
+            // 14): its file sits in that project's media folder; don't add
+            // it to this one.
+            Ok(Ok(path)) if stale => {
+                app.tts.rendering = None;
+                log::info!("speech {} finished after its project closed; not added", path.display());
+                app.status = Some("Speech finished after its project was closed, so it was not added.".into());
+            }
             Ok(Ok(path)) => {
                 app.tts.rendering = None;
                 app.tts.close();
@@ -370,10 +380,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             let wav = unique_name(&dir, &d.text);
             let (text, voice, speed, pitch) = (d.text.trim().to_string(), d.voice.clone(), d.speed, d.pitch);
             let (tx, rx) = channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(render(&text, &voice, speed, pitch, &wav).map(|()| wav));
+            let _ = void_media::guard::spawn("tts", "text to speech", move || {
+                // A panic becomes an ordinary error in the dialog (audit bug 3).
+                let r = void_media::guard::catch("text to speech", || render(&text, &voice, speed, pitch, &wav))
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                let _ = tx.send(r.map(|()| wav));
             });
-            d.rendering = Some(rx);
+            d.rendering = Some((app.generation, rx));
         }
     }
     if cancel {

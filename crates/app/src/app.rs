@@ -27,7 +27,6 @@ pub struct EditorApp {
     pub thumbs: ThumbCache,
     pub waveforms: WaveformCache,
     /// Project before the continuous edit in progress (volume drag, …).
-    pub(crate) live_before: Option<(String, Project)>,
     /// Meter display state: smoothed level and peak hold per channel, clip light.
     pub meter: crate::panels::MeterState,
     pub export: crate::export_ui::ExportDialog,
@@ -95,6 +94,10 @@ pub struct EditorApp {
     pub freeze: crate::frames::FreezeDialog,
     pub ramp: crate::ramp_ui::RampDialog,
     pub frame_job: Option<crate::frames::FrameJob>,
+    /// Bumped whenever another project replaces the open one (open, close,
+    /// new, restore). Background results tagged with an older value belong
+    /// to a project that is gone and are dropped (audit bug 14).
+    pub generation: u64,
     /// Media item selected in the media list (Delete removes it).
     pub media_selected: Option<SourceId>,
     /// Media waiting for "remove its clips too?" confirmation.
@@ -241,6 +244,7 @@ impl EditorApp {
             }
         }
         let queue_held = queue.held();
+        let queue_foreign = !queue.owned();
         let mut app = Self {
             theme,
             player,
@@ -255,7 +259,6 @@ impl EditorApp {
                 let ctx = cc.egui_ctx.clone();
                 WaveformCache::new(move || ctx.request_repaint())
             },
-            live_before: None,
             meter: Default::default(),
             export: {
                 let mut d = crate::export_ui::ExportDialog::from_prefs(&settings.export);
@@ -285,11 +288,15 @@ impl EditorApp {
             show_history: false,
             proxies: {
                 let ctx = cc.egui_ctx.clone();
-                ProxyManager::new(proxy_res, move || ctx.request_repaint())
+                let m = ProxyManager::new(proxy_res, move || ctx.request_repaint());
+                m.set_cache_limit(settings.proxy_cache_limit());
+                m
             },
             reverse: {
                 let ctx = cc.egui_ctx.clone();
-                void_engine::ReverseManager::new(move || ctx.request_repaint())
+                let m = void_engine::ReverseManager::new(move || ctx.request_repaint());
+                m.set_cache_limit(settings.reverse_cache_limit());
+                m
             },
             reverse_changes: None,
             proxy_changes: None,
@@ -314,6 +321,7 @@ impl EditorApp {
             freeze: Default::default(),
             ramp: Default::default(),
             frame_job: None,
+            generation: 0,
             media_selected: None,
             pending_remove: None,
             pending_track_delete: None,
@@ -373,6 +381,14 @@ impl EditorApp {
         }
         if !files.is_empty() {
             app.import(files, true);
+        }
+        // Two windows never share the render queue (audit bug 9).
+        if queue_foreign {
+            app.status = Some(
+                "Another Void Editor window owns the render queue, so this one's queue is off (direct exports \
+                 still work)."
+                    .into(),
+            );
         }
         Ok(app)
     }
@@ -688,7 +704,9 @@ impl EditorApp {
     }
 
     /// Apply an undoable edit. `f` returns whether it changed anything.
+    /// A field edit still open is closed first as its own step (bug 7).
     pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Project) -> bool) {
+        self.close_live();
         let before = self.project.clone();
         if f(&mut self.project) {
             self.history.push(label, before);
@@ -701,27 +719,43 @@ impl EditorApp {
     /// `done` closes it as a single undo step.
     pub fn apply_live(&mut self, label: &str, edited: Project, done: bool) {
         let before = std::mem::replace(&mut self.project, edited);
-        if self.live_before.is_none() {
-            self.live_before = Some((label.to_string(), before));
-        }
+        self.history.live(label, before, &self.project, done);
         self.commit();
-        if done && let Some((label, before)) = self.live_before.take() {
-            self.history.push(label, before);
-        }
     }
 
     /// Close an open live gesture with this label as one undo step (no-op
     /// if there is none).
     pub fn finish_live(&mut self, label: &str) {
-        if self.live_before.as_ref().is_some_and(|(l, _)| l == label)
-            && let Some((label, before)) = self.live_before.take()
-        {
-            self.history.push(&label, before);
+        self.history.finish_live(label, &self.project);
+    }
+
+    /// Close any open live gesture as its own undo step (audit bug 7). The
+    /// history does this itself on every push, undo, redo and jump; this is
+    /// for the other moments a field edit must not stay open across: export
+    /// start, queueing, saving.
+    pub fn close_live(&mut self) {
+        self.history.close_live(&self.project);
+    }
+
+    /// Once per frame, before the UI: a gesture is open only while its
+    /// widget has keyboard focus or is being dragged. A field that stopped
+    /// being drawn while focused (a selection change, the panel switching
+    /// sections) never reports "done"; egui drops its focus, and the gesture
+    /// is closed here instead of merging with the next one (audit bug 7).
+    pub(crate) fn close_abandoned_live(&mut self, ctx: &egui::Context) {
+        if !self.history.is_live() {
+            return;
+        }
+        let focused = ctx.memory(|m| m.focused().is_some());
+        let held = ctx.dragged_id().is_some() || ctx.input(|i| i.pointer.any_down());
+        if !focused && !held {
+            self.close_live();
         }
     }
 
     /// Replace the project with an edited copy (from a timeline gesture).
     fn apply_edited(&mut self, label: &str, edited: Project) {
+        self.close_live();
         let before = std::mem::replace(&mut self.project, edited);
         self.history.push(label, before);
         self.commit();
@@ -1199,6 +1233,7 @@ impl eframe::App for EditorApp {
                 self.import(media, false);
             }
         }
+        self.close_abandoned_live(&ctx);
         self.handle_keys(&ctx);
         crate::camera_ui::step_countdown(self, &ctx);
         crate::camera_ui::step(self, &ctx);
@@ -1208,11 +1243,20 @@ impl eframe::App for EditorApp {
         }
         // Hardware fallbacks (a backend chosen but unavailable, a decoder
         // that failed mid-file, an export that switched to software).
-        if let Some(message) = void_media::backend::take_notices().pop() {
-            self.status = Some(message);
+        // A worker's internal error (audit bug 3) wins over other notices.
+        let notices = void_media::backend::take_notices();
+        if let Some(message) = notices.iter().find(|m| m.contains("internal error")).or(notices.last()) {
+            self.status = Some(message.clone());
         }
-        if let Some((purpose, paths)) = self.dialogs.poll() {
-            self.on_dialog(purpose, paths, &ctx);
+        // A background thread panicked: offer its crash report (bug 3).
+        crate::report_ui::check_worker_panics(self);
+        match self.dialogs.poll() {
+            Some(Ok((purpose, paths))) => self.on_dialog(purpose, paths, &ctx),
+            Some(Err(purpose)) => {
+                log::info!("dropped a file dialog answer ({purpose:?}) for a project that was closed");
+                self.status = Some("A different project is open now: the file dialog's choice was not used.".into());
+            }
+            None => {}
         }
         self.thumbs.ingest(&ctx, &self.thumb_worker);
         // Hand newly ready proxies to the player.

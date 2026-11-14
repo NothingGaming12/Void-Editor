@@ -186,14 +186,11 @@ pub fn copy_with_system(text: &str) -> bool {
 /// ever on), and a system program in the background.
 pub fn copy_text(ctx: &egui::Context, text: String) {
     ctx.copy_text(text.clone());
-    std::thread::Builder::new()
-        .name("clipboard".into())
-        .spawn(move || {
-            if !copy_with_system(&text) {
-                log::warn!("couldn't copy to the clipboard (install wl-clipboard, xclip or xsel)");
-            }
-        })
-        .ok();
+    let _ = void_media::guard::spawn("clipboard", "the clipboard copy", move || {
+        if !copy_with_system(&text) {
+            log::warn!("couldn't copy to the clipboard (install wl-clipboard, xclip or xsel)");
+        }
+    });
 }
 
 /// The message shown when nothing could open `target`.
@@ -243,20 +240,17 @@ impl Opener {
             return;
         }
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-        std::thread::Builder::new()
-            .name("opener".into())
-            .spawn(move || {
-                if let Some(m) = run_chain(&target, &order, launch) {
-                    log::info!("opened {} with {}", target.text(), m.name());
-                    return;
-                }
-                let copied = copy_with_system(&target.text());
-                let message = failure_message(&target, &order, copied);
-                log::warn!("{message}");
-                let _ = tx.send(message);
-                ctx.request_repaint();
-            })
-            .ok();
+        let _ = void_media::guard::spawn("opener", "the link opener", move || {
+            if let Some(m) = run_chain(&target, &order, launch) {
+                log::info!("opened {} with {}", target.text(), m.name());
+                return;
+            }
+            let copied = copy_with_system(&target.text());
+            let message = failure_message(&target, &order, copied);
+            log::warn!("{message}");
+            let _ = tx.send(message);
+            ctx.request_repaint();
+        });
     }
 
     /// A failure to show in the status bar (call every frame).

@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use void_engine::ProxyResolution;
 
+/// Range of the cache limits in Preferences > Storage, GB.
+pub const CACHE_GB_MIN: u32 = 1;
+pub const CACHE_GB_MAX: u32 = 10_000;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -99,6 +103,11 @@ pub struct Settings {
     pub autosave_seconds: u32,
     /// How many recent projects the start screen lists.
     pub recent_projects: usize,
+    /// Size limit of the proxy cache, GB: the least recently used proxies
+    /// are deleted beyond it (never the open project's).
+    pub proxy_cache_gb: u32,
+    /// Size limit of the reversed clip render cache, GB.
+    pub reverse_cache_gb: u32,
     /// Interface language (placeholder: only English exists).
     pub language: String,
     /// Video decoding backend: "auto" (the first working hardware backend,
@@ -183,6 +192,8 @@ impl Default for Settings {
             project_fps: 60,
             autosave_seconds: crate::session::AUTOSAVE_INTERVAL.as_secs() as u32,
             recent_projects: 10,
+            proxy_cache_gb: (void_engine::disk_cache::DEFAULT_PROXY_LIMIT / void_engine::disk_cache::GB) as u32,
+            reverse_cache_gb: (void_engine::disk_cache::DEFAULT_REVERSE_LIMIT / void_engine::disk_cache::GB) as u32,
             language: "en".into(),
             decoder: "auto".into(),
             audio_device: String::new(),
@@ -285,6 +296,16 @@ impl Settings {
     /// The autosave interval (Preferences > General), at least 5 s.
     pub fn autosave_interval(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.autosave_seconds.clamp(5, 3600) as u64)
+    }
+
+    /// The proxy cache limit in bytes (at least 1 GB).
+    pub fn proxy_cache_limit(&self) -> u64 {
+        self.proxy_cache_gb.clamp(CACHE_GB_MIN, CACHE_GB_MAX) as u64 * void_engine::disk_cache::GB
+    }
+
+    /// The reverse render cache limit in bytes (at least 1 GB).
+    pub fn reverse_cache_limit(&self) -> u64 {
+        self.reverse_cache_gb.clamp(CACHE_GB_MIN, CACHE_GB_MAX) as u64 * void_engine::disk_cache::GB
     }
 
     pub fn proxy_resolution(&self) -> ProxyResolution {
@@ -544,5 +565,21 @@ list = [1, 2, 3]
         assert_eq!(back.to_toml(), s.to_toml());
         assert_eq!(back.caption_models_folder, s.caption_models_folder);
         assert_eq!(back.accent, "blue");
+    }
+
+    /// Audit bug 4: the cache limits default to 20 GB (proxies) and 40 GB
+    /// (reverse renders), older files without the keys get them, and silly
+    /// values are clamped to at least 1 GB.
+    #[test]
+    fn cache_limits_default_load_and_clamp() {
+        let gb = void_engine::disk_cache::GB;
+        let d = Settings::default();
+        assert_eq!((d.proxy_cache_limit(), d.reverse_cache_limit()), (20 * gb, 40 * gb));
+        let old: Settings = toml::from_str("proxy_resolution = \"720p\"").unwrap();
+        assert_eq!(old.proxy_cache_gb, 20);
+        let s: Settings = toml::from_str("proxy_cache_gb = 0\nreverse_cache_gb = 100").unwrap();
+        assert_eq!((s.proxy_cache_limit(), s.reverse_cache_limit()), (gb, 100 * gb));
+        let msg = void_engine::proxy_low_space_message("a.mp4", 5 * gb, gb);
+        assert!(msg.contains("about 5.0 GB") && msg.contains("1.0 GB is free") && !msg.contains('→'), "{msg}");
     }
 }
