@@ -18,7 +18,6 @@
 //! crash or kill is cleaned up on the next start ([`cleanup_stale`]).
 
 use crate::audio_render::{CHANNELS, TimelineAudio};
-use crate::proxy::die_with_parent;
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -31,6 +30,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 use void_core::{Project, Rational, SourceId, Time, TrackKind};
 use void_media::backend::{self as hw, Backend, EncodeParams};
+use void_media::process::{die_with_parent, process_alive};
 use void_media::{HwAccel, VideoDecoder, VideoFrame, guard};
 use void_render::{Compositor, Layer, Nv12Converter, YuvImage};
 
@@ -706,12 +706,20 @@ fn registry_lock() -> Option<crate::lock::FileLock> {
     crate::lock::lock(&work_dir().join("in-progress.lock")).ok()
 }
 
+/// Write the in-progress registry; a failure is logged, not fatal (a stale
+/// partial would only be cleaned up later).
+fn write_registry(contents: impl AsRef<[u8]>) {
+    if let Err(e) = std::fs::write(registry(), contents) {
+        log::warn!("couldn't write {}: {e}", registry().display());
+    }
+}
+
 fn register(path: &Path) {
     let _lock = registry_lock();
     let _ = std::fs::create_dir_all(work_dir());
     let mut list = std::fs::read_to_string(registry()).unwrap_or_default();
     list.push_str(&format!("{}\t{}\n", std::process::id(), path.display()));
-    let _ = std::fs::write(registry(), list);
+    write_registry(list);
 }
 
 fn unregister(path: &Path) {
@@ -722,11 +730,11 @@ fn unregister(path: &Path) {
         .filter(|l| l.split_once('\t').is_none_or(|(_, p)| Path::new(p) != path))
         .map(|l| format!("{l}\n"))
         .collect();
-    let _ = std::fs::write(registry(), rest);
+    write_registry(rest);
 }
 
 fn pid_alive(pid: &str) -> bool {
-    pid.parse::<u32>().is_ok_and(|p| Path::new(&format!("/proc/{p}")).exists())
+    pid.parse::<u32>().is_ok_and(process_alive)
 }
 
 /// Delete partial outputs and temp audio left by an export whose process
@@ -745,7 +753,7 @@ pub fn cleanup_stale() {
                 _ => {}
             }
         }
-        let _ = std::fs::write(registry(), keep);
+        write_registry(keep);
     }
     // Temp dirs are named `<pid>-<n>`.
     for entry in std::fs::read_dir(work_dir()).into_iter().flatten().flatten() {

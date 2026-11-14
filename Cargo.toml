@@ -19,12 +19,10 @@ void-captions = { path = "crates/captions", default-features = false }
 ffmpeg-next = "9.0"
 ffmpeg-sys-next = "9.0"
 anyhow = "1"
-thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts"] }
 egui = "0.37"
-egui-wgpu = "0.37"
 wgpu = "30"
 png = "0.18"
 cpal = "0.18"

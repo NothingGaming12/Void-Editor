@@ -34,6 +34,7 @@ use std::time::Instant;
 use void_core::file::Fnv64;
 use void_core::{Fingerprint, Source, SourceId, Time};
 use void_media::backend::{self as hw, Backend};
+use void_media::process::{background_command, die_with_parent};
 
 /// Bump when the proxy format changes, so old proxies are regenerated.
 /// v2: resolution became a setting and part of the cache key.
@@ -679,28 +680,6 @@ fn remove_partials(dir: &Path) {
     }
 }
 
-/// Make a child process die with us. On Linux the kernel sends it SIGKILL
-/// when the thread that spawned it exits, even if we're killed outright. The
-/// flag survives the `nice` → `ionice` → `ffmpeg` exec chain.
-#[cfg(target_os = "linux")]
-pub(crate) fn die_with_parent(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: prctl is async-signal-safe and only affects the child.
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn die_with_parent(_cmd: &mut Command) {
-    // Windows: use a job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (Phase 9).
-}
-
 /// Proxy dimensions: long side 960/1280/1920 px for 540p/720p/1080p, never
 /// larger than the source, even numbers, aspect preserved.
 fn proxy_size(w: u32, h: u32, res: ProxyResolution) -> (u32, u32) {
@@ -730,8 +709,8 @@ fn segment_command(
     encode: Backend,
 ) -> Command {
     // Low CPU and idle I/O priority: playback always wins.
-    let mut cmd = Command::new("nice");
-    cmd.args(["-n", "15", "ionice", "-c", "3", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+    let mut cmd = background_command("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd.args(["-progress", "pipe:1", "-nostats"]);
     let dec = hw::backend(decode);
     cmd.args(hw::cli_devices(decode, encode));

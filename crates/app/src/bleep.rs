@@ -76,11 +76,7 @@ pub fn write_wav(path: &Path, samples: &[i16]) -> std::io::Result<()> {
 /// `bleep-1000hz-500ms.wav`, then `-2`, `-3`, …
 pub fn unique_name(dir: &Path, frequency: f32, seconds: f32) -> PathBuf {
     let base = format!("bleep-{}hz-{}ms", frequency.round() as u32, (seconds * 1000.0).round() as u32);
-    let first = dir.join(format!("{base}.wav"));
-    if !first.exists() {
-        return first;
-    }
-    (2..).map(|n| dir.join(format!("{base}-{n}.wav"))).find(|p| !p.exists()).unwrap()
+    crate::fs_util::unique_path(dir, &base, "wav")
 }
 
 /// Generate the file for a tone in the project's media folder.

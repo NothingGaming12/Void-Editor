@@ -14,6 +14,7 @@
 //!   project's resolution and saves it where the user chooses.
 
 use crate::app::EditorApp;
+use crate::fs_util::unique_path;
 use egui::RichText;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -86,15 +87,6 @@ pub fn clip_alone(project: &Project, id: ClipId) -> Option<Project> {
     clip.link = None;
     p.tracks[0].clips.push(clip);
     Some(p)
-}
-
-/// A file name `<base>.<ext>` in `dir` that doesn't exist yet: then `-2`, `-3`, …
-pub fn unique_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
-    let first = dir.join(format!("{base}.{ext}"));
-    if !first.exists() {
-        return first;
-    }
-    (2..).map(|n| dir.join(format!("{base}-{n}.{ext}"))).find(|p| !p.exists()).unwrap()
 }
 
 /// Letters, digits and dashes of `name`, at most 32 of them (for a file name).

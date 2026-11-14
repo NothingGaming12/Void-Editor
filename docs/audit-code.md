@@ -64,14 +64,15 @@ Read-only review of `main` at 6182313 for long-term maintainability. Nothing was
 | What | Where | Suggestion |
 |---|---|---|
 | Move/trim/delete for block lanes | `zoom.rs:209-245`, `shake.rs:265-300`, `effects.rs:335-380` (blur, with sub-lanes): near-identical bodies | a `BlockLane` trait or generic helpers next to `blocks.rs` (which already has the multi-block maths) |
-| Unique file names | `bleep::unique_name`, `frames::unique_path`, `tts::unique_name`, `color_props::unique_in` | one `fs_util::unique_path(dir, stem, ext)` |
-| Process liveness | `export.rs:638`, `session.rs:49` (both `/proc`) | one `process_alive` (see bug #17) |
-| Low-priority children | `nice`/`ionice` wrappers in `proxy.rs:666` and `reverse.rs:671`; `die_with_parent` in `proxy.rs:619` reused by others, but `captions/model.rs:232` has its own `PR_SET_PDEATHSIG` | a `void_media::process` (or engine) module: `background_command(program)` that sets priority and parent-death per platform |
-| Thread self-deprioritisation | `waveform.rs:228`, `sounds.rs:112` | same module |
+| Unique file names | `bleep::unique_name`, `frames::unique_path`, `tts::unique_name`, `color_props::unique_in` | one `fs_util::unique_path(dir, stem, ext)` **(done in R5: `app::fs_util`; the four callers keep only their own name-building)** |
+| Process liveness | `export.rs:638`, `session.rs:49` (both `/proc`) | one `process_alive` (see bug #17) **(done in R5: `void_media::process::process_alive`; the `/proc` start-time check of bug #17 and `core/file.rs`'s own `temp_owner_alive`, which core cannot share, are not changed)** |
+| Low-priority children | `nice`/`ionice` wrappers in `proxy.rs:666` and `reverse.rs:671`; `die_with_parent` in `proxy.rs:619` reused by others, but `captions/model.rs:232` has its own `PR_SET_PDEATHSIG` | a `void_media::process` (or engine) module: `background_command(program)` that sets priority and parent-death per platform **(done in R5: `void_media::process::{background_command, die_with_parent, lower_thread_priority}`, same `nice`/`ionice` command lines as before)** |
+| Thread self-deprioritisation | `waveform.rs:228`, `sounds.rs:112` | same module **(done in R5)** |
 | Live-edit field pattern (`changed`/`drag_stopped`/`lost_focus` → `done`) | `panels.rs`, `crop_props.rs`, `transition_ui.rs`, `shake_ui.rs`, `color_props.rs`, `effects_props.rs`, … | one `widgets::live_field(...) -> Option<bool>` (this also fixes bug #7 in one place) |
 | Integer project fps | `export_ui.rs:350` and `:1147` compute the same rounded fps | a `Project::fps_int()` or, better, `Rational` presets |
 
 ## 4. Dead code and unused dependencies
+**R5 status: all four dependencies below are removed (plus `libc` from `captions`, unused after the helper move; `thiserror` and `egui-wgpu` also left the workspace table). `#[allow(dead_code)]` is gone from `theme.rs` (except the `Roles` struct, whose `gridline` key nothing paints yet), `Theme::load_default` is `#[cfg(test)]`; `icons.rs` keeps its allow (a glyph set drawn by the gallery test) and `style.rs` is a deliberate scale.**
 Checked by reading (a `cargo machete`-style grep for each dependency's identifier in its crate):
 - `crates/app`: **`egui-wgpu`** is never named (eframe re-exports it). Keep it only if it's there to pin the version, and say so in a comment.
 - `crates/media`: **`thiserror`** is unused (no `derive(Error)`).
@@ -134,7 +135,7 @@ Each PR keeps behaviour identical unless stated otherwise. "Byte-identical expor
 | R2 | `fix-worker-panics` | A `spawn_guarded` helper; every worker reports panics (bug #3) | Low | a panic-injection test per worker kind; bench |
 | R3 | `fix-live-gestures` | `widgets::live_field` and closing open gestures in `edit`/`undo`/`redo`/selection change (bug #7) | Low–medium (touches every property panel) | new history tests; existing UI tests; manual field-edit pass |
 | R4 | `fix-cache-limits` | Proxy LRU cap and in-use guards for Clear (bugs #4, #5) | Low | proxy tests; Preferences tests |
-| R5 | `refactor-deps-cleanup` | Remove unused deps (§4), dead code, duplicate helpers into a `fs_util` / `process` module (§3), `process_alive` with start time (#17), direct `setpriority` instead of `nice`/`ionice` (#20) | Low | full test suite; proxy and reverse command tests updated on purpose; byte-identical proxies (frame md5) |
+| R5 (**done**, `refactor-cleanup`: helpers, deps, dead code; `setpriority` replacing `nice`/`ionice` and the pid start-time check were left out on purpose because they change behaviour) | `refactor-deps-cleanup` | Remove unused deps (§4), dead code, duplicate helpers into a `fs_util` / `process` module (§3), `process_alive` with start time (#17), direct `setpriority` instead of `nice`/`ionice` (#20) | Low | full test suite; proxy and reverse command tests updated on purpose; byte-identical proxies (frame md5) |
 | R6 | `refactor-blocks-lane` | One generic implementation of block move/trim/delete for zoom, shake and blur | Medium (core edit maths) | existing `zoom/shake/effects/blocks` tests unchanged and passing; gesture tests |
 | R7 | `refactor-timeline-gestures` | Split `Timeline::show` into `press`, `drag_update`, `release` per `Drag` variant, and painting into a `timeline/paint.rs` submodule (timeline becomes a folder) | Medium | all gesture tests unchanged; `--screenshot` pixel diff of the main window; bench (UI p95) |
 | R8 | `refactor-export-split` | Split `export.rs` into `export/{settings, plan, audio, video, process, verify}.rs` (move only, no logic change) | Low | byte-identical export; export tests |

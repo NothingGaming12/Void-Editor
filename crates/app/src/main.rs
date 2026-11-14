@@ -24,6 +24,7 @@ mod export_ui;
 mod file_dialog;
 mod fill_props;
 mod frames;
+mod fs_util;
 mod guides;
 mod history;
 mod history_ui;

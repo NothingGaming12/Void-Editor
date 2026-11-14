@@ -27,7 +27,7 @@
 //! reversed in the snapshot; the video worker shows a proxy frame or holds
 //! the first picture, and the audio is silent, until the render is ready.
 
-use crate::proxy::{cache_key, die_with_parent};
+use crate::proxy::cache_key;
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -40,6 +40,7 @@ use void_core::{
     Clip, ClipId, Project, Rational, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Time, VideoKind,
 };
 use void_media::backend::{self as hw, Backend};
+use void_media::process::{background_command, die_with_parent};
 
 /// Bump when the render format changes, so old renders are rebuilt.
 pub const REVERSE_VERSION: u32 = 1;
@@ -690,8 +691,8 @@ pub fn render_size(w: u32, h: u32) -> (u32, u32) {
 
 fn base_command() -> Command {
     // Low CPU and idle I/O priority: playback always wins.
-    let mut cmd = Command::new("nice");
-    cmd.args(["-n", "15", "ionice", "-c", "3", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+    let mut cmd = background_command("ffmpeg");
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd
 }
 

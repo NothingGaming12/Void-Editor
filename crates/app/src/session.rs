@@ -46,10 +46,6 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn pid_alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
-}
-
 /// Something waiting for the unsaved-changes prompt.
 #[derive(Clone, Debug)]
 pub enum Pending {
@@ -307,7 +303,7 @@ pub fn scan_recoverable() -> Vec<Recoverable> {
             }
         };
         let Some(info) = f.autosave.clone() else { continue };
-        if info.pid != std::process::id() && pid_alive(info.pid) {
+        if info.pid != std::process::id() && void_media::process::process_alive(info.pid) {
             continue; // another running window's autosave
         }
         let newer = match &info.project_path {
