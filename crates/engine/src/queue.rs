@@ -85,7 +85,16 @@ pub struct RenderQueue {
     next_id: JobId,
     /// Nothing starts while held (jobs restored from the last session).
     held: bool,
+    /// This window owns the queue folder (audit bug 9). `None`: another
+    /// running window does; this queue stays empty and does nothing, so the
+    /// two never run the same job or overwrite each other's index.
+    lock: Option<crate::lock::FileLock>,
+    owned: bool,
 }
+
+/// Why a window that doesn't own the queue can't add to it.
+pub const NOT_OWNER: &str = "Another Void Editor window is running and owns the render queue: queue the export \
+                             there, or close that window and reopen this one";
 
 // ---- Persistence ----------------------------------------------------------
 
@@ -202,7 +211,17 @@ impl RenderQueue {
     /// A queue stored in `dir`, with the jobs a previous session left there.
     /// Unfinished ones come back queued and the queue is held.
     pub fn open(dir: &Path) -> Self {
-        let mut q = Self { dir: dir.to_path_buf(), jobs: vec![], next_id: 1, held: false };
+        let mut q = Self { dir: dir.to_path_buf(), jobs: vec![], next_id: 1, held: false, lock: None, owned: true };
+        match crate::lock::try_lock(&dir.join("queue.lock")) {
+            Ok(Some(l)) => q.lock = Some(l),
+            Ok(None) => {
+                log::warn!("the render queue in {} is owned by another running window", dir.display());
+                q.owned = false;
+                return q;
+            }
+            // No lock possible (read-only folder...): behave as before.
+            Err(e) => log::warn!("render queue lock: {e}"),
+        }
         let Ok(text) = std::fs::read_to_string(q.index_path()) else { return q };
         let index: Index = match ron::from_str(&text) {
             Ok(i) => i,
@@ -243,6 +262,9 @@ impl RenderQueue {
     }
 
     fn persist(&self) {
+        if !self.owned {
+            return;
+        }
         let jobs = self
             .jobs
             .iter()
@@ -289,6 +311,11 @@ impl RenderQueue {
     }
 
     /// Whether the queue waits for [`RenderQueue::resume`].
+    /// Whether this window owns the queue (another running window may).
+    pub fn owned(&self) -> bool {
+        self.owned
+    }
+
     pub fn held(&self) -> bool {
         self.held
     }
@@ -337,6 +364,9 @@ impl RenderQueue {
         settings: ExportSettings,
         chapters: bool,
     ) -> Result<JobId, String> {
+        if !self.owned {
+            return Err(NOT_OWNER.to_string());
+        }
         if self.jobs.iter().any(|j| !j.status.finished() && j.settings.path == settings.path) {
             return Err(format!("{} is already in the queue", settings.path.display()));
         }
@@ -430,6 +460,9 @@ impl RenderQueue {
     /// unless the queue is held or `blocked` (another export is running).
     /// `notify` wakes the UI as progress comes in.
     pub fn update(&mut self, blocked: bool, notify: impl Fn() + Clone + Send + 'static) {
+        if !self.owned {
+            return;
+        }
         let mut changed = false;
         if let Some(j) = self.jobs.iter_mut().find(|j| j.status == JobStatus::Running) {
             let phase = j.run.as_ref().map(|r| r.progress.lock().phase.clone());
@@ -608,6 +641,31 @@ mod tests {
         }
         assert!(matches!(q.job(id).unwrap().status, JobStatus::Failed(_)));
         assert!(!out.with_extension("txt").exists(), "no chapters for a failed export");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit bug 9: a second window opening the same queue folder doesn't
+    /// load, run or overwrite the first one's jobs, and says why.
+    #[test]
+    fn a_second_window_does_not_share_the_queue() {
+        let dir = std::env::temp_dir().join(format!("void-queue-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut first = RenderQueue::open(&dir);
+        assert!(first.owned());
+        let s = ExportSettings { path: dir.join("a.mp4"), ..Default::default() };
+        first.add(&Project::default(), "p", s.clone(), false).unwrap();
+        let mut second = RenderQueue::open(&dir);
+        assert!(!second.owned() && second.jobs().is_empty());
+        assert_eq!(second.add(&Project::default(), "p", s, false).unwrap_err(), NOT_OWNER);
+        second.update(false, || {});
+        assert!(!second.running());
+        let index = std::fs::read_to_string(dir.join("index.ron")).unwrap();
+        assert!(index.contains("a.mp4"), "the owner's index is untouched");
+        // Once the owner is gone, the next window takes over its jobs.
+        drop(first);
+        drop(second);
+        let third = RenderQueue::open(&dir);
+        assert!(third.owned() && third.jobs().len() == 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

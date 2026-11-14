@@ -244,6 +244,7 @@ impl EditorApp {
             }
         }
         let queue_held = queue.held();
+        let queue_foreign = !queue.owned();
         let mut app = Self {
             theme,
             player,
@@ -380,6 +381,14 @@ impl EditorApp {
         }
         if !files.is_empty() {
             app.import(files, true);
+        }
+        // Two windows never share the render queue (audit bug 9).
+        if queue_foreign {
+            app.status = Some(
+                "Another Void Editor window owns the render queue, so this one's queue is off (direct exports \
+                 still work)."
+                    .into(),
+            );
         }
         Ok(app)
     }

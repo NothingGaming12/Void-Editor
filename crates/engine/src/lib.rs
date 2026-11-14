@@ -6,6 +6,7 @@ mod audio_thread;
 mod cache;
 pub mod disk_cache;
 pub mod export;
+pub mod lock;
 pub mod media_link;
 mod player;
 mod proxy;

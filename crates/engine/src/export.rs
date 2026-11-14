@@ -700,7 +700,14 @@ fn registry() -> PathBuf {
 
 /// Registry lines are `<pid>\t<partial path>`, so a second running instance's
 /// export is never mistaken for a stale one.
+/// Serializes the registry's read-modify-write between running windows
+/// (audit bug 9): without it two exports starting together lose an entry.
+fn registry_lock() -> Option<crate::lock::FileLock> {
+    crate::lock::lock(&work_dir().join("in-progress.lock")).ok()
+}
+
 fn register(path: &Path) {
+    let _lock = registry_lock();
     let _ = std::fs::create_dir_all(work_dir());
     let mut list = std::fs::read_to_string(registry()).unwrap_or_default();
     list.push_str(&format!("{}\t{}\n", std::process::id(), path.display()));
@@ -708,6 +715,7 @@ fn register(path: &Path) {
 }
 
 fn unregister(path: &Path) {
+    let _lock = registry_lock();
     let Ok(list) = std::fs::read_to_string(registry()) else { return };
     let rest: String = list
         .lines()
@@ -725,6 +733,7 @@ fn pid_alive(pid: &str) -> bool {
 /// died (killed, crashed). Exports of other running instances are kept.
 /// Call at startup.
 pub fn cleanup_stale() {
+    let _lock = registry_lock();
     if let Ok(list) = std::fs::read_to_string(registry()) {
         let mut keep = String::new();
         for line in list.lines().filter(|l| !l.is_empty()) {
