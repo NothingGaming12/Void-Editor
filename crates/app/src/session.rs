@@ -442,6 +442,7 @@ impl EditorApp {
     }
 
     pub fn save_to(&mut self, path: &Path) -> bool {
+        self.close_live();
         let started = Instant::now();
         let mut f = self.project_file();
         f.set_relative_paths(path);
@@ -567,8 +568,9 @@ impl EditorApp {
         let (issues, paths_changed) = resolve_media(&mut f, path.as_deref());
         self.reset_media();
         self.project = f.project;
+        // A fresh history: an open field edit of the old project is dropped
+        // with it, never applied to the new one (bug 7).
         self.history = Default::default();
-        self.live_before = None;
         self.selection.clear();
         self.fit_pending = false;
         self.timeline.px_per_sec = f.view.px_per_sec;

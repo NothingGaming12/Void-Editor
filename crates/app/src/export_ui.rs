@@ -812,6 +812,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if std::mem::take(&mut app.export.report_bug) {
         app.opener.open_url(void_media::backend::BUG_REPORT_URL);
     }
+    // A field edit still open becomes its own undo step before the export
+    // snapshot is taken (bug 7).
+    if start_now.is_some() {
+        app.close_live();
+    }
     match start_now {
         Some(Start::Now) => {
             start(&mut app.export, project.clone(), marks, &default_name, ctx);

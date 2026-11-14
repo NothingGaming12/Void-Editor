@@ -9,26 +9,84 @@ const LIMIT: usize = 500;
 pub struct History {
     undo: Vec<(String, Project)>,
     redo: Vec<(String, Project)>,
+    /// An open continuous gesture (a field being typed in, a slider being
+    /// dragged): its label and the project before it. It becomes one undo
+    /// step when it ends, or as soon as anything else touches the history
+    /// (audit bug 7: a gesture left open used to merge with the next one or
+    /// restore a snapshot from before an undo).
+    live: Option<(String, Project)>,
 }
 
 impl History {
-    /// Record `before` as the state prior to the edit `label`.
+    /// Record `before` as the state prior to the edit `label`. An open
+    /// gesture is closed first, as its own step (it ended at `before`).
     pub fn push(&mut self, label: impl Into<String>, before: Project) {
-        self.undo.push((label.into(), before));
+        self.close_live(&before);
+        self.push_step(label.into(), before);
+    }
+
+    fn push_step(&mut self, label: String, before: Project) {
+        self.undo.push((label, before));
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
         self.redo.clear();
     }
 
-    /// Step back: returns the edit's label and the project to restore.
+    /// One step of the continuous gesture `label`: `before` is the project
+    /// before this step, `current` after it. The first step opens the
+    /// gesture; `done` closes it as one undo step. A step of a *different*
+    /// gesture first closes the open one (which ended at `before`).
+    pub fn live(&mut self, label: &str, before: Project, current: &Project, done: bool) {
+        if self.live.as_ref().is_some_and(|(l, _)| l != label) {
+            self.close_live(&before);
+        }
+        if self.live.is_none() {
+            self.live = Some((label.to_string(), before));
+        }
+        if done {
+            self.close_live(current);
+        }
+    }
+
+    /// End the open gesture if it is `label` (a no-op otherwise).
+    pub fn finish_live(&mut self, label: &str, current: &Project) {
+        if self.live.as_ref().is_some_and(|(l, _)| l == label) {
+            self.close_live(current);
+        }
+    }
+
+    /// End any open gesture as its own undo step (none if it changed
+    /// nothing). `current` is the project now. Returns whether a step was
+    /// added.
+    pub fn close_live(&mut self, current: &Project) -> bool {
+        match self.live.take() {
+            Some((label, before)) if before != *current => {
+                self.push_step(label, before);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a continuous gesture is open.
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Step back: returns the edit's label and the project to restore. An
+    /// open gesture is closed first, so this undoes exactly that gesture.
     pub fn undo(&mut self, current: &Project) -> Option<(String, Project)> {
+        self.close_live(current);
         let (label, before) = self.undo.pop()?;
         self.redo.push((label.clone(), current.clone()));
         Some((label, before))
     }
 
+    /// Step forward. An open gesture that changed the project is a new edit,
+    /// which (like any edit) drops what redo would bring back.
     pub fn redo(&mut self, current: &Project) -> Option<(String, Project)> {
+        self.close_live(current);
         let (label, after) = self.redo.pop()?;
         self.undo.push((label.clone(), current.clone()));
         Some((label, after))
@@ -53,6 +111,12 @@ impl History {
     /// there and the label of the edit last undone or redone, or `None` when
     /// already there or out of range.
     pub fn jump(&mut self, target: usize, current: &Project) -> Option<(String, Project)> {
+        // A gesture still open is closed first. If it changed anything it is
+        // a new step at the end, which drops the redo states: a target among
+        // them no longer exists and nothing happens.
+        if self.close_live(current) && target >= self.undo.len() {
+            return None;
+        }
         if target > self.undo.len() + self.redo.len() || target == self.undo.len() {
             return None;
         }
@@ -139,5 +203,97 @@ mod tests {
         h.push("other", p1);
         assert_eq!(h.steps(), ["one", "other"]);
         assert_eq!(h.position(), 2);
+    }
+
+    // ---- Audit bug 7: open gestures ------------------------------------
+
+    /// The project after `n` edits in the tests below (n extra tracks).
+    fn st(n: usize) -> Project {
+        with_tracks(n)
+    }
+
+    #[test]
+    fn a_gesture_is_one_step_when_it_closes() {
+        let mut h = History::default();
+        h.live("Speed", st(0), &st(1), false);
+        h.live("Speed", st(1), &st(2), false);
+        assert!(h.is_live() && h.steps().is_empty());
+        h.live("Speed", st(2), &st(3), true);
+        assert!(!h.is_live());
+        assert_eq!(h.steps(), ["Speed"]);
+        assert_eq!(h.undo(&st(3)).unwrap().1, st(0));
+    }
+
+    #[test]
+    fn an_edit_while_a_field_is_open_closes_the_field_first() {
+        // The field's widget vanished while focused: no "done" ever came.
+        let mut h = History::default();
+        h.live("Volume", st(0), &st(1), false);
+        // A timeline edit from state 1 to 2.
+        h.push("Move clip", st(1));
+        assert!(!h.is_live());
+        assert_eq!(h.steps(), ["Volume", "Move clip"], "two steps, not merged");
+        let (l, p) = h.undo(&st(2)).unwrap();
+        assert_eq!((l.as_str(), p.clone()), ("Move clip", st(1)));
+        let (l, p) = h.undo(&p).unwrap();
+        assert_eq!((l.as_str(), p), ("Volume", st(0)));
+    }
+
+    #[test]
+    fn undo_with_a_field_open_undoes_that_field_and_redo_brings_it_back() {
+        let mut h = History::default();
+        h.push("Add clip", st(0));
+        h.live("Opacity", st(1), &st(2), false);
+        let (l, p) = h.undo(&st(2)).unwrap();
+        assert_eq!((l.as_str(), p.clone()), ("Opacity", st(1)));
+        assert!(!h.is_live());
+        // A later gesture must not close with the stale "before" from
+        // before the undo (the old bug restored state 1's predecessor).
+        h.live("Opacity", st(1), &st(5), true);
+        assert_eq!(h.steps(), ["Add clip", "Opacity"]);
+        assert_eq!(h.undo(&st(5)).unwrap().1, st(1));
+        // Redo after a plain undo works as before.
+        let (_, back) = h.redo(&st(1)).unwrap();
+        assert_eq!(back, st(5));
+    }
+
+    #[test]
+    fn redo_with_a_changed_field_open_is_a_new_edit() {
+        let mut h = History::default();
+        h.push("one", st(0));
+        let (_, p) = h.undo(&st(1)).unwrap();
+        assert_eq!(p, st(0));
+        h.live("Text", st(0), &st(7), false);
+        assert!(h.redo(&st(7)).is_none(), "the open edit replaced the redo state");
+        assert_eq!(h.steps(), ["Text"]);
+    }
+
+    #[test]
+    fn a_different_gesture_closes_the_stale_one_under_its_own_label() {
+        let mut h = History::default();
+        h.live("Crop", st(0), &st(1), false);
+        h.live("Grade", st(1), &st(2), true);
+        assert_eq!(h.steps(), ["Crop", "Grade"]);
+        assert_eq!(h.undo(&st(2)).unwrap().1, st(1));
+    }
+
+    #[test]
+    fn a_gesture_that_changed_nothing_leaves_no_step_and_jump_closes_it() {
+        let mut h = History::default();
+        h.live("Speed", st(0), &st(0), false);
+        assert!(!h.close_live(&st(0)));
+        assert!(h.steps().is_empty());
+        let (mut h, now) = history_of_three();
+        h.live("Blur", now.clone(), &st(9), false);
+        // Jumping back closes the gesture as step 4, then goes to state 1.
+        let (_, p) = h.jump(1, &st(9)).unwrap();
+        assert_eq!(p, st(1));
+        assert_eq!(h.steps(), ["one", "two", "three", "Blur"]);
+        // finish_live of another label leaves an open gesture alone.
+        h.live("A", st(1), &st(4), false);
+        h.finish_live("B", &st(4));
+        assert!(h.is_live());
+        h.finish_live("A", &st(4));
+        assert!(!h.is_live());
     }
 }

@@ -27,7 +27,6 @@ pub struct EditorApp {
     pub thumbs: ThumbCache,
     pub waveforms: WaveformCache,
     /// Project before the continuous edit in progress (volume drag, …).
-    pub(crate) live_before: Option<(String, Project)>,
     /// Meter display state: smoothed level and peak hold per channel, clip light.
     pub meter: crate::panels::MeterState,
     pub export: crate::export_ui::ExportDialog,
@@ -255,7 +254,6 @@ impl EditorApp {
                 let ctx = cc.egui_ctx.clone();
                 WaveformCache::new(move || ctx.request_repaint())
             },
-            live_before: None,
             meter: Default::default(),
             export: {
                 let mut d = crate::export_ui::ExportDialog::from_prefs(&settings.export);
@@ -688,7 +686,9 @@ impl EditorApp {
     }
 
     /// Apply an undoable edit. `f` returns whether it changed anything.
+    /// A field edit still open is closed first as its own step (bug 7).
     pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Project) -> bool) {
+        self.close_live();
         let before = self.project.clone();
         if f(&mut self.project) {
             self.history.push(label, before);
@@ -701,27 +701,43 @@ impl EditorApp {
     /// `done` closes it as a single undo step.
     pub fn apply_live(&mut self, label: &str, edited: Project, done: bool) {
         let before = std::mem::replace(&mut self.project, edited);
-        if self.live_before.is_none() {
-            self.live_before = Some((label.to_string(), before));
-        }
+        self.history.live(label, before, &self.project, done);
         self.commit();
-        if done && let Some((label, before)) = self.live_before.take() {
-            self.history.push(label, before);
-        }
     }
 
     /// Close an open live gesture with this label as one undo step (no-op
     /// if there is none).
     pub fn finish_live(&mut self, label: &str) {
-        if self.live_before.as_ref().is_some_and(|(l, _)| l == label)
-            && let Some((label, before)) = self.live_before.take()
-        {
-            self.history.push(&label, before);
+        self.history.finish_live(label, &self.project);
+    }
+
+    /// Close any open live gesture as its own undo step (audit bug 7). The
+    /// history does this itself on every push, undo, redo and jump; this is
+    /// for the other moments a field edit must not stay open across: export
+    /// start, queueing, saving.
+    pub fn close_live(&mut self) {
+        self.history.close_live(&self.project);
+    }
+
+    /// Once per frame, before the UI: a gesture is open only while its
+    /// widget has keyboard focus or is being dragged. A field that stopped
+    /// being drawn while focused (a selection change, the panel switching
+    /// sections) never reports "done"; egui drops its focus, and the gesture
+    /// is closed here instead of merging with the next one (audit bug 7).
+    pub(crate) fn close_abandoned_live(&mut self, ctx: &egui::Context) {
+        if !self.history.is_live() {
+            return;
+        }
+        let focused = ctx.memory(|m| m.focused().is_some());
+        let held = ctx.dragged_id().is_some() || ctx.input(|i| i.pointer.any_down());
+        if !focused && !held {
+            self.close_live();
         }
     }
 
     /// Replace the project with an edited copy (from a timeline gesture).
     fn apply_edited(&mut self, label: &str, edited: Project) {
+        self.close_live();
         let before = std::mem::replace(&mut self.project, edited);
         self.history.push(label, before);
         self.commit();
@@ -1199,6 +1215,7 @@ impl eframe::App for EditorApp {
                 self.import(media, false);
             }
         }
+        self.close_abandoned_live(&ctx);
         self.handle_keys(&ctx);
         crate::camera_ui::step_countdown(self, &ctx);
         crate::camera_ui::step(self, &ctx);
