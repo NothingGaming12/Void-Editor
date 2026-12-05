@@ -34,6 +34,18 @@ pub struct AudioDecoder {
 
 unsafe impl Send for AudioDecoder {}
 
+/// The longest gap between a seek target and the first decoded frame that is
+/// filled with silence so the next chunk still starts at the target.
+///
+/// FFmpeg 9.0 drops the first AAC frame decoded after a seek, so the first
+/// frame can start up to 1024 samples (21.3 ms at 48 kHz) after the target.
+/// Readers such as `void_engine::audio_render` take the samples after a seek
+/// as starting at the target, which put audio up to 21.3 ms early after every
+/// seek and cut on 9.0 (FFmpeg 9.1 returns that frame). A longer gap is not a
+/// decoder quirk (a stream that starts late, a seek past the end): that chunk
+/// keeps its own time.
+const MAX_SEEK_GAP_SECONDS: f64 = 0.1;
+
 impl AudioDecoder {
     /// Open audio stream `stream` (or the best one if `None`), resampling to
     /// `out_rate` Hz with `out_channels` channels.
@@ -94,7 +106,9 @@ impl AudioDecoder {
         self.out_channels
     }
 
-    /// Seek so the next chunk starts at `time` (sample-accurate).
+    /// Seek so the next chunk starts at `time` (sample-accurate). A first
+    /// frame that starts just after `time` is preceded by silence up to it
+    /// (at most 0.1 s; see `MAX_SEEK_GAP_SECONDS`).
     pub fn seek(&mut self, time: Time) -> Result<()> {
         let ts = time.to_pts(self.time_base) + self.start_pts;
         let ret = unsafe {
@@ -187,13 +201,21 @@ impl AudioDecoder {
         let mut samples = data.to_vec();
 
         if let Some(target) = self.skip_until {
-            let skip_frames =
-                ((target - time).as_seconds() * self.out_rate as f64 / self.speed.as_f64()).round().max(0.0) as usize;
-            if skip_frames >= samples.len() / ch {
-                return Ok(None);
+            let offset = ((target - time).as_seconds() * self.out_rate as f64 / self.speed.as_f64()).round();
+            if offset >= 0.0 {
+                let skip_frames = offset as usize;
+                if skip_frames >= samples.len() / ch {
+                    return Ok(None);
+                }
+                samples.drain(..skip_frames * ch);
+                time = target;
+            } else {
+                let gap = (-offset) as usize;
+                if gap <= (MAX_SEEK_GAP_SECONDS * self.out_rate as f64) as usize {
+                    samples.splice(0..0, std::iter::repeat_n(0.0, gap * ch));
+                    time = target;
+                }
             }
-            samples.drain(..skip_frames * ch);
-            time = target.max(time);
             self.skip_until = None;
         }
         Ok(Some(AudioChunk { time, samples }))
