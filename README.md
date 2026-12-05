@@ -168,7 +168,7 @@ System packages:
 sudo pacman -S --needed rust clang pkgconf ffmpeg rubberband libva mesa vulkan-radeon alsa-lib cmake vulkan-headers shaderc spirv-headers glslang
 ```
 
-- `ffmpeg` provides the libraries Void Editor links against. FFmpeg 9 is tested, and the build uses the system FFmpeg.
+- `ffmpeg` provides the libraries Void Editor links against. The build uses the system FFmpeg; **FFmpeg 9.1** (Arch's current package) is tested, and 9.0 headers still build. The bindings come from `ffmpeg-sys-next` 9.1.x, which supports FFmpeg 9.1's headers; older 9.0.x bindings fail on them (`unknown type name 'CUarray'` in `hwcontext_cuda.h`), so if you see that error after a system upgrade, update the checkout (the lock file pins the right versions) and rebuild. No CUDA toolkit or extra flags are needed.
 - `clang` is needed by bindgen to generate the FFmpeg bindings.
 - `rubberband` does the pitch-preserving speed changes (Arch's `ffmpeg` already depends on it).
 - `libva` and `mesa` provide VAAPI decoding (AMD/Intel). Use `libva-mesa-driver` or your distro's equivalent if VAAPI isn't available.

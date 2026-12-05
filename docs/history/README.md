@@ -6,7 +6,7 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 |---|---|
 | [requirements.md](requirements.md) | the owner's original requirements list |
 | [phases.md](phases.md) | the phase list (stale "in review" labels) and the old open items |
-| [architecture-and-keys.md](architecture-and-keys.md) | the original architecture table, full crate/module map, build commands, every default key and timeline mouse gesture |
+| [architecture-and-keys.md](architecture-and-keys.md) | the original architecture table, full crate/module map, build commands, supported FFmpeg versions (the 9.1 move), every default key and timeline mouse gesture |
 | [benchmarks-early.md](benchmarks-early.md) | Phase 0-2 numbers, the VAAPI bitrate ceiling, the adaptive decoder policy, catch-up |
 | [color-pipeline.md](color-pipeline.md) | anything about YUV to RGB, tags, output formats ("too dark" bug) |
 | [timeline-and-playback.md](timeline-and-playback.md) | the video worker, scrub logic, frame cache, edit ops, links, ripple, undo, cut-heavy playback, pre-roll |
