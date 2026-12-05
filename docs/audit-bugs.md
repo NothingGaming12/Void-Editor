@@ -41,6 +41,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 18 | History stores full `Project` clones (docs say `Arc`); every edit clones the project twice | S4 (memory/perf) | Grows with project size | M | Reading |
 | 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost | S4 (by design) | Only after another bug | S | Reading |
 | 20 | Proxies and reverse renders need the `nice` and `ionice` binaries | S2 where missing | Low on Linux, certain on Windows | S | Reading |
+| 21 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing | S2 | Likely for MKV + AAC | S | Verified (ran) |
+| 22 | The export registry keeps an entry when the temp folder can't be created | S4 | Very low | S | Reading |
 
 ## Findings
 
@@ -169,6 +171,20 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `proxy.rs:666`, `reverse.rs:671`.
 - **Effect:** where `ionice` isn't installed (minimal containers, any non-Linux system), every proxy and reverse render fails.
 - **Fix (S):** set the priority on the child with `setpriority`/`ioprio_set` in `pre_exec` (Linux) or a priority class (Windows), and run `ffmpeg` directly.
+
+### 21. MKV + AAC video exports fail the frame-count check (S2, verified)
+Found while verifying refactor R8 (`refactor-split-export`); present on `main` at fa9e402, not changed by the refactor.
+
+- **Where:** `export/verify.rs` (`encode_with`) accepts a file only if `void_media::probe` reports exactly the expected frame count. Matroska stores no frame count, so `probe` (`crates/media/src/probe.rs:91`) estimates it as the *container* duration × fps, rounded. The container duration includes the AAC track, which ends a little after the video (encoder padding), so the estimate is one frame too many.
+- **Repro:** export `trans-all.void` (`void-bench transitions`, 36 s at 60 fps) through the render queue to an `.mkv` with the default soundtrack (AAC), Shorts 1080×1920, `Framing::Fit` with a blurred fill: the job ends `Failed("exported file has 2161 frames, expected 2160")` and no file is kept. The same project to `.mp4` passes. Reproduced on `main` and on the R8 branch with a throwaway harness.
+- **Fix (S):** for the check, count the video stream's own duration (the stream's `duration` or the last packet's pts) instead of the container's, or count packets of the video stream (`ffprobe -count_packets` equivalent) when the container has no frame count.
+
+### 22. Registry entry left when the temp folder can't be created (S4, reading)
+Found while moving the code in R8; not fixed there (structural refactor only).
+
+- **Where:** `export/mod.rs` (`run`): `register(&partial)` runs before `std::fs::create_dir_all(&tmp)?`, and that `?` returns before `with_cleanup` and `unregister`.
+- **Effect:** the `<pid>\t<partial>` line stays in `in-progress.txt` until the next start (`cleanup_stale` then tries to remove a partial that was never written). Harmless, but the registry is wrong for the rest of the session.
+- **Fix (S):** create the temp folder before `register`, or unregister on that error.
 
 ## Areas checked with no finding
 - **Size-limit planner** (`size_fit.rs`): guards an empty or zero range, fps ≥ 1 and audio ≥ 1, the retry count is bounded, the partial is reused per attempt and removed on failure.

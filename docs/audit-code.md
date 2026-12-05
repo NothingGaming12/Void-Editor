@@ -23,7 +23,7 @@ Read-only review of `main` at 6182313 for long-term maintainability. Nothing was
 |---|---|---|
 | `app/src/timeline.rs` | 3,017 | widget state, hit-testing, every drag gesture, painting of clips/blocks/waveforms/ruler/markers, snapping, context menus, gesture tests |
 | `app/src/prefs_ui.rs` | 2,164 | item registry, search, every section's UI, apply/reset logic, cache sizing and clearing, About probing |
-| `engine/src/export.rs` | 1,828 | settings types, presets, container/codec rules, range, audio render, encoder choice and retry, per-layer decode threads, compositing, NV12 readback, ffmpeg piping, verification, registry/cleanup, size-fit glue |
+| `engine/src/export.rs` | 1,828 | settings types, presets, container/codec rules, range, audio render, encoder choice and retry, per-layer decode threads, compositing, NV12 readback, ffmpeg piping, verification, registry/cleanup, size-fit glue **(split in R8 into `engine/src/export/`: `mod` 409, `settings` 391, `plan` 203, `audio` 159, `video` 391, `process` 494, `verify` 166 lines, tests included)** |
 | `app/src/export_ui.rs` | 1,784 | dialog state, prefs mapping, dual export, crop preview, size limit, enqueue |
 | `app/src/app.rs` | 1,748 | `EditorApp` (84 fields), construction, action dispatch, edit/undo plumbing, frame loop, upload to the compositor |
 | `bench/src/project.rs` | 1,521 | project generators for every bench |
@@ -55,7 +55,7 @@ Read-only review of `main` at 6182313 for long-term maintainability. Nothing was
 
 ## 2. Mixed responsibilities
 - **`EditorApp` is a god object.** It has 84 fields, and 34 modules take `&mut EditorApp` or add `impl EditorApp` blocks (10 files do the latter). UI modules reach into the player, the proxy manager, the queue, settings and history directly. This makes the UI hard to test without a whole app. Most `*_ui` tests build pure helpers for that reason.
-- **`export.rs`** mixes pure policy (presets, containers, size estimate, framing maths) with process control (ffmpeg, threads, files) and GPU work.
+- **`export.rs`** mixes pure policy (presets, containers, size estimate, framing maths) with process control (ffmpeg, threads, files) and GPU work. **(Done in R8: `export/{settings, plan}` hold the policy, `export/{process, verify}` the processes and checks, `export/{audio, video}` the rendering.)**
 - **`prefs_ui.rs`** holds the settings registry, UI, side-effect application (`apply`) and cache management.
 - **`panels.rs`** holds four unrelated panels.
 - **`session.rs`** holds file I/O, autosave threading, recovery and relink UI state.
@@ -138,7 +138,7 @@ Each PR keeps behaviour identical unless stated otherwise. "Byte-identical expor
 | R5 (**done**, `refactor-cleanup`: helpers, deps, dead code; `setpriority` replacing `nice`/`ionice` and the pid start-time check were left out on purpose because they change behaviour) | `refactor-deps-cleanup` | Remove unused deps (§4), dead code, duplicate helpers into a `fs_util` / `process` module (§3), `process_alive` with start time (#17), direct `setpriority` instead of `nice`/`ionice` (#20) | Low | full test suite; proxy and reverse command tests updated on purpose; byte-identical proxies (frame md5) |
 | R6 | `refactor-blocks-lane` | One generic implementation of block move/trim/delete for zoom, shake and blur | Medium (core edit maths) | existing `zoom/shake/effects/blocks` tests unchanged and passing; gesture tests |
 | R7 | `refactor-timeline-gestures` | Split `Timeline::show` into `press`, `drag_update`, `release` per `Drag` variant, and painting into a `timeline/paint.rs` submodule (timeline becomes a folder) | Medium | all gesture tests unchanged; `--screenshot` pixel diff of the main window; bench (UI p95) |
-| R8 | `refactor-export-split` | Split `export.rs` into `export/{settings, plan, audio, video, process, verify}.rs` (move only, no logic change) | Low | byte-identical export; export tests |
+| R8 | `refactor-export-split` | Split `export.rs` into `export/{settings, plan, audio, video, process, verify}.rs` (move only, no logic change) **(done: branch `refactor-split-export`)** | Low | byte-identical export; export tests |
 | R9 | `refactor-app-dispatch` | Move `EditorApp::run`'s action arms to per-area handlers (`actions/{edit, view, file, effects}.rs`) and group fields into sub-structs (`Background { proxies, reverse, waveforms, thumbs }`, `Dialogs { … }`) | Medium (wide but mechanical) | full suite; screenshots of every `--screenshot-ui` target diffed; bench |
 | R10 | `refactor-history-arc` | `Arc<Project>` working copy with `make_mut`; history and player share snapshots (#18) | Medium | history tests; a memory check on `long.void` with 100 edits; bench |
 | R11 | `refactor-errors` | One error style: `anyhow` in engine/app with context, `thiserror` only for typed errors crossing crates (`FileError`); log every non-trivial `let _ =` | Low | suite; grep audit |
