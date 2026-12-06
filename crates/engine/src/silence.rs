@@ -421,6 +421,21 @@ fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::SeqCst) { Err(CancelledError.into()) } else { Ok(()) }
 }
 
+/// The first window boundary at or after `t` source seconds, and how many
+/// samples at [`RATE`] lie before it.
+///
+/// Windows sit on a fixed grid of [`WINDOW`] from 0 s, not on the first decoded
+/// timestamp: decoders disagree on where a stream's first audio frame starts
+/// (FFmpeg 9.0 put the first AAC frame after an MP4 edit list at 21.3 ms,
+/// 9.1 at 0), and an envelope anchored there moved every window, which the
+/// whole-frame snapping of the cuts turned into a frame's difference at each
+/// edge.
+fn grid_start(t: f64) -> (f64, usize) {
+    let b = ((t / WINDOW) - 1e-6).ceil() * WINDOW;
+    let skip = ((b - t) * RATE as f64).round().max(0.0) as usize;
+    (b, skip)
+}
+
 /// Decode `[lo, hi)` of a stream and return its loudness envelope. Memory
 /// stays small however long the range is: samples are folded into windows as
 /// they arrive.
@@ -436,13 +451,20 @@ fn decode_envelope(
     dec.seek(Time::from_seconds(lo))?;
     let n = (RATE as f64 * WINDOW) as usize;
     let mut base = None;
+    // Samples still to drop before the first whole window of the grid.
+    let mut skip = 0usize;
     let mut db: Vec<f32> = vec![];
     let mut pending: Vec<f32> = Vec::with_capacity(n * 2);
     while let Some(chunk) = dec.next_chunk()? {
         check(cancel)?;
-        let t = chunk.time.as_seconds();
-        let b = *base.get_or_insert(t);
-        pending.extend_from_slice(&chunk.samples);
+        let b = *base.get_or_insert_with(|| {
+            let (b, s) = grid_start(chunk.time.as_seconds());
+            skip = s;
+            b
+        });
+        let drop = skip.min(chunk.samples.len());
+        skip -= drop;
+        pending.extend_from_slice(&chunk.samples[drop..]);
         let whole = pending.len() / n * n;
         db.extend(pending[..whole].chunks(n).map(window_db));
         pending.drain(..whole);
@@ -671,6 +693,22 @@ mod tests {
         assert!(pieces(&p, &Scope { clips: BTreeSet::new(), range: None }).is_err());
         let outside = Scope { clips: scope.clips.clone(), range: Some((t(30.0), t(40.0))) };
         assert!(pieces(&p, &outside).is_err());
+    }
+
+    #[test]
+    fn windows_sit_on_a_fixed_grid_whatever_the_first_timestamp() {
+        // On the grid already: nothing dropped.
+        assert_eq!(grid_start(0.0), (0.0, 0));
+        assert_eq!(grid_start(3.0).1, 0);
+        // FFmpeg 9.0's first AAC frame after an edit list: 1024 samples at 48 kHz.
+        let (b, skip) = grid_start(1024.0 / 48_000.0);
+        assert!((b - 0.03).abs() < 1e-9, "{b}");
+        assert_eq!(skip, 139); // 8.67 ms at 16 kHz
+        // Float noise just past a boundary does not skip a whole window.
+        assert_eq!(grid_start(2.0 + 1e-12).1, 0);
+        // Before zero (a priming frame): the grid goes on below 0.
+        let (b, skip) = grid_start(-0.0213);
+        assert!((b + 0.02).abs() < 1e-9 && skip == 21, "{b} {skip}");
     }
 
     #[test]

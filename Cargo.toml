@@ -16,8 +16,8 @@ void-audio = { path = "crates/audio" }
 void-engine = { path = "crates/engine" }
 void-text = { path = "crates/text" }
 void-captions = { path = "crates/captions", default-features = false }
-ffmpeg-next = "9.0"
-ffmpeg-sys-next = "9.0"
+ffmpeg-next = "9.1"
+ffmpeg-sys-next = "9.1"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"

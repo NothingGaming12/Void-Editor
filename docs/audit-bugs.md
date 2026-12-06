@@ -41,8 +41,10 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 18 | History stores full `Project` clones (docs say `Arc`); every edit clones the project twice | S4 (memory/perf) | Grows with project size | M | Reading |
 | 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost | S4 (by design) | Only after another bug | S | Reading |
 | 20 | Proxies and reverse renders need the `nice` and `ionice` binaries | S2 where missing | Low on Linux, certain on Windows | S | Reading |
-| 21 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing | S2 | Likely for MKV + AAC | S | Verified (ran) |
-| 22 | The export registry keeps an entry when the temp folder can't be created | S4 | Very low | S | Reading |
+| 21 | Remove silence: cut edges moved by a frame between FFmpeg releases (envelope anchored at the first decoded timestamp) **(fixed, fix-ffmpeg-9-1)** | S4 | Certain across FFmpeg 9.0/9.1 | S | Verified (ran), found 2026-12-05 |
+| 22 | Audio up to 21.3 ms early after every seek and cut with FFmpeg 9.0 (first AAC frame after a seek dropped; the renderer assumes the chunk starts at the target) **(fixed, fix-ffmpeg-9-1)** | S2 | Certain with FFmpeg 9.0 libraries; not with 9.1 | S | Verified (ran), found 2026-12-05 |
+| 23 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing | S2 | Likely for MKV + AAC | S | Verified (ran) |
+| 24 | The export registry keeps an entry when the temp folder can't be created | S4 | Very low | S | Reading |
 
 ## Findings
 
@@ -172,14 +174,29 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Effect:** where `ionice` isn't installed (minimal containers, any non-Linux system), every proxy and reverse render fails.
 - **Fix (S):** set the priority on the child with `setpriority`/`ioprio_set` in `pre_exec` (Linux) or a priority class (Windows), and run `ffmpeg` directly.
 
-### 21. MKV + AAC video exports fail the frame-count check (S2, verified)
+### 21. Remove silence: cut edges depend on the decoder's first timestamp (S4, verified, fixed)
+Found 2026-12-05 while moving to FFmpeg 9.1 (not part of the 2026-11-13 audit).
+- **Where:** `engine/src/silence.rs`, `decode_envelope`.
+- **Effect:** the 10 ms loudness windows started at the first decoded chunk's timestamp. FFmpeg 9.0 stamps the first AAC frame after an MP4 edit list at 21.3 ms (one 1024-sample frame), 9.1 at 0. The shifted grid changed which side of a gap edge the straddling window fell on, and the inward whole-frame snapping of the cuts turned that into one frame per edge: on the test clip 2.47 s was removed with 9.0 and 2.6 s with 9.1. Cuts were always inside the silence (never into speech), so only up to a frame of silence per edge was left in.
+- **Repro:** `crates/engine/tests/silence.rs` run against the 9.0.2 libraries (`LD_LIBRARY_PATH` + `PATH` to an extracted `ffmpeg-2:9.0.2-3` package) and against 9.1.
+- **Fix (done):** windows sit on a fixed 10 ms grid from 0 s (`grid_start`); the cuts are now identical with both libraries. The test's expectation `1.6 + 0.8` was also wrong (the 2 s and 1 s gaps less 0.1 s padding per side are 1.8 + 0.8) and only passed within the per-edge tolerance; it now checks each cut.
+- **Related test gap:** media tests that need the `ffmpeg` CLI return early (pass) when it fails to run, so a broken CLI (for example a library mismatch) hides them. Consider printing a skip line, or failing when `VOID_REQUIRE_FFMPEG` is set in CI.
+
+### 22. Audio up to one AAC frame early after a seek (S2, verified, fixed)
+Found 2026-12-05 while comparing exports made with the FFmpeg 9.0.2 and 9.1 libraries.
+- **Where:** `media/src/audio.rs` (`AudioDecoder::convert`) and its readers; `engine/src/audio_render.rs` `next_input` drops `AudioChunk::time` and takes the samples after a seek as starting at the target, as `seek`'s doc promises.
+- **Effect:** FFmpeg 9.0 drops the first AAC frame decoded after a seek, so the first chunk started 0 to 1024 samples after the target (labelled correctly, but the renderer ignores the label). Every seek and cut in playback and export then played its audio up to 21.3 ms early. Exports of the same edit with the 9.0.2 and 9.1 libraries were bit-exact apart from a 5.3 to 21.3 ms shift per segment; FFmpeg 9.1 returns the frame, so 9.1 output is the correct one. Silence analysis (#21) saw the same 21.3 ms at the start of a file.
+- **Repro:** `crates/media/tests/audio_seek.rs` with the old decoder and the 9.0.2 libraries (`LD_LIBRARY_PATH` and `PATH` to an extracted `ffmpeg-2:9.0.2-3` package): the first chunk after a seek is not at the target.
+- **Fix (done):** the decoder fills a gap of up to 0.1 s between the target and a late first frame with silence, so the next chunk always starts at the target (a no-op with 9.1); longer gaps keep their own time.
+
+### 23. MKV + AAC video exports fail the frame-count check (S2, verified)
 Found while verifying refactor R8 (`refactor-split-export`); present on `main` at fa9e402, not changed by the refactor.
 
 - **Where:** `export/verify.rs` (`encode_with`) accepts a file only if `void_media::probe` reports exactly the expected frame count. Matroska stores no frame count, so `probe` (`crates/media/src/probe.rs:91`) estimates it as the *container* duration × fps, rounded. The container duration includes the AAC track, which ends a little after the video (encoder padding), so the estimate is one frame too many.
 - **Repro:** export `trans-all.void` (`void-bench transitions`, 36 s at 60 fps) through the render queue to an `.mkv` with the default soundtrack (AAC), Shorts 1080×1920, `Framing::Fit` with a blurred fill: the job ends `Failed("exported file has 2161 frames, expected 2160")` and no file is kept. The same project to `.mp4` passes. Reproduced on `main` and on the R8 branch with a throwaway harness.
 - **Fix (S):** for the check, count the video stream's own duration (the stream's `duration` or the last packet's pts) instead of the container's, or count packets of the video stream (`ffprobe -count_packets` equivalent) when the container has no frame count.
 
-### 22. Registry entry left when the temp folder can't be created (S4, reading)
+### 24. Registry entry left when the temp folder can't be created (S4, reading)
 Found while moving the code in R8; not fixed there (structural refactor only).
 
 - **Where:** `export/mod.rs` (`run`): `register(&partial)` runs before `std::fs::create_dir_all(&tmp)?`, and that `?` returns before `with_cleanup` and `unregister`.

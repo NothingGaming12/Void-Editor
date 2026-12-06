@@ -35,6 +35,7 @@ The full per-module list is in [docs/history/architecture-and-keys.md](docs/hist
 
 ## Build / test / bench
 Arch/Artix deps: `rust ffmpeg rubberband libva mesa clang cmake vulkan-headers shaderc spirv-headers glslang` (bindgen needs clang; rubberband is linked directly; the last five build whisper.cpp with Vulkan; `curl` fetches models and does the update check). Optional: `espeak-ng` (text to speech).
+**FFmpeg**: the system FFmpeg is linked; **9.1** is tested (Arch since 2026-12), 9.0 headers also build. Bindings: `ffmpeg-next` 9.1 / `ffmpeg-sys-next` 9.1.1 (the 9.0.x crates fail on 9.1 headers: `CUarray` in `hwcontext_cuda.h`, then non-exhaustive enum matches). No bindgen workaround or `.cargo/config.toml` is needed; when Arch moves FFmpeg again, bump these crates rather than shimming headers, and re-check `crates/engine/tests/silence.rs` and the export comparisons (decoder timestamp details change between releases). A clean `cargo build --release` takes about 4-5 min on the 5800X.
 ```
 cargo build --release
 cargo fmt --check
@@ -93,7 +94,7 @@ Claims in earlier versions of this file that do not match the code or the repo (
 
 ## Index: when to read what
 - [docs/history/README.md](docs/history/README.md): index of the 18 history files (one per phase or feature area); read the row for the area you touch.
-- [docs/audit-bugs.md](docs/audit-bugs.md): ranked list of 22 known bugs with repro and suggested fixes; read before touching `repair()`, workers, caches, history gestures, queue, or time maths.
+- [docs/audit-bugs.md](docs/audit-bugs.md): ranked list of 24 known bugs with repro and suggested fixes; read before touching `repair()`, workers, caches, history gestures, queue, or time maths.
 - [docs/audit-code.md](docs/audit-code.md): code health audit, oversized files, duplicated logic, test gaps, Windows blockers and the R1-R14 refactor plan; read before a refactor or when adding to `app.rs`, `timeline.rs`, `prefs_ui.rs` or `export/`.
 - [docs/camera-follow-design.md](docs/camera-follow-design.md): camera follow design and the decisions made autonomously.
 - [docs/keymap-presets.md](docs/keymap-presets.md): per-editor keyboard preset mappings.

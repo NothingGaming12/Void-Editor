@@ -128,8 +128,12 @@ fn applying_the_cuts_removes_them_everywhere_in_one_step() {
     let before = p.duration();
     let a = analyse(&p, &audio_scope(&p, None));
     let cuts = a.cuts(&Settings::default(), FPS);
+    // The 3-5 s and 8-9 s gaps less 0.1 s of padding at each side.
+    assert_eq!(cuts.len(), 2, "{cuts:?}");
+    assert!(near(cuts[0].0, 3.1) && near(cuts[0].1, 4.9), "{cuts:?}");
+    assert!(near(cuts[1].0, 8.1) && near(cuts[1].1, 8.9), "{cuts:?}");
     let removed = silence::total(&cuts);
-    assert!(near(removed, 1.6 + 0.8), "{removed:?}");
+    assert!(near(removed, 1.8 + 0.8), "{removed:?}");
     assert_eq!(p.ripple_cut(&cuts), removed);
     assert_eq!(p.duration(), before - removed);
     // Video and audio stay in step: same cuts, no gaps.
