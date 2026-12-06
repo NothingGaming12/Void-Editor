@@ -41,6 +41,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 18 | History stores full `Project` clones (docs say `Arc`); every edit clones the project twice | S4 (memory/perf) | Grows with project size | M | Reading |
 | 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost | S4 (by design) | Only after another bug | S | Reading |
 | 20 | Proxies and reverse renders need the `nice` and `ionice` binaries | S2 where missing | Low on Linux, certain on Windows | S | Reading |
+| 21 | Remove silence: cut edges moved by a frame between FFmpeg releases (envelope anchored at the first decoded timestamp) **(fixed, fix-ffmpeg-9-1)** | S4 | Certain across FFmpeg 9.0/9.1 | S | Verified (ran), found 2026-12-05 |
+| 22 | Audio up to 21.3 ms early after every seek and cut with FFmpeg 9.0 (first AAC frame after a seek dropped; the renderer assumes the chunk starts at the target) **(fixed, fix-ffmpeg-9-1)** | S2 | Certain with FFmpeg 9.0 libraries; not with 9.1 | S | Verified (ran), found 2026-12-05 |
 
 ## Findings
 
@@ -169,6 +171,21 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `proxy.rs:666`, `reverse.rs:671`.
 - **Effect:** where `ionice` isn't installed (minimal containers, any non-Linux system), every proxy and reverse render fails.
 - **Fix (S):** set the priority on the child with `setpriority`/`ioprio_set` in `pre_exec` (Linux) or a priority class (Windows), and run `ffmpeg` directly.
+
+### 21. Remove silence: cut edges depend on the decoder's first timestamp (S4, verified, fixed)
+Found 2026-12-05 while moving to FFmpeg 9.1 (not part of the 2026-11-13 audit).
+- **Where:** `engine/src/silence.rs`, `decode_envelope`.
+- **Effect:** the 10 ms loudness windows started at the first decoded chunk's timestamp. FFmpeg 9.0 stamps the first AAC frame after an MP4 edit list at 21.3 ms (one 1024-sample frame), 9.1 at 0. The shifted grid changed which side of a gap edge the straddling window fell on, and the inward whole-frame snapping of the cuts turned that into one frame per edge: on the test clip 2.47 s was removed with 9.0 and 2.6 s with 9.1. Cuts were always inside the silence (never into speech), so only up to a frame of silence per edge was left in.
+- **Repro:** `crates/engine/tests/silence.rs` run against the 9.0.2 libraries (`LD_LIBRARY_PATH` + `PATH` to an extracted `ffmpeg-2:9.0.2-3` package) and against 9.1.
+- **Fix (done):** windows sit on a fixed 10 ms grid from 0 s (`grid_start`); the cuts are now identical with both libraries. The test's expectation `1.6 + 0.8` was also wrong (the 2 s and 1 s gaps less 0.1 s padding per side are 1.8 + 0.8) and only passed within the per-edge tolerance; it now checks each cut.
+- **Related test gap:** media tests that need the `ffmpeg` CLI return early (pass) when it fails to run, so a broken CLI (for example a library mismatch) hides them. Consider printing a skip line, or failing when `VOID_REQUIRE_FFMPEG` is set in CI.
+
+### 22. Audio up to one AAC frame early after a seek (S2, verified, fixed)
+Found 2026-12-05 while comparing exports made with the FFmpeg 9.0.2 and 9.1 libraries.
+- **Where:** `media/src/audio.rs` (`AudioDecoder::convert`) and its readers; `engine/src/audio_render.rs` `next_input` drops `AudioChunk::time` and takes the samples after a seek as starting at the target, as `seek`'s doc promises.
+- **Effect:** FFmpeg 9.0 drops the first AAC frame decoded after a seek, so the first chunk started 0 to 1024 samples after the target (labelled correctly, but the renderer ignores the label). Every seek and cut in playback and export then played its audio up to 21.3 ms early. Exports of the same edit with the 9.0.2 and 9.1 libraries were bit-exact apart from a 5.3 to 21.3 ms shift per segment; FFmpeg 9.1 returns the frame, so 9.1 output is the correct one. Silence analysis (#21) saw the same 21.3 ms at the start of a file.
+- **Repro:** `crates/media/tests/audio_seek.rs` with the old decoder and the 9.0.2 libraries (`LD_LIBRARY_PATH` and `PATH` to an extracted `ffmpeg-2:9.0.2-3` package): the first chunk after a seek is not at the target.
+- **Fix (done):** the decoder fills a gap of up to 0.1 s between the target and a late first frame with silence, so the next chunk always starts at the target (a no-op with 9.1); longer gaps keep their own time.
 
 ## Areas checked with no finding
 - **Size-limit planner** (`size_fit.rs`): guards an empty or zero range, fps ≥ 1 and audio ≥ 1, the retry count is bounded, the partial is reused per attempt and removed on failure.
