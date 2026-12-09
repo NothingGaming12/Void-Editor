@@ -36,11 +36,11 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 13 | NaN/inf in floats (hand-edited files, zero-size preview) pass every `clamped()` **(fixed, #51)** | S3 | Very low | S | Reading |
 | 14 | Background results land in the next project after Open/Close (speech, file-dialog answers) **(fixed, #52)** | S3 | Low | S | Reading |
 | 15 | Chapters `.txt` is written when the export *starts* and silently overwrites `<name>.txt` **(fixed, #52)** | S4 | Medium (whenever chapters are on) | S | Reading |
-| 16 | A hung decode probe leaves FFmpeg logging muted for the whole session | S4 | Very low | S | Reading |
-| 17 | `pid_alive` via `/proc`: pid reuse keeps stale partials/autosaves; always false on Windows | S2 on Windows, S4 on Linux | Certain on Windows | S | Reading |
+| 16 | A hung decode probe leaves FFmpeg logging muted for the whole session **(fixed, fix-bug-batch-2)** | S4 | Very low | S | Reading |
+| 17 | `pid_alive` via `/proc`: pid reuse keeps stale partials/autosaves; always false on Windows **(deferred to the Windows phase)** | S2 on Windows, S4 on Linux | Certain on Windows | S | Reading |
 | 18 | History stores full `Project` clones (docs say `Arc`); every edit clones the project twice | S4 (memory/perf) | Grows with project size | M | Reading |
-| 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost | S4 (by design) | Only after another bug | S | Reading |
-| 20 | Proxies and reverse renders need the `nice` and `ionice` binaries | S2 where missing | Low on Linux, certain on Windows | S | Reading |
+| 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost (by design) | S4 (by design) | Only after another bug | S | Reading |
+| 20 | Proxies and reverse renders need the `nice` and `ionice` binaries **(deferred to the Windows phase)** | S2 where missing | Low on Linux, certain on Windows | S | Reading |
 | 21 | Remove silence: cut edges moved by a frame between FFmpeg releases (envelope anchored at the first decoded timestamp) **(fixed, fix-ffmpeg-9-1)** | S4 | Certain across FFmpeg 9.0/9.1 | S | Verified (ran), found 2026-12-05 |
 | 22 | Audio up to 21.3 ms early after every seek and cut with FFmpeg 9.0 (first AAC frame after a seek dropped; the renderer assumes the chunk starts at the target) **(fixed, fix-ffmpeg-9-1)** | S2 | Certain with FFmpeg 9.0 libraries; not with 9.1 | S | Verified (ran), found 2026-12-05 |
 | 23 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing **(fixed, fix-bug-batch-2)** | S2 | Likely for MKV + AAC | S | Verified (ran) |
@@ -166,11 +166,13 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `crates/media/src/backend/detect.rs:210` (`QuietLog`, process-global `av_log_set_level`). `detect_decode` abandons a probe thread after its timeout, but the thread keeps its `QuietLog`.
 - **Effect:** FFmpeg errors from playback and export are muted for the rest of the session, so bug reports lose their decode errors.
 - **Fix (S):** set the level only around the device-create call, or restore it from the detection thread on timeout.
+- **Fixed (fix-bug-batch-2):** `detect_decode` calls `QuietLog::abandon` when a probe times out: the saved level is restored at once and the abandoned holders (tagged with a generation) no longer count when their threads finish. Test: `backend::tests::an_abandoned_probe_does_not_keep_the_log_muted` (fails without the call).
 
 ### 17. Process liveness via `/proc` (S2 on Windows, reading)
 - **Where:** `export.rs:638` and `session.rs:49`.
 - **Effect:** on Linux, pid reuse after a reboot can make a stale partial or autosave look "alive", so it is kept forever (or an autosave is never offered). On Windows `/proc` doesn't exist, so every pid is "dead": `cleanup_stale` deletes another running instance's partial and its temp dirs, and recovery offers (then deletes) a live window's autosave.
 - **Fix (S):** one `void_core`/`void_engine` `process_alive(pid, start_time)` that records the process start time with the pid (Linux: `/proc/<pid>/stat` field 22; Windows: `OpenProcess` + `GetProcessTimes`).
+- **Deferred (2026-12-09):** left for the Windows phase, with the rest of `void_media::process`. On Linux the effect is only a kept stale partial or autosave after pid reuse.
 
 ### 18. Undo memory and per-edit cost (S4, reading, fixed in R10)
 - **Where:** `history.rs:9` stores `(String, Project)`. `EditorApp::edit` clones once and `commit` clones again for `Arc::new(self.project.clone())` (`app.rs:691`, `:759`). CLAUDE.md says "`Arc<Project>` per edit".
@@ -186,6 +188,7 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `proxy.rs:666`, `reverse.rs:671`.
 - **Effect:** where `ionice` isn't installed (minimal containers, any non-Linux system), every proxy and reverse render fails.
 - **Fix (S):** set the priority on the child with `setpriority`/`ioprio_set` in `pre_exec` (Linux) or a priority class (Windows), and run `ffmpeg` directly.
+- **Deferred (2026-12-09):** left for the Windows phase (`void_media::process::background_command` is the one place to change).
 
 ### 21. Remove silence: cut edges depend on the decoder's first timestamp (S4, verified, fixed)
 Found 2026-12-05 while moving to FFmpeg 9.1 (not part of the 2026-11-13 audit).

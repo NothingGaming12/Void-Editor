@@ -4,6 +4,7 @@ description = "Decode / seek / scrub benchmarks for Void Editor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false
 
 [features]

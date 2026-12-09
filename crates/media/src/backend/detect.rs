@@ -157,6 +157,10 @@ pub fn detect_decode(prober: &Arc<dyn Prober>, timeout: Duration) -> Vec<Status>
             Err(_) => break,
         }
     }
+    if got.len() < Backend::hardware().len() {
+        // The probes still running are the abandoned ones.
+        QuietLog::abandon();
+    }
     Backend::hardware()
         .iter()
         .map(|&b| match got.iter().find(|(g, _)| *g == b) {
@@ -207,29 +211,59 @@ pub fn detect_encode(prober: &Arc<dyn Prober>, timeout: Duration) -> Vec<EncodeS
 }
 
 /// Silences FFmpeg's log while held (nested holders share one saved level).
-struct QuietLog;
+pub(super) struct QuietLog {
+    /// The [`QuietState::generation`] it was made in: a holder from before
+    /// [`QuietLog::abandon`] no longer counts.
+    generation: u64,
+}
 
-static QUIET: std::sync::Mutex<(u32, i32)> = std::sync::Mutex::new((0, 0));
+pub(super) struct QuietState {
+    /// Live holders.
+    pub(super) holders: u32,
+    /// The level to restore when the last one goes.
+    saved: i32,
+    /// Bumped by [`QuietLog::abandon`].
+    pub(super) generation: u64,
+}
+
+pub(super) static QUIET: std::sync::Mutex<QuietState> =
+    std::sync::Mutex::new(QuietState { holders: 0, saved: 0, generation: 0 });
 
 impl QuietLog {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut q = QUIET.lock().unwrap_or_else(|e| e.into_inner());
-        if q.0 == 0 {
+        if q.holders == 0 {
             // SAFETY: plain global getters/setters.
-            q.1 = unsafe { ffmpeg_sys_next::av_log_get_level() };
+            q.saved = unsafe { ffmpeg_sys_next::av_log_get_level() };
             unsafe { ffmpeg_sys_next::av_log_set_level(ffmpeg_sys_next::AV_LOG_QUIET) };
         }
-        q.0 += 1;
-        QuietLog
+        q.holders += 1;
+        QuietLog { generation: q.generation }
+    }
+
+    /// Restore the log level now, whoever still holds it: called when a
+    /// probe is abandoned after its timeout, so a hung probe thread doesn't
+    /// keep FFmpeg's errors muted for the rest of the session (audit bug
+    /// 16). The abandoned holders no longer count when they finish.
+    pub(super) fn abandon() {
+        let mut q = QUIET.lock().unwrap_or_else(|e| e.into_inner());
+        if q.holders > 0 {
+            unsafe { ffmpeg_sys_next::av_log_set_level(q.saved) };
+            q.holders = 0;
+        }
+        q.generation += 1;
     }
 }
 
 impl Drop for QuietLog {
     fn drop(&mut self) {
         let mut q = QUIET.lock().unwrap_or_else(|e| e.into_inner());
-        q.0 -= 1;
-        if q.0 == 0 {
-            unsafe { ffmpeg_sys_next::av_log_set_level(q.1) };
+        if q.generation != self.generation || q.holders == 0 {
+            return;
+        }
+        q.holders -= 1;
+        if q.holders == 0 {
+            unsafe { ffmpeg_sys_next::av_log_set_level(q.saved) };
         }
     }
 }
