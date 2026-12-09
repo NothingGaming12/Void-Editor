@@ -234,18 +234,33 @@ impl Project {
         Some(id)
     }
 
+    /// The delta a drag of block `id` by `delta` into sub-lane `lane`
+    /// actually makes: `delta` when that spot is free and at or after zero,
+    /// else the free delta between zero and `delta` closest to it (flush
+    /// against zero or the block in the way), see [`crate::clamp_move`].
+    /// `None` if there is no such sub-lane or no room on the way.
+    pub fn block_move_clamp_of<B: Block>(&self, id: ClipId, delta: Time, lane: u32) -> Option<Time> {
+        let b = self.block_of::<B>(id)?;
+        if lane >= B::LANES {
+            return None;
+        }
+        let forbidden: Vec<(Time, Time)> = B::all(self)
+            .iter()
+            .filter(|o| o.lane() == lane && o.id() != id)
+            .map(|o| crate::clamp::overlap_deltas((b.start(), b.end()), (o.start(), o.end())))
+            .collect();
+        crate::clamp_move(delta, Time::ZERO - b.start(), &forbidden)
+    }
+
     /// Move a block by `delta` into sub-lane `lane` (one past the last makes
     /// a new one; a sub-lane left empty closes up). Refused (false) if it
     /// would overlap another block of that sub-lane, start before zero or
-    /// change nothing.
+    /// change nothing; [`Self::block_move_clamp_of`] gives the delta a drag
+    /// clamps to.
     pub fn move_block_of<B: Block>(&mut self, id: ClipId, delta: Time, lane: u32) -> bool {
         let Some(b) = self.block_of::<B>(id) else { return false };
-        let (start, end) = (b.start() + delta, b.end() + delta);
-        if (delta == Time::ZERO && lane == b.lane())
-            || start < Time::ZERO
-            || lane >= B::LANES
-            || !self.block_room::<B>(lane, start, end, Some(id))
-        {
+        let start = b.start() + delta;
+        if (delta == Time::ZERO && lane == b.lane()) || self.block_move_clamp_of::<B>(id, delta, lane) != Some(delta) {
             return false;
         }
         let all = B::all_mut(self);
@@ -412,6 +427,17 @@ impl Project {
         }
     }
 
+    /// The delta a drag of block `id` (any kind) clamps to:
+    /// [`Self::block_move_clamp_of`].
+    pub fn block_move_clamp(&self, id: ClipId, delta: Time, lane: u32) -> Option<Time> {
+        match self.block_kind(id) {
+            Some(BlockKind::Zoom) => self.block_move_clamp_of::<ZoomBlock>(id, delta, lane),
+            Some(BlockKind::Blur) => self.block_move_clamp_of::<BlurBlock>(id, delta, lane),
+            Some(BlockKind::Shake) => self.block_move_clamp_of::<ShakeBlock>(id, delta, lane),
+            None => None,
+        }
+    }
+
     /// Trim one edge of block `id` (any kind) to `to`: [`Self::trim_block_of`].
     pub fn trim_block(&mut self, id: ClipId, edge: Edge, to: Time) -> bool {
         match self.block_kind(id) {
@@ -454,14 +480,28 @@ impl Project {
     /// Whether moving the blocks `ids` by `delta` keeps every row free of
     /// overlaps and every block at or after zero.
     pub fn blocks_can_move(&self, ids: &[ClipId], delta: Time) -> bool {
+        self.blocks_move_clamp(ids, delta) == Some(delta)
+    }
+
+    /// The delta a drag of the blocks `ids` together (each in its own row)
+    /// by `delta` actually makes: `delta` when it fits, else the delta
+    /// between zero and `delta` closest to it at which every block is
+    /// free (the most restrictive block decides), see [`crate::clamp_move`].
+    /// `None` if none of `ids` is a block.
+    pub fn blocks_move_clamp(&self, ids: &[ClipId], delta: Time) -> Option<Time> {
         let spans: Vec<BlockSpan> = self.block_spans().collect();
         let moving: Vec<BlockSpan> = spans.iter().filter(|s| ids.contains(&s.id)).copied().collect();
-        !moving.is_empty()
-            && moving.iter().all(|m| {
-                let (start, end) = (m.start + delta, m.end + delta);
-                start >= Time::ZERO
-                    && !spans.iter().any(|o| !ids.contains(&o.id) && o.same_row(m) && o.start < end && o.end > start)
+        let floor = Time::ZERO - moving.iter().map(|m| m.start).min()?;
+        let forbidden: Vec<(Time, Time)> = moving
+            .iter()
+            .flat_map(|m| {
+                spans
+                    .iter()
+                    .filter(move |o| !ids.contains(&o.id) && o.same_row(m))
+                    .map(move |o| crate::clamp::overlap_deltas((m.start, m.end), (o.start, o.end)))
             })
+            .collect();
+        crate::clamp_move(delta, floor, &forbidden)
     }
 
     /// The part of `delta` the blocks `ids` can move together before one of
@@ -486,11 +526,11 @@ impl Project {
     }
 
     /// Move the blocks `ids` by `delta` together, each in its own row: the
-    /// whole `delta` when it fits, else as far as they can go towards it
-    /// ([`Self::block_move_limit`]). Returns whether anything moved.
+    /// whole `delta` when it fits, else as far towards it as they can go
+    /// ([`Self::blocks_move_clamp`]). Returns whether anything moved.
     pub fn move_blocks(&mut self, ids: &[ClipId], delta: Time) -> bool {
-        let delta = if self.blocks_can_move(ids, delta) { delta } else { self.block_move_limit(ids, delta) };
-        if delta == Time::ZERO || !self.blocks_can_move(ids, delta) {
+        let Some(delta) = self.blocks_move_clamp(ids, delta) else { return false };
+        if delta == Time::ZERO {
             return false;
         }
         self.nudge_blocks_of::<ZoomBlock>(ids, delta);

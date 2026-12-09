@@ -29,6 +29,8 @@ struct Harness {
     waveforms: void_engine::WaveformCache,
     theme: Theme,
     time: f64,
+    /// The app's snapping toggle.
+    snapping: bool,
 }
 
 impl Harness {
@@ -68,6 +70,7 @@ impl Harness {
             waveforms: void_engine::WaveformCache::new(|| {}),
             theme: Theme::load(),
             time: 0.0,
+            snapping: true,
         }
     }
 
@@ -83,6 +86,7 @@ impl Harness {
         };
         let mut action = None;
         let project = self.project.clone();
+        let snapping = self.snapping;
         let mut out = self.ctx.run_ui(raw, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                 action = self.view.show(
@@ -93,7 +97,7 @@ impl Harness {
                     &mut self.selection,
                     &self.thumbs,
                     &self.waveforms,
-                    true,
+                    snapping,
                 );
             });
         });
@@ -170,6 +174,7 @@ fn pos(secs: f32, y: f32) -> Pos2 {
 }
 
 mod blocks;
+mod clamp;
 mod clips;
 mod history;
 mod input;

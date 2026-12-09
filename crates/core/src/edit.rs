@@ -571,25 +571,63 @@ impl Project {
         self.track_mut(id).is_some_and(|t| std::mem::replace(&mut t.solo, solo) != solo)
     }
 
+    /// The delta a drag of the clips `ids` by `delta` (and `video_tracks` /
+    /// `audio_tracks` tracks, as in [`Self::move_clips`]) actually makes:
+    /// `delta` itself when every clip lands on free room at or after zero;
+    /// otherwise the valid delta between zero and `delta` closest to it
+    /// (flush against zero or the neighbour in the way; the group is
+    /// limited by its most restrictive clip, so it keeps its shape), see
+    /// [`crate::clamp_move`]. `None` when there is no valid delta on the
+    /// way (a track index below the first, moving clips that would overlap
+    /// one another, or no room for a clip's length on its destination).
+    pub fn clip_move_clamp(&self, ids: &[ClipId], delta: Time, video_tracks: i32, audio_tracks: i32) -> Option<Time> {
+        let moving: Vec<(TrackId, &Clip)> =
+            ids.iter().filter_map(|&id| self.clip(id).map(|(t, c)| (t.id, c))).collect();
+        let floor = Time::ZERO - moving.iter().map(|(_, c)| c.start).min()?;
+        let mut forbidden = vec![];
+        let mut by_track: HashMap<(bool, usize), Vec<(Time, Time)>> = HashMap::new();
+        for (track, c) in &moving {
+            let kind = self.track(*track)?.kind;
+            let track_delta = if kind == crate::TrackKind::Video { video_tracks } else { audio_tracks };
+            let idx = usize::try_from(self.tracks_of(kind).position(|t| t.id == *track)? as i32 + track_delta).ok()?;
+            by_track.entry((kind == crate::TrackKind::Video, idx)).or_default().push((c.start, c.end()));
+            // A destination past the last track is a new, empty one.
+            if let Some(dest) = self.tracks_of(kind).nth(idx) {
+                forbidden.extend(
+                    dest.clips
+                        .iter()
+                        .filter(|o| !ids.contains(&o.id))
+                        .map(|o| crate::clamp::overlap_deltas((c.start, c.end()), (o.start, o.end()))),
+                );
+            }
+        }
+        // Moving clips that would overlap each other on one track never fit.
+        if by_track.values_mut().any(|v| {
+            v.sort();
+            v.windows(2).any(|w| w[1].0 < w[0].1)
+        }) {
+            return None;
+        }
+        crate::clamp_move(delta, floor, &forbidden)
+    }
+
     /// Move clips by `delta` in time; video clips move `video_tracks` tracks up
     /// and audio clips `audio_tracks` tracks down (i.e. positive = away from the
     /// V1/A1 boundary). New tracks are created as needed. Returns false (and
-    /// changes nothing) if the result would overlap other clips or start before zero.
+    /// changes nothing) if the result would overlap other clips or start before
+    /// zero; [`Self::clip_move_clamp`] gives the delta a drag clamps to.
     pub fn move_clips(&mut self, ids: &[ClipId], delta: Time, video_tracks: i32, audio_tracks: i32) -> bool {
-        let moving: Vec<(TrackId, Clip)> =
-            ids.iter().filter_map(|&id| self.clip(id).map(|(t, c)| (t.id, c.clone()))).collect();
-        if moving.is_empty() || moving.iter().any(|(_, c)| c.start + delta < Time::ZERO) {
+        if self.clip_move_clamp(ids, delta, video_tracks, audio_tracks) != Some(delta) {
             return false;
         }
+        let moving: Vec<(TrackId, Clip)> =
+            ids.iter().filter_map(|&id| self.clip(id).map(|(t, c)| (t.id, c.clone()))).collect();
         // Destination track index per clip (within its kind).
         let mut plan = vec![];
         for (track, c) in &moving {
             let kind = self.track(*track).unwrap().kind;
             let track_delta = if kind == crate::TrackKind::Video { video_tracks } else { audio_tracks };
             let idx = self.tracks_of(kind).position(|t| t.id == *track).unwrap() as i32 + track_delta;
-            if idx < 0 {
-                return false;
-            }
             plan.push((kind, idx as usize, c.clone()));
         }
         for &(kind, idx, _) in &plan {
@@ -598,24 +636,6 @@ impl Project {
             }
         }
         let moving_ids: Vec<ClipId> = moving.iter().map(|(_, c)| c.id).collect();
-        for (kind, idx, c) in &plan {
-            let dest = self.tracks_of(*kind).nth(*idx).unwrap();
-            let (s, e) = (c.start + delta, c.end() + delta);
-            if dest.clips.iter().any(|o| !moving_ids.contains(&o.id) && o.start < e && o.end() > s) {
-                return false;
-            }
-        }
-        // Also reject overlaps among the moving clips themselves on one track.
-        let mut by_track: HashMap<(bool, usize), Vec<(Time, Time)>> = HashMap::new();
-        for (kind, idx, c) in &plan {
-            by_track.entry((*kind == crate::TrackKind::Video, *idx)).or_default().push((c.start, c.end()));
-        }
-        if by_track.values_mut().any(|v| {
-            v.sort();
-            v.windows(2).any(|w| w[1].0 < w[0].1)
-        }) {
-            return false;
-        }
         // A transition moves along only when both of its clips do.
         let kept: Vec<ClipId> = moving_ids
             .iter()
@@ -818,6 +838,56 @@ mod tests {
         // Deleting 0..10 wants a 10 s shift; Y can only move 6.5 s before hitting X.
         p.ripple_delete(&[v[0]]);
         assert_eq!(v1(&p)[0].0, 3.5);
+    }
+
+    #[test]
+    fn clip_moves_clamp_to_the_nearest_free_spot() {
+        let (mut p, v) = project(3); // V1/A1: 0-10, 10-20, 20-30
+        let g1 = p.with_links(&[v[1]]);
+        // Free a gap: the last pair moves to 25-35, the middle one is 10-20.
+        let g2 = p.with_links(&[v[2]]);
+        assert!(p.move_clips(&g2, secs(5.0), 0, 0));
+        // Into the right neighbour (25): flush against it, 5 s along.
+        assert_eq!(p.clip_move_clamp(&g1, secs(8.0), 0, 0), Some(secs(5.0)));
+        // Into the left neighbour (ends at 10): already flush, so zero.
+        assert_eq!(p.clip_move_clamp(&g1, secs(-3.0), 0, 0), Some(Time::ZERO));
+        // A free spot is taken whole, past the neighbour too.
+        assert_eq!(p.clip_move_clamp(&g1, secs(2.0), 0, 0), Some(secs(2.0)));
+        assert_eq!(p.clip_move_clamp(&g1, secs(30.0), 0, 0), Some(secs(30.0)));
+        // Before zero: the first pair stops at zero.
+        let g0 = p.with_links(&[v[0]]);
+        assert!(p.move_clips(&g0, Time::ZERO, 1, 1));
+        assert_eq!(p.clip_move_clamp(&g0, secs(-4.0), 0, 0), Some(Time::ZERO));
+        // A group is limited by its most restrictive clip: the first pair
+        // (now on V2/A2 at 0-10) and the middle pair (V1/A1 at 10-20) by
+        // 8 s: the middle one meets the last at 25 after 5 s.
+        let both: Vec<ClipId> = g0.iter().chain(&g1).copied().collect();
+        assert_eq!(p.clip_move_clamp(&both, secs(8.0), 0, 0), Some(secs(5.0)));
+        assert!(p.move_clips(&both, secs(5.0), 0, 0));
+        assert_eq!(v1(&p)[0].0, 15.0);
+        // The linked audio clamps with its picture.
+        assert_eq!(a1(&p)[0].0, 15.0);
+        // The first pair (V2/A2 at 5-15) down a track (V1 now holds 15-25
+        // and 25-35) and 10 s right: it stays at 5-15, flush against 15.
+        assert_eq!(p.clip_move_clamp(&g0, secs(10.0), -1, -1), Some(Time::ZERO));
+        // From 3 s further left it gets the 3 s.
+        assert!(p.move_clips(&g0, secs(-3.0), 0, 0));
+        assert_eq!(p.clip_move_clamp(&g0, secs(10.0), -1, -1), Some(secs(3.0)));
+    }
+
+    #[test]
+    fn a_clip_with_no_room_between_neighbours_is_refused() {
+        let (mut p, v) = project(3); // 0-10, 10-20, 20-30
+        // A 10 s clip on V2 (11-21) dragged down onto V1 between clips 6 s
+        // apart (0-10, 16-26): no position between 10 and 11 fits it.
+        let g1 = p.with_links(&[v[1]]);
+        assert!(p.move_clips(&g1, secs(1.0), 1, 1));
+        let g2 = p.with_links(&[v[2]]);
+        assert!(p.move_clips(&g2, secs(-4.0), 0, 0));
+        assert_eq!(p.clip_move_clamp(&g1, secs(-1.0), -1, -1), None);
+        assert!(!p.move_clips(&g1, secs(-1.0), -1, -1));
+        // Straight down (no time change): refused the same way.
+        assert_eq!(p.clip_move_clamp(&g1, Time::ZERO, -1, -1), None);
     }
 
     #[test]

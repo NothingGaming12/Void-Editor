@@ -208,14 +208,16 @@ impl TimelineView {
     ) {
         let (base, lanes, playhead, snapping) = (cx.base, cx.area.lanes, cx.playhead, cx.snapping);
         let span = block_span(base, *id);
-        if let (Some(p), Some(span)) = (pointer, span) {
+        if let (Some(p), Some((start, end))) = (pointer, span) {
             let raw = self.time_at(lanes, p.x) - *grab;
-            let (delta, snapped) = self.snap_move(base, group, span, raw, playhead, snapping);
-            live.snap_line = snapped;
+            let fits = |d| base.blocks_move_clamp(group, d) == Some(d);
+            let (delta, snapped) = self.snap_move(base, group, &[start, end], raw, playhead, snapping, fits);
+            // Moves the whole way when it fits, else up against what is in
+            // the way (zero or the nearest block towards the pointer).
+            let clamped = base.blocks_move_clamp(group, delta).unwrap_or(Time::ZERO);
+            live.snap_line = snapped.filter(|_| clamped == delta);
             let mut edited = base.clone();
-            // Moves the whole way when it fits, else up against the
-            // nearest block in the way.
-            if edited.move_blocks(group, delta) {
+            if edited.move_blocks(group, clamped) {
                 live.preview = Some(edited);
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -263,7 +265,8 @@ impl TimelineView {
     }
 
     /// One zoom, blur or shake block along its lane (a blur block also
-    /// between sub-lanes); a refused move is shown in the danger colour.
+    /// between sub-lanes); a move into a neighbour or before zero clamps, and
+    /// only one with no room on the way is refused (danger colour).
     fn drag_move_block(
         &self,
         ui: &egui::Ui,
@@ -280,27 +283,38 @@ impl TimelineView {
         let shake = base.shake(*id).is_some();
         if let (Some(p), Some((start, end))) = (pointer, span) {
             let raw = self.time_at(lanes, p.x) - *grab;
-            let (delta, snapped) = self.snap_move(base, &[*id], (start, end), raw, playhead, snapping);
-            live.snap_line = snapped;
-            let mut edited = base.clone();
             // A blur block also follows the pointer between sub-lanes.
             let from = base.blur(*id).map_or(0, |b| b.lane);
             let lane = base_layout
                 .iter()
                 .find(|l| blur && l.blur)
                 .map_or(from, |l| blur_lane_at(l.rect, p.y, base.blur_lanes()));
-            if edited.move_block(*id, delta, lane) {
-                live.preview = Some(edited);
-            } else if delta != Time::ZERO || (lane != from && lane < base.blur_lanes()) {
-                // Overlaps another block (or goes before zero): show it in the danger colour.
-                live.invalid_zoom = Some((start + delta, end + delta, blur, shake, lane));
+            let fits = |d| base.block_move_clamp(*id, d, lane) == Some(d);
+            let (delta, snapped) = self.snap_move(base, &[*id], &[start, end], raw, playhead, snapping, fits);
+            match base.block_move_clamp(*id, delta, lane) {
+                // Where it fits, or up against zero or the block in the way.
+                Some(clamped) => {
+                    live.snap_line = snapped.filter(|_| clamped == delta);
+                    let mut edited = base.clone();
+                    if edited.move_block(*id, clamped, lane) {
+                        live.preview = Some(edited);
+                    }
+                }
+                // No room on the way (e.g. straight onto a block in another
+                // sub-lane): show it in the danger colour.
+                None if delta != Time::ZERO || (lane != from && lane < base.blur_lanes()) => {
+                    live.invalid_zoom = Some((start + delta, end + delta, blur, shake, lane));
+                }
+                None => {}
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
     }
 
     /// Moving clips in time and between tracks, whichever moving edge lands
-    /// closest to a snap point snapped; a refused move is shown in the danger colour.
+    /// closest to a snap point snapped. A move into a neighbour or before zero
+    /// clamps (flush against it); only one with no room on the way is
+    /// refused and shown in the danger colour.
     #[allow(clippy::too_many_arguments)]
     fn drag_move_clips(
         &self,
@@ -316,45 +330,35 @@ impl TimelineView {
         let (base, base_layout, lanes, playhead, snapping) =
             (cx.base, cx.layout, cx.area.lanes, cx.playhead, cx.snapping);
         if let Some(p) = pointer {
-            let fps = base.frame_rate;
             let raw = self.time_at(lanes, p.x) - *grab;
-            let mut delta = Time::from_frame(raw.to_frame(fps), fps);
-            // Snap whichever moving edge lands closest to a snap point.
-            if snapping {
-                let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
-                let targets = self.snap_targets(base, ids, playhead);
-                let mut best: Option<(Time, Time)> = None;
-                for id in ids {
-                    let Some((_, c)) = base.clip(*id) else { continue };
-                    for e in [c.start + delta, c.end() + delta] {
-                        for &t in &targets {
-                            let d = t - e;
-                            if d.0.abs() <= tol.0 && best.is_none_or(|(bd, _)| d.0.abs() < bd.0.abs()) {
-                                best = Some((d, t));
-                            }
-                        }
+            let (vt, at) = self.track_deltas(base, base_layout, p, *row, *kind);
+            let edges: Vec<Time> =
+                ids.iter().filter_map(|id| base.clip(*id)).flat_map(|(_, c)| [c.start, c.end()]).collect();
+            // Snap whichever moving edge lands closest to a snap point (where that fits).
+            let fits = |d| base.clip_move_clamp(ids, d, vt, at) == Some(d);
+            let (delta, snapped) = self.snap_move(base, ids, &edges, raw, playhead, snapping, fits);
+            match base.clip_move_clamp(ids, delta, vt, at) {
+                // Where it fits, or up against zero or the clip in the way
+                // (the group keeps its shape: its most restrictive clip decides).
+                Some(clamped) => {
+                    live.snap_line = snapped.filter(|_| clamped == delta);
+                    let mut edited = base.clone();
+                    if (clamped != Time::ZERO || vt != 0 || at != 0) && edited.move_clips(ids, clamped, vt, at) {
+                        live.preview = Some(edited);
                     }
                 }
-                if let Some((d, t)) = best {
-                    delta += d;
-                    live.snap_line = Some(t);
+                None => {
+                    // No room on the way: show where it would go, in the danger colour.
+                    live.invalid_ghost = Some(
+                        ids.iter()
+                            .filter_map(|id| base.clip(*id))
+                            .filter_map(|(t, c)| {
+                                let row = base_layout.iter().position(|l| l.track == Some(t.id))?;
+                                Some((row, c.start + delta, c.end() + delta))
+                            })
+                            .collect(),
+                    );
                 }
-            }
-            let (vt, at) = self.track_deltas(base, base_layout, p, *row, *kind);
-            let mut edited = base.clone();
-            if edited.move_clips(ids, delta, vt, at) {
-                live.preview = Some(edited);
-            } else {
-                // Show where it would go, in the danger colour.
-                live.invalid_ghost = Some(
-                    ids.iter()
-                        .filter_map(|id| base.clip(*id))
-                        .filter_map(|(t, c)| {
-                            let row = base_layout.iter().position(|l| l.track == Some(t.id))?;
-                            Some((row, c.start + delta, c.end() + delta))
-                        })
-                        .collect(),
-                );
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }

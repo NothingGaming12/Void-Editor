@@ -22,6 +22,29 @@ pub(super) struct LiveGesture {
     pub(super) select_box: Option<Rect>,
 }
 
+/// Tests: what one frame of a gesture produced.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct LiveTrace {
+    /// The previewed project (what a release now would commit).
+    pub(super) preview: Option<Project>,
+    /// Whether a refused position (danger colour) is drawn.
+    pub(super) invalid: bool,
+    /// The snap line drawn.
+    pub(super) snap_line: Option<Time>,
+}
+
+#[cfg(test)]
+impl LiveTrace {
+    pub(super) fn of(live: &LiveGesture) -> Self {
+        Self {
+            preview: live.preview.clone(),
+            invalid: live.invalid_ghost.is_some() || live.invalid_zoom.is_some(),
+            snap_line: live.snap_line,
+        }
+    }
+}
+
 /// The mouse gesture in progress.
 pub(super) enum Drag {
     None,

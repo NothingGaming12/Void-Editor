@@ -164,7 +164,9 @@ fn drag_body_moves_and_snaps() {
 }
 
 #[test]
-fn overlapping_move_is_rejected() {
+fn a_move_into_a_flush_neighbour_stays_put() {
+    // Clip 1 already touches clip 2: the move clamps to where it is, so
+    // nothing is committed (was: refused and snapped back).
     let mut h = Harness::new();
     let a = h.drag(pos(5.0, V1_Y), pos(7.0, V1_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(a), "none");

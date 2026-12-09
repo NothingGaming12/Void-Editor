@@ -7,6 +7,7 @@ pub mod blocks;
 pub mod camera;
 pub mod caption_style;
 pub mod captions;
+pub mod clamp;
 pub mod color;
 pub mod edit;
 pub mod effects;
@@ -29,6 +30,7 @@ pub use blocks::{Block, BlockKind, BlockSpan};
 pub use camera::{FocusMotion, FocusPath, FocusPoint, Recorder};
 pub use caption_style::{Builtin as BuiltinCaptionStyle, CaptionStyle};
 pub use captions::{CaptionItem, CaptionSetId};
+pub use clamp::clamp_move;
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 pub use edit::Edge;
 pub use effects::{
