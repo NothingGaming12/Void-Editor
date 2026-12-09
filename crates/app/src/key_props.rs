@@ -51,10 +51,10 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         ui.horizontal(|ui| {
             crate::widgets::row_label(ui, "Colour", r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let picking = app.eyedropper.is_some();
+                let picking = app.tools.eyedropper.is_some();
                 let label = if picking { "Click the preview..." } else { "Pick" };
                 if ui.selectable_label(picking, label).on_hover_text("Click a colour on the preview").clicked() {
-                    app.eyedropper = if picking { None } else { Some(clip.id) };
+                    app.tools.eyedropper = if picking { None } else { Some(clip.id) };
                 }
                 if ui.color_edit_button_srgb(&mut key.color).changed() {
                     live = true;

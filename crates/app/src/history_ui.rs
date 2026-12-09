@@ -11,9 +11,9 @@ use egui::{Align2, RichText, Sense, Vec2};
 /// Row height of the list.
 const ROW_H: f32 = 22.0;
 
-/// Show the window while `app.show_history` is on.
+/// Show the window while `app.windows.show_history` is on.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.show_history {
+    if !app.windows.show_history {
         return;
     }
     let theme = app.theme.clone();
@@ -97,5 +97,5 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if let Some(state) = jump {
         app.jump_history(state);
     }
-    app.show_history = open;
+    app.windows.show_history = open;
 }

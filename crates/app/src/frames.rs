@@ -109,7 +109,7 @@ pub fn open_freeze(app: &mut EditorApp) {
         app.status = Some("Nothing to freeze: put the playhead on a video clip".into());
         return;
     };
-    let d = &mut app.freeze;
+    let d = &mut app.windows.freeze;
     d.open = true;
     d.focus = true;
     d.target = Some(id);
@@ -118,13 +118,13 @@ pub fn open_freeze(app: &mut EditorApp) {
 
 /// The popup.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.freeze.open {
+    if !app.windows.freeze.open {
         return;
     }
     let theme = app.theme.clone();
     let r = &theme.roles;
     let (mut go, mut close) = (false, false);
-    let d = &mut app.freeze;
+    let d = &mut app.windows.freeze;
     let modal = crate::widgets::modal(ctx, egui::Id::unique("freeze")).show(ctx, |ui| {
         ui.set_width(300.0);
         crate::widgets::dialog_title(ui, &theme, "Freeze frame");
@@ -152,20 +152,21 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         close = true;
     }
     if go {
-        let (target, seconds) = (app.freeze.target, app.freeze.seconds.clamp(*HOLD_RANGE.start(), *HOLD_RANGE.end()));
-        app.freeze.open = false;
+        let (target, seconds) =
+            (app.windows.freeze.target, app.windows.freeze.seconds.clamp(*HOLD_RANGE.start(), *HOLD_RANGE.end()));
+        app.windows.freeze.open = false;
         app.settings.freeze_seconds = seconds;
         app.settings.save();
         if let Some(id) = target {
             start_freeze(app, id, seconds, ctx);
         }
     } else if close {
-        app.freeze.open = false;
+        app.windows.freeze.open = false;
     }
 }
 
 fn start_freeze(app: &mut EditorApp, id: ClipId, seconds: f64, ctx: &egui::Context) {
-    if app.frame_job.is_some() {
+    if app.windows.frame_job.is_some() {
         app.status = Some("Still rendering the last frame".into());
         return;
     }
@@ -199,15 +200,15 @@ fn start_freeze(app: &mut EditorApp, id: ClipId, seconds: f64, ctx: &egui::Conte
             ctx.request_repaint();
         })
         .expect("spawn freeze thread");
-    app.frame_job = Some(FrameJob { rx, what: What::Freeze { clip, at, hold } });
+    app.windows.frame_job = Some(FrameJob { rx, what: What::Freeze { clip, at, hold } });
     app.status = Some("Rendering the frame…".into());
 }
 
 /// Pick up a finished render (every frame).
 pub fn poll(app: &mut EditorApp) {
-    let Some(job) = &app.frame_job else { return };
+    let Some(job) = &app.windows.frame_job else { return };
     let Ok(result) = job.rx.try_recv() else { return };
-    let Some(FrameJob { what, .. }) = app.frame_job.take() else { return };
+    let Some(FrameJob { what, .. }) = app.windows.frame_job.take() else { return };
     let path = match result {
         Ok(p) => p,
         Err(e) => {
@@ -298,7 +299,7 @@ fn with_png_extension(path: &Path) -> PathBuf {
 
 /// The user chose where the frame at `at` goes: render it and write it.
 pub fn write_frame(app: &mut EditorApp, path: &Path, at: Time, ctx: &egui::Context) {
-    if app.frame_job.is_some() {
+    if app.windows.frame_job.is_some() {
         app.status = Some("Still rendering the last frame".into());
         return;
     }
@@ -323,7 +324,7 @@ pub fn write_frame(app: &mut EditorApp, path: &Path, at: Time, ctx: &egui::Conte
             ctx.request_repaint();
         })
         .expect("spawn frame thread");
-    app.frame_job = Some(FrameJob { rx, what: What::Png { path } });
+    app.windows.frame_job = Some(FrameJob { rx, what: What::Png { path } });
     app.status = Some("Rendering the frame…".into());
 }
 

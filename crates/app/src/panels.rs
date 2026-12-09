@@ -50,7 +50,7 @@ fn media_thumb(ui: &mut egui::Ui, app: &EditorApp, s: &void_core::Source) {
     match &s.video {
         Some(v) => {
             let at = if v.kind == void_core::VideoKind::Video { Time(s.duration.0 / 16) } else { Time::ZERO };
-            if let Some(tex) = app.thumbs.nearest(s.id, at) {
+            if let Some(tex) = app.jobs.thumbs.nearest(s.id, at) {
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
                 ui.painter().image(tex, rect, uv, crate::theme::NO_TINT);
             }
@@ -66,9 +66,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     let theme = app.theme.clone();
     ui.horizontal(|ui| {
         use crate::sounds_ui::MediaTab;
-        let mut tab = app.sounds.tab;
+        let mut tab = app.panels.sounds.tab;
         crate::widgets::segmented(ui, &theme, &mut tab, &[(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds")]);
-        app.sounds.tab = tab;
+        app.panels.sounds.tab = tab;
         if tab == MediaTab::Media {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let import = || tip(app, "Import media", Action::Import);
@@ -82,7 +82,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, theme.roles.border_subtle));
     ui.add_space(crate::style::S2);
-    if app.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
+    if app.panels.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
         crate::sounds_ui::show(app, ui);
         return;
     }
@@ -133,7 +133,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                                     proxy_line(
                                         ui,
                                         &r,
-                                        app.proxies.status(s.id),
+                                        app.jobs.proxies.status(s.id),
                                         void_engine::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()),
                                     );
                                 }
@@ -158,7 +158,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
             // Row background (behind the content drawn above): tinted with an
             // accent bar while selected, lifted a little under the pointer.
-            let selected = app.media_selected == Some(s.id);
+            let selected = app.panels.media_selected == Some(s.id);
             let row_rect = resp.rect.expand2(egui::vec2(crate::style::S4, crate::style::S2));
             if selected {
                 let bar = egui::Rect::from_min_size(row_rect.min, egui::vec2(2.0, row_rect.height()));
@@ -181,11 +181,11 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                 }
                 if !offline && has_proxy {
                     if ui.button("Rebuild proxy").clicked() {
-                        app.proxies.rebuild(s);
+                        app.jobs.proxies.rebuild(s);
                         ui.close();
                     }
                     if ui.button("Delete proxy (play original)").clicked() {
-                        app.proxies.delete(s);
+                        app.jobs.proxies.delete(s);
                         ui.close();
                     }
                     ui.separator();
@@ -213,9 +213,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
     // A media item stays selected (for Delete) until a click lands elsewhere.
     if let Some(id) = select {
-        app.media_selected = Some(id);
+        app.panels.media_selected = Some(id);
     } else if ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !panel.contains(p))) {
-        app.media_selected = None;
+        app.panels.media_selected = None;
     }
     if let Some(id) = remove {
         app.request_remove_source(id);
@@ -224,9 +224,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
 
 /// "Remove media used on the timeline?" Shown while a removal waits.
 pub fn remove_media_prompt(app: &mut EditorApp, ctx: &egui::Context) {
-    let Some(id) = app.pending_remove else { return };
+    let Some(id) = app.windows.pending_remove else { return };
     let Some(source) = app.project.source(id) else {
-        app.pending_remove = None;
+        app.windows.pending_remove = None;
         return;
     };
     let (name, clips) = (source.name.clone(), app.project.clips_using(id));
@@ -259,10 +259,10 @@ pub fn remove_media_prompt(app: &mut EditorApp, ctx: &egui::Context) {
     });
     match choice {
         Some(true) => {
-            app.pending_remove = None;
+            app.windows.pending_remove = None;
             app.remove_source(id);
         }
-        Some(false) => app.pending_remove = None,
+        Some(false) => app.windows.pending_remove = None,
         None => {}
     }
 }
@@ -351,7 +351,7 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
 fn reverse_status(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Project, clip: &void_core::Clip) {
     let r = app.theme.roles.clone();
     let Some(need) = void_engine::reverse::clip_need(project, clip.id) else { return };
-    match app.reverse.status(&need) {
+    match app.jobs.reverse.status(&need) {
         void_engine::ReverseStatus::Ready => {
             ui.label(RichText::new("Reverse render ready").size(crate::style::TEXT_MICRO).color(r.text_disabled));
         }
@@ -374,8 +374,8 @@ fn reverse_status(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
                 ui.label(RichText::new("Reverse render failed").size(crate::style::TEXT_MICRO).color(r.danger))
                     .on_hover_text(e);
                 if ui.small_button("Retry").clicked() {
-                    app.reverse.retry();
-                    app.reverse.request(project);
+                    app.jobs.reverse.retry();
+                    app.jobs.reverse.request(project);
                 }
             });
         }
@@ -643,7 +643,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.add_space(crate::style::S2);
             ui.horizontal(|ui| {
                 if ui.button("Project settings…").on_hover_text("Resolution and frame rate").clicked() {
-                    app.new_project.open_settings(project.width, project.height, project.frame_rate);
+                    app.windows.new_project.open_settings(project.width, project.height, project.frame_rate);
                 }
                 if ui.button("Close project").on_hover_text("Back to the start screen (asks to save first)").clicked() {
                     let ctx = ui.ctx().clone();
@@ -661,7 +661,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ))
                     .clicked()
                 {
-                    app.prefs.open = true;
+                    app.windows.prefs.open = true;
                 }
             });
             crate::widgets::prop_row(ui, &theme, "Image length", |ui| {
@@ -699,7 +699,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 resp.on_hover_text("Length of a new transition (Ctrl+D, or right-click a cut on the timeline)");
             });
             crate::widgets::section(ui, &theme, "Proxy quality");
-            let current = app.proxies.resolution();
+            let current = app.jobs.proxies.resolution();
             let mut chosen = current;
             let options = void_engine::ProxyResolution::ALL.map(|res| (res, res.label()));
             crate::widgets::segmented(ui, &theme, &mut chosen, &options);
@@ -725,7 +725,7 @@ fn proxy_cache_bytes(app: &EditorApp, ui: &egui::Ui) -> u64 {
     {
         return bytes;
     }
-    let bytes = app.proxies.cache_bytes();
+    let bytes = app.jobs.proxies.cache_bytes();
     ui.data_mut(|d| d.insert_temp(id, (now, bytes)));
     bytes
 }
@@ -918,10 +918,10 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             });
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let exporting = app.export.busy();
+            let exporting = app.export.dialog.busy();
             let text = if exporting { "Exporting…" } else { "Export" };
             let export = crate::widgets::primary_button(ui, &theme, text);
-            app.onboarding.rects.export = Some(export.rect);
+            app.windows.onboarding.rects.export = Some(export.rect);
             let export = export.on_hover_ui(|ui| {
                 ui.label(tip(app, "Export the timeline", Action::Export));
             });
@@ -1046,9 +1046,9 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     // Right: toggles and the master meter.
     group(ui, bar, egui::Layout::right_to_left(egui::Align::Center), &mut |ui| {
         let levels = app.player.levels();
-        app.meter.update(levels, ui.input(|i| i.stable_dt));
-        meter(ui, r, &app.meter);
-        if app.player.is_playing() || app.meter.active() {
+        app.panels.meter.update(levels, ui.input(|i| i.stable_dt));
+        meter(ui, r, &app.panels.meter);
+        if app.player.is_playing() || app.panels.meter.active() {
             ui.ctx().request_repaint();
         }
         ui.add_space(crate::style::S6);
@@ -1061,10 +1061,11 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             run = Some(Action::ToggleAudioScrub);
         }
         let proxies = || tip(app, "Use proxies for playback and scrubbing", Action::ToggleProxies);
-        if icon_toggle(ui, &theme, Icon::Proxy, app.use_proxies, proxies).clicked() {
+        if icon_toggle(ui, &theme, Icon::Proxy, app.jobs.use_proxies, proxies).clicked() {
             run = Some(Action::ToggleProxies);
         }
-        if icon_toggle(ui, &theme, Icon::Snap, app.snapping, || tip(app, "Snapping", Action::ToggleSnap)).clicked() {
+        if icon_toggle(ui, &theme, Icon::Snap, app.view.snapping, || tip(app, "Snapping", Action::ToggleSnap)).clicked()
+        {
             run = Some(Action::ToggleSnap);
         }
         let guides = || tip(app, "Smart guides on the preview (hold Alt to skip)", Action::ToggleGuides);
@@ -1108,19 +1109,19 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             if let Some(line) = proxy_summary(app) {
                 ui.label(small(line, r.proxy_building));
             }
-            if let Some(line) = app.queue.chip() {
+            if let Some(line) = app.export.queue.chip() {
                 // Compact: the window has the details.
-                let color = if app.queue.held() { r.warning } else { r.accent };
+                let color = if app.export.queue.held() { r.warning } else { r.accent };
                 if ui.link(small(line, color)).on_hover_text("Show the render queue").clicked() {
-                    app.show_queue = !app.show_queue;
+                    app.export.show_queue = !app.export.show_queue;
                 }
-                if app.queue.running() {
+                if app.export.queue.running() {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                 }
             }
             if let Some(line) = crate::export_ui::status_line(app) {
                 if ui.link(small(line, r.accent)).on_hover_text("Show export").clicked() {
-                    app.export.open = true;
+                    app.export.dialog.open = true;
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
@@ -1140,7 +1141,7 @@ fn proxy_summary(app: &EditorApp) -> Option<String> {
     use void_engine::ProxyStatus;
     let (mut building, mut waiting) = (None, 0);
     for s in &app.project.sources {
-        match app.proxies.status(s.id) {
+        match app.jobs.proxies.status(s.id) {
             Some(ProxyStatus::Building(p)) => building = Some(p),
             Some(ProxyStatus::Queued) => waiting += 1,
             _ => {}
@@ -1217,9 +1218,9 @@ fn meter(ui: &mut egui::Ui, r: &crate::theme::Roles, m: &MeterState) {
 
 /// "Delete track V2 and its N clips?" Shown while a track deletion waits.
 pub fn delete_track_prompt(app: &mut EditorApp, ctx: &egui::Context) {
-    let Some(id) = app.pending_track_delete else { return };
+    let Some(id) = app.windows.pending_track_delete else { return };
     let Some(track) = app.project.track(id) else {
-        app.pending_track_delete = None;
+        app.windows.pending_track_delete = None;
         return;
     };
     let (name, clips) = (track.name.clone(), track.clips.len());
@@ -1252,10 +1253,10 @@ pub fn delete_track_prompt(app: &mut EditorApp, ctx: &egui::Context) {
     });
     match choice {
         Some(true) => {
-            app.pending_track_delete = None;
+            app.windows.pending_track_delete = None;
             app.delete_track(id);
         }
-        Some(false) => app.pending_track_delete = None,
+        Some(false) => app.windows.pending_track_delete = None,
         None => {}
     }
 }

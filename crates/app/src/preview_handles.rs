@@ -292,13 +292,13 @@ fn eyedropper(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.eyedropper = None;
+        app.tools.eyedropper = None;
         return;
     }
     if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
-        app.pick_request = Some([(p.x - screen.left()) / screen.width(), (p.y - screen.top()) / screen.height()]);
+        app.tools.pick_request = Some([(p.x - screen.left()) / screen.width(), (p.y - screen.top()) / screen.height()]);
     }
     let painter = ui.painter_at(screen);
     let roles = &app.theme.roles;
@@ -319,12 +319,12 @@ fn eyedropper(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
 /// Handle interaction and draw handles over the preview picture `canvas`.
 pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     // Recording a camera take: the pointer is the focus.
-    if app.camera.is_some() {
+    if app.tools.camera.is_some() {
         crate::camera_ui::overlay(app, ui, screen);
         return;
     }
     // The countdown before a take: the focus follows the pointer, unrecorded.
-    if app.countdown.is_some() {
+    if app.tools.countdown.is_some() {
         crate::camera_ui::countdown_overlay(app, ui, screen);
         return;
     }
@@ -333,7 +333,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         crate::zoom_ui::focus_marker(app, ui, screen);
         return;
     }
-    if app.eyedropper.is_some() {
+    if app.tools.eyedropper.is_some() {
         eyedropper(app, ui, screen);
         return;
     }
@@ -369,7 +369,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     };
 
     // Cursor feedback.
-    if app.transform_drag.is_none()
+    if app.tools.transform_drag.is_none()
         && let Some(p) = resp.hover_pos()
     {
         match (corner_at(p), side_at(p)) {
@@ -433,7 +433,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             else {
                 return;
             };
-            app.transform_drag = Some(TransformDrag {
+            app.tools.transform_drag = Some(TransformDrag {
                 clip,
                 mode,
                 start: c.transform,
@@ -445,7 +445,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         }
     }
 
-    if let Some(d) = app.transform_drag
+    if let Some(d) = app.tools.transform_drag
         && let Some(p) = resp.interact_pointer_pos().or(pointer)
     {
         let done = resp.drag_stopped() || !ui.input(|i| i.pointer.any_down());
@@ -470,9 +470,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             }
         };
         app.apply_live(label, edited, done);
-        app.guide_lines = if done { vec![] } else { lines };
+        app.tools.guide_lines = if done { vec![] } else { lines };
         if done {
-            app.transform_drag = None;
+            app.tools.transform_drag = None;
         }
     }
 
@@ -484,7 +484,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         let roles = &app.theme.roles;
         let painter = ui.painter_at(screen.expand(HANDLE));
         // While cropping, the whole picture is outlined faintly: the crop's limits.
-        if let Some(d) = app.transform_drag
+        if let Some(d) = app.tools.transform_drag
             && matches!(d.mode, DragMode::Crop { .. })
             && let Some(full) = full_screen_rect(&project, d.clip, canvas, &texts)
         {
@@ -506,11 +506,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             }
         }
     }
-    if app.transform_drag.is_none() {
-        app.guide_lines.clear();
+    if app.tools.transform_drag.is_none() {
+        app.tools.guide_lines.clear();
     }
     let canvas_px = [project.width, project.height];
-    crate::guides::paint(ui, &app.theme, screen, canvas, &app.guide_lines, canvas_px);
+    crate::guides::paint(ui, &app.theme, screen, canvas, &app.tools.guide_lines, canvas_px);
 }
 
 #[cfg(test)]

@@ -61,7 +61,7 @@ pub fn open(app: &mut EditorApp) {
     };
     let (_, clip) = app.project.clip(id).unwrap();
     let ramp = clip.ramp.and_then(|r| app.project.ramp(r)).cloned();
-    let d = &mut app.ramp;
+    let d = &mut app.windows.ramp;
     d.open = true;
     d.focus = true;
     d.target = Some(id);
@@ -73,10 +73,10 @@ pub fn open(app: &mut EditorApp) {
 /// Put the dialog's ramp on its target (or change the ramp it edits): one
 /// undo step, or a status line saying why not.
 fn apply(app: &mut EditorApp) {
-    let Some(id) = app.ramp.target else { return };
-    let params = app.ramp.params.clamped();
+    let Some(id) = app.windows.ramp.target else { return };
+    let params = app.windows.ramp.params.clamped();
     let mut p = app.project.clone();
-    let result = match app.ramp.editing.filter(|r| p.ramp(*r).is_some()) {
+    let result = match app.windows.ramp.editing.filter(|r| p.ramp(*r).is_some()) {
         Some(ramp) => p.set_ramp(ramp, params).map(|_| ramp),
         None => {
             let Some((_, clip)) = p.clip(id) else { return };
@@ -87,7 +87,7 @@ fn apply(app: &mut EditorApp) {
     };
     match result {
         Ok(ramp) => {
-            let label = if app.ramp.editing.is_some() { "Edit speed ramp" } else { "Speed ramp" };
+            let label = if app.windows.ramp.editing.is_some() { "Edit speed ramp" } else { "Speed ramp" };
             app.edit(label, |q| {
                 *q = p;
                 true
@@ -101,14 +101,14 @@ fn apply(app: &mut EditorApp) {
             app.settings.save();
         }
         // Same numbers as before: nothing to do.
-        Err(void_core::RampError::TooShort) if app.ramp.editing.is_some() => {}
+        Err(void_core::RampError::TooShort) if app.windows.ramp.editing.is_some() => {}
         Err(e) => app.status = Some(format!("Speed ramp: {}", e.message())),
     }
 }
 
 /// Apply the dialog's ramp now (screenshots).
 pub fn apply_now(app: &mut EditorApp) {
-    app.ramp.open = false;
+    app.windows.ramp.open = false;
     apply(app);
 }
 
@@ -120,14 +120,14 @@ pub fn remove(app: &mut EditorApp, id: RampId) {
 
 /// The dialog.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.ramp.open {
+    if !app.windows.ramp.open {
         return;
     }
     let theme = app.theme.clone();
     let r = &theme.roles;
     let fps = app.project.frame_rate;
     let (mut go, mut close, mut remove_it) = (false, false, false);
-    let d = &mut app.ramp;
+    let d = &mut app.windows.ramp;
     let modal = crate::widgets::modal(ctx, egui::Id::unique("speed-ramp")).show(ctx, |ui| {
         ui.set_width(360.0);
         crate::widgets::dialog_title(ui, &theme, if d.editing.is_some() { "Edit speed ramp" } else { "Speed ramp" });
@@ -210,15 +210,15 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         close = true;
     }
     if go {
-        app.ramp.open = false;
+        app.windows.ramp.open = false;
         apply(app);
     } else if remove_it {
-        app.ramp.open = false;
-        if let Some(id) = app.ramp.editing {
+        app.windows.ramp.open = false;
+        if let Some(id) = app.windows.ramp.editing {
             remove(app, id);
         }
     } else if close {
-        app.ramp.open = false;
+        app.windows.ramp.open = false;
     }
 }
 

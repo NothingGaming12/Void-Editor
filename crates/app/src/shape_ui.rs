@@ -267,7 +267,7 @@ pub fn interact(
     let grip_under = |p: Pos2| single.and_then(shape_of).and_then(|s| grip_at(&s, canvas, p));
 
     // Cursor feedback.
-    if app.shape_drag.is_none()
+    if app.tools.shape_drag.is_none()
         && let Some(p) = resp.hover_pos()
     {
         let icon = match grip_under(p) {
@@ -300,12 +300,12 @@ pub fn interact(
         if let Some((primary, grip)) = target {
             let ids = if grip == Grip::Move { selected_at(project, &app.selection, t) } else { vec![primary] };
             let starts = ids.iter().filter_map(|id| Some((*id, shape_of(*id)?.a, shape_of(*id)?.b))).collect();
-            app.shape_drag = Some(ShapeDrag { grip, primary, starts, start_pointer: p });
+            app.tools.shape_drag = Some(ShapeDrag { grip, primary, starts, start_pointer: p });
         }
     }
 
-    let mut active = app.shape_drag.is_some();
-    if let Some(d) = app.shape_drag.clone()
+    let mut active = app.tools.shape_drag.is_some();
+    if let Some(d) = app.tools.shape_drag.clone()
         && let Some(p) = resp.interact_pointer_pos().or(resp.hover_pos())
     {
         let done = resp.drag_stopped() || !ui.input(|i| i.pointer.any_down());
@@ -327,9 +327,9 @@ pub fn interact(
         }
         let label = if d.grip == Grip::Move { "Move shape" } else { "Resize shape" };
         app.apply_live(label, edited, done);
-        app.guide_lines = if done { vec![] } else { lines };
+        app.tools.guide_lines = if done { vec![] } else { lines };
         if done {
-            app.shape_drag = None;
+            app.tools.shape_drag = None;
             active = false;
         }
     }

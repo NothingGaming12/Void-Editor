@@ -215,17 +215,17 @@ impl EditorApp {
         self.player.pause();
         self.player.seek(from);
         self.player.play();
-        self.anim_preview_until = Some(until);
+        self.tools.anim_preview_until = Some(until);
     }
 
     /// Stop the one-shot animation preview when it has run its course.
     pub fn step_anim_preview(&mut self) {
-        let Some(until) = self.anim_preview_until else { return };
+        let Some(until) = self.tools.anim_preview_until else { return };
         if !self.player.is_playing() {
-            self.anim_preview_until = None;
+            self.tools.anim_preview_until = None;
         } else if self.player.position() >= until {
             self.player.pause();
-            self.anim_preview_until = None;
+            self.tools.anim_preview_until = None;
         }
     }
 }

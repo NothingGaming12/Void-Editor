@@ -138,7 +138,7 @@ pub fn start(app: &mut EditorApp) {
     let rate = if RATES.contains(&app.settings.camera_rate) { app.settings.camera_rate } else { 100 };
     let range = record_range(&app.project, &block);
     let from = preroll_start(range, rate);
-    app.zoom_drag = None;
+    app.tools.zoom_drag = None;
     app.player.pause();
     app.player.seek(from);
     let audio_scrub = app.player.audio_scrub();
@@ -147,7 +147,7 @@ pub fn start(app: &mut EditorApp) {
     } else {
         app.player.set_audio_scrub(false);
     }
-    app.camera = Some(Take {
+    app.tools.camera = Some(Take {
         block: block.id,
         recorder: Recorder::new(range, app.project.frame_rate),
         rate,
@@ -168,7 +168,7 @@ pub fn start(app: &mut EditorApp) {
 /// (when the setting is above 0), parking the playhead at the start of the
 /// range, then [`start`]. While a countdown runs, calling it again cancels it.
 pub fn start_countdown(app: &mut EditorApp) {
-    if app.countdown.is_some() {
+    if app.tools.countdown.is_some() {
         cancel_countdown(app);
         return;
     }
@@ -183,17 +183,17 @@ pub fn start_countdown(app: &mut EditorApp) {
     };
     let range = record_range(&app.project, &block);
     let parked_from = app.player.position();
-    app.zoom_drag = None;
+    app.tools.zoom_drag = None;
     app.player.pause();
     app.player.seek(range.0);
-    app.countdown = Some(Countdown::new(block.id, seconds, parked_from, Instant::now()));
+    app.tools.countdown = Some(Countdown::new(block.id, seconds, parked_from, Instant::now()));
     app.status = Some("Countdown: put the camera on the subject with the mouse. Esc cancels".into());
 }
 
 /// Cancel a running countdown: the playhead goes back to where it was and
 /// nothing else changed.
 pub fn cancel_countdown(app: &mut EditorApp) {
-    if let Some(c) = app.countdown.take() {
+    if let Some(c) = app.tools.countdown.take() {
         app.player.seek(c.parked_from);
         app.status = Some("Countdown cancelled".into());
     }
@@ -201,13 +201,13 @@ pub fn cancel_countdown(app: &mut EditorApp) {
 
 /// Advance a countdown; at zero it becomes a take. Call once per UI frame.
 pub fn step_countdown(app: &mut EditorApp, ctx: &egui::Context) {
-    let Some(c) = &app.countdown else { return };
+    let Some(c) = &app.tools.countdown else { return };
     if app.project.zoom(c.block).is_none() {
-        app.countdown = None;
+        app.tools.countdown = None;
         return;
     }
     if c.tick(c.started.elapsed().as_secs_f64()) == Tick::Done {
-        app.countdown = None;
+        app.tools.countdown = None;
         start(app);
     }
     ctx.request_repaint();
@@ -216,7 +216,7 @@ pub fn step_countdown(app: &mut EditorApp, ctx: &egui::Context) {
 /// Advance a take: move a reduced-speed playhead, stop on key release or at
 /// the end of the range. Call once per UI frame, before the player updates.
 pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
-    let Some(take) = &mut app.camera else { return };
+    let Some(take) = &mut app.tools.camera else { return };
     if app.project.zoom(take.block).is_none() {
         stop(app, false);
         return;
@@ -249,7 +249,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
 
 /// End the take; with `keep`, put it on the block as one undo step.
 pub fn stop(app: &mut EditorApp, keep: bool) {
-    let Some(take) = app.camera.take() else { return };
+    let Some(take) = app.tools.camera.take() else { return };
     app.player.pause();
     if take.rate != 100 {
         app.player.set_audio_scrub(take.audio_scrub);
@@ -286,7 +286,7 @@ pub fn stop(app: &mut EditorApp, keep: bool) {
 /// recorded) and the number, large and centred. The pointer is swallowed, so
 /// nothing else on the preview reacts. Call with the unzoomed picture's rect.
 pub fn countdown_overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
-    let Some(block) = app.countdown.as_ref().and_then(|c| app.project.zoom(c.block)).cloned() else { return };
+    let Some(block) = app.tools.countdown.as_ref().and_then(|c| app.project.zoom(c.block)).cloned() else { return };
     let _ = ui.interact(canvas, ui.scope_id().with("camera-countdown"), egui::Sense::click_and_drag());
     let pos = ui.input(|i| i.pointer.latest_pos()).map(|p| {
         [
@@ -294,7 +294,7 @@ pub fn countdown_overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
             ((p.y - canvas.top()) / canvas.height()).clamp(0.0, 1.0),
         ]
     });
-    let Some(c) = &mut app.countdown else { return };
+    let Some(c) = &mut app.tools.countdown else { return };
     if pos.is_some() {
         c.pointer = pos;
     }
@@ -325,7 +325,7 @@ pub fn countdown_overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
 /// The preview while recording: sample the pointer, draw where the camera
 /// looks and the path so far. Call with the unzoomed picture's rect.
 pub fn overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
-    let Some(block) = app.camera.as_ref().and_then(|t| app.project.zoom(t.block)).cloned() else { return };
+    let Some(block) = app.tools.camera.as_ref().and_then(|t| app.project.zoom(t.block)).cloned() else { return };
     // Keep the pointer from starting other gestures on the preview.
     let _ = ui.interact(canvas, ui.scope_id().with("camera-record"), egui::Sense::click_and_drag());
     let pos = ui.input(|i| i.pointer.latest_pos()).map(|p| {
@@ -335,7 +335,7 @@ pub fn overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         ]
     });
     let shown = app.player.shown_time().unwrap_or(app.player.position());
-    let Some(take) = &mut app.camera else { return };
+    let Some(take) = &mut app.tools.camera else { return };
     if pos.is_some() {
         take.pointer = pos;
     }

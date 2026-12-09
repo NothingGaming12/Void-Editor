@@ -165,7 +165,7 @@ impl NewProjectDialog {
 }
 
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.new_project.open {
+    if !app.windows.new_project.open {
         return;
     }
     let r = app.theme.roles.clone();
@@ -174,7 +174,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let mut cancel = false;
     let mut browse = false;
     let mut open_existing = None;
-    let d = &mut app.new_project;
+    let d = &mut app.windows.new_project;
     let modal = crate::widgets::modal(ctx, egui::Id::unique("new-project")).show(ctx, |ui| {
         ui.set_width(440.0);
         let title = if d.mode == Mode::New { "New project" } else { "Project settings" };
@@ -272,24 +272,24 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         cancel = true;
     }
     if browse {
-        let start = Some(PathBuf::from(app.new_project.folder.trim())).filter(|p| p.is_dir());
+        let start = Some(PathBuf::from(app.windows.new_project.folder.trim())).filter(|p| p.is_dir());
         app.dialogs.show(crate::file_dialog::Purpose::ProjectFolder, move || {
             crate::file_dialog::pick_folder("Project folder", start.as_deref()).into_iter().collect()
         });
     }
     if let Some(p) = open_existing {
-        app.new_project.open = false;
+        app.windows.new_project.open = false;
         app.request(Pending::Open(Some(p)), ctx);
         return;
     }
     if cancel {
-        app.new_project.open = false;
+        app.windows.new_project.open = false;
         return;
     }
     if !create {
         return;
     }
-    let d = &mut app.new_project;
+    let d = &mut app.windows.new_project;
     match d.mode {
         Mode::New => match d.spec() {
             Ok(spec) if spec.path().exists() => {

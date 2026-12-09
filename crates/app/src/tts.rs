@@ -250,44 +250,44 @@ impl Drop for TtsDialog {
 /// Show the dialog; a finished render is imported and placed here.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     // A finished render becomes a clip.
-    if let Some((generation, rx)) = &app.tts.rendering {
+    if let Some((generation, rx)) = &app.windows.tts.rendering {
         let stale = *generation != app.generation;
         match rx.try_recv() {
             // Rendered for a project that has since been closed (audit bug
             // 14): its file sits in that project's media folder; don't add
             // it to this one.
             Ok(Ok(path)) if stale => {
-                app.tts.rendering = None;
+                app.windows.tts.rendering = None;
                 log::info!("speech {} finished after its project closed; not added", path.display());
                 app.status = Some("Speech finished after its project was closed, so it was not added.".into());
             }
             Ok(Ok(path)) => {
-                app.tts.rendering = None;
-                app.tts.close();
+                app.windows.tts.rendering = None;
+                app.windows.tts.close();
                 app.add_speech(path);
             }
             Ok(Err(e)) => {
-                app.tts.rendering = None;
-                app.tts.error = Some(e);
+                app.windows.tts.rendering = None;
+                app.windows.tts.error = Some(e);
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50))
             }
-            Err(_) => app.tts.rendering = None,
+            Err(_) => app.windows.tts.rendering = None,
         }
     }
-    if !app.tts.open {
+    if !app.windows.tts.open {
         return;
     }
     let r = app.theme.roles.clone();
     let theme = app.theme.clone();
-    let busy = app.tts.rendering.is_some();
-    let previewing = app.tts.previewing();
+    let busy = app.windows.tts.rendering.is_some();
+    let previewing = app.windows.tts.previewing();
     if previewing {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     let (mut do_preview, mut do_add, mut cancel, mut stop) = (false, false, false, false);
-    let d = &mut app.tts;
+    let d = &mut app.windows.tts;
     let modal = crate::widgets::modal(ctx, egui::Id::unique("tts")).show(ctx, |ui| {
         ui.set_width(440.0);
         crate::widgets::dialog_title(ui, &theme, "Text to speech");
@@ -352,10 +352,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         cancel = true;
     }
     if stop {
-        app.tts.stop_preview();
+        app.windows.tts.stop_preview();
     }
     if do_preview {
-        let d = &mut app.tts;
+        let d = &mut app.windows.tts;
         d.stop_preview();
         match spawn(d.text.trim(), &d.voice, d.speed, d.pitch, None) {
             Ok(c) => {
@@ -367,7 +367,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     }
     if do_add {
         let dir = media_dir(app.session.path.as_deref());
-        let d = &mut app.tts;
+        let d = &mut app.windows.tts;
         d.stop_preview();
         d.error = None;
         if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -386,7 +386,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         }
     }
     if cancel {
-        app.tts.close();
+        app.windows.tts.close();
     }
 }
 

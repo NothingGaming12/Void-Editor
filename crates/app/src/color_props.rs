@@ -127,14 +127,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 let ids = ids.clone();
                 app.edit("Reset color", |p| p.set_color(&ids, None));
             }
-            let on = app.grade_bypass;
+            let on = app.preview.grade_bypass;
             let label = if on { "Before" } else { "After" };
             if ui
                 .selectable_label(on, label)
                 .on_hover_text("Show the picture without colour correction in the preview (export is unaffected)")
                 .clicked()
             {
-                app.grade_bypass = !app.grade_bypass;
+                app.preview.grade_bypass = !app.preview.grade_bypass;
             }
         },
     );
@@ -354,14 +354,14 @@ impl EditorApp {
             self.status = Some("Select a video clip to copy its color".into());
             return;
         };
-        self.color_clipboard = Some(clip.color.unwrap_or_default());
+        self.tools.color_clipboard = Some(clip.color.unwrap_or_default());
         self.status = Some(if clip.color.is_some() { "Color copied" } else { "Color copied (no correction)" }.into());
     }
 
     /// Put the copied grade on every selected video and image clip: one undo
     /// step, "Paste color".
     pub fn paste_color(&mut self) {
-        let Some(grade) = self.color_clipboard else {
+        let Some(grade) = self.tools.color_clipboard else {
             self.status = Some("Nothing copied: use Copy color first".into());
             return;
         };
@@ -378,9 +378,11 @@ impl EditorApp {
 
     /// Before / after: bypass colour correction in the preview.
     pub fn toggle_color_bypass(&mut self) {
-        self.grade_bypass = !self.grade_bypass;
-        self.status =
-            Some(if self.grade_bypass { "Color correction off in the preview" } else { "Color correction on" }.into());
+        self.preview.grade_bypass = !self.preview.grade_bypass;
+        self.status = Some(
+            if self.preview.grade_bypass { "Color correction off in the preview" } else { "Color correction on" }
+                .into(),
+        );
     }
 }
 

@@ -259,14 +259,14 @@ impl BleepDialog {
 impl EditorApp {
     /// Add a bleep of `seconds` at the playhead (one undo step).
     pub fn add_bleep(&mut self, seconds: f32) {
-        let (frequency, db) = (self.bleep.frequency, self.bleep.db);
+        let (frequency, db) = (self.windows.bleep.frequency, self.windows.bleep.db);
         let path = match make_file(self.session.path.as_deref(), frequency, seconds, db) {
             Ok(p) => p,
-            Err(e) => return self.bleep.error = Some(e),
+            Err(e) => return self.windows.bleep.error = Some(e),
         };
         let src = match void_engine::probe_source(&path) {
             Ok(s) => s,
-            Err(e) => return self.bleep.error = Some(format!("{}: {e:#}", path.display())),
+            Err(e) => return self.windows.bleep.error = Some(format!("{}: {e:#}", path.display())),
         };
         let at = self.player.position();
         let mut placed = None;
@@ -284,7 +284,7 @@ impl EditorApp {
 
     /// Play the dialog's tone through the audio device (the preview).
     pub fn preview_bleep(&mut self) {
-        let d = &self.bleep;
+        let d = &self.windows.bleep;
         let mono: Vec<f32> = tone(d.frequency, d.seconds, d.db).iter().map(|&s| s as f32 / i16::MAX as f32).collect();
         self.player.play_preview(&mono, SAMPLE_RATE);
     }
@@ -319,10 +319,12 @@ impl EditorApp {
             Err(e) => return self.status = Some(e.to_string()),
         };
         let seconds = (plan.end - plan.start).as_seconds() as f32;
-        let path = match make_file(self.session.path.as_deref(), self.bleep.frequency, seconds, self.bleep.db) {
-            Ok(p) => p,
-            Err(e) => return self.status = Some(e),
-        };
+        let path =
+            match make_file(self.session.path.as_deref(), self.windows.bleep.frequency, seconds, self.windows.bleep.db)
+            {
+                Ok(p) => p,
+                Err(e) => return self.status = Some(e),
+            };
         let src = match void_engine::probe_source(&path) {
             Ok(s) => s,
             Err(e) => return self.status = Some(format!("{}: {e:#}", path.display())),
@@ -347,7 +349,7 @@ pub fn clip_params(app: &mut EditorApp, clip: &void_core::Clip) -> Option<Params
         return None;
     }
     let path = app.project.source(clip.source)?.path.clone();
-    *app.bleep.params.entry(path.clone()).or_insert_with(|| read_params(&path))
+    *app.windows.bleep.params.entry(path.clone()).or_insert_with(|| read_params(&path))
 }
 
 /// Properties of a bleep clip: length, frequency and volume. Edits apply
@@ -403,13 +405,13 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, clip: &void_core::Clip
 
 /// Show the dialog.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.bleep.open {
+    if !app.windows.bleep.open {
         return;
     }
     let r = app.theme.roles.clone();
     let (mut add, mut close, mut preview) = (false, false, false);
     let theme = app.theme.clone();
-    let d = &mut app.bleep;
+    let d = &mut app.windows.bleep;
     let modal = crate::widgets::modal(ctx, egui::Id::unique("bleep")).show(ctx, |ui| {
         ui.set_width(380.0);
         crate::widgets::dialog_title(ui, &theme, "Bleep");
@@ -450,16 +452,16 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     }
     if add {
         app.player.stop_preview();
-        let seconds = app.bleep.seconds;
-        app.bleep.error = None;
+        let seconds = app.windows.bleep.seconds;
+        app.windows.bleep.error = None;
         app.add_bleep(seconds);
-        if app.bleep.error.is_none() {
-            app.bleep.open = false;
+        if app.windows.bleep.error.is_none() {
+            app.windows.bleep.open = false;
         }
     }
     if close {
         app.player.stop_preview();
-        app.bleep.open = false;
+        app.windows.bleep.open = false;
     }
 }
 

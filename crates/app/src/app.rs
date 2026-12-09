@@ -18,143 +18,50 @@ use void_engine::{Player, ProxyManager, ThumbnailWorker, WaveformCache};
 use void_media::HwAccel;
 use void_render::{Compositor, Layer, YuvImage};
 
+/// The editor: the project, the engine player and every piece of UI state.
+///
+/// The fields most modules need (project, player, selection, history,
+/// settings, status) sit at the top level; the rest is grouped by the area
+/// that owns it (see [`crate::state`]).
 pub struct EditorApp {
     pub theme: std::sync::Arc<Theme>,
     pub player: Player,
     /// Working copy of the project; pushed to the engine with [`Self::commit`].
     pub project: Project,
-    pub(crate) thumb_worker: ThumbnailWorker,
-    pub thumbs: ThumbCache,
-    pub waveforms: WaveformCache,
-    /// Project before the continuous edit in progress (volume drag, …).
-    /// Meter display state: smoothed level and peak hold per channel, clip light.
-    pub meter: crate::panels::MeterState,
-    pub export: crate::export_ui::ExportDialog,
-    /// Background exports, one at a time (see `void_engine::queue`).
-    pub queue: void_engine::queue::RenderQueue,
-    /// The render queue window.
-    pub show_queue: bool,
-    renderer: Compositor,
-    texture: Option<egui::TextureId>,
-    pub timeline: TimelineView,
     pub selection: BTreeSet<ClipId>,
-    pub keymap: Keymap,
-    /// The keyboard preset welcome dialog (first run, or Help menu).
-    pub welcome: crate::keymap_presets::Welcome,
-    /// The first-run welcome flow and tour (Help > Replay welcome tour).
-    pub onboarding: crate::onboarding::Onboarding,
-    /// The "Report a bug" and "crashed last time" dialog.
-    pub report: crate::report_ui::ReportDialog,
-    /// The daily update check (see `update`).
-    pub updates: crate::update::Updates,
-    /// The hardware detection summary was handed to the report module.
-    hw_summary_sent: bool,
-    /// What the last update check found, in words (Preferences > Privacy).
-    pub update_status: Option<String>,
     pub(crate) history: History,
-    pub snapping: bool,
-    pub(crate) show_cheat_sheet: bool,
-    /// The Preferences window (Ctrl+,).
-    pub prefs: crate::prefs_ui::PrefsUi,
-    /// The GPU the window renders with (Preferences > About).
-    pub gpu_info: String,
-    pub shortcuts: crate::shortcuts_ui::ShortcutsUi,
-    /// The undo history window.
-    pub show_history: bool,
-    pub proxies: ProxyManager,
-    /// Renders of reversed clips (see `void_engine::reverse`).
-    pub reverse: void_engine::ReverseManager,
-    pub(crate) reverse_changes: Option<u64>,
-    /// Last proxy change pushed to the player.
-    pub(crate) proxy_changes: Option<u64>,
-    pub use_proxies: bool,
     pub settings: crate::settings::Settings,
+    pub keymap: Keymap,
     pub status: Option<String>,
-    pub show_stats: bool,
-    ui_frames: FrameTimer,
-    bench: Option<Bench>,
-    /// `--bench-export PATH`: export during the bench run.
-    pub bench_export: Option<std::path::PathBuf>,
-    /// Fit the timeline to the project on the next frame (after first import).
-    pub(crate) fit_pending: bool,
-    /// Diagnostics: import at most this many audio streams per file.
-    max_audio_streams: Option<usize>,
     /// Project file, autosave, recovery and relink state.
     pub session: crate::session::Session,
-    pub new_project: crate::new_project::NewProjectDialog,
-    pub tts: crate::tts::TtsDialog,
-    pub bleep: crate::bleep::BleepDialog,
-    /// The media panel's Sounds tab (library scan, search, preview).
-    pub sounds: crate::sounds_ui::SoundsState,
-    pub captions: crate::captions_ui::CaptionsDialog,
-    /// Where the one-shot text animation preview stops (see `preview_text_anim`).
-    pub anim_preview_until: Option<Time>,
-    pub silence: crate::silence_ui::SilenceDialog,
-    /// The Freeze frame popup, and the frame being rendered for it or for Frame to PNG.
-    pub freeze: crate::frames::FreezeDialog,
-    pub ramp: crate::ramp_ui::RampDialog,
-    pub frame_job: Option<crate::frames::FrameJob>,
     /// Bumped whenever another project replaces the open one (open, close,
     /// new, restore). Background results tagged with an older value belong
     /// to a project that is gone and are dropped (audit bug 14).
     pub generation: u64,
-    /// Media item selected in the media list (Delete removes it).
-    pub media_selected: Option<SourceId>,
-    /// Media waiting for "remove its clips too?" confirmation.
-    pub pending_remove: Option<SourceId>,
-    /// A layer being moved / resized on the preview.
-    pub transform_drag: Option<crate::preview_handles::TransformDrag>,
-    /// A shape being moved or resized on the preview.
-    pub shape_drag: Option<crate::shape_ui::ShapeDrag>,
-    /// Shapes and text copied with Ctrl+C: (index among the video tracks, clip).
-    pub clip_clipboard: Vec<(usize, void_core::Clip)>,
-    /// Smart guide lines to draw over the preview (the drag being snapped).
-    pub guide_lines: Vec<crate::guides::Line>,
-    /// A zoom block's focus rectangle being dragged on the preview.
-    pub zoom_drag: Option<crate::zoom_ui::FocusDrag>,
-    /// A camera take being recorded (`R` with a zoom block selected).
-    pub camera: Option<crate::camera_ui::Take>,
-    /// The countdown before a camera take, while it runs.
-    pub countdown: Option<crate::camera_ui::Countdown>,
-    /// A blur region being dragged on the preview.
-    pub blur_drag: Option<crate::blur_ui::RegionDrag>,
-    /// The region of the selected blur block being edited.
-    pub blur_region: usize,
-    /// Picking a key colour from the preview for this clip: the preview is
-    /// drawn without keys (and blurs) until a colour is clicked.
-    pub eyedropper: Option<ClipId>,
-    /// Where on the preview (fractions) the eyedropper was clicked.
-    pub pick_request: Option<[f32; 2]>,
-    /// Show the unzoomed frame (with the focus rectangle) while a zoom block is selected and paused.
-    pub zoom_edit_view: bool,
-    /// The zoom window the preview texture was last drawn with.
-    drawn_zoom: Option<[f32; 4]>,
-    drawn_shake: Option<void_core::ShakeView>,
-    /// The blur regions the preview texture was last drawn with.
-    drawn_blurs: Vec<void_render::BlurPass>,
-    drawn_shapes: Vec<void_core::ShapeDraw>,
-    drawn_unkeyed: bool,
-    /// Preview only: show the picture without colour grades (before / after).
-    pub(crate) grade_bypass: bool,
-    /// The grade Copy color took (Paste color puts it on the selection).
-    pub(crate) color_clipboard: Option<void_core::ColorGrade>,
-    drawn_bypass: bool,
-    /// Track waiting for "delete it and its clips?" confirmation.
-    pub pending_track_delete: Option<void_core::TrackId>,
-    /// Frame rate of new untitled projects (`--fps`, default 60).
-    pub default_fps: void_core::Rational,
     /// Sources whose file is missing (recomputed on every commit).
     pub offline: Vec<SourceId>,
     pub(crate) egui_ctx: egui::Context,
-    /// `--bench-autosave`: autosave every second during the bench.
-    pub bench_autosave: bool,
-    /// `--screenshot`: save one frame and quit.
-    pub screenshot: Option<crate::screenshot::Shot>,
-    bench_last_autosave: Option<Instant>,
     /// File dialogs (run off the UI thread).
     pub dialogs: crate::file_dialog::Dialogs,
     /// Opens links and folders (About, Storage, Export, the queue).
     pub opener: crate::opener::Opener,
+    /// Timeline view: scroll/zoom, snapping, pending fit.
+    pub view: crate::state::ViewState,
+    /// The preview picture, its texture and overlays.
+    pub(crate) preview: crate::state::Preview,
+    /// Preview gestures, pickers, camera takes and clipboards.
+    pub tools: crate::state::Tools,
+    /// Thumbnails, waveforms, proxies, reversed renders, update check.
+    pub jobs: crate::state::Background,
+    /// The export dialog and the render queue.
+    pub export: crate::state::Exports,
+    /// Dialogs, windows and confirmation prompts.
+    pub windows: crate::state::Windows,
+    /// Side panel and bar state (meter, media selection, Sounds tab).
+    pub panels: crate::state::Panels,
+    /// Command-line options, bench and screenshot runs, start-up facts.
+    pub launch: crate::state::Launch,
 }
 
 /// Drop selected ids that are no longer a clip, a zoom/blur/shake block or a
@@ -245,47 +152,13 @@ impl EditorApp {
         }
         let queue_held = queue.held();
         let queue_foreign = !queue.owned();
-        let mut app = Self {
-            theme,
-            player,
-            project: Project::new(
-                void_core::Rational::new(fps.unwrap_or(60), 1),
-                settings.project_width,
-                settings.project_height,
-            ),
+        let jobs = crate::state::Background {
             thumb_worker,
             thumbs: ThumbCache::default(),
             waveforms: {
                 let ctx = cc.egui_ctx.clone();
                 WaveformCache::new(move || ctx.request_repaint())
             },
-            meter: Default::default(),
-            export: {
-                let mut d = crate::export_ui::ExportDialog::from_prefs(&settings.export);
-                d.force_software = settings.export_encoder == "software";
-                d
-            },
-            queue,
-            // Jobs left unfinished by the last session ask what to do.
-            show_queue: bench.is_none() && std::env::args().all(|a| a != "--screenshot") && queue_held,
-            renderer: Compositor::new(),
-            texture: None,
-            timeline: TimelineView::default(),
-            selection: BTreeSet::new(),
-            keymap: Keymap::load(),
-            welcome: Default::default(),
-            onboarding: Default::default(),
-            report: Default::default(),
-            updates: crate::update::Updates::new(),
-            hw_summary_sent: false,
-            update_status: None,
-            history: History::default(),
-            snapping: settings.snapping,
-            show_cheat_sheet: false,
-            prefs: Default::default(),
-            gpu_info,
-            shortcuts: Default::default(),
-            show_history: false,
             proxies: {
                 let ctx = cc.egui_ctx.clone();
                 let m = ProxyManager::new(proxy_res, move || ctx.request_repaint());
@@ -301,64 +174,76 @@ impl EditorApp {
             reverse_changes: None,
             proxy_changes: None,
             use_proxies: settings.use_proxies,
-            settings,
-            status: None,
-            show_stats: false,
-            ui_frames: FrameTimer::default(),
+            updates: crate::update::Updates::new(),
+            update_status: None,
+            hw_summary_sent: false,
+        };
+        let export = crate::state::Exports {
+            dialog: {
+                let mut d = crate::export_ui::ExportDialog::from_prefs(&settings.export);
+                d.force_software = settings.export_encoder == "software";
+                d
+            },
+            queue,
+            // Jobs left unfinished by the last session ask what to do.
+            show_queue: bench.is_none() && std::env::args().all(|a| a != "--screenshot") && queue_held,
+        };
+        let view = crate::state::ViewState {
+            timeline: TimelineView::default(),
+            snapping: settings.snapping,
+            fit_pending: false,
+        };
+        let launch = crate::state::Launch {
             bench: bench.map(|(k, o)| Bench::new(k, o)),
             bench_export: None,
-            screenshot: None,
-            max_audio_streams,
-            fit_pending: false,
-            session: crate::session::Session::new(),
-            new_project: Default::default(),
-            tts: Default::default(),
-            bleep: Default::default(),
-            sounds: Default::default(),
-            captions: Default::default(),
-            anim_preview_until: None,
-            silence: Default::default(),
-            freeze: Default::default(),
-            ramp: Default::default(),
-            frame_job: None,
-            generation: 0,
-            media_selected: None,
-            pending_remove: None,
-            pending_track_delete: None,
-            transform_drag: None,
-            shape_drag: None,
-            clip_clipboard: vec![],
-            guide_lines: Vec::new(),
-            zoom_drag: None,
-            camera: None,
-            countdown: None,
-            blur_drag: None,
-            blur_region: 0,
-            eyedropper: None,
-            pick_request: None,
-            zoom_edit_view: true,
-            drawn_zoom: None,
-            drawn_shake: None,
-            drawn_blurs: vec![],
-            drawn_shapes: vec![],
-            drawn_unkeyed: false,
-            grade_bypass: false,
-            color_clipboard: None,
-            drawn_bypass: false,
-            default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
-            offline: vec![],
-            egui_ctx: cc.egui_ctx.clone(),
             bench_autosave: false,
             bench_last_autosave: None,
+            screenshot: None,
+            max_audio_streams,
+            default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
+            gpu_info,
+        };
+        let mut app = Self {
+            theme,
+            player,
+            project: Project::new(
+                void_core::Rational::new(fps.unwrap_or(60), 1),
+                settings.project_width,
+                settings.project_height,
+            ),
+            selection: BTreeSet::new(),
+            history: History::default(),
+            settings,
+            keymap: Keymap::load(),
+            status: None,
+            session: crate::session::Session::new(),
+            generation: 0,
+            offline: vec![],
+            egui_ctx: cc.egui_ctx.clone(),
             dialogs: crate::file_dialog::Dialogs::new(cc.egui_ctx.clone()),
             opener: crate::opener::Opener::new(cc.egui_ctx.clone()),
+            view,
+            preview: crate::state::Preview {
+                renderer: Compositor::new(),
+                texture: None,
+                drawn: Default::default(),
+                grade_bypass: false,
+                show_stats: false,
+                ui_frames: FrameTimer::default(),
+            },
+            tools: Default::default(),
+            jobs,
+            export,
+            windows: Default::default(),
+            panels: Default::default(),
+            launch,
         };
         app.player.set_audio_scrub(app.settings.audio_scrub);
-        app.prefs.started = crate::prefs_ui::Started::of(&app.settings);
+        app.windows.prefs.started = crate::prefs_ui::Started::of(&app.settings);
         app.session.recent_max = app.settings.recent_projects;
         app.session.autosave_interval = app.settings.autosave_interval();
-        if app.bench.is_some() {
-            app.show_stats = true;
+        if app.launch.bench.is_some() {
+            app.preview.show_stats = true;
         } else {
             app.session.recovery = crate::session::scan_recoverable();
             // First run: the welcome flow (never in screenshot runs); otherwise
@@ -370,7 +255,7 @@ impl EditorApp {
                     keymap_exists,
                     app.settings.keymap_choice_stored,
                 ) {
-                    app.onboarding.start(app.keymap.preset(), app.settings.update_check);
+                    app.windows.onboarding.start(app.keymap.preset(), app.settings.update_check);
                 } else {
                     crate::report_ui::offer_last_crash(&mut app);
                 }
@@ -397,20 +282,20 @@ impl EditorApp {
     /// summary to the report module, run the daily update check (see `update`)
     /// and keep its result.
     fn background_checks(&mut self, ctx: &egui::Context) {
-        if self.bench.is_some() || self.screenshot.is_some() {
+        if self.launch.bench.is_some() || self.launch.screenshot.is_some() {
             return;
         }
-        if !self.hw_summary_sent
+        if !self.jobs.hw_summary_sent
             && !void_media::backend::detecting()
             && let Some(d) = void_media::backend::detection()
         {
             crate::report::set_backends(&d.summary());
-            self.hw_summary_sent = true;
+            self.jobs.hw_summary_sent = true;
         }
         // Not while the first-run flow is open: its last screen asks first.
-        let hold = self.onboarding.open;
-        if let Some(done) = self.updates.tick(&mut self.settings, hold, ctx) {
-            self.update_status = Some(crate::update::describe(&done.found));
+        let hold = self.windows.onboarding.open;
+        if let Some(done) = self.jobs.updates.tick(&mut self.settings, hold, ctx) {
+            self.jobs.update_status = Some(crate::update::describe(&done.found));
             if done.changed {
                 self.settings.save();
             }
@@ -425,7 +310,7 @@ impl EditorApp {
         for path in paths {
             match void_engine::probe_source(&path) {
                 Ok(mut src) => {
-                    if let Some(n) = self.max_audio_streams {
+                    if let Some(n) = self.launch.max_audio_streams {
                         src.audio.truncate(n);
                     }
                     if src.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still) {
@@ -435,7 +320,7 @@ impl EditorApp {
                     self.register_media(id);
                     if append {
                         self.project.append_source(id);
-                        self.fit_pending = true;
+                        self.view.fit_pending = true;
                     }
                 }
                 Err(e) => errors.push(format!("{}: {e:#}", path.display())),
@@ -451,11 +336,11 @@ impl EditorApp {
         let no_thumbs = std::env::var_os("VOID_NO_THUMBS").is_some(); // diagnostics
         if !no_thumbs && let Some(v) = &src.video {
             let image = v.kind != void_core::VideoKind::Video;
-            self.thumb_worker.request(id, src.path.clone(), src.duration, image);
+            self.jobs.thumb_worker.request(id, src.path.clone(), src.duration, image);
         }
-        self.proxies.request(src);
+        self.jobs.proxies.request(src);
         for a in &src.audio {
-            self.waveforms.request(id, a.stream, &src.path);
+            self.jobs.waveforms.request(id, a.stream, &src.path);
         }
     }
 
@@ -465,7 +350,7 @@ impl EditorApp {
         if self.project.clips_using(id) == 0 {
             self.remove_source(id);
         } else {
-            self.pending_remove = Some(id);
+            self.windows.pending_remove = Some(id);
         }
     }
 
@@ -473,7 +358,7 @@ impl EditorApp {
     pub fn request_delete_track(&mut self, id: void_core::TrackId) {
         match self.project.track(id) {
             Some(t) if t.clips.is_empty() => self.delete_track(id),
-            Some(_) => self.pending_track_delete = Some(id),
+            Some(_) => self.windows.pending_track_delete = Some(id),
             None => {}
         }
     }
@@ -487,8 +372,8 @@ impl EditorApp {
     pub fn remove_source(&mut self, id: SourceId) {
         let name = self.project.source(id).map(|s| s.name.clone()).unwrap_or_default();
         self.edit("Remove media", |p| p.remove_source(id).is_some());
-        if self.media_selected == Some(id) {
-            self.media_selected = None;
+        if self.panels.media_selected == Some(id) {
+            self.panels.media_selected = None;
         }
         self.status = Some(format!("Removed {name}"));
     }
@@ -621,7 +506,7 @@ impl EditorApp {
     pub(crate) fn zoom_view(&self) -> Option<[f32; 4]> {
         // Recording a camera path shows the whole frame: the pointer must not
         // move the picture it points at.
-        if crate::zoom_ui::editing(self) || self.camera.is_some() || self.countdown.is_some() {
+        if crate::zoom_ui::editing(self) || self.tools.camera.is_some() || self.tools.countdown.is_some() {
             return None;
         }
         self.project.zoom_view_at(self.zoom_time())
@@ -633,8 +518,8 @@ impl EditorApp {
     pub(crate) fn shake_view(&self) -> Option<void_core::ShakeView> {
         if crate::zoom_ui::editing(self)
             || crate::blur_ui::editing(self)
-            || self.camera.is_some()
-            || self.countdown.is_some()
+            || self.tools.camera.is_some()
+            || self.tools.countdown.is_some()
         {
             return None;
         }
@@ -644,10 +529,10 @@ impl EditorApp {
     /// Set the key colour of the selected clips to the preview's pixel at
     /// `at` (fractions of the picture), drawn without keys for this.
     fn pick_key_colour(&mut self, frame: &eframe::Frame, at: [f32; 2]) {
-        let Some(_) = self.eyedropper.take() else { return };
+        let Some(_) = self.tools.eyedropper.take() else { return };
         let Some(rs) = frame.wgpu_render_state() else { return };
-        let Some([w, h]) = self.renderer.output_size() else { return };
-        let Some(data) = self.renderer.read_output(&rs.device, &rs.queue) else { return };
+        let Some([w, h]) = self.preview.renderer.output_size() else { return };
+        let Some(data) = self.preview.renderer.read_output(&rs.device, &rs.queue) else { return };
         let x = ((at[0] * w as f32) as u32).min(w - 1);
         let y = ((at[1] * h as f32) as u32).min(h - 1);
         let i = ((y * w + x) * 4) as usize;
@@ -672,7 +557,7 @@ impl EditorApp {
         match created {
             Some(id) => {
                 self.selection = [id].into_iter().collect();
-                self.blur_region = 0;
+                self.tools.blur_region = 0;
                 self.status = Some(format!(
                     "Blur added at {what}: drag its shape on the preview, set the type and strength in the properties panel"
                 ));
@@ -775,7 +660,7 @@ impl EditorApp {
     /// Which reversed clips are still waiting for their render (the timeline
     /// says "preparing" on them).
     pub(crate) fn refresh_reverse_pending(&mut self) {
-        self.timeline.reverse_pending = self
+        self.view.timeline.reverse_pending = self
             .project
             .tracks
             .iter()
@@ -783,7 +668,7 @@ impl EditorApp {
             .filter(|c| c.reverse)
             .filter(|c| {
                 void_engine::reverse::clip_need(&self.project, c.id)
-                    .is_some_and(|n| self.reverse.status(&n) != void_engine::ReverseStatus::Ready)
+                    .is_some_and(|n| self.jobs.reverse.status(&n) != void_engine::ReverseStatus::Ready)
             })
             .map(|c| c.id)
             .collect();
@@ -794,9 +679,9 @@ impl EditorApp {
         // Forget selected clips that no longer exist.
         prune_selection(&self.project, &mut self.selection);
         self.offline = void_engine::offline_sources(&self.project);
-        self.timeline.offline = self.offline.clone();
+        self.view.timeline.offline = self.offline.clone();
         self.session.touch();
-        self.reverse.request(&self.project);
+        self.jobs.reverse.request(&self.project);
         self.refresh_reverse_pending();
         self.player.set_project(Arc::new(self.project.clone()));
     }
@@ -870,7 +755,7 @@ impl EditorApp {
     /// Save the export dialog's settings (folder, name, options) to
     /// `settings.toml` if they changed, so they survive a restart.
     pub fn remember_export_settings(&mut self) {
-        let prefs = self.export.prefs();
+        let prefs = self.export.dialog.prefs();
         if prefs != self.settings.export {
             self.settings.export = prefs;
             self.settings.save();
@@ -880,13 +765,13 @@ impl EditorApp {
     /// Change the proxy resolution (saved): existing proxies at other
     /// resolutions are deleted and regenerated.
     pub fn set_proxy_resolution(&mut self, res: void_engine::ProxyResolution) {
-        if res == self.proxies.resolution() {
+        if res == self.jobs.proxies.resolution() {
             return;
         }
-        self.proxies.set_resolution(res);
+        self.jobs.proxies.set_resolution(res);
         self.settings.set_proxy_resolution(res);
         self.settings.save();
-        self.proxy_changes = None;
+        self.jobs.proxy_changes = None;
         self.status = Some(format!("Proxy quality {}: regenerating proxies", res.label()));
     }
 
@@ -900,9 +785,9 @@ impl EditorApp {
 
     /// Switch between proxies and originals (e.g. to check full quality while playing).
     pub fn toggle_proxies(&mut self) {
-        self.use_proxies = !self.use_proxies;
-        self.proxy_changes = None; // push on the next frame
-        self.status = Some(format!("Proxies {}", if self.use_proxies { "on" } else { "off (originals)" }));
+        self.jobs.use_proxies = !self.jobs.use_proxies;
+        self.jobs.proxy_changes = None; // push on the next frame
+        self.status = Some(format!("Proxies {}", if self.jobs.use_proxies { "on" } else { "off (originals)" }));
     }
 
     pub fn run(&mut self, action: Action, ctx: &egui::Context) {
@@ -917,7 +802,7 @@ impl EditorApp {
         let at = self.player.position();
         // While a camera take records, the record key, Space and Esc stop it
         // and every other action waits.
-        if self.camera.is_some() {
+        if self.tools.camera.is_some() {
             if matches!(action, Action::RecordCamera | Action::PlayPause | Action::Deselect) {
                 crate::camera_ui::stop(self, true);
             }
@@ -925,7 +810,7 @@ impl EditorApp {
         }
         // A countdown: Esc, Space or either record action cancels it; every
         // other action waits.
-        if self.countdown.is_some() {
+        if self.tools.countdown.is_some() {
             if matches!(
                 action,
                 Action::RecordCamera | Action::RecordCameraCountdown | Action::PlayPause | Action::Deselect
@@ -949,11 +834,11 @@ impl EditorApp {
                 }
             }
             Action::WelcomeTour => {
-                self.onboarding.start(self.keymap.preset(), self.settings.update_check);
+                self.windows.onboarding.start(self.keymap.preset(), self.settings.update_check);
             }
-            Action::ReportBug => self.report.open_bug(),
+            Action::ReportBug => self.windows.report.open_bug(),
             Action::KeymapPresets => {
-                self.welcome = crate::keymap_presets::Welcome { open: true, pick: self.keymap.preset() };
+                self.windows.welcome = crate::keymap_presets::Welcome { open: true, pick: self.keymap.preset() };
             }
             Action::StepBack => self.player.step(-1),
             Action::StepForward => self.player.step(1),
@@ -999,8 +884,8 @@ impl EditorApp {
                 self.edit("Ripple trim end", |p| p.trim(id, Edge::End, at, true) != Time::ZERO);
             }
             // Delete with a media item selected (and no clips): remove the media.
-            Action::Delete if self.selection.is_empty() && self.media_selected.is_some() => {
-                if let Some(id) = self.media_selected {
+            Action::Delete if self.selection.is_empty() && self.panels.media_selected.is_some() => {
+                if let Some(id) = self.panels.media_selected {
                     self.request_remove_source(id);
                 }
             }
@@ -1027,11 +912,11 @@ impl EditorApp {
             Action::CopyClips => self.copy_clips(),
             Action::PasteClips => self.paste_clips(),
             Action::DuplicateClips => self.duplicate_clips(),
-            Action::TextToSpeech => self.tts.open(),
+            Action::TextToSpeech => self.windows.tts.open(),
             Action::GenerateCaptions => self.open_captions(),
             Action::RemoveCaptions => self.remove_captions(),
             Action::RemoveSilence => self.open_silence(),
-            Action::AddBleep => self.bleep.open(),
+            Action::AddBleep => self.windows.bleep.open(),
             Action::BleepSelection => self.bleep_selection(),
             Action::AddZoom => self.add_zoom(),
             Action::AddBlur => self.add_blur(),
@@ -1042,8 +927,8 @@ impl EditorApp {
             Action::PasteColor => self.paste_color(),
             Action::ToggleColorBypass => self.toggle_color_bypass(),
             Action::ToggleZoomEditView => {
-                self.zoom_edit_view = !self.zoom_edit_view;
-                self.zoom_drag = None;
+                self.tools.zoom_edit_view = !self.tools.zoom_edit_view;
+                self.tools.zoom_drag = None;
             }
             Action::SpeedUp | Action::SpeedDown | Action::SpeedReset => {
                 let ids = self.speed_targets();
@@ -1083,8 +968,8 @@ impl EditorApp {
             }
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),
-            Action::ToggleHistory => self.show_history = !self.show_history,
-            Action::ToggleQueue => self.show_queue = !self.show_queue,
+            Action::ToggleHistory => self.windows.show_history = !self.windows.show_history,
+            Action::ToggleQueue => self.export.show_queue = !self.export.show_queue,
             Action::SelectAll => {
                 self.selection = self.project.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()
             }
@@ -1092,10 +977,10 @@ impl EditorApp {
             Action::ToggleProxies => self.toggle_proxies(),
             Action::ToggleAudioScrub => self.toggle_audio_scrub(),
             Action::ToggleSnap => {
-                self.snapping = !self.snapping;
-                self.settings.snapping = self.snapping;
+                self.view.snapping = !self.view.snapping;
+                self.settings.snapping = self.view.snapping;
                 self.settings.save();
-                self.status = Some(format!("Snapping {}", if self.snapping { "on" } else { "off" }));
+                self.status = Some(format!("Snapping {}", if self.view.snapping { "on" } else { "off" }));
             }
             Action::ToggleGuides => {
                 self.settings.smart_guides = !self.settings.smart_guides;
@@ -1103,15 +988,15 @@ impl EditorApp {
                 let on = if self.settings.smart_guides { "on" } else { "off" };
                 self.status = Some(format!("Smart guides {on} (hold Alt while dragging to skip them)"));
             }
-            Action::ZoomIn => self.timeline.zoom_keyboard(1.5, at),
-            Action::ZoomOut => self.timeline.zoom_keyboard(1.0 / 1.5, at),
-            Action::ZoomFit => self.timeline.fit(self.player.duration()),
-            Action::CheatSheet => self.show_cheat_sheet = !self.show_cheat_sheet,
+            Action::ZoomIn => self.view.timeline.zoom_keyboard(1.5, at),
+            Action::ZoomOut => self.view.timeline.zoom_keyboard(1.0 / 1.5, at),
+            Action::ZoomFit => self.view.timeline.fit(self.player.duration()),
+            Action::CheatSheet => self.windows.show_cheat_sheet = !self.windows.show_cheat_sheet,
             Action::Preferences => {
-                self.prefs.toggle();
-                self.shortcuts.cancel();
+                self.windows.prefs.toggle();
+                self.windows.shortcuts.cancel();
             }
-            Action::ToggleStats => self.show_stats = !self.show_stats,
+            Action::ToggleStats => self.preview.show_stats = !self.preview.show_stats,
             Action::ResetStats => self.player.reset_stats(),
             Action::ReloadTheme => {
                 self.reload_theme(ctx);
@@ -1128,7 +1013,7 @@ impl EditorApp {
             Action::SaveAs => {
                 self.save_as(None);
             }
-            Action::Export => self.export.open = true,
+            Action::Export => self.export.dialog.open = true,
             Action::FreezeFrame => crate::frames::open_freeze(self),
             Action::SpeedRamp => crate::ramp_ui::open(self),
             Action::RemoveRamp => {
@@ -1182,7 +1067,7 @@ impl EditorApp {
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         // The shortcuts window is waiting for a key to bind: nothing else may react to it.
-        if ctx.egui_wants_keyboard_input() || self.shortcuts.capturing() {
+        if ctx.egui_wants_keyboard_input() || self.windows.shortcuts.capturing() {
             return;
         }
         let actions = ctx.input(|i| self.keymap.triggered(i));
@@ -1199,9 +1084,9 @@ impl eframe::App for EditorApp {
         self.session.shutdown();
         self.remember_export_settings();
         // A running queued export stops (partial file removed) and stays queued.
-        self.queue.shutdown(std::time::Duration::from_secs(5));
+        self.export.queue.shutdown(std::time::Duration::from_secs(5));
         // Never leave a partial export behind (cleanup_stale is the backstop).
-        if let Some(job) = &self.export.job
+        if let Some(job) = &self.export.dialog.job
             && !job.finished()
             && !job.cancel_and_wait(std::time::Duration::from_secs(5))
         {
@@ -1252,24 +1137,24 @@ impl eframe::App for EditorApp {
             }
             None => {}
         }
-        self.thumbs.ingest(&ctx, &self.thumb_worker);
+        self.jobs.thumbs.ingest(&ctx, &self.jobs.thumb_worker);
         // Hand newly ready proxies to the player.
-        let changes = self.proxies.changes();
-        if self.proxy_changes != Some(changes) {
-            self.proxy_changes = Some(changes);
-            self.player.set_proxies(self.proxies.ready(), self.use_proxies);
+        let changes = self.jobs.proxies.changes();
+        if self.jobs.proxy_changes != Some(changes) {
+            self.jobs.proxy_changes = Some(changes);
+            self.player.set_proxies(self.jobs.proxies.ready(), self.jobs.use_proxies);
         }
         // …and newly finished reversed renders.
-        let changes = self.reverse.changes();
-        if self.reverse_changes != Some(changes) {
-            self.reverse_changes = Some(changes);
-            self.player.set_reversed(self.reverse.ready());
+        let changes = self.jobs.reverse.changes();
+        if self.jobs.reverse_changes != Some(changes) {
+            self.jobs.reverse_changes = Some(changes);
+            self.player.set_reversed(self.jobs.reverse.ready());
             self.refresh_reverse_pending();
         }
 
-        if let Some(b) = &mut self.bench {
+        if let Some(b) = &mut self.launch.bench {
             if b.before_update(&mut self.player) {
-                if self.bench_autosave {
+                if self.launch.bench_autosave {
                     let s = self.session.autosave_stats();
                     println!(
                         "  autosaves during bench: {} writes, {:.0} KB each, write time last {:.1} ms / max {:.1} ms (background thread){}",
@@ -1279,9 +1164,9 @@ impl eframe::App for EditorApp {
                         s.max_ms,
                         s.error.map(|e| format!(", ERROR {e}")).unwrap_or_default()
                     );
-                    self.bench_autosave = false; // report once
+                    self.launch.bench_autosave = false; // report once
                 }
-                if let Some(job) = self.export.job.as_ref().filter(|j| !j.finished()) {
+                if let Some(job) = self.export.dialog.job.as_ref().filter(|j| !j.finished()) {
                     let p = job.progress.lock();
                     println!(
                         "  export during bench: {:?}, {}/{} frames, {:.0} frames/s, encoder {}",
@@ -1294,7 +1179,9 @@ impl eframe::App for EditorApp {
                     drop(p);
                     job.cancel_and_wait(std::time::Duration::from_secs(5));
                 }
-                if let Some(j) = self.queue.jobs().iter().find(|j| j.status == void_engine::queue::JobStatus::Running) {
+                if let Some(j) =
+                    self.export.queue.jobs().iter().find(|j| j.status == void_engine::queue::JobStatus::Running)
+                {
                     let p = j.progress.as_ref().map(|p| p.lock().clone());
                     if let Some(p) = p {
                         println!(
@@ -1308,17 +1195,22 @@ impl eframe::App for EditorApp {
                     }
                 }
                 if bench_queue() {
-                    self.queue.cancel_all_and_clear(std::time::Duration::from_secs(5));
+                    self.export.queue.cancel_all_and_clear(std::time::Duration::from_secs(5));
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if b.is_started()
-                && let Some(path) = self.bench_export.take()
+                && let Some(path) = self.launch.bench_export.take()
             {
                 let project = self.player.project().clone();
                 if bench_queue() {
-                    crate::export_ui::start_bench_queued(&mut self.export, &mut self.queue, &project, path);
+                    crate::export_ui::start_bench_queued(
+                        &mut self.export.dialog,
+                        &mut self.export.queue,
+                        &project,
+                        path,
+                    );
                 } else {
-                    crate::export_ui::start_bench(&mut self.export, project, path, &ctx);
+                    crate::export_ui::start_bench(&mut self.export.dialog, project, path, &ctx);
                 }
             }
             ctx.request_repaint();
@@ -1330,26 +1222,26 @@ impl eframe::App for EditorApp {
         // focus view while paused).
         let new_picture = self.player.update();
         // Picking a key colour shows the picture as it is, without keys and blurs.
-        let unkeyed = self.eyedropper.is_some();
+        let unkeyed = self.tools.eyedropper.is_some();
         let blurs = if unkeyed { vec![] } else { self.blur_passes() };
         let shapes = if unkeyed { vec![] } else { self.project.shapes_at(self.zoom_time()) };
         if new_picture
-            || zoom != self.drawn_zoom
-            || shake != self.drawn_shake
-            || blurs != self.drawn_blurs
-            || shapes != self.drawn_shapes
-            || unkeyed != self.drawn_unkeyed
-            || self.grade_bypass != self.drawn_bypass
+            || zoom != self.preview.drawn.zoom
+            || shake != self.preview.drawn.shake
+            || blurs != self.preview.drawn.blurs
+            || shapes != self.preview.drawn.shapes
+            || unkeyed != self.preview.drawn.unkeyed
+            || self.preview.grade_bypass != self.preview.drawn.bypass
         {
-            self.drawn_zoom = zoom;
-            self.drawn_shake = shake;
-            self.drawn_unkeyed = unkeyed;
-            self.drawn_bypass = self.grade_bypass;
+            self.preview.drawn.zoom = zoom;
+            self.preview.drawn.shake = shake;
+            self.preview.drawn.unkeyed = unkeyed;
+            self.preview.drawn.bypass = self.preview.grade_bypass;
             let (w, h) = (self.project.width, self.project.height);
             let shown = self.player.layers();
             upload(
-                &mut self.renderer,
-                &mut self.texture,
+                &mut self.preview.renderer,
+                &mut self.preview.texture,
                 frame,
                 &shown,
                 zoom,
@@ -1357,29 +1249,29 @@ impl eframe::App for EditorApp {
                 &blurs,
                 &shapes,
                 unkeyed,
-                self.grade_bypass,
+                self.preview.grade_bypass,
                 w,
                 h,
             );
             if let Some(rs) = frame.wgpu_render_state() {
                 // Before the first transition plays, not during it.
-                self.renderer.prepare_pairs(&rs.device, &self.player.transition_slots());
+                self.preview.renderer.prepare_pairs(&rs.device, &self.player.transition_slots());
             }
-            self.drawn_blurs = blurs;
-            self.drawn_shapes = shapes;
-            if let (Some(b), Some(t)) = (&mut self.bench, self.player.shown_time()) {
+            self.preview.drawn.blurs = blurs;
+            self.preview.drawn.shapes = shapes;
+            if let (Some(b), Some(t)) = (&mut self.launch.bench, self.player.shown_time()) {
                 b.on_presented(&self.player, t);
             }
         }
-        if let Some(at) = self.pick_request.take() {
+        if let Some(at) = self.tools.pick_request.take() {
             self.pick_key_colour(frame, at);
             ctx.request_repaint();
         }
         if self.player.is_playing() {
             ctx.request_repaint();
         }
-        if std::mem::take(&mut self.fit_pending) {
-            self.timeline.request_fit(self.project.duration());
+        if std::mem::take(&mut self.view.fit_pending) {
+            self.view.timeline.request_fit(self.project.duration());
         }
 
         // Bars and the timeline span the window; the side panels flank the preview.
@@ -1400,20 +1292,20 @@ impl eframe::App for EditorApp {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let project = self.player.project().clone();
-                self.timeline.transition_length = self.transition_length();
-                self.timeline.fade_length = self.fade_length();
-                self.timeline.show(
+                self.view.timeline.transition_length = self.transition_length();
+                self.view.timeline.fade_length = self.fade_length();
+                self.view.timeline.show(
                     ui,
                     &self.theme,
                     &project,
                     &mut self.player,
                     &mut self.selection,
-                    &self.thumbs,
-                    &self.waveforms,
-                    self.snapping,
+                    &self.jobs.thumbs,
+                    &self.jobs.waveforms,
+                    self.view.snapping,
                 )
             });
-        self.onboarding.rects.timeline = Some(timeline_panel.response.rect);
+        self.windows.onboarding.rects.timeline = Some(timeline_panel.response.rect);
         let action = timeline_panel.inner;
         match action {
             Some(TimelineAction::AddTrack(kind)) => self.edit("Add track", |p| {
@@ -1429,14 +1321,14 @@ impl eframe::App for EditorApp {
             Some(TimelineAction::Live { label, project, done }) => self.apply_live(label, project, done),
             None => {}
         }
-        if (self.bench.is_none() || bench_queue()) && self.screenshot.is_none() {
+        if (self.launch.bench.is_none() || bench_queue()) && self.launch.screenshot.is_none() {
             let wake = ctx.clone();
-            self.queue.update(self.export.busy(), move || wake.request_repaint());
+            self.export.queue.update(self.export.dialog.busy(), move || wake.request_repaint());
         }
         crate::export_ui::show(self, &ctx);
         crate::queue_ui::show(self, &ctx);
         // Bench and screenshot runs quit without asking.
-        let prompts = self.bench.is_none() && self.screenshot.is_none();
+        let prompts = self.launch.bench.is_none() && self.launch.screenshot.is_none();
         crate::new_project::show(self, &ctx);
         crate::tts::show(self, &ctx);
         crate::bleep::show(self, &ctx);
@@ -1449,26 +1341,26 @@ impl eframe::App for EditorApp {
         crate::panels::remove_media_prompt(self, &ctx);
         crate::panels::delete_track_prompt(self, &ctx);
         crate::session::show(self, &ctx, prompts);
-        if self.bench_autosave && self.bench.as_ref().is_some_and(|b| b.is_started()) {
+        if self.launch.bench_autosave && self.launch.bench.as_ref().is_some_and(|b| b.is_started()) {
             // Bench: an edit-equivalent change and an autosave every second.
-            if self.bench_last_autosave.is_none_or(|t| t.elapsed().as_secs_f64() >= 1.0) {
-                self.bench_last_autosave = Some(Instant::now());
+            if self.launch.bench_last_autosave.is_none_or(|t| t.elapsed().as_secs_f64() >= 1.0) {
+                self.launch.bench_last_autosave = Some(Instant::now());
                 self.session.touch();
                 self.autosave_now();
             }
-        } else if self.screenshot.is_none() {
+        } else if self.launch.screenshot.is_none() {
             self.autosave_tick(&ctx);
         }
-        let mut open = self.show_cheat_sheet;
-        if self.shortcuts.show(&ctx, &mut open, &mut self.keymap, &self.theme) {
-            self.prefs.open_at(crate::prefs_ui::Section::Keyboard);
+        let mut open = self.windows.show_cheat_sheet;
+        if self.windows.shortcuts.show(&ctx, &mut open, &mut self.keymap, &self.theme) {
+            self.windows.prefs.open_at(crate::prefs_ui::Section::Keyboard);
         }
         crate::prefs_ui::show(self, &ctx);
         crate::keymap_presets::welcome(self, &ctx);
         crate::onboarding::show(self, &ctx);
         crate::report_ui::show(self, &ctx);
         self.background_checks(&ctx);
-        self.show_cheat_sheet = open;
+        self.windows.show_cheat_sheet = open;
         egui::Panel::bottom("transport")
             .exact_size(crate::style::TOOL_BAR_H)
             .frame(bar(panel_fill))
@@ -1488,13 +1380,13 @@ impl eframe::App for EditorApp {
             .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
             .show(ui, |ui| self.preview(ui));
         // Where the welcome tour points (a rectangle each, one frame old at most).
-        self.onboarding.rects.media = Some(media.response.rect);
-        self.onboarding.rects.properties = Some(properties.response.rect);
-        self.onboarding.rects.preview = Some(preview.response.rect);
+        self.windows.onboarding.rects.media = Some(media.response.rect);
+        self.windows.onboarding.rects.properties = Some(properties.response.rect);
+        self.windows.onboarding.rects.preview = Some(preview.response.rect);
 
-        let continuous = self.player.is_playing() || self.bench.is_some();
-        self.ui_frames.end_frame(frame_start, continuous);
-        if let Some(b) = &mut self.bench {
+        let continuous = self.player.is_playing() || self.launch.bench.is_some();
+        self.preview.ui_frames.end_frame(frame_start, continuous);
+        if let Some(b) = &mut self.launch.bench {
             b.record_work(frame_start.elapsed());
         }
     }
@@ -1502,12 +1394,12 @@ impl eframe::App for EditorApp {
 
 impl EditorApp {
     fn preview(&mut self, ui: &mut egui::Ui) {
-        if self.project.sources.is_empty() && self.session.path.is_none() && self.bench.is_none() {
+        if self.project.sources.is_empty() && self.session.path.is_none() && self.launch.bench.is_none() {
             crate::session::start_screen(self, ui);
             return;
         }
         let canvas = self.preview_picture(ui);
-        if self.bench.is_none() {
+        if self.launch.bench.is_none() {
             crate::preview_handles::show(self, ui, canvas);
         }
     }
@@ -1520,7 +1412,7 @@ impl EditorApp {
         let (w, h) = (self.project.width as f32, self.project.height as f32);
         let scale = (area.width() / w).min(area.height() / h);
         let rect = Rect::from_center_size(area.center(), Vec2::new(w, h) * scale);
-        match self.texture.filter(|_| self.player.has_picture()) {
+        match self.preview.texture.filter(|_| self.player.has_picture()) {
             Some(id) => {
                 painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), crate::theme::NO_TINT);
             }
@@ -1540,7 +1432,7 @@ impl EditorApp {
         }
         // Not full quality? Say so (proxy frames: scrubbing, or heavy sources in playback).
         if self.player.showing_proxy() {
-            let label = format!("proxy {}", self.proxies.resolution().label());
+            let label = format!("proxy {}", self.jobs.proxies.resolution().label());
             let galley = painter.layout_no_wrap(label, crate::style::semibold(crate::style::TEXT_MICRO), r.text);
             let pos = rect.right_top() + Vec2::new(-galley.size().x - 14.0, 10.0);
             // A small tag: same fill, outline and radius as the other overlays.
@@ -1554,7 +1446,7 @@ impl EditorApp {
             );
             painter.galley(pos, galley, r.proxy_building);
         }
-        if self.show_stats {
+        if self.preview.show_stats {
             let text = self.stats_text();
             let pos = area.left_top() + Vec2::new(8.0, 8.0);
             let galley = painter.layout_no_wrap(text, crate::style::mono(crate::style::TEXT_SMALL), r.text);
@@ -1575,7 +1467,7 @@ impl EditorApp {
         let s = self.player.stats();
         let shown = match self.player.current_frame() {
             Some(f) if f.proxy => {
-                format!("frame {}×{} (proxy {})", f.width, f.height, self.proxies.resolution().label())
+                format!("frame {}×{} (proxy {})", f.width, f.height, self.jobs.proxies.resolution().label())
             }
             Some(f) => format!("frame {}×{} (original)", f.width, f.height),
             None => "no frame".into(),
@@ -1604,7 +1496,7 @@ impl EditorApp {
             s.cache_frames,
             s.cache_mb,
             s.cache_hits,
-            self.ui_frames.summary(),
+            self.preview.ui_frames.summary(),
         )
     }
 }
@@ -1703,7 +1595,7 @@ fn upload(
 /// continuously (playing); when paused egui sleeps until the next input event,
 /// so intervals there are idle time and are not counted.
 #[derive(Default)]
-struct FrameTimer {
+pub(crate) struct FrameTimer {
     window_start: Option<Instant>,
     last_end: Option<Instant>,
     work: Vec<f64>,
