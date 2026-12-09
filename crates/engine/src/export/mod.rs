@@ -41,7 +41,7 @@ pub use settings::{
 pub use video::{FrameImage, render_frame, render_frame_with};
 
 use audio::{encode_audio_only, render_audio};
-use process::{register, spawn_job, unregister, with_cleanup, work_dir};
+use process::{begin_job, spawn_job, unregister, with_cleanup, work_dir};
 use verify::encode_video_file;
 
 use anyhow::{Context, Result, bail};
@@ -249,11 +249,10 @@ fn run(
     }
     std::fs::create_dir_all(work_dir())?;
     let partial = partial_path(&s.path);
-    register(&partial);
     static JOBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let job = JOBS.fetch_add(1, Ordering::Relaxed);
     let tmp = work_dir().join(format!("{}-{job}", std::process::id()));
-    std::fs::create_dir_all(&tmp)?;
+    begin_job(&partial, &tmp)?;
     let result = with_cleanup(&partial, &tmp, || {
         // 1. Audio.
         progress.lock().phase = Phase::Audio;

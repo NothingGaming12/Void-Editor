@@ -91,6 +91,15 @@ pub(super) fn register(path: &Path) {
     write_registry(list);
 }
 
+/// Start a job's files: create its temp folder `tmp`, then register its
+/// `partial`. A folder that can't be created fails the export before
+/// anything is registered, so no stale entry is left (audit bug 24).
+pub(super) fn begin_job(partial: &Path, tmp: &Path) -> Result<()> {
+    std::fs::create_dir_all(tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    register(partial);
+    Ok(())
+}
+
 pub(super) fn unregister(path: &Path) {
     let _lock = registry_lock();
     let Ok(list) = std::fs::read_to_string(registry()) else { return };
@@ -271,6 +280,29 @@ mod tests {
     use super::super::{AudioFormat, Container, ExportJob, Framing, Preset};
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_temp_folder_that_cannot_be_made_registers_nothing() {
+        let dir = scratch("begin-job");
+        // A file where the folder should go: creating it fails.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"").unwrap();
+        let partial = dir.join(format!("x-{}.partial.mp4", std::process::id()));
+        let listed = || {
+            std::fs::read_to_string(registry())
+                .unwrap_or_default()
+                .lines()
+                .any(|l| l.ends_with(&*partial.to_string_lossy()))
+        };
+        assert!(begin_job(&partial, &blocker.join("tmp")).is_err());
+        assert!(!listed(), "no registry entry for a job that never started");
+        // A folder that can be made: registered until unregistered.
+        assert!(begin_job(&partial, &dir.join("tmp")).is_ok());
+        assert!(listed());
+        unregister(&partial);
+        assert!(!listed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn encoder_arguments() {

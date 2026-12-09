@@ -44,7 +44,7 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 21 | Remove silence: cut edges moved by a frame between FFmpeg releases (envelope anchored at the first decoded timestamp) **(fixed, fix-ffmpeg-9-1)** | S4 | Certain across FFmpeg 9.0/9.1 | S | Verified (ran), found 2026-12-05 |
 | 22 | Audio up to 21.3 ms early after every seek and cut with FFmpeg 9.0 (first AAC frame after a seek dropped; the renderer assumes the chunk starts at the target) **(fixed, fix-ffmpeg-9-1)** | S2 | Certain with FFmpeg 9.0 libraries; not with 9.1 | S | Verified (ran), found 2026-12-05 |
 | 23 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing **(fixed, fix-bug-batch-2)** | S2 | Likely for MKV + AAC | S | Verified (ran) |
-| 24 | The export registry keeps an entry when the temp folder can't be created | S4 | Very low | S | Reading |
+| 24 | The export registry keeps an entry when the temp folder can't be created **(fixed, fix-bug-batch-2)** | S4 | Very low | S | Reading |
 | 25 | Dropping a media-list item on the timeline does nothing: the sound-drop check runs first and egui's `dnd_release_payload` takes the payload whatever its type **(fixed, refactor-timeline)** | S3 | Certain (every media drop since the Sounds tab, #31) | S | Verified (ran), found 2026-12-09 |
 | 26 | Tracks a clip drag created (past the last track) stay forever once empty **(fixed, fix-bug-batch-2)** | S3 | Certain (every drag back up) | S | Verified (ran), found 2026-12-09 |
 | 27 | Dragging a clip between video tracks lands one track off (V2 onto V1 stays on V2): `track_deltas` counted one lane row, not the zoom, blur and shake rows **(fixed, fix-bug-batch-2)** | S3 | Certain with 2+ video tracks | S | Verified (ran), found 2026-12-09 |
@@ -207,6 +207,7 @@ Found while moving the code in R8; not fixed there (structural refactor only).
 - **Where:** `export/mod.rs` (`run`): `register(&partial)` runs before `std::fs::create_dir_all(&tmp)?`, and that `?` returns before `with_cleanup` and `unregister`.
 - **Effect:** the `<pid>\t<partial>` line stays in `in-progress.txt` until the next start (`cleanup_stale` then tries to remove a partial that was never written). Harmless, but the registry is wrong for the rest of the session.
 - **Fix (S):** create the temp folder before `register`, or unregister on that error.
+- **Fixed (fix-bug-batch-2):** `export::process::begin_job` creates the temp folder first and registers the partial only once it exists. Test: `export::process::tests::a_temp_folder_that_cannot_be_made_registers_nothing` (fails with the old order).
 
 ### 25. Media-list drops on the timeline are lost (S3, verified, fixed)
 Found while adding drop tests in the timeline refactor (R7); fixed there with a one-line guard because it is one line and obvious.
