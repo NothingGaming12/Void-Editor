@@ -310,7 +310,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         egui::Grid::new("tts-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(RichText::new("Voice").color(r.text_hint));
             let label = d.voices.iter().find(|v| v.id == d.voice).map_or_else(|| d.voice.clone(), Voice::label);
-            egui::ComboBox::from_id_salt("tts-voice").width(300.0).selected_text(label).show_ui(ui, |ui| {
+            crate::widgets::combo("tts-voice").width(300.0).selected_text(label).show_ui(ui, |ui| {
                 for v in &d.voices {
                     ui.selectable_value(&mut d.voice, v.id.clone(), v.label());
                 }

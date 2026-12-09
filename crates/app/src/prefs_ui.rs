@@ -865,11 +865,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     egui::Window::new("Preferences")
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
-        .open(&mut open)
+        .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(PREFS_SIZE)
+        .fixed_size(PREFS_SIZE + Vec2::new(0.0, crate::widgets::WINDOW_TITLE_H))
         .show(ctx, |ui| {
+            crate::widgets::window_title(ui, "Preferences", &mut open);
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(NAV_W, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(NAV_W);
@@ -1138,7 +1139,7 @@ fn combo<T: PartialEq + Clone>(
 ) -> Option<T> {
     let label = options.iter().find(|(v, _)| v == current).map_or_else(|| "Custom".to_string(), |(_, l)| l.clone());
     let mut picked = None;
-    egui::ComboBox::from_id_salt(id).selected_text(label).width(width).show_ui(ui, |ui| {
+    crate::widgets::combo(id).selected_text(label).width(width).show_ui(ui, |ui| {
         for (v, l) in options {
             if ui.selectable_label(v == current, l).clicked() && v != current {
                 picked = Some(v.clone());
@@ -1435,7 +1436,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             let mut v = s.caption_language.clone();
             let auto = v == "auto";
             let mut a = auto;
-            if ui.checkbox(&mut a, "Automatic").changed() {
+            if crate::widgets::checkbox(ui, &mut a, "Automatic").changed() {
                 v = if a { "auto".into() } else { "en".into() };
             }
             if !a {
@@ -1518,7 +1519,7 @@ fn toggle(
     set: impl FnOnce(&mut Settings, bool),
 ) {
     let mut v = value;
-    if ui.checkbox(&mut v, text).changed() {
+    if crate::widgets::checkbox(ui, &mut v, text).changed() {
         change(app, ctx, |s| set(s, v));
     }
 }

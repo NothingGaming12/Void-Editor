@@ -837,7 +837,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ],
                 );
                 ui.separator();
-                ui.menu_button("Add", |ui| {
+                crate::widgets::submenu(ui, "Add", |ui| {
                     entries(
                         ui,
                         app,
@@ -859,7 +859,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         ],
                     );
                 });
-                ui.menu_button("Clip", |ui| {
+                crate::widgets::submenu(ui, "Clip", |ui| {
                     entries(
                         ui,
                         app,
@@ -1097,7 +1097,9 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.label(small(format!("{}×{} · {} fps", p.width, p.height, p.frame_rate), r.text_hint));
             if let Some(release) = crate::update::notice(&app.settings) {
                 // Quiet: a link and a way to hide it. Opens the release page; never downloads.
-                if ui.small_button("×").on_hover_text("Hide this notice").clicked() {
+                let hide =
+                    crate::icons::button(ui, crate::icons::Icon::Close, 16.0, r.text_hint, r.text, "Hide this notice");
+                if hide.clicked() {
                     app.settings.update_dismissed = release.tag.clone();
                     app.settings.save();
                 }

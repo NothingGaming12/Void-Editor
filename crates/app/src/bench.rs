@@ -72,6 +72,49 @@ pub struct Bench {
     paused: Option<(Instant, bool)>,
     played_stats: Option<(f64, String)>,
     done: bool,
+    /// The effects in force (design system), printed with the UI numbers.
+    pub effects: crate::design::Effects,
+    /// The icon cache's counters, updated every frame; the first reading
+    /// after measurement starts is kept to show what the run rasterized.
+    pub icons: Option<crate::icons::cache::Stats>,
+    icons_at_start: Option<crate::icons::cache::Stats>,
+    gpu: GpuBusy,
+}
+
+/// GPU utilisation sampled from the kernel while the bench runs (amdgpu's
+/// `gpu_busy_percent`; other drivers: not reported). Busy % times the
+/// frame interval is the GPU time per UI frame, all work included (UI and
+/// preview compositing), without needing timestamp queries on the
+/// window's device.
+#[derive(Default)]
+struct GpuBusy {
+    path: Option<Option<std::path::PathBuf>>,
+    last: Option<Instant>,
+    samples: Vec<f64>,
+}
+
+impl GpuBusy {
+    fn sample(&mut self) {
+        let path = self.path.get_or_insert_with(|| {
+            let dir = std::fs::read_dir("/sys/class/drm").ok()?;
+            let mut found: Vec<_> =
+                dir.flatten().map(|e| e.path().join("device/gpu_busy_percent")).filter(|p| p.exists()).collect();
+            found.sort();
+            found.into_iter().next()
+        });
+        let Some(path) = path.as_ref() else { return };
+        if self.last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        if let Some(v) = std::fs::read_to_string(path).ok().and_then(|s| s.trim().parse::<f64>().ok()) {
+            self.samples.push(v);
+        }
+    }
+
+    fn average(&self) -> Option<f64> {
+        (!self.samples.is_empty()).then(|| self.samples.iter().sum::<f64>() / self.samples.len() as f64)
+    }
 }
 
 impl Bench {
@@ -96,6 +139,10 @@ impl Bench {
             paused: None,
             played_stats: None,
             done: false,
+            effects: Default::default(),
+            icons: None,
+            icons_at_start: None,
+            gpu: GpuBusy::default(),
         }
     }
 
@@ -107,8 +154,12 @@ impl Bench {
     /// Time spent inside one `ui()` call.
     pub fn record_work(&mut self, d: Duration) {
         if self.started.is_some() && !self.done {
+            if self.icons_at_start.is_none() {
+                self.icons_at_start = self.icons;
+            }
             self.work.push(d);
             self.window.work_max = self.window.work_max.max(d);
+            self.gpu.sample();
         }
     }
 
@@ -394,6 +445,26 @@ impl Bench {
                 ms(self.ui_dt[n - 1]),
                 over(20.0),
                 over(33.0)
+            );
+        }
+        let e = self.effects;
+        println!("  effects: quality {}{}", e.quality.label(), if e.reduce_motion { ", reduced motion" } else { "" });
+        if let (Some(a), Some(b)) = (self.icons_at_start, self.icons) {
+            // Icons are rasterized once per (icon, size); a playing run should add none.
+            println!(
+                "  icons: {} rasterized during the run, {} cache hits, {} cached in {} atlas page(s)",
+                b.rasterized - a.rasterized,
+                b.hits - a.hits,
+                b.cached,
+                b.pages
+            );
+        }
+        if let Some(busy) = self.gpu.average() {
+            let interval = if n > 0 { self.ui_dt.iter().map(|d| ms(*d)).sum::<f64>() / n as f64 } else { 0.0 };
+            println!(
+                "  GPU busy avg {busy:.1}% ({} samples) = about {:.2} ms of GPU time per UI frame",
+                self.gpu.samples.len(),
+                busy / 100.0 * interval
             );
         }
         self.work.sort();

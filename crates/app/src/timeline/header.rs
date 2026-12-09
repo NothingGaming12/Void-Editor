@@ -80,11 +80,15 @@ impl TimelineView {
                     .max_rect(header.shrink2(Vec2::new(4.0, 2.0)))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            child.spacing_mut().button_padding = Vec2::new(4.0, 0.0);
-            if child.small_button("+ Audio").on_hover_text("Add an audio track").clicked() {
+            child.spacing_mut().item_spacing.x = 2.0;
+            child.spacing_mut().interact_size.y = 18.0;
+            let add = |ui: &mut egui::Ui, text: &str, tip: &'static str| {
+                crate::widgets::icon_text_chip(ui, theme, crate::icons::Icon::Plus, text, || tip.to_string())
+            };
+            if add(&mut child, "Audio", "Add an audio track").clicked() {
                 action = Some(TimelineAction::AddTrack(TrackKind::Audio));
             }
-            if child.small_button("+ Video").on_hover_text("Add a video track (overlays go above V1)").clicked() {
+            if add(&mut child, "Video", "Add a video track (overlays go above V1)").clicked() {
                 action = Some(TimelineAction::AddTrack(TrackKind::Video));
             }
         }
@@ -111,37 +115,35 @@ impl TimelineView {
     ) -> Option<TimelineAction> {
         let r = &theme.roles;
         let mut action = None;
-        let y = header.top() + 22.0;
-        let toggle = |ui: &mut egui::Ui, x: f32, label: &str, on: bool, on_color: egui::Color32, id: &str| {
-            let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(20.0, 16.0));
-            let resp = ui.interact(rect, ui.scope_id().with((track.id, id)), Sense::click());
-            let fill = if on {
-                on_color
-            } else if resp.hovered() {
-                r.widget_hover
-            } else {
-                r.widget
+        let y = header.top() + 21.0;
+        // Mute and solo: icons (speaker off, headphones) on a small well that
+        // fills with the state's colour while on; hover fades in.
+        let toggle =
+            |ui: &mut egui::Ui, x: f32, icon: crate::icons::Icon, on: bool, on_color: egui::Color32, id: &str| {
+                let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(22.0, 18.0));
+                let resp = ui.interact(rect, ui.scope_id().with((track.id, id)), Sense::click());
+                let hover = crate::design::motion::interact(ui.ctx(), &resp).hover;
+                let fill = if on { on_color } else { crate::theme::mix(r.widget, r.widget_hover, hover) };
+                ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
+                let ink = if on { r.on_accent } else { crate::theme::mix(r.text_secondary, r.text, hover) };
+                crate::icons::paint_sized(ui.painter(), rect.center(), crate::design::tokens::icon::MD, icon, ink);
+                resp
             };
-            ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
-            let text = if on { r.on_accent } else { r.text_secondary };
-            let font = crate::style::semibold(crate::style::TEXT_MICRO);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, text);
-            resp
-        };
-        let mute = toggle(ui, 10.0, "M", track.mute, r.danger, "mute").on_hover_text("Mute track");
+        let mute = toggle(ui, 10.0, crate::icons::Icon::Mute, track.mute, r.danger, "mute").on_hover_text("Mute track");
         if mute.clicked() {
             let mut p = base.clone();
             p.set_track_mute(track.id, !track.mute);
             action = Some(TimelineAction::Edit(if track.mute { "Unmute track" } else { "Mute track" }, p));
         }
-        let solo = toggle(ui, 34.0, "S", track.solo, r.warning, "solo").on_hover_text("Solo track");
+        let solo =
+            toggle(ui, 34.0, crate::icons::Icon::Solo, track.solo, r.warning, "solo").on_hover_text("Solo track");
         if solo.clicked() {
             let mut p = base.clone();
             p.set_track_solo(track.id, !track.solo);
             action = Some(TimelineAction::Edit(if track.solo { "Unsolo track" } else { "Solo track" }, p));
         }
         let mut db = track.volume_db;
-        let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 58.0, y), Vec2::new(header.width() - 64.0, 16.0));
+        let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 60.0, y), Vec2::new(header.width() - 66.0, 18.0));
         // Drawn as a field well, like every number field.
         let idle = ui.visuals().widgets.inactive;
         ui.visuals_mut().widgets.inactive.weak_bg_fill = r.field;

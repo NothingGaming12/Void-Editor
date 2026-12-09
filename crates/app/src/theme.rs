@@ -75,6 +75,9 @@ roles!(
     success,
     proxy_ready,
     proxy_building,
+    info,
+    highlight,
+    shadow,
 );
 
 #[derive(Clone, Debug)]
@@ -115,6 +118,9 @@ impl Theme {
 
     /// [`Theme::load`], then the accent chosen in Preferences on top (a
     /// palette name from [`ACCENTS`]; empty = the theme file's own accent).
+    ///
+    /// `accent` may also be a custom `#rrggbb`: its hover colour is derived
+    /// (a quarter of the way to the text colour).
     pub fn load_with_accent(accent: &str) -> Self {
         let mut theme = Self::parse(DEFAULT_THEME, None).expect("built-in theme is valid");
         let mut user = None;
@@ -137,7 +143,17 @@ impl Theme {
                 Err(e) => log::error!("accent {accent}: {e}"),
             }
         }
+        if let Some(c) = parse_hex(accent.trim()) {
+            theme.set_custom_accent(c);
+        }
         theme
+    }
+
+    /// Use the custom colour `c` as the accent (Preferences' custom accent):
+    /// hover = a quarter of the way from `c` to the text colour.
+    pub fn set_custom_accent(&mut self, c: Color32) {
+        self.roles.accent = c;
+        self.roles.accent_hover = mix(c, self.roles.text, 0.25);
     }
 
     /// The built-in theme, ignoring any user file.
@@ -207,6 +223,11 @@ impl Theme {
     /// Quiet accent background: active toggles, selected rows, the active segment.
     pub fn accent_fill(&self) -> Color32 {
         mix(self.roles.panel, self.roles.accent, self.accent_fill_mix)
+    }
+
+    /// Accent while pressed: a little darker (design system, section 2.2).
+    pub fn accent_pressed(&self) -> Color32 {
+        mix(self.roles.accent, self.roles.letterbox, 0.18)
     }
 
     /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
@@ -287,6 +308,23 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
+/// WCAG relative luminance of an opaque colour.
+#[cfg_attr(not(test), allow(dead_code))] // contrast checks: tests now, Preferences' light theme later
+pub fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// WCAG contrast ratio of two opaque colours (1 to 21).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
 pub fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0).round() as u8)
 }
@@ -331,6 +369,29 @@ mod tests {
             let t = Theme::parse(DEFAULT_THEME, Some(&with_accent(None, name).unwrap())).unwrap();
             assert_eq!(Some(&t.roles.accent), t.palette.get(*name), "{name}");
         }
+    }
+
+    #[test]
+    fn custom_hex_accent_derives_its_hover() {
+        let mut t = Theme::parse(DEFAULT_THEME, None).unwrap();
+        let c = parse_hex("#33cc99").unwrap();
+        t.set_custom_accent(c);
+        assert_eq!(t.roles.accent, c);
+        assert_eq!(t.roles.accent_hover, mix(c, t.roles.text, 0.25));
+        assert!(contrast(t.accent_pressed(), t.roles.text) > contrast(c, t.roles.text) * 0.9);
+    }
+
+    /// Design system, Accessibility: body text keeps 4.5:1 on every dark surface.
+    #[test]
+    fn text_contrast_meets_the_design_minimums() {
+        let t = Theme::parse(DEFAULT_THEME, None).unwrap();
+        let r = &t.roles;
+        for (name, bg) in [("letterbox", r.letterbox), ("panel", r.panel), ("lanes", r.lanes), ("raised", r.raised)] {
+            assert!(contrast(r.text, bg) >= 4.5, "text on {name}");
+            assert!(contrast(r.text_secondary, bg) >= 4.5, "secondary text on {name}");
+            assert!(contrast(r.text_hint, bg) >= 4.5, "hint text on {name}");
+        }
+        assert!(contrast(r.on_accent, r.accent) >= 4.5, "label on the accent");
     }
 
     #[test]

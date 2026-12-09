@@ -146,6 +146,11 @@ pub struct Settings {
     pub font_scale: f32,
     /// Tighter spacing in panels and lists.
     pub compact: bool,
+    /// Effects quality: "low", "medium" or "high" (docs/design-system.md,
+    /// Quality): shadows of menus and dialogs.
+    pub effects_quality: String,
+    /// Reduce animations: hover fades, slides and openings jump to their end.
+    pub reduce_animations: bool,
 
     /// Keys this build doesn't know, kept as they were.
     #[serde(flatten)]
@@ -210,6 +215,8 @@ impl Default for Settings {
             ui_scale: 1.0,
             font_scale: 1.0,
             compact: false,
+            effects_quality: crate::design::Quality::default().key().into(),
+            reduce_animations: false,
             extra: Default::default(),
         }
     }
@@ -272,6 +279,9 @@ impl Settings {
         }
         self.export = std::mem::take(&mut self.export).sanitized();
         self.ramp = self.ramp.clamped();
+        if crate::design::Quality::parse(&self.effects_quality).is_none() {
+            self.effects_quality = d.effects_quality;
+        }
         self
     }
 
@@ -291,6 +301,14 @@ impl Settings {
     /// Text scale and compact spacing (Preferences > Appearance).
     pub fn look(&self) -> crate::style::Look {
         crate::style::Look { font_scale: self.font_scale, compact: self.compact }
+    }
+
+    /// The effects settings (docs/design-system.md, Quality and Motion).
+    pub fn effects(&self) -> crate::design::Effects {
+        crate::design::Effects {
+            quality: crate::design::Quality::parse(&self.effects_quality).unwrap_or_default(),
+            reduce_motion: self.reduce_animations,
+        }
     }
 
     /// The autosave interval (Preferences > General), at least 5 s.
@@ -319,6 +337,22 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    /// The design system's effects keys: defaults for old files, values kept, unknown quality refused.
+    #[test]
+    fn effects_settings_persist_and_old_files_load() {
+        use crate::design::{Effects, Quality};
+        let old = Settings::from_toml("snapping = false\n").unwrap();
+        assert_eq!(old.effects(), Effects { quality: Quality::Medium, reduce_motion: false });
+        // A file from the glass showcase build keeps its old keys as unknown keys.
+        let s = Settings::from_toml("effects_quality = \"high\"\nglass = false\nreduce_animations = true\n").unwrap();
+        assert_eq!(s.effects(), Effects { quality: Quality::High, reduce_motion: true });
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(back.effects(), s.effects());
+        assert!(s.to_toml().contains("glass = false"), "unknown keys are kept");
+        let bad = Settings::from_toml("effects_quality = \"ultra\"\n").unwrap();
+        assert_eq!(bad.effects_quality, "medium");
+    }
+
     #[test]
     fn non_finite_and_absurd_numbers_are_sanitised() {
         let text = "image_seconds = nan\ntransition_seconds = inf\nsilence_threshold_db = -inf\n\

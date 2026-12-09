@@ -201,6 +201,8 @@ impl EditorApp {
             max_audio_streams,
             default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
             gpu_info,
+            effects_override: Default::default(),
+            bench_ui: None,
         };
         let mut app = Self {
             theme,
@@ -414,6 +416,16 @@ impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
+        // The design effects in force this frame (settings, then command-line overrides).
+        let effects = self.launch.effects_override.apply(self.settings.effects());
+        crate::design::set_effects(&ctx, effects);
+        if let Some(b) = &mut self.launch.bench {
+            b.effects = effects;
+            b.icons = Some(crate::icons::cache::stats(&ctx));
+            if b.is_started() && self.launch.bench_ui.as_deref() == Some("export") {
+                self.export.dialog.open = true;
+            }
+        }
         crate::screenshot::step(self, &ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());

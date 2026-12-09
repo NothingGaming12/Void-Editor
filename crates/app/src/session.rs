@@ -874,9 +874,10 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
     let mut locate: Option<MediaIssue> = None;
     let (mut apply_suggestions, mut close) = (false, false);
     let mut open = true;
-    egui::Window::new("Missing media").open(&mut open).collapsible(false).resizable(false).min_width(520.0).max_width(520.0).show(
+    egui::Window::new("Missing media").title_bar(false).collapsible(false).resizable(false).min_width(520.0).max_width(520.0).show(
         ctx,
         |ui| {
+            crate::widgets::window_title(ui, "Missing media", &mut open);
             ui.label(
                 RichText::new("These files weren't found where the project expects them. Their clips stay on the timeline (shown as offline) until you relink them.")
                     .color(r.text_hint),

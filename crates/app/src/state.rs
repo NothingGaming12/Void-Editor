@@ -189,4 +189,28 @@ pub struct Launch {
     pub default_fps: void_core::Rational,
     /// The GPU the window renders with (Preferences > About).
     pub gpu_info: String,
+    /// `--effects`, `--reduce-motion`: the
+    /// design effects for this run only (benches and screenshots; never saved).
+    pub effects_override: EffectsOverride,
+    /// `--bench-ui export`: show this dialog while the bench runs (a dialog
+    /// over the playing picture).
+    pub bench_ui: Option<String>,
+}
+
+/// Command-line overrides of the effects settings (see [`Launch::effects_override`]).
+#[derive(Copy, Clone, Debug, Default)]
+pub struct EffectsOverride {
+    pub quality: Option<crate::design::Quality>,
+    pub reduce_motion: Option<bool>,
+}
+
+impl EffectsOverride {
+    /// `settings` with these overrides on top (and `VOID_REDUCE_MOTION=1`).
+    pub fn apply(&self, settings: crate::design::Effects) -> crate::design::Effects {
+        crate::design::Effects {
+            quality: self.quality.unwrap_or(settings.quality),
+            reduce_motion: self.reduce_motion.unwrap_or(settings.reduce_motion)
+                || std::env::var_os("VOID_REDUCE_MOTION").is_some_and(|v| v == "1"),
+        }
+    }
 }

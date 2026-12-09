@@ -350,7 +350,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
     }
 
     let mut blur_text = block.blur_text;
-    ui.checkbox(&mut blur_text, "Blur text too").on_hover_text(
+    crate::widgets::checkbox(ui, &mut blur_text, "Blur text too").on_hover_text(
         "Off: captions on top of the picture stay sharp, drawn over the blur. On: this block blurs them as well",
     );
     if blur_text != block.blur_text {
@@ -386,7 +386,10 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
             if shape != region.shape {
                 shape_change = Some((i, shape));
             }
-            if block.regions.len() > 1 && ui.small_button("x").on_hover_text("Remove this region").clicked() {
+            if block.regions.len() > 1
+                && crate::icons::button(ui, crate::icons::Icon::Close, 18.0, r.text_hint, r.text, "Remove this region")
+                    .clicked()
+            {
                 remove = Some(i);
             }
         });

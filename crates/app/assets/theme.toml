@@ -76,6 +76,9 @@ warning = "yellow"         # solo active, warnings, snap line
 success = "green"          # done, ready, meter
 proxy_ready = "green"
 proxy_building = "peach"
+info = "sapphire"          # neutral notices (design system)
+highlight = "text"         # hairline highlights (design system; used sparingly)
+shadow = "crust"           # soft shadows of menus and dialogs (docs/design-system.md, Elevation)
 
 [style]
 clip_fill_mix = 0.30       # clip body = this much clip colour mixed into `lanes`

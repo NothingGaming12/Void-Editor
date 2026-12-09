@@ -23,12 +23,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let mut jump: Option<usize> = None;
     let mut open = true;
     egui::Window::new("Undo history")
-        .open(&mut open)
+        .title_bar(false)
         .default_size(Vec2::new(280.0, 360.0))
         .default_pos(egui::pos2(ctx.content_rect().right() - 320.0, 80.0))
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {
+            crate::widgets::window_title(ui, "Undo history", &mut open);
             if steps.is_empty() {
                 crate::widgets::hint(ui, &theme, "No edits yet.");
                 return;

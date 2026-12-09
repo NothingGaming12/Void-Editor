@@ -20,6 +20,7 @@ mod captions_ui;
 mod color_props;
 mod crash;
 mod crop_props;
+mod design;
 mod effects_props;
 mod export_ui;
 mod file_dialog;
@@ -92,6 +93,10 @@ fn main() -> Result<()> {
     let mut screenshot = None;
     let mut screenshot_ui = None;
     let mut zoom = None;
+    let mut effects = state::EffectsOverride::default();
+    let mut bench_ui = None;
+    let mut icon_sheet = None;
+    let mut sheet_zoom = 4;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let secs = |a: Option<String>| a.and_then(|s| s.parse().ok()).unwrap_or(10.0);
@@ -110,11 +115,24 @@ fn main() -> Result<()> {
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
             "--screenshot-ui" => screenshot_ui = args.next(),
             "--zoom" => zoom = args.next().and_then(|s| s.parse::<f32>().ok()),
+            "--effects" => effects.quality = args.next().and_then(|s| design::Quality::parse(&s)),
+            "--reduce-motion" => effects.reduce_motion = Some(true),
+            "--bench-ui" => bench_ui = args.next(),
+            "--icon-sheet" => icon_sheet = args.next().map(PathBuf::from),
+            "--sheet-zoom" => sheet_zoom = args.next().and_then(|s| s.parse().ok()).unwrap_or(4),
             _ if arg.ends_with(&format!(".{}", void_core::file::EXTENSION)) && project.is_none() => {
                 project = Some(PathBuf::from(arg))
             }
             _ => files.push(PathBuf::from(arg)),
         }
+    }
+
+    if let Some(out) = icon_sheet {
+        // Every icon at every UI size, enlarged, for judging crispness (no window).
+        let settings = settings::Settings::load();
+        icons::sheet::write(&theme::Theme::load_with_accent(&settings.accent), &out, sheet_zoom)?;
+        println!("wrote {}", out.display());
+        return Ok(());
     }
 
     let options = eframe::NativeOptions {
@@ -146,6 +164,8 @@ fn main() -> Result<()> {
                 }
                 app.launch.bench_export = bench_export;
                 app.launch.bench_autosave = bench_autosave;
+                app.launch.effects_override = effects;
+                app.launch.bench_ui = bench_ui;
                 app.launch.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui));
                 if app.launch.screenshot.is_some() {
                     // A throwaway run: no recovery offer, no autosaves, no prompts.

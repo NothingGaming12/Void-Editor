@@ -1,0 +1,283 @@
+# Void Editor design system
+
+The look of the whole editor as one product: **flat, solid, dark and calm**, in the spirit of Linear, Figma and Blender rather than a busy colour-grading suite. Purple-tinted darks, the mauve `#c186f9` accent of the "nothing" palette, compact density (more editor visible), thin borders and subtle depth, crisp pixel-exact icons, and short, snappy motion that never gets in the way.
+
+Status: the foundation landed in `design-foundation` (PR #62): this document, the tokens and the motion engine (`crates/app/src/design/`), the colour roles (`crates/app/src/theme.rs`, `crates/app/assets/theme.toml`) and the icon system (`crates/app/src/icons/`, `crates/app/assets/icons/`). Every other surface is restyled by the PRs in [section 13](#13-implementation-plan). An earlier "liquid glass" direction (glass panels, a floating pill toolbar, rounded card panels, a GPU backdrop blur) was tried in the first version of PR #62 and dropped by the owner; its code is gone (git history keeps it) and nothing here depends on it.
+
+Contents: [1 Principles](#1-principles) · [2 Colour](#2-colour) · [3 Typography](#3-typography) · [4 Density scale](#4-density-scale) · [5 Layout](#5-layout) · [6 Icons](#6-icons) · [7 Borders and elevation](#7-borders-and-elevation) · [8 Components](#8-components) · [9 Motion](#9-motion) · [10 Effects quality](#10-effects-quality) · [11 Accessibility](#11-accessibility) · [12 Performance budget](#12-performance-budget) · [13 Implementation plan](#13-implementation-plan)
+
+---
+
+## 1. Principles
+
+1. **The picture is the hero.** Chrome recedes: flat, low-chroma purple-dark surfaces, one accent, nothing drawn over the video. No translucency, gradients, glows or sheen.
+2. **Calm and compact.** Small radii (2-6 px), tight but regular spacing on a 2/4 px scale, 22 px controls. Density comes from consistent rhythm, not from cramming: every row in a panel has the same height, every gap is a token.
+3. **Crisp or nothing.** Icons and hairlines land on whole physical pixels at every scale factor ([section 6](#6-icons)). A blurry or ragged edge is a bug.
+4. **Depth by tone and thin lines.** Surfaces are separated by a 1 px border and one step of tone; only things that float (menus, tooltips, dialogs) get a soft, small shadow.
+5. **Motion confirms, never delays.** Hover fades, sliding highlights and quick eased moves (80-220 ms). Every control acts on press/release immediately; the animation follows. A settled UI requests no repaints.
+6. **Performance before polish.** Smooth playback and scrubbing are the project's top priority (CLAUDE.md). Nothing here runs on the decode/compose path, and per-frame UI work stays within `main`'s run-to-run spread.
+7. **Data-driven.** Every colour is a theme role; every size, radius, duration and shadow is a token in `design::tokens` (or its mirror in `app::style`). UI code never spells a literal colour (the one exception stays `theme::NO_TINT`).
+8. **WYSIWYG is sacred, no keyframes.** The design system lives in the app crate's UI layer only. It never touches `Compositor::compose_all`, export or project data; animation is UI state only.
+
+## 2. Colour
+
+### 2.1 Palette
+
+The "nothing" palette (`crates/app/assets/theme.toml`) in the Catppuccin Mocha layout is the only source of colour:
+
+| Name | Hex | Name | Hex |
+|---|---|---|---|
+| crust | `#120e1c` | overlay0 | `#675a85` |
+| mantle | `#181224` | overlay1 | `#7b6d9b` |
+| base | `#1e172d` | overlay2 | `#9082b0` |
+| surface0 | `#2e2542` | subtext0 | `#aa9fc8` |
+| surface1 | `#403558` | subtext1 | `#bfb5d9` |
+| surface2 | `#51456d` | text | `#e4ddf7` |
+| **mauve (accent)** | **`#c186f9`** | lavender | `#c4a8fb` |
+
+Accents and kinds: rosewater `#f5e0e8`, flamingo `#f2cdd9`, pink `#f5c2e7`, red `#f59eb7`, maroon `#edabb6`, peach `#fbbe98`, yellow `#f9e2af`, green `#cef1cb`, teal `#afe9df`, sky `#a8e5f0`, sapphire `#93d3f0`, blue `#98befb`.
+
+### 2.2 Roles
+
+Roles live in `[roles]` of the theme file (a palette name or `#rrggbb`); mixes and alphas in `[style]`. User theme files are merged key by key, so a missing role keeps its default.
+
+**Surfaces by depth** (0 = furthest back). Adjacent surfaces differ by one palette step and are separated by a 1 px border:
+
+| Depth | Role | Dark | Used by |
+|---|---|---|---|
+| 0 | `letterbox` | crust | behind the video, gaps between tracks |
+| 1 | `panel` | mantle | media list, properties, track headers, title/menu bar, tool bar, status bar |
+| 1 | `lanes` | base | timeline lanes (always opaque) |
+| 2 | `raised` | base | dialogs, menus, tooltips (outlined with `border`) |
+| 3 | `widget` | surface0 | idle controls, ruler; `widget_hover` surface1, `widget_active` surface2 |
+| inset | `field` | crust | text inputs, number fields |
+
+**Lines:** `border` (surface1: control and dialog outlines), `border_subtle` (surface0: panel separators, section rules), `clip_border` (surface2), `gridline` / `tick_minor` (overlay0), `tick_major` (overlay1).
+
+**Text:** `text` (primary), `text_secondary` (subtext1: labels, idle icons), `text_hint` (subtext0: hints, ruler), `text_disabled` (overlay1), `on_accent` (crust: ink on accent fills).
+
+**Accent and its states** (accent = mauve; the accent picker can change it, [2.3](#23-accent-picker)):
+
+| State | Derivation | Use |
+|---|---|---|
+| rest | role `accent` | playhead, primary button, active toggles' ink, focus |
+| hover | role `accent_hover` (lavender) | primary button hover |
+| pressed | `mix(accent, crust, 0.18)` | primary button pressed |
+| subtle | `mix(panel, accent, accent_fill_mix 0.25)` | active toggle fill, selected row |
+| selection | accent at `selection_alpha` 0.20 | text selection, in/out range |
+| focus | accent, 1.5 px ring, 1 px outside the control | keyboard focus |
+
+**Semantic:** `danger` (red: mute on, errors), `warning` (yellow: solo on, snap line), `success` (green: done, meter), `info` (sapphire: neutral notices), `proxy_ready` (green), `proxy_building` (peach). Used as ink and as small fills (toggles, badges, 18 % tints for banners); never as large surfaces.
+
+**Depth:** `shadow` (crust) for the soft shadows of floating surfaces ([section 7](#7-borders-and-elevation)); `highlight` (text) for rare hairline highlights.
+
+**Clips per kind:** body = `mix(lanes, kind, clip_fill_mix 0.30)` with a full-colour top stripe: video blue, audio teal, text peach, zoom pink, blur sapphire, shake maroon, shape sky, transition flamingo. Selection adds an accent edge and never hides the kind.
+
+**Light theme** (later, `design-prefs`): a second palette file with the same names, so every role resolves without code changes (lavender-tinted whites; accent `#8b4fd6`, 4.6:1 on base; kind colours at about 45 % lightness; `on_accent` becomes base).
+
+### 2.3 Accent picker
+
+Settings key `accent`: a palette name from `theme::ACCENTS` (`mauve`, `lavender`, `blue`, …; empty = the theme file's own) or a custom `#rrggbb`. A custom accent derives its hover as `mix(accent, text, 0.25)`; the other states derive as above. Plumbing and tests are in place; the Preferences control (swatches plus a custom colour) arrives with `design-prefs`.
+
+## 3. Typography
+
+Faces in the repo: **Inter** Regular and SemiBold and **JetBrains Mono** Regular (all SIL OFL 1.1, `crates/app/assets/fonts/`). Text is drawn with `style::TEXT_GAMMA` (0.75) so stems look solid on dark surfaces; icons use the same gamma so their strokes match text weight.
+
+| Token (`tokens::text`, `style::TEXT_*`) | Size (px at 100 %) | Face | Use |
+|---|---|---|---|
+| `MICRO` | 10.5 | Inter Regular | ruler labels, badges |
+| `SMALL` | 11.5 | Inter Regular | hints, secondary rows, status bar, chips |
+| `BODY` | 12.5 | Inter Regular | everything by default, buttons |
+| `TITLE` | 14 | Inter SemiBold | panel section titles, window titles |
+| `HEADING` | 16 | Inter SemiBold | dialog headings |
+| `DISPLAY` | 20 | Inter SemiBold | start screen, onboarding |
+| mono | 12 | JetBrains Mono | numbers in fields |
+| timecode | 14 | JetBrains Mono | transport clock |
+
+Sizes scale with the Text size preference (`font_scale`). Sentence case everywhere, never all caps. Numbers that change while playing are mono so digits do not shift. No arrow glyphs in strings (the font lacks them; `labels_use_renderable_text` checks): arrows are icons.
+
+## 4. Density scale
+
+All values are logical px at 100 % (they scale with Interface scale). `design::tokens` is the source; `app::style` mirrors the values older code uses.
+
+**Spacing** (`tokens::space`; `style::S2`…`S16`):
+
+| Token | px | Use |
+|---|---|---|
+| `HAIR` | 1 | joined segments (segmented controls) |
+| `XXS` | 2 | icon to label inside a chip, between tool bar buttons |
+| `XS` | 4 | inside controls, between related controls |
+| `SM` | 6 | between rows of a panel, icon to label in buttons |
+| `MD` | 8 | panel padding, between control groups |
+| `LG` | 12 | dialog padding, between sections |
+| `XL` | 16 | between dialog blocks |
+| `XXL` | 24 | empty states, onboarding |
+
+**Corner radii** (`tokens::radius`): `XS` 2 (checkboxes, tags, meter, clip corners), `SM` 3 (buttons, fields, toggles, list rows), `MD` 4 (menus, popovers, tooltips, combo popups), `LG` 6 (dialogs and windows). Nested corners use `radius::nested(outer, padding)` so they stay concentric. No pills: segmented controls and chips use `SM`.
+
+**Heights** (`tokens::height`):
+
+| Token | px | Use |
+|---|---|---|
+| `SMALL` | 20 | inline toggles, chips |
+| `CONTROL` | 22 | panel controls, list rows, icon buttons (hit target minimum) |
+| `DIALOG` | 26 | dialog controls |
+| `TITLE_BAR` | 28 | title / menu bar |
+| `TOOL_BAR` | 32 | the docked tool / transport bar |
+| `STATUS_BAR` | 20 | status line |
+
+Label column in property rows: 84 px (`style::LABEL_W`). Track header: 132 px.
+
+**Icon sizes** (`tokens::icon`): `SM` 14 (inline in text rows, menus, checkboxes), `MD` 16 (tool bar, track headers, buttons; the default), `LG` 18 (play / pause, empty states).
+
+## 5. Layout
+
+One window, everything docked, nothing floating over the picture:
+
+```
+┌ title / menu bar (28) ── File Edit View Help ── project name ── Export ┐
+├ media (240) ┬──────────── preview ───────────────┬ properties (250) ────┤
+│             │                                    │                      │
+├─────────────┴────────────────────────────────────┴──────────────────────┤
+│ tool / transport bar (32): tools | blocks | create ·· transport + clock ·· toggles | meter │
+├ ruler ──────────────────────────────────────────────────────────────────┤
+│ track headers (132) │ lanes                                             │
+├ status bar (20) ────────────────────────────────────────────────────────┤
+```
+
+- **The tool / transport bar** is full width and sits directly above the timeline, on `panel` with a 1 px `border_subtle` above and below. Left: edit tools (split, delete, ripple delete), then blocks (transition, zoom, blur, shake), then create (text, shape, speech, captions, silence, bleep), each group split by a 1 px divider. Centre: previous edit, previous frame, play/pause (18 px, the one filled icon), next frame, next edit, then the mono clock. Right: keyboard, fit, toggles (guides, snap, proxies, audio scrub; on = `accent.subtle` fill with accent ink), the captions toggle and the master meter. Icon buttons are 22 × 22 with 16 px icons and 2 px gaps.
+- **Panels** are flat `panel` areas split by 1 px `border_subtle` lines (no gaps, no rounded cards). Section titles are `TITLE`, rows are 22 px with 6 px between them, padding 8.
+- **Dialogs** are egui windows with our own title row (`widgets::window_title`: `TITLE` text, a 16 px close icon, a 1 px rule; 30 px), radius `LG`, padding 12, a `Dialog` shadow.
+- **Title bar**: today the system frame plus the 28 px menu bar; a client-side title bar that merges them is `design-titlebar` ([13](#13-implementation-plan)).
+
+## 6. Icons
+
+### 6.1 The set
+
+**Phosphor Icons, regular weight** (MIT), from the stroke sources of `phosphor-icons/core` (`raw/regular/`), plus Phosphor's fill weight for play and pause (the one solid control, the primary action) and four custom icons drawn on the same grid (CC0): shake, transition, remove silence and fit. Sources, versions, hashes and licences: [crates/app/assets/icons/README.md](../crates/app/assets/icons/README.md). Every icon is an `Icon` variant (`app::icons`); the sheet of all of them at 14/16/18 px is `void-editor --icon-sheet out.png [--sheet-zoom 4]` ([design/icon-sheet.png](design/icon-sheet.png)).
+
+Why Phosphor regular: measured on the real pipeline at 14, 16 and 18 px and scale factors 1, 1.25, 1.5 and 2, Phosphor regular and Lucide were close (both single-stroke line sets on a regular grid), and Phosphor regular came out crisper at 1× and 2× after grid fitting; Phosphor duotone was the blurriest at every size (its 20 % tone layer is a field of partly covered pixels by design) and reads as decoration in a compact tool. Phosphor also has the editor's concepts (scissors, magnet, subtitles, user-sound, wave-sine, picture-in-picture) and its 256-unit grid with 16-unit strokes maps to whole pixels cleanly. The numbers are in the PR #62 description.
+
+### 6.2 Pipeline
+
+1. **Exact size.** An icon shown at `size` points on a screen with `ppp` pixels per point is rasterized at `round(size × ppp)` physical pixels (`icons::place`) and drawn 1:1, its corner on a pixel corner. The GPU never scales it.
+2. **Whole-pixel strokes.** Strokes are drawn `max(1, round(size_px / 16))` physical pixels wide (`raster::stroke_px`), close to Phosphor's 1/16 of the icon, so a straight stroke covers whole pixel rows.
+3. **Hinting.** Straight vertical and horizontal stems move by at most half a pixel (3/4 px for mirrored pairs, item 5) so they land exactly on pixel columns or rows; points between stems are interpolated (like TrueType's autohinter), so shapes keep their proportions.
+4. **Grid fitting.** Where hinting cannot help (curves, diagonals), the whole icon is shifted by up to half a pixel to the position with the fewest partly covered pixels. The sharper of hinted and shifted wins; curves keep analytic anti-aliasing (tiny-skia, via resvg/usvg).
+5. **Mirror symmetry.** Symmetric icons stay symmetric to the pixel: mirrored stems are snapped as pairs around the centre stem, closed outlines start mid-edge (tiny-skia's stroke seam otherwise darkens one corner), and on symmetric axes without stems only shifts that keep the mirror line on the pixel grid are used, then the anti-aliasing noise between the halves is averaged out. Details: the icons README.
+6. **Optical centring.** Before hinting, icons whose ink is lopsided (a top-heavy T, a play triangle, a tray with an arrow) are moved by a per-icon offset in design units so the midpoint of their ink box and ink centroid sits on the cell centre; a test keeps every icon within 1 px at every size and scale. Offsets and reasons: the icons README.
+7. **Coverage to alpha** with the text gamma (0.75), stored as premultiplied white in an atlas (256² pages, shelf packed, 1 texel gap, nearest sampling) and **tinted by vertex colour**, so hover, pressed, disabled and selected states cost nothing and need no new raster.
+8. **Cache** per (icon, physical size): each is rasterized once (about 0.1-0.3 ms) on first use; a change of `pixels_per_point` (another monitor, Interface scale, `--zoom`) empties it and the next frame rasterizes at the new sizes. Drawing is one textured quad. The playback bench reports how many icons were rasterized during the run (0 expected).
+
+Mean blur over the set (fraction of ink in partly covered pixels, lower is crisper), exact-size raster without and with steps 3-4:
+
+| Scale | 14 px | 16 px | 18 px |
+|---|---|---|---|
+| 1.0 | 1.28 → 0.59 | 1.03 → 0.48 | 1.27 → 0.58 |
+| 1.25 | 1.27 → 0.58 | 1.16 → 0.56 | 1.15 → 0.55 |
+| 1.5 | 1.07 → 0.59 | 0.57 → 0.32 | 0.54 → 0.32 |
+| 2.0 | 0.58 → 0.33 | 0.31 → 0.30 | 0.58 → 0.32 |
+
+### 6.3 Rules
+
+| Rule | Value |
+|---|---|
+| sizes | 14 / 16 / 18 ([section 4](#4-density-scale)); never an odd size between |
+| states | rest `text_secondary`; hover `text` (120 ms fade); pressed `text` on `widget_active`; on `accent` on `accent.subtle`; disabled `text_disabled`; on an accent fill `on_accent` |
+| one style | regular (stroke) weight only; fill weight only for play / pause |
+| new icons | from the same Phosphor commit's `raw/regular/`, or `custom-*.svg` on the same grid (256 viewBox, `stroke-width="16"`, round caps and joins); add a line to `icon_set!`; the tests check that it rasterizes crisply |
+| no text as icons | no `×`, `x`, `+`, `M`, `S`, `⏵`, arrow glyphs: use `Icon::Close`, `Plus`, `Mute`, `Solo`, `ChevronRight`, … |
+| egui's own glyphs | replaced too: `widgets::combo` (caret), `widgets::collapsing_icon`, `widgets::submenu` (chevron), `widgets::checkbox` (tick), `widgets::window_title` (close). Use these instead of `egui::ComboBox`, `ui.checkbox`, `ui.menu_button` for submenus and egui window title bars |
+
+## 7. Borders and elevation
+
+| Elevation (`tokens::Elevation`) | Border | Shadow (blur / offset / alpha of `shadow`) | Used by |
+|---|---|---|---|
+| `Flat` | 1 px `border_subtle` between surfaces; 1 px `border` around controls that need an edge (fields) | none | panels, bars, lanes, fields |
+| `Popover` | 1 px `border` | 8 / 2 / 0.30 | menus, tooltips, combo popups |
+| `Dialog` | 1 px `border` | 16 / 4 / 0.35 | dialogs, windows |
+
+At Medium quality shadows use 0.75 of the alpha; at Low none (the border carries the edge). Borders are always 1 physical-pixel-aligned lines.
+
+## 8. Components
+
+States change fill and ink with `motion::interact` (120 ms hover fade); press shows `widget_active` at once. Focus is the keyboard focus ring; pointer clicks do not show it.
+
+| Component | Rest | Hover | Pressed | Disabled | On / selected |
+|---|---|---|---|---|---|
+| **Primary button** (one per dialog) | `accent` fill, `on_accent` label, `SM` radius, 22/26 high | `accent_hover` | `accent.pressed` | 40 % opacity | – |
+| **Button** | `widget`, `text` | `widget_hover` | `widget_active` | 40 % | – |
+| **Icon button** (22 × 22, 16 px icon) | no fill, `text_secondary` ink | `widget_hover` fill fades in, ink `text` | `widget_active` | `text_disabled` ink | – |
+| **Icon toggle** | as icon button | as icon button | as icon button | as icon button | `accent.subtle` fill, `accent` ink |
+| **Icon + text button / chip** | `widget`, icon `text_secondary`, label `text` | `widget_hover` | `widget_active` | 40 % | – |
+| **Checkbox** | egui frame (`widget`, `XS` radius), 12-13 px | `widget_hover` | `widget_active` | 40 % | Phosphor check in the box's ink |
+| **Combo box** | `widget`, label, 14 px caret icon | `widget_hover` | `widget_active` | 40 % | popup: `Popover`, current item `accent.subtle` |
+| **Segmented control / tabs** | `widget` track; labels `text_secondary` | label `text` | – | 40 % | chosen segment `accent.subtle`, label `accent`; the highlight slides (`motion` PR) |
+| **Number / text field** | `field`, `SM`, mono, 1 px `border_subtle` | border `border` | dragging: border `accent` | 40 % | selection `accent.selection` |
+| **Track header toggles** (mute, solo) | 22 × 18 well, `widget`, 16 px icon | `widget_hover` | – | – | mute `danger` fill, solo `warning` fill, `on_accent` ink |
+| **Menu** | `raised`, `MD` radius, `Popover`; items 22 high | item `widget_hover` | `widget_active` | `text_disabled` | check / dot in `accent` |
+| **Dialog** | `raised`, `LG` radius, `Dialog`; `window_title` row; padding 12 | – | – | – | – |
+| **Tooltip** | `raised`, `MD`, `SMALL` text, max 380 px | – | – | – | – |
+| **Timeline clip** | kind body + stripe, `XS` radius, 1 px `clip_border` | – | – | offline: hatched `danger` | accent edge, handles |
+| **Playhead** | 1 px accent line, small accent head | – | – | – | – |
+| **Scrollbars** | solid gutter (never over content), thin handle | brighter | full | – | – |
+
+## 9. Motion
+
+`design::motion` drives every animation: keyed values in egui temp memory (`spring`, `ease`, `interact` for hover / press / focus), stepped with the frame's real time, repainting only while a value moves. UI state only; never project data.
+
+**Durations** (`tokens::dur`): `PRESS` 80 ms (press feedback), `HOVER` 120 ms (hover fades, colour changes), `MOVE` 180 ms (toggles, checks, sliding highlights, small moves), `OPEN` 200 ms (menus, popovers and dialogs opening; closing is instant), `MAX` 220 ms (the longest anything takes: panel moves). Nothing takes longer than 220 ms.
+
+**Easing** (`tokens::Easing`, cubic Béziers): `STANDARD` (0.2, 0, 0, 1) for most; `EMPHASIZED` (0.3, 0, 0, 1) for opening; `DECELERATE` (0, 0, 0.2, 1) arriving; `ACCELERATE` (0.3, 0, 1, 1) leaving; `LINEAR`.
+
+**Springs** (`tokens::Spring`, mass 1; stiffness (2π / response)², damping 2 · ratio · 2π / response): `SNAPPY` (response 0.18 s, ratio 0.9: no visible overshoot, settles in about 200 ms) for hover/press blends and sliding highlights; `GENTLE` (0.3 s, 1.0: critically damped) for panel and splitter moves. No bouncy springs. A spring is settled when within 0.001 and slower than 0.01/s; it then snaps to the target and stops requesting repaints. Steps are clamped to 1/30 s.
+
+**What animates:** hover fades on every control; sliding highlights on segmented controls, tabs, menu items and selected rows; menus, popovers and dialogs opening (opacity 0 to 1 and scale 0.98 to 1 over `OPEN`, eased, no overshoot; closing is instant); panel resizes driven by a command (not by dragging).
+
+**Never animated:** the playhead, the preview picture, anything driven directly by input (scrolling, zooming, dragging clips or splitters), meters (they smooth themselves), anything during a bench run.
+
+**Reduce animations** (setting `reduce_animations`; `--reduce-motion` for one run; env `VOID_REDUCE_MOTION=1` in tests): springs and eases jump to their targets; hover still changes colour, instantly.
+
+**Repaints:** a moving value calls `ctx.request_repaint()` for that frame only; a settled UI requests nothing (test `idle_ui_requests_no_repaint`). While playing the UI repaints every frame anyway; animations add a few floats each.
+
+## 10. Effects quality
+
+Setting `effects_quality` = `low` | `medium` (default) | `high` (`--effects` overrides it for one run). In the flat style it only scales shadows ([section 7](#7-borders-and-elevation)): High full, Medium 0.75 alpha, Low none. Motion is controlled by Reduce animations, not by quality. The Preferences rows (Effects quality, Reduce animations) arrive with `design-prefs`; until then the keys can be edited in `settings.toml`.
+
+## 11. Accessibility
+
+- **Contrast:** body text 4.5:1 on its surface; large text, icons, control boundaries and focus rings 3:1. A unit test checks the theme roles.
+- **Focus rings** on every focusable control when focused by keyboard; never removed by styling.
+- **Keyboard navigation preserved:** the restyle changes paint, not behaviour (Tab order, Enter/Escape in dialogs, arrow keys in menus and lists, the whole keymap). Custom-painted widgets keep `widget_info` (role, label, selected) so egui's accessibility tree keeps working; icon buttons always have a tooltip naming the action and its shortcut.
+- **Not colour alone:** toggles change fill and ink; clip kinds keep labels; errors have text.
+- **Scale:** every token scales with Interface scale and Text size; hit targets stay at least 22 px at 100 %; icons are re-rasterized for the new pixel size, never stretched.
+
+## 12. Performance budget
+
+Measured on the reference machine (Ryzen 7 5800X, RX 9070 XT); a PR that exceeds a budget must say why.
+
+| Item | Budget |
+|---|---|
+| UI work p95 while playing | within `main`'s run-to-run spread; no frame over 20 ms |
+| icons | 0 rasterized while playing; drawing = one quad each |
+| animations | ≤ 0.02 ms per 100 active values |
+| idle | 0 repaints when nothing moves |
+| playback | LATE 0, underruns 0; scrub lag unchanged |
+
+## 13. Implementation plan
+
+Small PRs, in order, each from the latest `main`. "Bench" = `--bench-play 20 --bench-start 0` at 1080p60 and 1080p120 (CBR 80 clip) plus `--bench-scrub 8`, before and after, back to back. "Screens" = `--screenshot` / `--screenshot-ui` of every surface touched at `--zoom 1` and `1.25`, on a multi-track project and the empty start screen, looked at and compared with the previous PR.
+
+| # | Branch | Scope | Verified by |
+|---|---|---|---|
+| 1 | `design-foundation` (**this**) | this document; tokens; motion engine; quality / Reduce animations / accent plumbing; the icon system (Phosphor SVGs, exact-pixel raster with hinting, atlas cache) and every icon replaced; the glass showcase removed | icon tests (pixel grid, cache, crispness); icon sheet; screens; bench |
+| 2 | `design-widgets` | tokens applied to `app::widgets`: buttons, icon buttons, toggles, checkboxes, fields, combos, segmented controls (sliding highlight), sliders, tooltips, scrollbars; `style` constants folded into `tokens` | widget tests (hit areas unchanged); screens of every dialog; UI p95 bench |
+| 3 | `design-layout` | layout and density: panel padding and row rhythm, section titles, separators, splitter handles, the 32 px tool bar's groups and dividers, the status bar | onboarding rect tests; screens at 1280, 1600, 1920 wide; bench |
+| 4 | `design-titlebar` | client-side title bar merging the menu bar (`with_decorations(false)`, drag, edge resize, double-click maximise, window controls), Settings "Use system window frame" | manual matrix: Hyprland, KDE Wayland, X11, Windows 11; screens |
+| 5 | `design-timeline` | clips, blocks, ruler, playhead, markers, track headers, lanes: flat fills, thin borders, crisp hairlines | `long.void` / `shapes-many-60.void` bench (UI p95 within spread); gesture tests unchanged; screens |
+| 6 | `design-panels` | media list, Sounds, properties and its sub-panels (zoom, blur, text, shape, colour, ramps, transitions, captions) | screens of each selection kind; bench |
+| 7 | `design-prefs` | dialogs and Preferences: every window on the dialog frame; Preferences > Appearance (theme dark/light, accent swatches + custom colour, effects quality, Reduce animations); light theme file | prefs tests; contrast test over the light palette; keyboard walk of every dialog |
+| 8 | `design-motion` | motion pass: sliding highlights everywhere they belong, menu / dialog open, panel moves, Reduce animations audit | idle-repaint test; screens; bench |
+| 9 | `design-polish` | spacing and alignment fixes found along the way, README screenshot and `docs/screenshot.png` | full bench set; screens |
+
+Rules for every design PR: colours only from roles; sizes, radii, shadows and durations only from `design::tokens`; controls from `app::widgets`; icons from `app::icons`; no `.void` change; no keyframes; bench before and after anything on the per-frame path.

@@ -232,7 +232,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(RichText::new("Resolution").color(r.text_hint));
             ui.vertical(|ui| {
                 let label = RESOLUTIONS.get(d.res).map_or("Custom", |r| r.0);
-                egui::ComboBox::from_id_salt("np-res").width(300.0).selected_text(label).show_ui(ui, |ui| {
+                crate::widgets::combo("np-res").width(300.0).selected_text(label).show_ui(ui, |ui| {
                     for (i, (name, _, _)) in RESOLUTIONS.iter().enumerate() {
                         ui.selectable_value(&mut d.res, i, *name);
                     }
@@ -256,7 +256,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(RichText::new("Frame rate").color(r.text_hint));
             ui.horizontal(|ui| {
                 let label = rate_choice_label(d.fps);
-                egui::ComboBox::from_id_salt("np-fps").width(120.0).selected_text(label).show_ui(ui, |ui| {
+                crate::widgets::combo("np-fps").width(120.0).selected_text(label).show_ui(ui, |ui| {
                     for i in 0..FRAME_RATES.len() {
                         ui.selectable_value(&mut d.fps, i, rate_choice_label(i));
                     }
