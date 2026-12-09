@@ -208,13 +208,12 @@ fn smoothstep(x: f64) -> f64 {
 impl Project {
     /// The shake block with this id.
     pub fn shake(&self, id: ShakeId) -> Option<&ShakeBlock> {
-        self.shakes.iter().find(|z| z.id == id)
+        self.block_of(id)
     }
 
     /// The shake block under time `t`.
     pub fn shake_at(&self, t: Time) -> Option<&ShakeBlock> {
-        let i = self.shakes.partition_point(|z| z.start <= t);
-        self.shakes[..i].last().filter(|z| z.contains(t))
+        self.block_of_at(t)
     }
 
     /// The picture's motion at `t` for an output of aspect `aspect`, or
@@ -227,19 +226,7 @@ impl Project {
     /// block begins. `None` if `start` is inside another block or less than a
     /// frame is free.
     pub fn add_shake(&mut self, start: Time, duration: Time) -> Option<ShakeId> {
-        let start = start.max(Time::ZERO);
-        if self.shake_at(start).is_some() {
-            return None;
-        }
-        let limit = self.shakes.iter().find(|z| z.start > start).map_or(Time(i64::MAX), |z| z.start);
-        let end = (start + duration).min(limit);
-        if end - start < self.shake_frame() {
-            return None;
-        }
-        let id = self.next_id();
-        let i = self.shakes.partition_point(|z| z.start < start);
-        self.shakes.insert(i, ShakeBlock::new(id, start, end - start));
-        Some(id)
+        self.add_block_of::<ShakeBlock>(start, duration)
     }
 
     /// Set a block's amount, frequency, decay and edge from `params`
@@ -262,82 +249,24 @@ impl Project {
     /// Move a block by `delta`. Refused (false) if it would overlap another
     /// block or start before zero.
     pub fn move_shake(&mut self, id: ShakeId, delta: Time) -> bool {
-        let Some(z) = self.shake(id) else { return false };
-        let (start, end) = (z.start + delta, z.end() + delta);
-        if delta == Time::ZERO
-            || start < Time::ZERO
-            || self.shakes.iter().any(|o| o.id != id && o.start < end && o.end() > start)
-        {
-            return false;
-        }
-        let z = self.shakes.iter_mut().find(|z| z.id == id).unwrap();
-        z.start = start;
-        self.shakes.sort_by_key(|z| z.start);
-        true
+        self.move_block_of::<ShakeBlock>(id, delta, 0)
     }
 
     /// Trim one edge of a block to `to`, limited by its neighbours, zero and
     /// a minimum of one frame. Returns whether the block changed.
     pub fn trim_shake(&mut self, id: ShakeId, edge: Edge, to: Time) -> bool {
-        let frame = self.shake_frame();
-        let Some(z) = self.shake(id) else { return false };
-        let prev_end = self.shakes.iter().filter(|o| o.id != id && o.end() <= z.start).map(ShakeBlock::end).max();
-        let next_start = self.shakes.iter().filter(|o| o.id != id && o.start >= z.end()).map(|o| o.start).min();
-        let (start, end) = match edge {
-            Edge::Start => (to.max(prev_end.unwrap_or(Time::ZERO)).min(z.end() - frame), z.end()),
-            Edge::End => (z.start, to.max(z.start + frame).min(next_start.unwrap_or(Time(i64::MAX)))),
-        };
-        if (start, end) == (z.start, z.end()) {
-            return false;
-        }
-        let z = self.shakes.iter_mut().find(|z| z.id == id).unwrap();
-        z.start = start;
-        z.duration = end - start;
-        true
+        self.trim_block_of::<ShakeBlock>(id, edge, to)
     }
 
     /// Remove blocks. Returns whether any existed.
     pub fn delete_shakes(&mut self, ids: &[ShakeId]) -> bool {
-        let before = self.shakes.len();
-        self.shakes.retain(|z| !ids.contains(&z.id));
-        self.shakes.len() != before
+        self.delete_blocks_of::<ShakeBlock>(ids)
     }
 
-    fn shake_frame(&self) -> Time {
-        Time::from_frame(1, self.frame_rate)
-    }
-
-    /// Ripple edits: blocks starting at or after `from` move by `delta` like
-    /// clips do (sync-lock), then any overlap this causes is resolved by
-    /// cutting the head off the later block (dropped if nothing is left).
+    /// Ripple edits: [`Project::shift_blocks_of`] for the shake lane.
+    #[cfg(test)]
     pub(crate) fn shift_shakes(&mut self, from: Time, delta: Time) {
-        if self.shakes.is_empty() || delta == Time::ZERO {
-            return;
-        }
-        for z in self.shakes.iter_mut().filter(|z| z.start >= from) {
-            z.start = (z.start + delta).max(Time::ZERO);
-        }
-        self.fit_shakes();
-    }
-
-    /// Sort blocks, cut overlaps (the later block loses its head) and clamp
-    /// every parameter.
-    pub(crate) fn fit_shakes(&mut self) {
-        let frame = self.shake_frame();
-        self.shakes.sort_by_key(|z| z.start);
-        let mut end = Time::ZERO;
-        let mut kept: Vec<ShakeBlock> = Vec::with_capacity(self.shakes.len());
-        for mut z in std::mem::take(&mut self.shakes) {
-            if z.start < end {
-                z.duration = z.end() - end;
-                z.start = end;
-            }
-            if z.duration >= frame {
-                end = z.end();
-                kept.push(z.clamped());
-            }
-        }
-        self.shakes = kept;
+        self.shift_blocks_of::<ShakeBlock>(from, delta);
     }
 }
 

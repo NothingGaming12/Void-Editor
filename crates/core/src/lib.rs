@@ -24,6 +24,7 @@ pub mod time;
 pub mod transition;
 pub mod zoom;
 
+pub use blocks::{Block, BlockKind, BlockSpan};
 pub use camera::{FocusMotion, FocusPath, FocusPoint, Recorder};
 pub use caption_style::{Builtin as BuiltinCaptionStyle, CaptionStyle};
 pub use captions::{CaptionItem, CaptionSetId};

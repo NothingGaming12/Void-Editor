@@ -237,9 +237,9 @@ impl Project {
     /// For each range (latest first, so earlier times stay valid) every track
     /// is split at both ends, everything inside is removed (linked clips,
     /// text, other tracks: it is sync-locked like a ripple delete), and all
-    /// later clips, zoom and blur blocks and markers shift left by its length
+    /// later clips, zoom, blur and shake blocks and markers shift left by its length
     /// through [`Self::shift_after`]. Zoom and blur blocks wholly inside a
-    /// range go with it; markers inside move to its start. Overlapping or
+    /// range go with it (shake blocks too); markers inside move to its start. Overlapping or
     /// touching ranges are merged first. Returns the total time removed.
     pub fn ripple_cut(&mut self, ranges: &[(Time, Time)]) -> Time {
         let mut sorted: Vec<(Time, Time)> = ranges.iter().copied().filter(|(a, b)| b > a).collect();
@@ -260,12 +260,7 @@ impl Project {
                 .map(|c| c.id)
                 .collect();
             self.delete(&inside);
-            let zooms: Vec<_> = self.zooms.iter().filter(|z| z.start >= a && z.end() <= b).map(|z| z.id).collect();
-            self.delete_zooms(&zooms);
-            let blurs: Vec<_> = self.blurs.iter().filter(|z| z.start >= a && z.end() <= b).map(|z| z.id).collect();
-            self.delete_blurs(&blurs);
-            let shakes: Vec<_> = self.shakes.iter().filter(|z| z.start >= a && z.end() <= b).map(|z| z.id).collect();
-            self.delete_shakes(&shakes);
+            self.delete_blocks_within(a, b);
             for m in self.markers.iter_mut().filter(|m| m.time > a && m.time < b) {
                 m.time = a;
             }
@@ -290,9 +285,7 @@ impl Project {
             }
             t.clips.sort_by_key(|c| c.start);
         }
-        self.shift_zooms(from, delta);
-        self.shift_blurs(from, delta);
-        self.shift_shakes(from, delta);
+        self.shift_blocks(from, delta);
         self.shift_markers(from, delta);
         delta
     }

@@ -17,7 +17,7 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 | [layers-and-crop.md](layers-and-crop.md) | multi-track compositing, transforms, tracks, crop |
 | [speed-and-reverse.md](speed-and-reverse.md) | clip speed, speed ramps, reversed clips |
 | [text-and-captions.md](text-and-captions.md) | text clips, rasterizer, whisper captions, text animations, caption styles |
-| [effects.md](effects.md) | zoom lane, camera follow, blur and black box, chroma key, vignette/glow/shake, colour grading and LUTs, blurred background fill, shapes |
+| [effects.md](effects.md) | zoom lane, camera follow, blur and black box, chroma key, vignette/glow/shake, colour grading and LUTs, blurred background fill, shapes, the shared block code (`Block` trait, R6) |
 | [transitions.md](transitions.md) | cut transitions, the A/B resolver, edge fades |
 | [small-tools.md](small-tools.md) | markers, freeze frame, frame to PNG, undo history window |
 | [hardware-backends.md](hardware-backends.md) | VAAPI / NVIDIA / software layer, detection, fallbacks |
