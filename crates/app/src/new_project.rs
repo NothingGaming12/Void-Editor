@@ -20,6 +20,9 @@ pub const RESOLUTIONS: &[(&str, u32, u32)] = &[
     ("1440×2560 (vertical)", 1440, 2560),
 ];
 pub const FRAME_RATES: &[i64] = &[24, 25, 30, 50, 60, 120];
+/// The NTSC rates offered after [`FRAME_RATES`]: each × 1000/1001 (23.976,
+/// 29.97, 59.94, 119.88).
+pub const NTSC_RATES: &[i64] = &[24, 30, 60, 120];
 
 /// A validated request to create a project.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +33,8 @@ pub struct NewProjectSpec {
     pub width: u32,
     pub height: u32,
     pub fps: i64,
+    /// `fps` × 1000/1001 (29.97 for 30).
+    pub ntsc: bool,
 }
 
 impl NewProjectSpec {
@@ -39,7 +44,7 @@ impl NewProjectSpec {
     }
 
     pub fn frame_rate(&self) -> Rational {
-        Rational::new(self.fps, 1)
+        void_engine::export::rate_of(self.fps, self.ntsc)
     }
 }
 
@@ -81,7 +86,8 @@ pub struct NewProjectDialog {
     /// Index into [`RESOLUTIONS`]; `RESOLUTIONS.len()` = custom.
     res: usize,
     custom: [u32; 2],
-    /// Index into [`FRAME_RATES`]; `FRAME_RATES.len()` = custom.
+    /// Index into [`FRAME_RATES`]; `FRAME_RATES.len()` = custom; past that,
+    /// into [`NTSC_RATES`] (see [`ntsc_index`]).
     fps: usize,
     custom_fps: i64,
     error: Option<String>,
@@ -129,7 +135,10 @@ impl NewProjectDialog {
             mode: Mode::Settings,
             res: RESOLUTIONS.iter().position(|r| (r.1, r.2) == (width, height)).unwrap_or(RESOLUTIONS.len()),
             custom: [width, height],
-            fps: FRAME_RATES.iter().position(|&f| f == fps_int && fps.den == 1).unwrap_or(FRAME_RATES.len()),
+            fps: match void_engine::export::split_rate(fps) {
+                (n, true) => NTSC_RATES.iter().position(|&f| f == n).map_or(FRAME_RATES.len(), ntsc_index),
+                _ => FRAME_RATES.iter().position(|&f| f == fps_int && fps.den == 1).unwrap_or(FRAME_RATES.len()),
+            },
             custom_fps: fps_int.max(1),
             ..Default::default()
         };
@@ -144,8 +153,17 @@ impl NewProjectDialog {
         RESOLUTIONS.get(self.res).map_or((self.custom[0], self.custom[1]), |r| (r.1, r.2))
     }
 
+    /// The whole rate, or the nominal one of an NTSC rate (30 for 29.97).
     fn rate(&self) -> i64 {
-        FRAME_RATES.get(self.fps).copied().unwrap_or(self.custom_fps)
+        match self.fps.checked_sub(ntsc_index(0)) {
+            Some(i) => NTSC_RATES.get(i).copied().unwrap_or(self.custom_fps),
+            None => FRAME_RATES.get(self.fps).copied().unwrap_or(self.custom_fps),
+        }
+    }
+
+    /// The chosen rate is an NTSC one (× 1000/1001).
+    fn ntsc(&self) -> bool {
+        self.fps.checked_sub(ntsc_index(0)).is_some_and(|i| i < NTSC_RATES.len())
     }
 
     fn spec(&self) -> Result<NewProjectSpec, String> {
@@ -160,7 +178,22 @@ impl NewProjectDialog {
         if !(1..=240).contains(&fps) {
             return Err("Frame rate must be between 1 and 240.".into());
         }
-        Ok(NewProjectSpec { parent, name: name.to_string(), width, height, fps })
+        Ok(NewProjectSpec { parent, name: name.to_string(), width, height, fps, ntsc: self.ntsc() })
+    }
+}
+
+/// The dialog's index of `NTSC_RATES[i]`.
+fn ntsc_index(i: usize) -> usize {
+    FRAME_RATES.len() + 1 + i
+}
+
+/// The frame rate combo's label of choice `i`.
+fn rate_choice_label(i: usize) -> String {
+    match i.checked_sub(ntsc_index(0)) {
+        Some(n) => NTSC_RATES
+            .get(n)
+            .map_or_else(|| "Custom".into(), |f| format!("{} fps", void_engine::export::rate_label(*f, true))),
+        None => FRAME_RATES.get(i).map_or_else(|| "Custom".to_string(), |f| format!("{f} fps")),
     }
 }
 
@@ -222,10 +255,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.end_row();
             ui.label(RichText::new("Frame rate").color(r.text_hint));
             ui.horizontal(|ui| {
-                let label = FRAME_RATES.get(d.fps).map_or_else(|| "Custom".to_string(), |f| format!("{f} fps"));
+                let label = rate_choice_label(d.fps);
                 egui::ComboBox::from_id_salt("np-fps").width(120.0).selected_text(label).show_ui(ui, |ui| {
-                    for (i, f) in FRAME_RATES.iter().enumerate() {
-                        ui.selectable_value(&mut d.fps, i, format!("{f} fps"));
+                    for i in 0..FRAME_RATES.len() {
+                        ui.selectable_value(&mut d.fps, i, rate_choice_label(i));
+                    }
+                    for i in (0..NTSC_RATES.len()).map(ntsc_index) {
+                        ui.selectable_value(&mut d.fps, i, rate_choice_label(i));
                     }
                     ui.selectable_value(&mut d.fps, FRAME_RATES.len(), "Custom");
                 });
@@ -304,7 +340,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         },
         Mode::Settings => {
             let (w, h) = d.size();
-            let fps = d.rate();
+            let (fps, ntsc) = (d.rate(), d.ntsc());
             if let Err(e) = validate_size(w, h).and_then(|_| {
                 if (1..=240).contains(&fps) { Ok(()) } else { Err("Frame rate must be between 1 and 240.".into()) }
             }) {
@@ -313,7 +349,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             }
             d.open = false;
             app.edit("Project settings", |p| {
-                let rate = Rational::new(fps, 1);
+                let rate = void_engine::export::rate_of(fps, ntsc);
                 let changed = (p.width, p.height, p.frame_rate) != (w, h, rate);
                 p.width = w;
                 p.height = h;
@@ -329,6 +365,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ntsc_rates_can_be_chosen_and_are_kept_by_project_settings() {
+        let mut d = NewProjectDialog { fps: ntsc_index(1), ..Default::default() }; // 29.97
+        assert_eq!((d.rate(), d.ntsc()), (30, true));
+        assert_eq!(rate_choice_label(d.fps), "29.97 fps");
+        d.open_settings(1920, 1080, Rational::new(60000, 1001));
+        assert_eq!((d.rate(), d.ntsc(), rate_choice_label(d.fps)), (60, true, "59.94 fps".to_string()));
+        d.open_settings(1920, 1080, Rational::new(60, 1));
+        assert_eq!((d.rate(), d.ntsc()), (60, false));
+    }
+
+    #[test]
     fn names_and_sizes() {
         assert_eq!(validate_name("  My video "), Ok("My video"));
         assert!(validate_name("").is_err());
@@ -341,7 +388,14 @@ mod tests {
 
     #[test]
     fn spec_path_is_a_subfolder() {
-        let s = NewProjectSpec { parent: "/v".into(), name: "Clip".into(), width: 1920, height: 1080, fps: 60 };
+        let s = NewProjectSpec {
+            parent: "/v".into(),
+            name: "Clip".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            ntsc: false,
+        };
         assert_eq!(s.path(), PathBuf::from("/v/Clip/Clip.void"));
     }
 

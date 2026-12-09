@@ -40,7 +40,7 @@ pub use waveform::{Peaks, WaveformCache};
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Arc;
-use void_core::{Project, Source, SourceAudio, SourceId, SourceVideo, Time, VideoKind};
+use void_core::{Project, Rational, Source, SourceAudio, SourceId, SourceVideo, Time, VideoKind};
 
 /// Sources whose file is missing (offline until relinked).
 pub fn offline_sources(project: &Project) -> Vec<SourceId> {
@@ -105,8 +105,17 @@ pub(crate) fn without_offline(project: Arc<Project>) -> Arc<Project> {
 
 /// Probe a file into a project [`Source`] (id assigned by the project).
 pub fn probe_source(path: &Path) -> Result<Source> {
+    probe_source_noted(path).map(|(source, _)| source)
+}
+
+/// [`probe_source`], plus a note for the user when the video's frame timing
+/// is unusual (audit bug 10): a variable frame rate, a rate the container
+/// misreports, or a raw stream without timestamps. The source's rate is
+/// then the measured one ([`void_media::measure_timing`]); a constant-rate
+/// file whose timestamps agree with its reported rate is unchanged.
+pub fn probe_source_noted(path: &Path) -> Result<(Source, Option<String>)> {
     let info = void_media::probe(path)?;
-    let video = info.video_streams().next().map(|v| SourceVideo {
+    let mut video = info.video_streams().next().map(|v| SourceVideo {
         width: v.width,
         height: v.height,
         frame_rate: v.frame_rate,
@@ -117,10 +126,38 @@ pub fn probe_source(path: &Path) -> Result<Source> {
     // A still has no length of its own: clips of it start at the default
     // image length (the app overrides it from its settings) and can be
     // trimmed to any length.
-    let duration = match video.as_ref().map(|v| v.kind) {
+    let mut duration = match video.as_ref().map(|v| v.kind) {
         Some(VideoKind::Still) => Time::from_seconds(DEFAULT_STILL_SECONDS),
         _ => info.duration,
     };
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut note = None;
+    if let Some(v) = video.as_mut().filter(|v| v.kind == VideoKind::Video)
+        && let Ok(Some(timing)) = void_media::measure_timing(path)
+    {
+        let reported = v.frame_rate;
+        v.frame_rate = timing.frame_rate;
+        let fps = fps_label(timing.frame_rate);
+        if let Some(d) = timing.duration.filter(|_| duration <= Time::ZERO) {
+            duration = d;
+        }
+        note = if timing.duration.is_some() {
+            Some(format!(
+                "{file_name}: a raw video stream without timestamps, timed at {fps} fps. Remuxing it into MP4 or MKV makes seeking reliable."
+            ))
+        } else if timing.variable {
+            Some(format!(
+                "{file_name}: variable frame rate (about {fps} fps). Playback follows its timestamps; reverse renders and frame steps use {fps} fps."
+            ))
+        } else if timing.misreported {
+            Some(format!(
+                "{file_name}: the file says {} fps but its frames come at {fps} fps; using {fps}.",
+                fps_label(reported)
+            ))
+        } else {
+            None
+        };
+    }
     let audio = info
         .audio_streams()
         .map(|a| SourceAudio {
@@ -134,7 +171,16 @@ pub fn probe_source(path: &Path) -> Result<Source> {
     // Absolute, so the project can store it relative to its own file later.
     let path = path.canonicalize().with_context(|| format!("{}", path.display()))?;
     let fingerprint = Some(fingerprint(&path)?);
-    Ok(Source { id: 0, path, name, duration, video, audio, fingerprint })
+    Ok((Source { id: 0, path, name, duration, video, audio, fingerprint }, note))
+}
+
+/// A frame rate for people: "30", "29.97", "23.976".
+pub fn fps_label(r: Rational) -> String {
+    if r.is_whole() {
+        return (r.num / r.den.max(1)).to_string();
+    }
+    let s = format!("{:.3}", r.as_f64());
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// Decode the picture of a still image (PNG, JPEG, WebP, GIF frame): RGBA

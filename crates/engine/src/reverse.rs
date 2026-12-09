@@ -748,6 +748,9 @@ fn build_video(
     let frames = hi - lo;
     let info = void_media::probe(&src.path)?;
     let tags = info.video_streams().next().map(|s| s.color.clone()).unwrap_or_default();
+    // A variable-rate source's frames aren't on the `fps` grid; its pieces
+    // are resampled onto it so each holds exactly its frames (audit bug 10).
+    let variable = void_media::measure_timing(&src.path).ok().flatten().is_some_and(|t| t.variable);
     let (w, h) = render_size(v.width, v.height);
 
     // Segments from the top of the range down: their reversed pieces
@@ -773,7 +776,7 @@ fn build_video(
                 bail!("cancelled");
             }
             while running.len() < PARALLEL && next < segments.len() {
-                let child = spawn_segment(src, &segments[next], fps, (w, h), &tags, hw_decode, encode)?;
+                let child = spawn_segment(src, &segments[next], fps, (w, h), &tags, (hw_decode, encode), variable)?;
                 running.push((next, child, true));
                 next += 1;
             }
@@ -800,8 +803,8 @@ fn build_video(
                             fps,
                             (w, h),
                             &tags,
-                            Backend::Software,
-                            Backend::Software,
+                            (Backend::Software, Backend::Software),
+                            variable,
                         )?;
                         running[i].2 = false;
                         i += 1;
@@ -853,10 +856,10 @@ fn spawn_segment(
     fps: Rational,
     (w, h): (u32, u32),
     tags: &void_media::ColorTags,
-    decode: Backend,
-    encode: Backend,
+    (decode, encode): (Backend, Backend),
+    variable: bool,
 ) -> Result<Child> {
-    let mut cmd = segment_command(src, seg, fps, (w, h), tags, decode, encode)?;
+    let mut cmd = segment_command_with(src, seg, fps, (w, h), tags, (decode, encode), variable)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     die_with_parent(&mut cmd);
     let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
@@ -872,6 +875,7 @@ fn spawn_segment(
 /// The `ffmpeg` command for one reversed piece: decode with `decode` (frames
 /// always come back to system memory for `reverse`), encode all-intra H.264
 /// with `encode` (software: x264).
+#[cfg(test)]
 fn segment_command(
     src: &Source,
     seg: &Segment,
@@ -880,6 +884,21 @@ fn segment_command(
     tags: &void_media::ColorTags,
     decode: Backend,
     encode: Backend,
+) -> Result<Command> {
+    segment_command_with(src, seg, fps, (w, h), tags, (decode, encode), false)
+}
+
+/// [`segment_command`] for a source with a `variable` frame rate too: its
+/// frames are first resampled onto the `fps` grid (from the seek point, which
+/// is on the grid), so `trim` picks exactly `bottom..top` there as well.
+fn segment_command_with(
+    src: &Source,
+    seg: &Segment,
+    fps: Rational,
+    (w, h): (u32, u32),
+    tags: &void_media::ColorTags,
+    (decode, encode): (Backend, Backend),
+    variable: bool,
 ) -> Result<Command> {
     let v = src.video.as_ref().context("no video stream")?;
     let d = Time::from_frame(1, fps);
@@ -909,7 +928,8 @@ fn segment_command(
     let scale = if (w, h) != (v.width, v.height) { format!("scale={w}:{h}:flags=area,") } else { String::new() };
     // Every piece starts at 0 and steps by exactly one frame.
     let pts = format!("setpts=N*{}/({}*TB)", fps.den, fps.num);
-    let pick = format!("trim=start={start:.6}:end={end:.6},reverse");
+    let grid = if variable { format!("fps=fps={}/{}:start_time=0,", fps.num, fps.den) } else { String::new() };
+    let pick = format!("{grid}trim=start={start:.6}:end={end:.6},reverse");
     let vf = format!("{pick},{pts},{scale}{}", hw::backend(encode).upload_filter());
     cmd.args(["-vf", &vf]);
     if let Some(args) = hw::backend(encode).intra_args(RENDER_QP) {
@@ -976,6 +996,29 @@ mod tests {
 
     /// VAAPI and software pieces are the commands the engine ran before the
     /// backend layer, written out from that code.
+    #[test]
+    fn a_variable_rate_source_is_resampled_onto_the_grid_first() {
+        let (p, _) = project();
+        let seg = Segment { bottom: 100, top: 160, out: "o.mp4".into() };
+        let tags = void_media::ColorTags::default();
+        let fps = Rational::new(30000, 1001);
+        let args = |variable| {
+            let c = segment_command_with(
+                &p.sources[0],
+                &seg,
+                fps,
+                (1920, 1080),
+                &tags,
+                (Backend::Software, Backend::Software),
+                variable,
+            )
+            .unwrap();
+            c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
+        };
+        assert!(args(true).contains("-vf fps=fps=30000/1001:start_time=0,trim=start="), "{}", args(true));
+        assert!(!args(false).contains("fps=fps"));
+    }
+
     #[test]
     fn segment_commands_per_backend() {
         let (p, _) = project();

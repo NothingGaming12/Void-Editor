@@ -13,9 +13,9 @@ fn secs(s: f64) -> Time {
 
 /// What a whole drag produced: the edits the app received (one per
 /// gesture) and every live frame.
-struct Gesture {
-    edits: Vec<(&'static str, Project)>,
-    trace: Vec<LiveTrace>,
+pub(super) struct Gesture {
+    pub(super) edits: Vec<(&'static str, Project)>,
+    pub(super) trace: Vec<LiveTrace>,
 }
 
 impl Gesture {
@@ -32,7 +32,7 @@ impl Gesture {
     /// The one edit is exactly the last previewed project, and the last
     /// frame shows no danger outline (earlier frames may, where the pointer
     /// crossed a spot with no room on the way).
-    fn landed(&self) -> &Project {
+    pub(super) fn landed(&self) -> &Project {
         assert_eq!(self.edits.len(), 1, "one edit (one undo step) per gesture");
         let last = self.trace.last().expect("live frames");
         assert!(!last.invalid);
@@ -50,12 +50,22 @@ impl Gesture {
 impl Harness {
     /// Like [`Harness::drag`], keeping every live frame and every edit, and
     /// applying the edit.
-    fn gesture(&mut self, from: Pos2, to: Pos2, modifiers: egui::Modifiers) -> Gesture {
+    pub(super) fn gesture(&mut self, from: Pos2, to: Pos2, modifiers: egui::Modifiers) -> Gesture {
+        self.gesture_path(&[from, to], modifiers)
+    }
+
+    /// A drag through `points` (8 steps between each pair), released at the
+    /// last; otherwise like [`Harness::gesture`].
+    pub(super) fn gesture_path(&mut self, points: &[Pos2], modifiers: egui::Modifiers) -> Gesture {
         let button =
             |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
         self.view.trace.clear();
+        let (from, to) = (points[0], points[points.len() - 1]);
         let mut frames = vec![vec![egui::Event::PointerMoved(from)], vec![button(from, true)]];
-        frames.extend((1..=8).map(|i| vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 8.0))]));
+        for w in points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            frames.extend((1..=8).map(|i| vec![egui::Event::PointerMoved(a + (b - a) * (i as f32 / 8.0))]));
+        }
         frames.push(vec![button(to, false)]);
         frames.push(vec![]);
         let mut edits = vec![];
@@ -71,14 +81,14 @@ impl Harness {
     }
 
     /// A y inside the clip body of `track`'s row (above the transition band).
-    fn row_y(&mut self, track: TrackId) -> f32 {
+    pub(super) fn row_y(&mut self, track: TrackId) -> f32 {
         let body = Rect::from_min_size(Pos2::new(0.0, RULER_H), Vec2::new(W, H));
         let rows = self.view.layout(&self.project, body);
         let r = rows.iter().find(|l| l.track == Some(track)).expect("a row for the track").rect;
         r.top() + r.height() * 0.4
     }
 
-    fn track_of(&self, id: ClipId) -> TrackId {
+    pub(super) fn track_of(&self, id: ClipId) -> TrackId {
         self.project.clip(id).unwrap().0.id
     }
 
@@ -87,13 +97,13 @@ impl Harness {
     }
 
     /// V1's clips (each with linked audio on A1): `[first, second]`.
-    fn pair(&self) -> [ClipId; 2] {
+    pub(super) fn pair(&self) -> [ClipId; 2] {
         let v: Vec<ClipId> =
             self.project.tracks_of(TrackKind::Video).next().unwrap().clips.iter().map(|c| c.id).collect();
         [v[0], v[1]]
     }
 
-    fn audio_of(&self, video: ClipId) -> ClipId {
+    pub(super) fn audio_of(&self, video: ClipId) -> ClipId {
         self.project.with_links(&[video]).into_iter().find(|&id| id != video).unwrap()
     }
 }

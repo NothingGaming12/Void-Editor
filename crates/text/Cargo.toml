@@ -4,6 +4,7 @@ description = "Void Editor text rendering: fonts, layout and a styled RGBA raste
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 void-core.workspace = true

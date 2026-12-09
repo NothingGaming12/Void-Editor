@@ -35,9 +35,11 @@ impl EditorApp {
     pub fn import(&mut self, paths: Vec<PathBuf>, append: bool) {
         let append = append || self.project.duration() == Time::ZERO;
         let mut errors = vec![];
+        let mut notes = vec![];
         for path in paths {
-            match void_engine::probe_source(&path) {
-                Ok(mut src) => {
+            match void_engine::probe_source_noted(&path) {
+                Ok((mut src, note)) => {
+                    notes.extend(note);
                     if let Some(n) = self.launch.max_audio_streams {
                         src.audio.truncate(n);
                     }
@@ -54,6 +56,9 @@ impl EditorApp {
                 Err(e) => errors.push(format!("{}: {e:#}", path.display())),
             }
         }
+        // Unusual frame timing (variable or misreported rates) is worth
+        // knowing about, but it isn't an error: the import went ahead.
+        errors.extend(notes);
         self.status = (!errors.is_empty()).then(|| errors.join("\n"));
         self.commit();
     }

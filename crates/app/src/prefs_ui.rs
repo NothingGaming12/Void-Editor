@@ -1367,7 +1367,10 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
         }
         "export_fps" => {
             let mut options = vec![("match".to_string(), "Match project".to_string())];
-            options.extend(crate::export_ui::FRAME_RATES.iter().map(|f| (f.to_string(), format!("{f} fps"))));
+            options.extend(crate::export_ui::RATE_CHOICES.iter().map(|&(f, n)| {
+                let label = void_engine::export::rate_label(f, n);
+                (label.clone(), format!("{label} fps"))
+            }));
             if let Some(v) = combo(ui, "prefs-efps", &s.export.fps, &options, 160.0) {
                 change(app, &ctx, |s| s.export.fps = v);
             }

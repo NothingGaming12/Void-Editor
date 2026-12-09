@@ -147,6 +147,43 @@ fn probes_that_fail_crash_or_hang_count_as_unavailable() {
     assert!(d.summary().contains("VAAPI decode yes, encode H.264 HEVC"), "{}", d.summary());
 }
 
+/// A decode probe that hangs while FFmpeg's log is muted: once it is
+/// abandoned the log level is back (audit bug 16: it stayed muted for the
+/// whole session), and the hung probe finishing later changes nothing.
+#[test]
+fn an_abandoned_probe_does_not_keep_the_log_muted() {
+    let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    crate::init();
+    let level = || unsafe { ffmpeg_sys_next::av_log_get_level() };
+    let before = level();
+    let generation = QUIET.lock().unwrap().generation;
+    let p: Arc<dyn Prober> = fake(
+        |b| {
+            let _quiet = QuietLog::new();
+            if b == Backend::Nvidia {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            Ok(())
+        },
+        |_, _| Ok(()),
+    );
+    let dec = detect_decode(&p, Duration::from_millis(150));
+    assert!(!dec[1].ok && dec[1].detail.starts_with("timed out"), "{dec:?}");
+    {
+        let q = QUIET.lock().unwrap();
+        assert!(q.generation > generation);
+        if q.holders == 0 {
+            assert_eq!(level(), before, "the log level is restored");
+        }
+    }
+    // The hung probe ends: its (stale) holder doesn't touch the level.
+    std::thread::sleep(Duration::from_millis(700));
+    let q = QUIET.lock().unwrap();
+    if q.holders == 0 {
+        assert_eq!(level(), before);
+    }
+}
+
 /// Tests that use the process-wide state run one at a time.
 static GLOBAL: Mutex<()> = Mutex::new(());
 

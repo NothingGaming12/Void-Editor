@@ -171,7 +171,7 @@ fn row(ui: &mut egui::Ui, theme: &crate::theme::Theme, job: &void_engine::queue:
             job.project_name,
             s.preset.width,
             s.preset.height,
-            s.preset.fps,
+            s.preset.rate_label(),
             s.codec.label()
         )
     };

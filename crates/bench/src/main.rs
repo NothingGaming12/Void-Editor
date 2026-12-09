@@ -81,7 +81,10 @@ fn main() -> Result<()> {
             "--cbr" => opts.export.cbr = true,
             "--size-mb" => opts.export.size_mb = Some(args.next().context("--size-mb MB")?.parse()?),
             "--size" => opts.export.size = args.next(),
-            "--fps" => opts.export.fps = Some(args.next().context("--fps N")?.parse()?),
+            "--fps" => {
+                let v = args.next().context("--fps N")?;
+                opts.export.fps = Some(void_engine::export::parse_rate(&v).context("--fps 60 | 29.97 | 30000/1001")?);
+            }
             "--out" => opts.export.out = Some(args.next().context("--out PATH")?.into()),
             "--model" => opts.model = args.next().context("--model ID")?,
             "--language" => opts.language = args.next().context("--language CODE")?,

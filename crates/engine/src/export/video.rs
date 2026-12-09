@@ -347,7 +347,7 @@ pub(super) fn encode_video(
     let mut conv = Nv12Converter::new(&device);
     let mut nv12 = Vec::new();
     let stdin = child.stdin.as_mut().context("encoder stdin")?;
-    let fps = Rational::new(s.preset.fps, 1);
+    let fps = s.preset.rate();
     let setup = FrameSetup::new(project, s.preset.width, s.preset.height, s.framing, s.fit_blur);
     let mut texts = crate::PictureCache::default();
     let mut last_notify = Instant::now();

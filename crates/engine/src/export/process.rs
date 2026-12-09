@@ -91,6 +91,15 @@ pub(super) fn register(path: &Path) {
     write_registry(list);
 }
 
+/// Start a job's files: create its temp folder `tmp`, then register its
+/// `partial`. A folder that can't be created fails the export before
+/// anything is registered, so no stale entry is left (audit bug 24).
+pub(super) fn begin_job(partial: &Path, tmp: &Path) -> Result<()> {
+    std::fs::create_dir_all(tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    register(partial);
+    Ok(())
+}
+
 pub(super) fn unregister(path: &Path) {
     let _lock = registry_lock();
     let Ok(list) = std::fs::read_to_string(registry()) else { return };
@@ -195,7 +204,10 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, b
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd.args(be.device_args());
     // Video from our pipe: NV12 already BT.709 limited range.
-    cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()]);
+    // An NTSC rate as its exact fraction (30000/1001); a whole one as before.
+    let rate = s.preset.rate();
+    let rate = if s.preset.ntsc { format!("{}/{}", rate.num, rate.den) } else { fps.to_string() };
+    cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s", &format!("{w}x{h}"), "-r", &rate]);
     cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
     cmd.args(["-i", "pipe:0"]);
     for (path, _) in audio {
@@ -271,6 +283,41 @@ mod tests {
     use super::super::{AudioFormat, Container, ExportJob, Framing, Preset};
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_temp_folder_that_cannot_be_made_registers_nothing() {
+        let dir = scratch("begin-job");
+        // A file where the folder should go: creating it fails.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"").unwrap();
+        let partial = dir.join(format!("x-{}.partial.mp4", std::process::id()));
+        let listed = || {
+            std::fs::read_to_string(registry())
+                .unwrap_or_default()
+                .lines()
+                .any(|l| l.ends_with(&*partial.to_string_lossy()))
+        };
+        assert!(begin_job(&partial, &blocker.join("tmp")).is_err());
+        assert!(!listed(), "no registry entry for a job that never started");
+        // A folder that can be made: registered until unregistered.
+        assert!(begin_job(&partial, &dir.join("tmp")).is_ok());
+        assert!(listed());
+        unregister(&partial);
+        assert!(!listed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ntsc_rate_reaches_the_encoder_as_a_fraction() {
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let s = ExportSettings {
+            path: "x.mp4".into(),
+            preset: Preset::matching_rate(1920, 1080, void_core::Rational::new(30000, 1001)),
+            ..Default::default()
+        };
+        let args = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Software));
+        assert!(has(&args, ["-r", "30000/1001"]), "{args:?}");
+    }
 
     #[test]
     fn encoder_arguments() {

@@ -4,6 +4,7 @@ description = "Void Editor auto captions: local whisper.cpp transcription, phras
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 default = ["vulkan"]

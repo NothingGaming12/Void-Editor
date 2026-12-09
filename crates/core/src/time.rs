@@ -39,6 +39,66 @@ impl Rational {
     }
 }
 
+/// Common video frame rates, NTSC (x000/1001) ones included. Every one of
+/// them divides a second into a whole number of flicks.
+pub const STANDARD_FRAME_RATES: [Rational; 18] = [
+    Rational::new(24000, 1001),
+    Rational::new(24, 1),
+    Rational::new(25, 1),
+    Rational::new(30000, 1001),
+    Rational::new(30, 1),
+    Rational::new(48, 1),
+    Rational::new(50, 1),
+    Rational::new(60000, 1001),
+    Rational::new(60, 1),
+    Rational::new(72, 1),
+    Rational::new(90, 1),
+    Rational::new(100, 1),
+    Rational::new(120000, 1001),
+    Rational::new(120, 1),
+    Rational::new(144, 1),
+    Rational::new(165, 1),
+    Rational::new(180, 1),
+    Rational::new(240, 1),
+];
+
+impl Rational {
+    /// The standard frame rate ([`STANDARD_FRAME_RATES`]) closest to `fps`,
+    /// if one is within `tolerance` (relative: 0.01 = 1 %).
+    pub fn nearest_standard(fps: f64, tolerance: f64) -> Option<Rational> {
+        STANDARD_FRAME_RATES
+            .into_iter()
+            .map(|r| (r, (r.as_f64() - fps).abs() / fps))
+            .filter(|(_, d)| d.is_finite() && *d <= tolerance)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(r, _)| r)
+    }
+
+    /// A frame rate for a measured `fps`: the standard one within 0.5 %,
+    /// else `fps` to a thousandth (`None` unless it is a sane rate).
+    pub fn from_measured_fps(fps: f64) -> Option<Rational> {
+        let r = Rational::nearest_standard(fps, 0.005)
+            .unwrap_or_else(|| Rational::new((fps * 1000.0).round() as i64, 1000).reduced());
+        r.is_sane_fps().then_some(r)
+    }
+
+    /// In lowest terms.
+    pub fn reduced(self) -> Rational {
+        fn gcd(a: i64, b: i64) -> i64 {
+            if b == 0 { a.abs() } else { gcd(b, a % b) }
+        }
+        match gcd(self.num, self.den) {
+            0 => self,
+            g => Rational::new(self.num / g, self.den / g),
+        }
+    }
+
+    /// Whole frames per second (no 1001 denominator).
+    pub fn is_whole(self) -> bool {
+        self.den != 0 && self.num % self.den == 0
+    }
+}
+
 impl fmt::Display for Rational {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.den == 1 { write!(f, "{}", self.num) } else { write!(f, "{}/{}", self.num, self.den) }

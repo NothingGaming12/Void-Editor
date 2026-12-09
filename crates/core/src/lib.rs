@@ -55,7 +55,7 @@ pub use text::{
     AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, Rgba, TextAlign, TextAnim, TextClip, TextFx,
     TextStyle,
 };
-pub use time::{Rational, Time};
+pub use time::{Rational, STANDARD_FRAME_RATES, Time};
 pub use transition::{
     ActiveTransition, DEFAULT_TRANSITION_SECONDS, MAX_TRANSITION_SECONDS, PlacedTransition, Transition, TransitionId,
     TransitionKind,

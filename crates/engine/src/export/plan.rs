@@ -2,7 +2,7 @@
 //! in the output, and the hooks of the size-limit fit ([`crate::size_fit`]).
 
 use super::{AUDIO_RATE, AudioFormat, ExportSettings, Framing, Preset};
-use void_core::{Project, Rational, Time, TrackKind};
+use void_core::{Project, Time, TrackKind};
 
 /// Estimated size of the finished file in bytes, for the dialog. Video is the
 /// bitrate × duration (VBR usually lands a little under it); audio is its
@@ -28,7 +28,7 @@ pub fn estimate_size(s: &ExportSettings, seconds: f64, audio_streams: usize) -> 
 
 /// Timeline range to export: `range` clamped to the timeline, snapped to frames.
 pub fn export_range(project: &Project, settings: &ExportSettings) -> (Time, Time) {
-    let fps = Rational::new(settings.preset.fps, 1);
+    let fps = settings.preset.rate();
     let end = project.duration();
     let (a, b) = settings.range.unwrap_or((Time::ZERO, end));
     let snap = |t: Time| Time::from_frame(t.to_frame(fps), fps);
@@ -82,7 +82,9 @@ pub fn fit_plan(
 /// range, codec and the rest stay; a lossless soundtrack becomes AAC).
 pub fn apply_fit(s: &ExportSettings, plan: &crate::size_fit::FitPlan) -> ExportSettings {
     let mut out = s.clone();
-    out.preset = Preset { name: s.preset.name, ..Preset::matching(plan.width, plan.height, plan.fps) };
+    // An NTSC rate stays one (59.94 halved is 29.97).
+    out.preset =
+        Preset { name: s.preset.name, ntsc: s.preset.ntsc, ..Preset::matching(plan.width, plan.height, plan.fps) };
     out.bitrate_kbps = plan.video_kbps;
     if out.audio_format.lossless() {
         out.audio_format = AudioFormat::Aac;
@@ -160,6 +162,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(export_range(&p, &s), (Time::ZERO, Time::ZERO), "empty project");
+    }
+
+    #[test]
+    fn an_ntsc_export_snaps_to_its_own_frames_and_keeps_its_rate_when_fitted() {
+        let mut p = Project::new(void_core::Rational::new(30000, 1001), 1920, 1080);
+        p.add_text(void_core::TextClip::default(), Time::ZERO, Time::from_seconds(60.0), 0);
+        let rate = void_core::Rational::new(30000, 1001);
+        let s = ExportSettings {
+            preset: Preset::matching_rate(1920, 1080, rate),
+            range: Some((Time::from_seconds(1.0), Time::from_seconds(11.0))),
+            ..Default::default()
+        };
+        let (a, b) = export_range(&p, &s);
+        // On the 29.97 grid (not 30's): 1 s falls in frame 29, 11 s in frame 329.
+        assert_eq!((a, b), (Time::from_frame(29, rate), Time::from_frame(329, rate)));
+        assert_eq!((b - a).to_frame(rate), 300);
+        let limited = ExportSettings { size_limit: Some(1_000_000), ..s };
+        let fitted = apply_fit(&limited, &fit_plan(&p, &limited).unwrap().unwrap());
+        assert!(fitted.preset.ntsc, "29.97 (or its half) stays NTSC: {:?}", fitted.preset);
     }
 
     #[test]

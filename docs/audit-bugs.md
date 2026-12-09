@@ -30,22 +30,24 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 7 | An open live gesture (`live_before`) isn't closed by undo/redo/other edits, so undo can merge steps or restore a stale snapshot **(fixed, #52)** | S2 | Low–medium | S | Reading |
 | 8 | Time overflow on huge times: debug panic, release wraparound **(fixed, #51)** | S1 (debug) / S2 | Very low | S | Verified (ran) |
 | 9 | Two instances share the render queue, export registry and atomic-write temp names without locking **(fixed, #52)** | S2 | Low | M | Reading |
-| 10 | VFR / mis-reported `avg_frame_rate` drives frame maths (held frames, reverse ranges, proxies) | S2 | Medium for phone/screen captures | M–L | Verified (tool) for the bad rate; effect from reading |
+| 10 | VFR / mis-reported `avg_frame_rate` drives frame maths (held frames, reverse ranges, proxies) **(fixed, [#61](https://github.com/NothingGaming12/Void-Editor/pull/61))** | S2 | Medium for phone/screen captures | M–L | Verified (tool) for the bad rate; effect from reading |
 | 11 | Odd output sizes give a wrong NV12 layout (`w/2` vs FFmpeg's `ceil`) **(fixed, #51)** | S2 | Very low (hand-edited sizes only) | S | Reading |
-| 12 | Export frame rate is an integer everywhere; a 29.97/23.976 project exports at 30/24 | S2 | Low (New Project only offers integers) | M | Reading |
+| 12 | Export frame rate is an integer everywhere; a 29.97/23.976 project exports at 30/24 **(fixed, [#61](https://github.com/NothingGaming12/Void-Editor/pull/61))** | S2 | Low (New Project only offers integers) | M | Reading |
 | 13 | NaN/inf in floats (hand-edited files, zero-size preview) pass every `clamped()` **(fixed, #51)** | S3 | Very low | S | Reading |
 | 14 | Background results land in the next project after Open/Close (speech, file-dialog answers) **(fixed, #52)** | S3 | Low | S | Reading |
 | 15 | Chapters `.txt` is written when the export *starts* and silently overwrites `<name>.txt` **(fixed, #52)** | S4 | Medium (whenever chapters are on) | S | Reading |
-| 16 | A hung decode probe leaves FFmpeg logging muted for the whole session | S4 | Very low | S | Reading |
-| 17 | `pid_alive` via `/proc`: pid reuse keeps stale partials/autosaves; always false on Windows | S2 on Windows, S4 on Linux | Certain on Windows | S | Reading |
+| 16 | A hung decode probe leaves FFmpeg logging muted for the whole session **(fixed, [#61](https://github.com/NothingGaming12/Void-Editor/pull/61))** | S4 | Very low | S | Reading |
+| 17 | `pid_alive` via `/proc`: pid reuse keeps stale partials/autosaves; always false on Windows **(deferred to the Windows phase)** | S2 on Windows, S4 on Linux | Certain on Windows | S | Reading |
 | 18 | History stores full `Project` clones (docs say `Arc`); every edit clones the project twice | S4 (memory/perf) | Grows with project size | M | Reading |
-| 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost | S4 (by design) | Only after another bug | S | Reading |
-| 20 | Proxies and reverse renders need the `nice` and `ionice` binaries | S2 where missing | Low on Linux, certain on Windows | S | Reading |
+| 19 | A main-thread panic exits at once: no export cancel, up to 2 s of edits lost (by design) | S4 (by design) | Only after another bug | S | Reading |
+| 20 | Proxies and reverse renders need the `nice` and `ionice` binaries **(deferred to the Windows phase)** | S2 where missing | Low on Linux, certain on Windows | S | Reading |
 | 21 | Remove silence: cut edges moved by a frame between FFmpeg releases (envelope anchored at the first decoded timestamp) **(fixed, fix-ffmpeg-9-1)** | S4 | Certain across FFmpeg 9.0/9.1 | S | Verified (ran), found 2026-12-05 |
 | 22 | Audio up to 21.3 ms early after every seek and cut with FFmpeg 9.0 (first AAC frame after a seek dropped; the renderer assumes the chunk starts at the target) **(fixed, fix-ffmpeg-9-1)** | S2 | Certain with FFmpeg 9.0 libraries; not with 9.1 | S | Verified (ran), found 2026-12-05 |
-| 23 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing | S2 | Likely for MKV + AAC | S | Verified (ran) |
-| 24 | The export registry keeps an entry when the temp folder can't be created | S4 | Very low | S | Reading |
+| 23 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing **(fixed, [#61](https://github.com/NothingGaming12/Void-Editor/pull/61))** | S2 | Likely for MKV + AAC | S | Verified (ran) |
+| 24 | The export registry keeps an entry when the temp folder can't be created **(fixed, [#61](https://github.com/NothingGaming12/Void-Editor/pull/61))** | S4 | Very low | S | Reading |
 | 25 | Dropping a media-list item on the timeline does nothing: the sound-drop check runs first and egui's `dnd_release_payload` takes the payload whatever its type **(fixed, refactor-timeline)** | S3 | Certain (every media drop since the Sounds tab, #31) | S | Verified (ran), found 2026-12-09 |
+| 26 | Tracks a clip drag created (past the last track) stay forever once empty **(fixed, [#61](https://github.com/NothingGaming12/Void-Editor/pull/61))** | S3 | Certain (every drag back up) | S | Verified (ran), found 2026-12-09 |
+| 27 | Dragging a clip between video tracks lands one track off (V2 onto V1 stays on V2): `track_deltas` counted one lane row, not the zoom, blur and shake rows **(fixed, [#61](https://github.com/NothingGaming12/Void-Editor/pull/61))** | S3 | Certain with 2+ video tracks | S | Verified (ran), found 2026-12-09 |
 
 ## Findings
 
@@ -118,6 +120,14 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Evidence:** `ffprobe` on a raw `.h264` elementary stream encoded at 30 fps reports `avg_frame_rate=60/1`. Phone and screen recordings are often VFR.
 - **Effect (reading):** held edge frames, reverse render frame counts ("accepted only if the probed frame count equals the expected one", so a VFR source's reverse may always fail) and frame stepping assume a constant rate. Seeking uses pts, so ordinary playback is mostly fine.
 - **Fix (M–L):** detect VFR at import (compare `r_frame_rate` and `avg_frame_rate`, or sample packet durations) and either convert on import (an intra CFR "optimized media", like the reverse render) or warn. Count frames from pts in reverse instead of assuming `hi−lo` × fps.
+- **Re-checked with FFmpeg 9.1 (2026-12-09):** the raw 30 fps `.h264` now reports `avg_frame_rate=25/1` (the raw demuxer's default) and `r_frame_rate=60/1`, has no timestamps and no duration, so it imported with a length of **zero** and every decoded frame had time 0.
+- **Fixed in [#61](https://github.com/NothingGaming12/Void-Editor/pull/61):**
+  - `void_media::measure_timing` reads the first 600 video packets (demux only; a stream without timestamps is read to the end) and measures the real timing: the mean of the regular intervals between sorted timestamps (a few dropped frames don't change it), whether more than 2 % of intervals are off by over a fifth of a frame (variable), whether the container's average disagrees by more than 1 % (misreported), and for a stream without timestamps the parser's packet durations and their count (its length).
+  - `void_engine::probe_source_noted` (import) uses it. **A constant-rate file whose timestamps agree with its reported rate keeps exactly the reported rate** (tested with 60 fps MP4 and 29.97 fps MKV). A misreported constant rate is replaced by the measured one (snapped to a standard rate within 0.5 %). A variable source gets its average rate (the container's whole-file average where it is plausible, snapped to a standard rate within 2 %) for frame maths; playback and seeking already follow its timestamps. Import shows a note in the status line for each case.
+  - Reverse renders of a variable-rate source resample each piece onto the frame grid (`fps=...:start_time=0` before `trim`), so the frame count check passes (it failed before: "84 frames, expected 91"). Constant-rate command lines are unchanged (pinned test).
+  - The decoder gives frames without timestamps consecutive times (before: all 0).
+  - Tests: `crates/engine/tests/frame_timing.rs`, `void_media::probe::tests`, `reverse::tests::a_variable_rate_source_is_resampled_onto_the_grid_first`.
+  - **Not done (decided):** no CFR "optimized media" conversion on import (a heavy background job for a rare case); seeking inside a raw elementary stream stays approximate (the raw demuxer has no index), so the import note recommends remuxing it into MP4/MKV; proxies of a variable source are made as before. The project file gains no field (the measured rate goes into `SourceVideo::frame_rate`), so the format is unchanged.
 
 ### 11. Odd output sizes give a wrong NV12 layout (S2, reading)
 **Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
@@ -130,6 +140,7 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `Preset.fps: i64` (`export.rs:252`), `export_ui.rs:350/1147` rounds the project rate, and `export_range` uses `Rational::new(fps, 1)`.
 - **Effect:** a 30000/1001 project (v1 files, hand edits, a future NTSC option) exports at 30 fps. Audio and length stay right, but the file isn't 29.97, and frame sampling drifts against the preview's frame grid by one frame every ~33 s.
 - **Fix (M):** make `Preset.fps` a `Rational` (serde-compatible: accept an integer). Until then, refuse fractional project rates in `repair()` with a clear message.
+- **Fixed in [#61](https://github.com/NothingGaming12/Void-Editor/pull/61):** NTSC rates (x000/1001) end to end: `Preset::ntsc` and `Preset::rate()`, `-r 30000/1001` to the encoder, range snapping and frame totals on the exact grid, the size-limit planner keeps NTSC (59.94 halves to 29.97), the queue stores the flag, and the export dialog, Preferences and New Project / Project Settings offer 23.976, 29.97, 59.94 and 119.88. Other fractional project rates still round (no real video rate needs them). No `.void` change. See `docs/history/export.md`. Tests: `crates/engine/tests/containers.rs::an_ntsc_project_exports_at_its_exact_rate` (r_frame_rate 30000/1001, exact frame count and audio length, MP4 and MKV, x264 and VAAPI), plus unit tests in `export::settings`, `export::plan`, `export::process`, `queue`, `export_ui` and `new_project`.
 
 ### 13. NaN and infinity pass the clamps (S3, reading)
 **Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.
@@ -155,11 +166,13 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `crates/media/src/backend/detect.rs:210` (`QuietLog`, process-global `av_log_set_level`). `detect_decode` abandons a probe thread after its timeout, but the thread keeps its `QuietLog`.
 - **Effect:** FFmpeg errors from playback and export are muted for the rest of the session, so bug reports lose their decode errors.
 - **Fix (S):** set the level only around the device-create call, or restore it from the detection thread on timeout.
+- **Fixed in [#61](https://github.com/NothingGaming12/Void-Editor/pull/61):** `detect_decode` calls `QuietLog::abandon` when a probe times out: the saved level is restored at once and the abandoned holders (tagged with a generation) no longer count when their threads finish. Test: `backend::tests::an_abandoned_probe_does_not_keep_the_log_muted` (fails without the call).
 
 ### 17. Process liveness via `/proc` (S2 on Windows, reading)
 - **Where:** `export.rs:638` and `session.rs:49`.
 - **Effect:** on Linux, pid reuse after a reboot can make a stale partial or autosave look "alive", so it is kept forever (or an autosave is never offered). On Windows `/proc` doesn't exist, so every pid is "dead": `cleanup_stale` deletes another running instance's partial and its temp dirs, and recovery offers (then deletes) a live window's autosave.
 - **Fix (S):** one `void_core`/`void_engine` `process_alive(pid, start_time)` that records the process start time with the pid (Linux: `/proc/<pid>/stat` field 22; Windows: `OpenProcess` + `GetProcessTimes`).
+- **Deferred (2026-12-09):** left for the Windows phase, with the rest of `void_media::process`. On Linux the effect is only a kept stale partial or autosave after pid reuse.
 
 ### 18. Undo memory and per-edit cost (S4, reading, fixed in R10)
 - **Where:** `history.rs:9` stores `(String, Project)`. `EditorApp::edit` clones once and `commit` clones again for `Arc::new(self.project.clone())` (`app.rs:691`, `:759`). CLAUDE.md says "`Arc<Project>` per edit".
@@ -175,6 +188,7 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `proxy.rs:666`, `reverse.rs:671`.
 - **Effect:** where `ionice` isn't installed (minimal containers, any non-Linux system), every proxy and reverse render fails.
 - **Fix (S):** set the priority on the child with `setpriority`/`ioprio_set` in `pre_exec` (Linux) or a priority class (Windows), and run `ffmpeg` directly.
+- **Deferred (2026-12-09):** left for the Windows phase (`void_media::process::background_command` is the one place to change).
 
 ### 21. Remove silence: cut edges depend on the decoder's first timestamp (S4, verified, fixed)
 Found 2026-12-05 while moving to FFmpeg 9.1 (not part of the 2026-11-13 audit).
@@ -197,6 +211,7 @@ Found while verifying refactor R8 (`refactor-split-export`); present on `main` a
 - **Where:** `export/verify.rs` (`encode_with`) accepts a file only if `void_media::probe` reports exactly the expected frame count. Matroska stores no frame count, so `probe` (`crates/media/src/probe.rs:91`) estimates it as the *container* duration × fps, rounded. The container duration includes the AAC track, which ends a little after the video (encoder padding), so the estimate is one frame too many.
 - **Repro:** export `trans-all.void` (`void-bench transitions`, 36 s at 60 fps) through the render queue to an `.mkv` with the default soundtrack (AAC), Shorts 1080×1920, `Framing::Fit` with a blurred fill: the job ends `Failed("exported file has 2161 frames, expected 2160")` and no file is kept. The same project to `.mp4` passes. Reproduced on `main` and on the R8 branch with a throwaway harness.
 - **Fix (S):** for the check, count the video stream's own duration (the stream's `duration` or the last packet's pts) instead of the container's, or count packets of the video stream (`ffprobe -count_packets` equivalent) when the container has no frame count.
+- **Fixed in [#61](https://github.com/NothingGaming12/Void-Editor/pull/61):** the check uses `void_media::count_video_frames`: the container's own count where it stores one (MP4, MOV), else the video stream's packets counted (a demux pass, no decoding). It is exact, so a single dropped or extra frame still fails. Tests: `crates/engine/tests/containers.rs` (MP4, MKV and MOV exports with AAC, x264 and VAAPI H.264; the MKV case failed with "241 frames, expected 240" before) and `crates/media/tests/frame_count.rs` (MP4, MKV, MOV and WebM files, with and without audio, and one frame short). The app has no WebM export container; WebM is covered at the counting level only.
 
 ### 24. Registry entry left when the temp folder can't be created (S4, reading)
 Found while moving the code in R8; not fixed there (structural refactor only).
@@ -204,6 +219,7 @@ Found while moving the code in R8; not fixed there (structural refactor only).
 - **Where:** `export/mod.rs` (`run`): `register(&partial)` runs before `std::fs::create_dir_all(&tmp)?`, and that `?` returns before `with_cleanup` and `unregister`.
 - **Effect:** the `<pid>\t<partial>` line stays in `in-progress.txt` until the next start (`cleanup_stale` then tries to remove a partial that was never written). Harmless, but the registry is wrong for the rest of the session.
 - **Fix (S):** create the temp folder before `register`, or unregister on that error.
+- **Fixed in [#61](https://github.com/NothingGaming12/Void-Editor/pull/61):** `export::process::begin_job` creates the temp folder first and registers the partial only once it exists. Test: `export::process::tests::a_temp_folder_that_cannot_be_made_registers_nothing` (fails with the old order).
 
 ### 25. Media-list drops on the timeline are lost (S3, verified, fixed)
 Found while adding drop tests in the timeline refactor (R7); fixed there with a one-line guard because it is one line and obvious.
@@ -211,6 +227,21 @@ Found while adding drop tests in the timeline refactor (R7); fixed there with a 
 - **Where:** `app/timeline/drop.rs` (before R7, the end of `Timeline::show`): the release of a `SoundDrag` is checked before the release of a `SourceId`. egui 0.37's `Response::dnd_release_payload::<T>` calls `DragAndDrop::take_payload`, which takes the payload out *before* the type check, so a `SourceId` payload is dropped by the sound check and the media check finds nothing.
 - **Effect:** dragging a clip from the media list onto the timeline draws the drop line but places nothing (since #31 added the Sounds tab). Sounds drop fine because they are checked first.
 - **Fix (S, done):** ask for a sound only when `DragAndDrop::has_payload_of_type::<SoundDrag>` holds. Test: `timeline::gesture_tests::input::dropping_media_places_it_snapped_on_the_video_row_under_the_pointer` (fails without the guard).
+
+### 26. Empty tracks left behind by a clip drag (S3, verified, fixed)
+Reported 2026-12-09.
+
+- **Where:** `core/src/edit.rs` `move_clips` creates tracks when a clip is dragged past the last one and nothing ever removed them.
+- **Effect:** dragging OBS clips (several linked audio clips) down past A4 makes A5, A6, ...; dragging them back up left the empty tracks for good.
+- **Fix (done, #61):** a track made by a move is flagged `Track::implicit` (a defaulted field, written only when set, so old files re-save unchanged and an old build ignores it harmlessly; no format bump). `move_clips` ends with `prune_implicit_tracks`, which removes flagged tracks that are empty and renumbers the rest. The live preview is recomputed from the committed project every frame, so a track the clip passes through or leaves disappears during the same drag; the release commits the same project as one undo step, and undo/redo restore the exact track set (snapshots). Tracks from + Video / + Audio, from placing media, and flagged tracks that still hold a clip stay. Tests: `timeline::gesture_tests::tracks`, `edit::tests::tracks_a_move_created_are_removed_once_empty`.
+- **Decision:** pruning runs only on moves (the gesture that creates such tracks). Deleting the last clip on a drag-made track keeps the track until the next move, so a delete never shifts rows under the pointer.
+
+### 27. Track row mapping off by one with the blur and shake lanes (S3, verified, fixed)
+Reported 2026-12-09.
+
+- **Where:** `app/timeline/layout.rs` `track_deltas` assumed one effect-lane row (zoom) above the tracks; the blur lane (and the shake lane when shown) were added later.
+- **Effect:** dragging a clip from V2 down onto V1 left it on V2; audio moves were off by one at the bottom (the last row counted as "past the last").
+- **Fix (done, #61):** count every row without a track above the first track. Tests: `timeline::gesture_tests::tracks::{video,audio}_clip_moves_between_*_tracks_with_any_lanes_shown` (with and without the shake lane and two blur sub-lanes).
 
 ## Areas checked with no finding
 - **Size-limit planner** (`size_fit.rs`): guards an empty or zero range, fps ≥ 1 and audio ≥ 1, the retry count is bounded, the partial is reused per attempt and removed on failure.

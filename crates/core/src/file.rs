@@ -744,6 +744,7 @@ mod v1 {
                     volume_db: 0.0,
                     mute: false,
                     solo: false,
+                    implicit: false,
                 })
                 .collect();
             project.set_next_id(p.next_id);
