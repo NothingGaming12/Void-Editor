@@ -66,6 +66,20 @@ pub(super) fn blur_lane_at(row: Rect, y: f32, count: u32) -> u32 {
 }
 
 impl TimelineView {
+    /// The screen areas of a widget filling `full`; also records the lane
+    /// width (for keyboard zoom and fitting) and applies a pending fit.
+    pub(super) fn areas(&mut self, full: Rect) -> Areas {
+        let lanes_x = full.left() + HEADER_W;
+        self.lanes_width = (full.right() - lanes_x).max(1.0);
+        if let Some(d) = self.fit_request.take() {
+            self.fit(d);
+        }
+        let ruler = Rect::from_min_max(Pos2::new(lanes_x, full.top()), Pos2::new(full.right(), full.top() + RULER_H));
+        let body = Rect::from_min_max(Pos2::new(full.left(), ruler.bottom()), full.max);
+        let lanes = Rect::from_min_max(Pos2::new(lanes_x, body.top()), body.max);
+        Areas { ruler, body, lanes }
+    }
+
     pub(super) fn x(&self, lanes: Rect, t: Time) -> f32 {
         lanes.left() + ((t.as_seconds() - self.scroll) * self.px_per_sec as f64) as f32
     }

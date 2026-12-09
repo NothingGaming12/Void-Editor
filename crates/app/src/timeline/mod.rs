@@ -6,6 +6,20 @@
 //! drag an edge to trim (Ctrl: ripple) · wheel pans · Ctrl+wheel zooms at the
 //! cursor · Shift+wheel scrolls tracks · middle-drag pans. Gestures preview
 //! live and become one undoable edit on release.
+//!
+//! [`TimelineView::show`] runs one frame in a fixed order (egui behaviour
+//! depends on it): screen areas, navigation input, the hover cursor, the
+//! right-click menu, press or click (hit-tested against the committed
+//! project), the live update of the drag in progress, release, then painting
+//! (rows from the live preview, the gesture's hints, drops, the playhead).
+//!
+//! Modules: `layout` (coordinates, rows, boxes), `hit` (what is under the
+//! pointer), `snap`, `input` (input, navigation, cursor), `menu` (right-click
+//! menu), `gesture` (drag state, press, click, release), `drag` (one live
+//! handler per gesture), `paint` (rows, hints, playhead), `header` (track
+//! headers and controls), `clip` (clips and ramps), `waveform`, `draw_blocks`
+//! (blocks, transitions, fades), `ruler` (ruler and markers), `drop` (drag
+//! and drop from the media list and sounds).
 
 use crate::theme::{ClipKind, Theme};
 use crate::thumbs::ThumbCache;
@@ -161,6 +175,9 @@ impl TimelineView {
         self.scroll = 0.0;
     }
 
+    /// Draws the timeline and handles its input for one frame; `base` is
+    /// the committed project (a gesture's live preview is drawn instead of it
+    /// while one runs). Returns what the app should do, if anything.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -173,30 +190,20 @@ impl TimelineView {
         waveforms: &void_engine::WaveformCache,
         snapping: bool,
     ) -> Option<TimelineAction> {
-        let r = &theme.roles;
         let full = ui.available_rect_before_wrap();
         // Claim the space so the (resizable) panel keeps its size.
         ui.allocate_rect(full, Sense::hover());
         let painter = ui.painter_at(full);
-        painter.rect_filled(full, 0.0, r.panel);
-
-        let lanes_x = full.left() + HEADER_W;
-        self.lanes_width = (full.right() - lanes_x).max(1.0);
-        if let Some(d) = self.fit_request.take() {
-            self.fit(d);
-        }
-        let ruler = Rect::from_min_max(Pos2::new(lanes_x, full.top()), Pos2::new(full.right(), full.top() + RULER_H));
-        let body = Rect::from_min_max(Pos2::new(full.left(), ruler.bottom()), full.max);
-        let lanes = Rect::from_min_max(Pos2::new(lanes_x, body.top()), body.max);
+        painter.rect_filled(full, 0.0, theme.roles.panel);
+        let area = self.areas(full);
 
         // ---- Navigation input ---------------------------------------------------
         let input = Input::read(ui, full);
-        self.navigate(&input, Areas { ruler, body, lanes });
+        self.navigate(&input, area);
 
         // ---- Edit gestures (hit-tested against the committed project) ----------
-        let base_layout = self.layout(base, body);
+        let base_layout = self.layout(base, area.body);
         let playhead = player.position();
-        let area = Areas { ruler, body, lanes };
         let cx = FrameCtx { theme, base, layout: &base_layout, area, playhead, snapping };
         let mut action = None;
         let primary_started = input.resp.drag_started_by(egui::PointerButton::Primary);
@@ -223,7 +230,7 @@ impl TimelineView {
 
         // ---- Drawing (the preview while a gesture is live) ----------------------
         let project = live.preview.as_ref().unwrap_or(base);
-        let layout = self.layout(project, body);
+        let layout = self.layout(project, area.body);
         if let Some(a) = self.paint_rows(ui, &cx, &painter, project, &layout, selection, thumbs, waveforms) {
             action = Some(a);
         }

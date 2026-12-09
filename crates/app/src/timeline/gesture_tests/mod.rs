@@ -171,3 +171,5 @@ fn pos(secs: f32, y: f32) -> Pos2 {
 
 mod blocks;
 mod clips;
+mod history;
+mod input;
