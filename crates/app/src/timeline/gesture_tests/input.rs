@@ -140,6 +140,21 @@ fn dropping_a_sound_places_it_on_the_audio_row_under_the_pointer() {
     assert!(drop_at(&mut h, crate::sounds_ui::SoundDrag(path), Pos2::new(60.0, 170.0)).is_none());
 }
 
+/// Media-list items dropped on the lanes are placed (the sound check that
+/// runs first used to take their payload, so they were lost).
+#[test]
+fn dropping_media_places_it_snapped_on_the_video_row_under_the_pointer() {
+    let mut h = Harness::new();
+    let src = h.project.sources[0].id;
+    // 3 px past the cut at 10 s on V1: snaps onto it.
+    match drop_at(&mut h, src, pos(10.0, V1_Y) + Vec2::new(3.0, 0.0)) {
+        Some(TimelineAction::PlaceSource(s, t, row)) => assert_eq!((s, t, row), (src, Time::from_seconds(10.0), 0)),
+        _ => panic!("expected PlaceSource"),
+    }
+    // Over the headers: not a drop target.
+    assert!(drop_at(&mut h, src, Pos2::new(60.0, V1_Y)).is_none());
+}
+
 fn right_click(h: &mut Harness, at: Pos2) {
     let none = egui::Modifiers::NONE;
     let button = |pressed| egui::Event::PointerButton {

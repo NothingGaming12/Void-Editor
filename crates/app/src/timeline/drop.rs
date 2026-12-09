@@ -51,7 +51,10 @@ impl TimelineView {
                 );
             }
         }
-        if let Some(snd) = resp.dnd_release_payload::<crate::sounds_ui::SoundDrag>()
+        // `dnd_release_payload` takes the payload whatever its type: only ask for
+        // a sound when one is carried, or a media-list item would be lost here.
+        if egui::DragAndDrop::has_payload_of_type::<crate::sounds_ui::SoundDrag>(&resp.ctx)
+            && let Some(snd) = resp.dnd_release_payload::<crate::sounds_ui::SoundDrag>()
             && let Some(p) = hover.filter(|p| lanes.contains(*p))
         {
             let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
