@@ -72,10 +72,11 @@ pub fn clip_alone(project: &Project, id: ClipId) -> Option<Project> {
     let video = project.source(clip.source)?.video.as_ref()?;
     let mut p = project.clone();
     p.tracks.retain(|t| t.id == track_id);
-    p.tracks[0].clips.clear();
-    p.zooms.clear();
-    p.blurs.clear();
-    p.markers.clear();
+    // Replaced rather than cleared: `clear()` would copy the shared lists first.
+    p.tracks[0].clips = Default::default();
+    p.zooms = Default::default();
+    p.blurs = Default::default();
+    p.markers = Default::default();
     p.width = video.width;
     p.height = video.height;
     clip.transform = void_core::Transform::IDENTITY;

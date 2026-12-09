@@ -586,7 +586,7 @@ mod tests {
         // A track without transitions resolves to itself.
         let (plain, ..) = cut_project();
         let t = plain.tracks_of(TrackKind::Video).next().unwrap();
-        assert_eq!(t.resolved_lanes(), [t.clips.clone(), vec![]]);
+        assert_eq!(t.resolved_lanes(), [(*t.clips).clone(), vec![]]);
     }
 
     #[test]
@@ -626,7 +626,7 @@ mod tests {
         assert_eq!(l1[0].source_in, secs(-0.5));
         let mut lane = q.clone();
         let vt = lane.tracks_of(TrackKind::Video).next().unwrap().id;
-        lane.track_mut(vt).unwrap().clips = l1;
+        lane.track_mut(vt).unwrap().clips = l1.into();
         assert_eq!(lane.top_video_at(secs(9.7)).unwrap().source_time, Time::ZERO);
     }
 

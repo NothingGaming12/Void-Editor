@@ -160,10 +160,11 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Effect:** on Linux, pid reuse after a reboot can make a stale partial or autosave look "alive", so it is kept forever (or an autosave is never offered). On Windows `/proc` doesn't exist, so every pid is "dead": `cleanup_stale` deletes another running instance's partial and its temp dirs, and recovery offers (then deletes) a live window's autosave.
 - **Fix (S):** one `void_core`/`void_engine` `process_alive(pid, start_time)` that records the process start time with the pid (Linux: `/proc/<pid>/stat` field 22; Windows: `OpenProcess` + `GetProcessTimes`).
 
-### 18. Undo memory and per-edit cost (S4, reading)
+### 18. Undo memory and per-edit cost (S4, reading, fixed in R10)
 - **Where:** `history.rs:9` stores `(String, Project)`. `EditorApp::edit` clones once and `commit` clones again for `Arc::new(self.project.clone())` (`app.rs:691`, `:759`). CLAUDE.md says "`Arc<Project>` per edit".
 - **Effect:** a 450-clip project with recorded camera paths and word-timed captions is several MB, and 500 steps of it is a few GB in the worst case. Each edit costs two deep copies on the UI thread.
 - **Fix (M):** keep `Arc<Project>` as the working copy with `Arc::make_mut` in `edit`, so history and the player share the snapshots. This is a refactor in its own right (see the code audit).
+- **Fixed (R10, branch `refactor-undo-arc`):** `Project`'s large lists (each track's clips, sources, block lanes) are `void_core::Shared` (copy on write), so a clone is a few reference counts and every snapshot shares what its edit did not change. On a 2,405-clip project 394 undo steps hold 142 MB instead of 575 MB, an edit takes 0.11 ms instead of 0.58 ms and undo/redo copy nothing (`cargo run --release -p void-core --example history_cost`). An `Arc<Project>` working copy alone would still copy the whole project once per edit and keep one full project per step, so it was not used.
 
 ### 19. A main-thread panic exits at once (S4, by design)
 - **Where:** `crash.rs:185`.
