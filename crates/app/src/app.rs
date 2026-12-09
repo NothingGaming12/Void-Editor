@@ -1009,10 +1009,7 @@ impl EditorApp {
                 let ids = self.project.with_links(&selected);
                 self.edit("Delete", |p| {
                     p.delete(&ids);
-                    let blocks = p.delete_zooms(&selected)
-                        | p.delete_blurs(&selected)
-                        | p.delete_shakes(&selected)
-                        | p.remove_transitions(&selected);
+                    let blocks = p.delete_blocks(&selected) | p.remove_transitions(&selected);
                     blocks || !ids.is_empty()
                 });
             }
@@ -1020,10 +1017,7 @@ impl EditorApp {
                 let ids: Vec<ClipId> = self.selection.iter().copied().collect();
                 self.edit("Ripple delete", |p| {
                     // Zoom blocks have nothing to close up: they're just removed.
-                    let blocks = p.delete_zooms(&ids)
-                        | p.delete_blurs(&ids)
-                        | p.delete_shakes(&ids)
-                        | p.remove_transitions(&ids);
+                    let blocks = p.delete_blocks(&ids) | p.remove_transitions(&ids);
                     p.ripple_delete(&ids);
                     blocks || !ids.is_empty()
                 });

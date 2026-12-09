@@ -87,9 +87,7 @@ impl Project {
         }
         self.repair_grades();
         self.fit_markers();
-        self.fit_zooms();
-        self.fit_blurs();
-        self.fit_shakes();
+        self.fit_blocks();
         self.fit_transitions();
         notes
     }
@@ -159,15 +157,11 @@ impl Project {
         if dropped > 0 {
             notes.push(format!("Removed {dropped} clip(s) with no length."));
         }
+        self.bound_blocks_of::<crate::ZoomBlock>();
+        self.bound_blocks_of::<crate::BlurBlock>();
+        self.bound_blocks_of::<crate::ShakeBlock>();
         for z in &mut self.zooms {
-            (z.start, z.duration) = (z.start.bounded(), z.duration.bounded().max(Time::ZERO));
             (z.ease_in, z.ease_out) = (z.ease_in.bounded(), z.ease_out.bounded());
-        }
-        for b in &mut self.blurs {
-            (b.start, b.duration) = (b.start.bounded(), b.duration.bounded().max(Time::ZERO));
-        }
-        for b in &mut self.shakes {
-            (b.start, b.duration) = (b.start.bounded(), b.duration.bounded().max(Time::ZERO));
         }
         for m in &mut self.markers {
             m.time = m.time.bounded();
@@ -194,9 +188,7 @@ impl Project {
             see(c.transition_in.map_or(0, |t| t.id));
             see(c.ramp.unwrap_or(0));
         }
-        self.zooms.iter().for_each(|b| see(b.id));
-        self.blurs.iter().for_each(|b| see(b.id));
-        self.shakes.iter().for_each(|b| see(b.id));
+        self.block_spans().for_each(|b| see(b.id));
         self.markers.iter().for_each(|b| see(b.id));
         self.ramps.iter().for_each(|b| see(b.id));
         self.luts.iter().for_each(|b| see(b.id));
@@ -231,9 +223,7 @@ impl Project {
                 }
             }
         }
-        self.zooms.iter_mut().for_each(|b| b.id = claim(b.id));
-        self.blurs.iter_mut().for_each(|b| b.id = claim(b.id));
-        self.shakes.iter_mut().for_each(|b| b.id = claim(b.id));
+        self.block_ids_mut().for_each(|id| *id = claim(*id));
         self.markers.iter_mut().for_each(|b| b.id = claim(b.id));
         self.ramps.iter_mut().for_each(|b| b.id = claim(b.id));
         self.luts.iter_mut().for_each(|b| b.id = claim(b.id));

@@ -1,40 +1,391 @@
-//! Several effect-lane blocks edited together: zoom, blur and shake blocks
-//! (they share the clip id space) moved or resized as one selection. Each
-//! block stays in its own row (the zoom lane, its blur sub-lane, or the
-//! shake lane) and keeps
-//! that row's rules: no overlap with the row's other blocks, nothing before
-//! zero, at least one frame long.
+//! Effect-lane blocks: what zoom, blur and shake blocks share.
+//!
+//! The three kinds live in their own lanes (the zoom lane, the blur lane with
+//! its sub-lanes, the shake lane) but follow the same rules: no overlap with
+//! another block of the same (sub-)lane, nothing before zero, at least one
+//! frame long, ripple edits carry them (sync-lock) and cut the head off a
+//! later block that ends up overlapping. [`Block`] describes a kind; the
+//! generic `Project` methods here (`*_block_of`, `*_blocks_of`) implement
+//! those rules once. A one-lane kind (zoom, shake) is a lane with a single
+//! sub-lane, so the blur lane's stacking is the general case.
+//!
+//! The type-specific parts (parameters, defaults, evaluation, how a blur
+//! block picks its sub-lane when added) stay in `zoom.rs`, `shake.rs` and
+//! `effects.rs`, which keep their `add_zoom`, `move_shake`, ... functions
+//! as thin wrappers.
+//!
+//! Several blocks of any kinds (they share the clip id space) can also be
+//! moved or resized as one selection ([`Project::move_blocks`],
+//! [`Project::trim_blocks`]); each block stays in its own row and keeps that
+//! row's rules.
 
-use crate::{ClipId, Edge, Project, Time};
+use crate::{BlurBlock, ClipId, Edge, Project, ShakeBlock, Time, ZoomBlock};
 
-/// The row a block lives in.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Row {
+/// The kinds of effect-lane block.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BlockKind {
     Zoom,
-    Blur(u32),
+    Blur,
     Shake,
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Span {
-    id: ClipId,
-    row: Row,
-    start: Time,
-    end: Time,
+/// One kind of effect-lane block (zoom, blur, shake): its span, its sub-lane
+/// and where the project keeps it. Blocks of one sub-lane never overlap; the
+/// project keeps them sorted by `(lane, start)`.
+pub trait Block: Clone + PartialEq + std::fmt::Debug {
+    const KIND: BlockKind;
+    /// Number of sub-lanes the kind's lane may stack into (1 = blocks never overlap).
+    const LANES: u32 = 1;
+
+    /// A block with the kind's default parameters.
+    fn create(id: ClipId, start: Time, duration: Time) -> Self;
+    fn id(&self) -> ClipId;
+    fn id_mut(&mut self) -> &mut ClipId;
+    fn start(&self) -> Time;
+    fn duration(&self) -> Time;
+    fn set_span(&mut self, start: Time, duration: Time);
+    fn end(&self) -> Time {
+        self.start() + self.duration()
+    }
+    /// Sub-lane, 0 = top. Always 0 for a one-lane kind.
+    fn lane(&self) -> u32 {
+        0
+    }
+    fn set_lane(&mut self, _lane: u32) {}
+    /// Clamp every parameter (the kind's own `clamped`).
+    fn clamped(self) -> Self;
+    /// The start moved by `by` while what is on screen stays put (a ripple
+    /// cut its head off). Zoom blocks shift their camera path.
+    fn head_cut(&mut self, _by: Time) {}
+    /// After a single-block trim moved the start by `moved` (zoom blocks
+    /// shift their camera path and re-fit their eases).
+    fn trimmed(&mut self, _moved: Time) {}
+    /// The project's blocks of this kind.
+    fn all(p: &Project) -> &Vec<Self>;
+    fn all_mut(p: &mut Project) -> &mut Vec<Self>;
 }
 
+/// Implements the span accessors for a block type with `id`, `start` and
+/// `duration` fields.
+macro_rules! span_accessors {
+    () => {
+        fn id(&self) -> ClipId {
+            self.id
+        }
+        fn id_mut(&mut self) -> &mut ClipId {
+            &mut self.id
+        }
+        fn start(&self) -> Time {
+            self.start
+        }
+        fn duration(&self) -> Time {
+            self.duration
+        }
+        fn set_span(&mut self, start: Time, duration: Time) {
+            (self.start, self.duration) = (start, duration);
+        }
+    };
+}
+
+impl Block for ZoomBlock {
+    const KIND: BlockKind = BlockKind::Zoom;
+    span_accessors!();
+    fn create(id: ClipId, start: Time, duration: Time) -> Self {
+        ZoomBlock::new(id, start, duration)
+    }
+    fn clamped(self) -> Self {
+        ZoomBlock::clamped(self)
+    }
+    fn head_cut(&mut self, by: Time) {
+        self.rebase(by);
+    }
+    fn trimmed(&mut self, moved: Time) {
+        self.rebase(moved);
+        *self = ZoomBlock::clamped(self.clone());
+    }
+    fn all(p: &Project) -> &Vec<Self> {
+        &p.zooms
+    }
+    fn all_mut(p: &mut Project) -> &mut Vec<Self> {
+        &mut p.zooms
+    }
+}
+
+impl Block for ShakeBlock {
+    const KIND: BlockKind = BlockKind::Shake;
+    span_accessors!();
+    fn create(id: ClipId, start: Time, duration: Time) -> Self {
+        ShakeBlock::new(id, start, duration)
+    }
+    fn clamped(self) -> Self {
+        ShakeBlock::clamped(self)
+    }
+    fn all(p: &Project) -> &Vec<Self> {
+        &p.shakes
+    }
+    fn all_mut(p: &mut Project) -> &mut Vec<Self> {
+        &mut p.shakes
+    }
+}
+
+impl Block for BlurBlock {
+    const KIND: BlockKind = BlockKind::Blur;
+    const LANES: u32 = crate::MAX_BLUR_LANES;
+    span_accessors!();
+    fn create(id: ClipId, start: Time, duration: Time) -> Self {
+        BlurBlock::new(id, start, duration)
+    }
+    fn lane(&self) -> u32 {
+        self.lane
+    }
+    fn set_lane(&mut self, lane: u32) {
+        self.lane = lane;
+    }
+    fn clamped(self) -> Self {
+        BlurBlock::clamped(self)
+    }
+    fn all(p: &Project) -> &Vec<Self> {
+        &p.blurs
+    }
+    fn all_mut(p: &mut Project) -> &mut Vec<Self> {
+        &mut p.blurs
+    }
+}
+
+/// Where one block of any kind is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BlockSpan {
+    pub id: ClipId,
+    pub kind: BlockKind,
+    pub lane: u32,
+    pub start: Time,
+    pub end: Time,
+}
+
+impl BlockSpan {
+    fn of<B: Block>(b: &B) -> Self {
+        BlockSpan { id: b.id(), kind: B::KIND, lane: b.lane(), start: b.start(), end: b.end() }
+    }
+
+    /// Whether two blocks share a row (kind and sub-lane), so may not overlap.
+    fn same_row(&self, o: &BlockSpan) -> bool {
+        self.kind == o.kind && self.lane == o.lane
+    }
+}
+
+/// Blocks are kept in lane order, then by start (stable).
+fn sort<B: Block>(list: &mut [B]) {
+    list.sort_by_key(|b| (b.lane(), b.start()));
+}
+
+/// Renumber sub-lanes so none is empty, keeping their order, then sort.
+fn close_lanes<B: Block>(list: &mut [B]) {
+    let mut used: Vec<u32> = list.iter().map(B::lane).collect();
+    used.sort_unstable();
+    used.dedup();
+    for b in list.iter_mut() {
+        let lane = used.binary_search(&b.lane()).expect("its own lane") as u32;
+        b.set_lane(lane);
+    }
+    sort(list);
+}
+
+/// Generic per-kind operations.
 impl Project {
-    /// Every zoom and blur block with its row.
-    fn block_spans(&self) -> Vec<Span> {
-        let zooms = self.zooms.iter().map(|z| Span { id: z.id, row: Row::Zoom, start: z.start, end: z.end() });
-        let blurs = self.blurs.iter().map(|b| Span { id: b.id, row: Row::Blur(b.lane), start: b.start, end: b.end() });
-        let shakes = self.shakes.iter().map(|b| Span { id: b.id, row: Row::Shake, start: b.start, end: b.end() });
-        zooms.chain(blurs).chain(shakes).collect()
+    /// The block of kind `B` with this id.
+    pub fn block_of<B: Block>(&self, id: ClipId) -> Option<&B> {
+        B::all(self).iter().find(|b| b.id() == id)
+    }
+
+    /// The block of a one-lane kind under time `t` (blocks sorted by start).
+    pub(crate) fn block_of_at<B: Block>(&self, t: Time) -> Option<&B> {
+        let all = B::all(self);
+        let i = all.partition_point(|b| b.start() <= t);
+        all[..i].last().filter(|b| t >= b.start() && t < b.end())
+    }
+
+    /// One frame: the shortest a block can be.
+    pub(crate) fn block_frame(&self) -> Time {
+        Time::from_frame(1, self.frame_rate)
+    }
+
+    /// Whether `[start, end)` is free in sub-lane `lane`, ignoring block `except`.
+    pub(crate) fn block_room<B: Block>(&self, lane: u32, start: Time, end: Time, except: Option<ClipId>) -> bool {
+        !B::all(self).iter().any(|o| o.lane() == lane && Some(o.id()) != except && o.start() < end && o.end() > start)
+    }
+
+    /// Add a block of a one-lane kind over `[start, start + duration)`, cut
+    /// short where the next block begins. `None` if `start` is inside
+    /// another block or less than a frame is free.
+    pub(crate) fn add_block_of<B: Block>(&mut self, start: Time, duration: Time) -> Option<ClipId> {
+        let start = start.max(Time::ZERO);
+        if self.block_of_at::<B>(start).is_some() {
+            return None;
+        }
+        let limit = B::all(self).iter().find(|b| b.start() > start).map_or(Time(i64::MAX), |b| b.start());
+        let end = (start + duration).min(limit);
+        if end - start < self.block_frame() {
+            return None;
+        }
+        let id = self.next_id();
+        let all = B::all_mut(self);
+        let i = all.partition_point(|b| b.start() < start);
+        all.insert(i, B::create(id, start, end - start));
+        Some(id)
+    }
+
+    /// Move a block by `delta` into sub-lane `lane` (one past the last makes
+    /// a new one; a sub-lane left empty closes up). Refused (false) if it
+    /// would overlap another block of that sub-lane, start before zero or
+    /// change nothing.
+    pub fn move_block_of<B: Block>(&mut self, id: ClipId, delta: Time, lane: u32) -> bool {
+        let Some(b) = self.block_of::<B>(id) else { return false };
+        let (start, end) = (b.start() + delta, b.end() + delta);
+        if (delta == Time::ZERO && lane == b.lane())
+            || start < Time::ZERO
+            || lane >= B::LANES
+            || !self.block_room::<B>(lane, start, end, Some(id))
+        {
+            return false;
+        }
+        let all = B::all_mut(self);
+        let before = all.clone();
+        let b = all.iter_mut().find(|b| b.id() == id).unwrap();
+        b.set_span(start, b.duration());
+        b.set_lane(lane);
+        close_lanes(all);
+        // A block alone in the last sub-lane dragged "below" lands where it was.
+        *all != before
+    }
+
+    /// Trim one edge of a block to `to`, limited by its neighbours in the
+    /// same sub-lane, zero and a minimum of one frame. Returns whether the
+    /// block changed.
+    pub fn trim_block_of<B: Block>(&mut self, id: ClipId, edge: Edge, to: Time) -> bool {
+        let frame = self.block_frame();
+        let Some(b) = self.block_of::<B>(id) else { return false };
+        let others = || B::all(self).iter().filter(|o| o.id() != id && o.lane() == b.lane());
+        let prev_end = others().filter(|o| o.end() <= b.start()).map(B::end).max();
+        let next_start = others().filter(|o| o.start() >= b.end()).map(B::start).min();
+        let (start, end) = match edge {
+            Edge::Start => (to.max(prev_end.unwrap_or(Time::ZERO)).min(b.end() - frame), b.end()),
+            Edge::End => (b.start(), to.max(b.start() + frame).min(next_start.unwrap_or(Time(i64::MAX)))),
+        };
+        if (start, end) == (b.start(), b.end()) {
+            return false;
+        }
+        let all = B::all_mut(self);
+        let b = all.iter_mut().find(|b| b.id() == id).unwrap();
+        let moved = start - b.start();
+        b.set_span(start, end - start);
+        b.trimmed(moved);
+        sort(all);
+        true
+    }
+
+    /// Remove blocks of kind `B` (sub-lanes left empty close up). Returns
+    /// whether any existed.
+    pub fn delete_blocks_of<B: Block>(&mut self, ids: &[ClipId]) -> bool {
+        let all = B::all_mut(self);
+        let before = all.len();
+        all.retain(|b| !ids.contains(&b.id()));
+        close_lanes(all);
+        all.len() != before
+    }
+
+    /// Ripple edits: blocks starting at or after `from` move by `delta` like
+    /// clips do (sync-lock), then any overlap this causes within a sub-lane
+    /// is resolved by cutting the head off the later block (dropped if
+    /// nothing is left).
+    pub(crate) fn shift_blocks_of<B: Block>(&mut self, from: Time, delta: Time) {
+        let all = B::all_mut(self);
+        if all.is_empty() || delta == Time::ZERO {
+            return;
+        }
+        for b in all.iter_mut().filter(|b| b.start() >= from) {
+            b.set_span((b.start() + delta).max(Time::ZERO), b.duration());
+        }
+        self.fit_blocks_of::<B>();
+    }
+
+    /// Sort blocks, cut overlaps within each sub-lane (the later block loses
+    /// its head; dropped below a frame), clamp every parameter and close
+    /// empty sub-lanes. Never reorders ids.
+    pub(crate) fn fit_blocks_of<B: Block>(&mut self) {
+        let frame = self.block_frame();
+        let all = B::all_mut(self);
+        for b in all.iter_mut() {
+            b.set_lane(b.lane().min(B::LANES - 1));
+        }
+        sort(all);
+        let mut last: Option<(u32, Time)> = None;
+        let mut kept: Vec<B> = Vec::with_capacity(all.len());
+        for mut b in std::mem::take(all) {
+            let end = last.filter(|(lane, _)| *lane == b.lane()).map_or(Time::ZERO, |(_, end)| end);
+            if b.start() < end {
+                let cut = end - b.start();
+                b.set_span(end, b.end() - end);
+                b.head_cut(cut);
+            }
+            if b.duration() >= frame {
+                last = Some((b.lane(), b.end()));
+                kept.push(b.clamped());
+            }
+        }
+        close_lanes(&mut kept);
+        *all = kept;
+    }
+
+    /// Clamp the start and duration of every block of kind `B` to the
+    /// supported range (loading hand-edited files).
+    pub(crate) fn bound_blocks_of<B: Block>(&mut self) {
+        for b in B::all_mut(self) {
+            b.set_span(b.start().bounded(), b.duration().bounded().max(Time::ZERO));
+        }
+    }
+
+    /// Delete the blocks of kind `B` that lie wholly inside `[a, b]`.
+    fn delete_blocks_within_of<B: Block>(&mut self, a: Time, b: Time) {
+        let inside: Vec<ClipId> = B::all(self).iter().filter(|x| x.start() >= a && x.end() <= b).map(B::id).collect();
+        self.delete_blocks_of::<B>(&inside);
+    }
+
+    /// Move the blocks of kind `B` among `ids` by `delta` (unchecked), keeping the order.
+    fn nudge_blocks_of<B: Block>(&mut self, ids: &[ClipId], delta: Time) {
+        let all = B::all_mut(self);
+        for b in all.iter_mut().filter(|b| ids.contains(&b.id())) {
+            b.set_span(b.start() + delta, b.duration());
+        }
+        sort(all);
+    }
+}
+
+/// Operations on blocks of every kind (zoom, then blur, then shake).
+impl Project {
+    /// Every block with its kind and sub-lane: zoom, then blur, then shake blocks.
+    pub fn block_spans(&self) -> impl Iterator<Item = BlockSpan> + '_ {
+        let zooms = self.zooms.iter().map(BlockSpan::of);
+        let blurs = self.blurs.iter().map(BlockSpan::of);
+        let shakes = self.shakes.iter().map(BlockSpan::of);
+        zooms.chain(blurs).chain(shakes)
+    }
+
+    /// The span of block `id`, of any kind.
+    pub fn block_span(&self, id: ClipId) -> Option<BlockSpan> {
+        let zoom = || self.block_of::<ZoomBlock>(id).map(BlockSpan::of);
+        let blur = || self.block_of::<BlurBlock>(id).map(BlockSpan::of);
+        let shake = || self.block_of::<ShakeBlock>(id).map(BlockSpan::of);
+        zoom().or_else(blur).or_else(shake)
+    }
+
+    /// The kind of block `id`, if it is a block.
+    pub fn block_kind(&self, id: ClipId) -> Option<BlockKind> {
+        self.block_span(id).map(|s| s.kind)
     }
 
     /// Whether `id` is a zoom, blur or shake block.
     pub fn is_block(&self, id: ClipId) -> bool {
-        self.zoom(id).is_some() || self.blur(id).is_some() || self.shake(id).is_some()
+        self.block_kind(id).is_some()
     }
 
     /// The zoom, blur and shake blocks among `ids`, in no particular order.
@@ -42,16 +393,74 @@ impl Project {
         ids.into_iter().filter(|&id| self.is_block(id)).collect()
     }
 
+    /// The ids of every block, for id bookkeeping (zoom, blur, shake order).
+    pub(crate) fn block_ids_mut(&mut self) -> impl Iterator<Item = &mut ClipId> {
+        let zooms = self.zooms.iter_mut().map(Block::id_mut);
+        let blurs = self.blurs.iter_mut().map(Block::id_mut);
+        let shakes = self.shakes.iter_mut().map(Block::id_mut);
+        zooms.chain(blurs).chain(shakes)
+    }
+
+    /// Move block `id` (any kind) by `delta` into sub-lane `lane` (0 for a
+    /// one-lane kind): [`Self::move_block_of`].
+    pub fn move_block(&mut self, id: ClipId, delta: Time, lane: u32) -> bool {
+        match self.block_kind(id) {
+            Some(BlockKind::Zoom) => self.move_block_of::<ZoomBlock>(id, delta, lane),
+            Some(BlockKind::Blur) => self.move_block_of::<BlurBlock>(id, delta, lane),
+            Some(BlockKind::Shake) => self.move_block_of::<ShakeBlock>(id, delta, lane),
+            None => false,
+        }
+    }
+
+    /// Trim one edge of block `id` (any kind) to `to`: [`Self::trim_block_of`].
+    pub fn trim_block(&mut self, id: ClipId, edge: Edge, to: Time) -> bool {
+        match self.block_kind(id) {
+            Some(BlockKind::Zoom) => self.trim_block_of::<ZoomBlock>(id, edge, to),
+            Some(BlockKind::Blur) => self.trim_block_of::<BlurBlock>(id, edge, to),
+            Some(BlockKind::Shake) => self.trim_block_of::<ShakeBlock>(id, edge, to),
+            None => false,
+        }
+    }
+
+    /// Remove the blocks (any kind) among `ids`. Returns whether any existed.
+    pub fn delete_blocks(&mut self, ids: &[ClipId]) -> bool {
+        // `|`, not `||`: every kind is cleared.
+        self.delete_blocks_of::<ZoomBlock>(ids)
+            | self.delete_blocks_of::<BlurBlock>(ids)
+            | self.delete_blocks_of::<ShakeBlock>(ids)
+    }
+
+    /// Delete the blocks (any kind) that lie wholly inside `[a, b]`.
+    pub(crate) fn delete_blocks_within(&mut self, a: Time, b: Time) {
+        self.delete_blocks_within_of::<ZoomBlock>(a, b);
+        self.delete_blocks_within_of::<BlurBlock>(a, b);
+        self.delete_blocks_within_of::<ShakeBlock>(a, b);
+    }
+
+    /// Ripple every kind of block: [`Self::shift_blocks_of`].
+    pub(crate) fn shift_blocks(&mut self, from: Time, delta: Time) {
+        self.shift_blocks_of::<ZoomBlock>(from, delta);
+        self.shift_blocks_of::<BlurBlock>(from, delta);
+        self.shift_blocks_of::<ShakeBlock>(from, delta);
+    }
+
+    /// Fit every kind of block: [`Self::fit_blocks_of`].
+    pub(crate) fn fit_blocks(&mut self) {
+        self.fit_blocks_of::<ZoomBlock>();
+        self.fit_blocks_of::<BlurBlock>();
+        self.fit_blocks_of::<ShakeBlock>();
+    }
+
     /// Whether moving the blocks `ids` by `delta` keeps every row free of
     /// overlaps and every block at or after zero.
     pub fn blocks_can_move(&self, ids: &[ClipId], delta: Time) -> bool {
-        let spans = self.block_spans();
-        let moving: Vec<Span> = spans.iter().filter(|s| ids.contains(&s.id)).copied().collect();
+        let spans: Vec<BlockSpan> = self.block_spans().collect();
+        let moving: Vec<BlockSpan> = spans.iter().filter(|s| ids.contains(&s.id)).copied().collect();
         !moving.is_empty()
             && moving.iter().all(|m| {
                 let (start, end) = (m.start + delta, m.end + delta);
                 start >= Time::ZERO
-                    && !spans.iter().any(|o| !ids.contains(&o.id) && o.row == m.row && o.start < end && o.end > start)
+                    && !spans.iter().any(|o| !ids.contains(&o.id) && o.same_row(m) && o.start < end && o.end > start)
             })
     }
 
@@ -59,13 +468,13 @@ impl Project {
     /// them reaches zero or a block of its row that isn't moving (they stop
     /// there; they never jump over it). Same sign as `delta`, or zero.
     pub fn block_move_limit(&self, ids: &[ClipId], delta: Time) -> Time {
-        let spans = self.block_spans();
+        let spans: Vec<BlockSpan> = self.block_spans().collect();
         let mut d = delta;
         for m in spans.iter().filter(|s| ids.contains(&s.id)) {
             if d < Time::ZERO {
                 d = d.max(Time::ZERO - m.start);
             }
-            for o in spans.iter().filter(|o| !ids.contains(&o.id) && o.row == m.row) {
+            for o in spans.iter().filter(|o| !ids.contains(&o.id) && o.same_row(m)) {
                 if d > Time::ZERO && o.start >= m.end {
                     d = d.min(o.start - m.end);
                 } else if d < Time::ZERO && o.end <= m.start {
@@ -84,18 +493,9 @@ impl Project {
         if delta == Time::ZERO || !self.blocks_can_move(ids, delta) {
             return false;
         }
-        for z in self.zooms.iter_mut().filter(|z| ids.contains(&z.id)) {
-            z.start += delta;
-        }
-        for b in self.blurs.iter_mut().filter(|b| ids.contains(&b.id)) {
-            b.start += delta;
-        }
-        for b in self.shakes.iter_mut().filter(|b| ids.contains(&b.id)) {
-            b.start += delta;
-        }
-        self.zooms.sort_by_key(|z| z.start);
-        self.shakes.sort_by_key(|z| z.start);
-        self.blurs.sort_by_key(|b| (b.lane, b.start));
+        self.nudge_blocks_of::<ZoomBlock>(ids, delta);
+        self.nudge_blocks_of::<BlurBlock>(ids, delta);
+        self.nudge_blocks_of::<ShakeBlock>(ids, delta);
         true
     }
 
@@ -103,11 +503,11 @@ impl Project {
     /// each keeps at least a frame, stays at or after zero and stops at the
     /// next block of its row (selected ones included: their other edge stays).
     pub fn block_trim_limit(&self, ids: &[ClipId], edge: Edge, amount: Time) -> Time {
-        let frame = Time::from_frame(1, self.frame_rate);
-        let spans = self.block_spans();
+        let frame = self.block_frame();
+        let spans: Vec<BlockSpan> = self.block_spans().collect();
         let mut a = amount;
         for m in spans.iter().filter(|s| ids.contains(&s.id)) {
-            let others = || spans.iter().filter(|o| o.id != m.id && o.row == m.row);
+            let others = || spans.iter().filter(|o| o.id != m.id && o.same_row(m));
             match edge {
                 Edge::End => {
                     a = a.max(frame - (m.end - m.start));
@@ -135,16 +535,9 @@ impl Project {
         }
         let mut changed = false;
         for &id in ids {
-            let at = |start: Time, end: Time| if edge == Edge::Start { start + a } else { end + a };
-            if let Some(z) = self.zoom(id) {
-                let to = at(z.start, z.end());
-                changed |= self.trim_zoom(id, edge, to);
-            } else if let Some(b) = self.blur(id) {
-                let to = at(b.start, b.end());
-                changed |= self.trim_blur(id, edge, to);
-            } else if let Some(b) = self.shake(id) {
-                let to = at(b.start, b.end());
-                changed |= self.trim_shake(id, edge, to);
+            if let Some(s) = self.block_span(id) {
+                let to = if edge == Edge::Start { s.start + a } else { s.end + a };
+                changed |= self.trim_block(id, edge, to);
             }
         }
         changed

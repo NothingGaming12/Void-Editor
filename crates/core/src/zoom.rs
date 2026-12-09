@@ -152,13 +152,12 @@ fn smootherstep(x: f64) -> f64 {
 impl Project {
     /// The zoom block with this id.
     pub fn zoom(&self, id: ZoomId) -> Option<&ZoomBlock> {
-        self.zooms.iter().find(|z| z.id == id)
+        self.block_of(id)
     }
 
     /// The zoom block under time `t`.
     pub fn zoom_at(&self, t: Time) -> Option<&ZoomBlock> {
-        let i = self.zooms.partition_point(|z| z.start <= t);
-        self.zooms[..i].last().filter(|z| z.contains(t))
+        self.block_of_at(t)
     }
 
     /// The window of the canvas the composited picture shows at `t`
@@ -172,19 +171,7 @@ impl Project {
     /// block begins. `None` if `start` is inside another block or less than a
     /// frame is free.
     pub fn add_zoom(&mut self, start: Time, duration: Time) -> Option<ZoomId> {
-        let start = start.max(Time::ZERO);
-        if self.zoom_at(start).is_some() {
-            return None;
-        }
-        let limit = self.zooms.iter().find(|z| z.start > start).map_or(Time(i64::MAX), |z| z.start);
-        let end = (start + duration).min(limit);
-        if end - start < self.zoom_frame() {
-            return None;
-        }
-        let id = self.next_id();
-        let i = self.zooms.partition_point(|z| z.start < start);
-        self.zooms.insert(i, ZoomBlock::new(id, start, end - start));
-        Some(id)
+        self.add_block_of::<ZoomBlock>(start, duration)
     }
 
     /// Set a block's amount, eases, focus and motion from `params` (clamped); its
@@ -208,88 +195,31 @@ impl Project {
     /// Move a block by `delta`. Refused (false) if it would overlap another
     /// block or start before zero.
     pub fn move_zoom(&mut self, id: ZoomId, delta: Time) -> bool {
-        let Some(z) = self.zoom(id) else { return false };
-        let (start, end) = (z.start + delta, z.end() + delta);
-        if delta == Time::ZERO
-            || start < Time::ZERO
-            || self.zooms.iter().any(|o| o.id != id && o.start < end && o.end() > start)
-        {
-            return false;
-        }
-        let z = self.zooms.iter_mut().find(|z| z.id == id).unwrap();
-        z.start = start;
-        self.zooms.sort_by_key(|z| z.start);
-        true
+        self.move_block_of::<ZoomBlock>(id, delta, 0)
     }
 
     /// Trim one edge of a block to `to`, limited by its neighbours, zero and
     /// a minimum of one frame. The eases shrink if they no longer fit.
     /// Returns whether the block changed.
     pub fn trim_zoom(&mut self, id: ZoomId, edge: Edge, to: Time) -> bool {
-        let frame = self.zoom_frame();
-        let Some(z) = self.zoom(id) else { return false };
-        let prev_end = self.zooms.iter().filter(|o| o.id != id && o.end() <= z.start).map(ZoomBlock::end).max();
-        let next_start = self.zooms.iter().filter(|o| o.id != id && o.start >= z.end()).map(|o| o.start).min();
-        let (start, end) = match edge {
-            Edge::Start => (to.max(prev_end.unwrap_or(Time::ZERO)).min(z.end() - frame), z.end()),
-            Edge::End => (z.start, to.max(z.start + frame).min(next_start.unwrap_or(Time(i64::MAX)))),
-        };
-        if (start, end) == (z.start, z.end()) {
-            return false;
-        }
-        let z = self.zooms.iter_mut().find(|z| z.id == id).unwrap();
-        let moved = start - z.start;
-        z.start = start;
-        z.duration = end - start;
-        z.rebase(moved);
-        *z = z.clone().clamped();
-        true
+        self.trim_block_of::<ZoomBlock>(id, edge, to)
     }
 
     /// Remove blocks. Returns whether any existed.
     pub fn delete_zooms(&mut self, ids: &[ZoomId]) -> bool {
-        let before = self.zooms.len();
-        self.zooms.retain(|z| !ids.contains(&z.id));
-        self.zooms.len() != before
+        self.delete_blocks_of::<ZoomBlock>(ids)
     }
 
-    fn zoom_frame(&self) -> Time {
-        Time::from_frame(1, self.frame_rate)
-    }
-
-    /// Ripple edits: blocks starting at or after `from` move by `delta` like
-    /// clips do (sync-lock), then any overlap this causes is resolved by
-    /// cutting the head off the later block (dropped if nothing is left).
+    /// Ripple edits: [`Project::shift_blocks_of`] for the zoom lane.
+    #[cfg(test)]
     pub(crate) fn shift_zooms(&mut self, from: Time, delta: Time) {
-        if self.zooms.is_empty() || delta == Time::ZERO {
-            return;
-        }
-        for z in self.zooms.iter_mut().filter(|z| z.start >= from) {
-            z.start = (z.start + delta).max(Time::ZERO);
-        }
-        self.fit_zooms();
+        self.shift_blocks_of::<ZoomBlock>(from, delta);
     }
 
-    /// Sort blocks, cut overlaps (the later block loses its head) and clamp
-    /// every parameter. Never reorders ids.
+    /// [`Project::fit_blocks_of`] for the zoom lane.
+    #[cfg(test)]
     pub(crate) fn fit_zooms(&mut self) {
-        let frame = self.zoom_frame();
-        self.zooms.sort_by_key(|z| z.start);
-        let mut end = Time::ZERO;
-        let mut kept: Vec<ZoomBlock> = Vec::with_capacity(self.zooms.len());
-        for mut z in std::mem::take(&mut self.zooms) {
-            if z.start < end {
-                let cut = end - z.start;
-                z.duration = z.end() - end;
-                z.start = end;
-                z.rebase(cut);
-            }
-            if z.duration >= frame {
-                end = z.end();
-                kept.push(z.clamped());
-            }
-        }
-        self.zooms = kept;
+        self.fit_blocks_of::<ZoomBlock>();
     }
 }
 

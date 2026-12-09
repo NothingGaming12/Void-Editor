@@ -277,7 +277,7 @@ impl BlurBlock {
 
 impl Project {
     pub fn blur(&self, id: BlurId) -> Option<&BlurBlock> {
-        self.blurs.iter().find(|b| b.id == id)
+        self.block_of(id)
     }
 
     /// The blur blocks under time `t`, in lane order (the order they are
@@ -291,11 +291,6 @@ impl Project {
         self.blurs.iter().map(|b| b.lane + 1).max().unwrap_or(0)
     }
 
-    /// Whether `[start, end)` is free in `lane`, ignoring block `except`.
-    fn blur_room(&self, lane: u32, start: Time, end: Time, except: Option<BlurId>) -> bool {
-        !self.blurs.iter().any(|o| o.lane == lane && Some(o.id) != except && o.start < end && o.end() > start)
-    }
-
     /// Add a block over `[start, start + duration)` in the first sub-lane
     /// with room for all of it (a new one below the others if none has).
     /// `None` if it is shorter than a frame or [`MAX_BLUR_LANES`] blocks
@@ -303,13 +298,13 @@ impl Project {
     pub fn add_blur(&mut self, start: Time, duration: Time) -> Option<BlurId> {
         let start = start.max(Time::ZERO);
         let end = start + duration;
-        if duration < self.effect_frame() {
+        if duration < self.block_frame() {
             return None;
         }
-        let lane = (0..MAX_BLUR_LANES).find(|l| self.blur_room(*l, start, end, None))?;
+        let lane = (0..MAX_BLUR_LANES).find(|l| self.block_room::<BlurBlock>(*l, start, end, None))?;
         let id = self.next_id();
         self.blurs.push(BlurBlock { lane, ..BlurBlock::new(id, start, duration) });
-        self.sort_blurs();
+        self.blurs.sort_by_key(|b| (b.lane, b.start));
         Some(id)
     }
 
@@ -335,53 +330,19 @@ impl Project {
     /// a new one; a sub-lane left empty closes up). Refused (false) if it
     /// would overlap another block of that sub-lane or start before zero.
     pub fn move_blur(&mut self, id: BlurId, delta: Time, lane: u32) -> bool {
-        let Some(b) = self.blur(id) else { return false };
-        let (start, end) = (b.start + delta, b.end() + delta);
-        if (delta == Time::ZERO && lane == b.lane)
-            || start < Time::ZERO
-            || lane >= MAX_BLUR_LANES
-            || !self.blur_room(lane, start, end, Some(id))
-        {
-            return false;
-        }
-        let before = self.blurs.clone();
-        let b = self.blurs.iter_mut().find(|b| b.id == id).unwrap();
-        b.start = start;
-        b.lane = lane;
-        self.close_blur_lanes();
-        // A block alone in the last sub-lane dragged "below" lands where it was.
-        self.blurs != before
+        self.move_block_of::<BlurBlock>(id, delta, lane)
     }
 
     /// Trim one edge of a block to `to`, limited by its neighbours in the
     /// same sub-lane, zero and a minimum of one frame. Returns whether the
     /// block changed.
     pub fn trim_blur(&mut self, id: BlurId, edge: Edge, to: Time) -> bool {
-        let frame = self.effect_frame();
-        let Some(b) = self.blur(id) else { return false };
-        let others = || self.blurs.iter().filter(|o| o.id != id && o.lane == b.lane);
-        let prev_end = others().filter(|o| o.end() <= b.start).map(BlurBlock::end).max();
-        let next_start = others().filter(|o| o.start >= b.end()).map(|o| o.start).min();
-        let (start, end) = match edge {
-            Edge::Start => (to.max(prev_end.unwrap_or(Time::ZERO)).min(b.end() - frame), b.end()),
-            Edge::End => (b.start, to.max(b.start + frame).min(next_start.unwrap_or(Time(i64::MAX)))),
-        };
-        if (start, end) == (b.start, b.end()) {
-            return false;
-        }
-        let b = self.blurs.iter_mut().find(|b| b.id == id).unwrap();
-        b.start = start;
-        b.duration = end - start;
-        self.sort_blurs();
-        true
+        self.trim_block_of::<BlurBlock>(id, edge, to)
     }
 
     /// Remove blocks (sub-lanes left empty close up). Returns whether any existed.
     pub fn delete_blurs(&mut self, ids: &[BlurId]) -> bool {
-        let before = self.blurs.len();
-        self.blurs.retain(|b| !ids.contains(&b.id));
-        self.close_blur_lanes();
-        self.blurs.len() != before
+        self.delete_blocks_of::<BlurBlock>(ids)
     }
 
     /// Set (or with `None` remove) the chroma key of video clips. Text clips
@@ -430,63 +391,10 @@ impl Project {
         changed
     }
 
-    fn effect_frame(&self) -> Time {
-        Time::from_frame(1, self.frame_rate)
-    }
-
-    /// Ripple edits: blocks starting at or after `from` move by `delta` like
-    /// clips do (sync-lock), then any overlap this causes within a sub-lane
-    /// is resolved by cutting the head off the later block (dropped if
-    /// nothing is left).
+    /// Ripple edits: [`Project::shift_blocks_of`] for the blur lane.
+    #[cfg(test)]
     pub(crate) fn shift_blurs(&mut self, from: Time, delta: Time) {
-        if self.blurs.is_empty() || delta == Time::ZERO {
-            return;
-        }
-        for b in self.blurs.iter_mut().filter(|b| b.start >= from) {
-            b.start = (b.start + delta).max(Time::ZERO);
-        }
-        self.fit_blurs();
-    }
-
-    /// Sort blocks, cut overlaps within each sub-lane (the later block loses
-    /// its head), clamp every parameter and close empty sub-lanes.
-    pub(crate) fn fit_blurs(&mut self) {
-        let frame = self.effect_frame();
-        for b in &mut self.blurs {
-            b.lane = b.lane.min(MAX_BLUR_LANES - 1);
-        }
-        self.sort_blurs();
-        let mut last: Option<(u32, Time)> = None;
-        let mut kept: Vec<BlurBlock> = Vec::with_capacity(self.blurs.len());
-        for mut b in std::mem::take(&mut self.blurs) {
-            let end = last.filter(|(lane, _)| *lane == b.lane).map_or(Time::ZERO, |(_, end)| end);
-            if b.start < end {
-                b.duration = b.end() - end;
-                b.start = end;
-            }
-            if b.duration >= frame {
-                last = Some((b.lane, b.end()));
-                kept.push(b.clamped());
-            }
-        }
-        self.blurs = kept;
-        self.close_blur_lanes();
-    }
-
-    /// Renumber sub-lanes so none is empty, keeping their order.
-    fn close_blur_lanes(&mut self) {
-        let mut used: Vec<u32> = self.blurs.iter().map(|b| b.lane).collect();
-        used.sort_unstable();
-        used.dedup();
-        for b in &mut self.blurs {
-            b.lane = used.binary_search(&b.lane).expect("its own lane") as u32;
-        }
-        self.sort_blurs();
-    }
-
-    /// Blocks are kept in lane order, then by start.
-    fn sort_blurs(&mut self) {
-        self.blurs.sort_by_key(|b| (b.lane, b.start));
+        self.shift_blocks_of::<BlurBlock>(from, delta);
     }
 }
 

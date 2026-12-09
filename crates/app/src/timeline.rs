@@ -137,11 +137,7 @@ fn transition_band(row: Rect) -> Rect {
 
 /// Start and end of the zoom, blur or shake block `id`.
 fn block_span(project: &Project, id: ClipId) -> Option<(Time, Time)> {
-    project
-        .zoom(id)
-        .map(|z| (z.start, z.end()))
-        .or_else(|| project.blur(id).map(|b| (b.start, b.end())))
-        .or_else(|| project.shake(id).map(|b| (b.start, b.end())))
+    project.block_span(id).map(|s| (s.start, s.end))
 }
 
 /// The blocks a drag on block `id` acts on: every selected zoom/blur block
@@ -178,6 +174,20 @@ struct RowLayout {
     /// The shake lane (under the blur lane).
     shake: bool,
     rect: Rect,
+}
+
+impl RowLayout {
+    /// The kind of block a lane row (no track) holds.
+    fn kind(&self) -> void_core::BlockKind {
+        use void_core::BlockKind;
+        if self.blur {
+            BlockKind::Blur
+        } else if self.shake {
+            BlockKind::Shake
+        } else {
+            BlockKind::Zoom
+        }
+    }
 }
 
 /// The rectangle of sub-lane `lane` within the blur row `row`.
@@ -764,16 +774,12 @@ impl TimelineView {
                     selection.extend(self.blocks_in_rect(base, &base_layout, lanes, rect));
                 }
             }
-            Drag::ZoomTrim { id, edge, .. } => {
+            Drag::ZoomTrim { id, edge, .. } | Drag::BlurTrim { id, edge, .. } => {
                 if let Some(p) = pointer {
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
                     snap_line = snapped;
                     let mut edited = base.clone();
-                    if base.shake(*id).is_some() {
-                        edited.trim_shake(*id, *edge, t);
-                    } else {
-                        edited.trim_zoom(*id, *edge, t);
-                    }
+                    edited.trim_block(*id, *edge, t);
                     preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
@@ -793,30 +799,13 @@ impl TimelineView {
                         .iter()
                         .find(|l| blur && l.blur)
                         .map_or(from, |l| blur_lane_at(l.rect, p.y, base.blur_lanes()));
-                    let moved = if blur {
-                        edited.move_blur(*id, delta, lane)
-                    } else if shake {
-                        edited.move_shake(*id, delta)
-                    } else {
-                        edited.move_zoom(*id, delta)
-                    };
-                    if moved {
+                    if edited.move_block(*id, delta, lane) {
                         preview = Some(edited);
                     } else if delta != Time::ZERO || (lane != from && lane < base.blur_lanes()) {
                         // Overlaps another block (or goes before zero): show it in the danger colour.
                         invalid_zoom = Some((start + delta, end + delta, blur, shake, lane));
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                }
-            }
-            Drag::BlurTrim { id, edge, .. } => {
-                if let Some(p) = pointer {
-                    let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
-                    snap_line = snapped;
-                    let mut edited = base.clone();
-                    edited.trim_blur(*id, *edge, t);
-                    preview = Some(edited);
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
             Drag::Move { ids, grab, row, kind } => {
@@ -1516,16 +1505,10 @@ impl TimelineView {
             return None;
         }
         let row = layout.iter().find(|l| l.track.is_none() && l.rect.contains(p))?;
-        let spans: Vec<(ClipId, Time, Time)> = if row.blur {
-            // Only the sub-lane under the pointer.
-            let lane = ((p.y - row.rect.top()) / BLUR_LANE_H).floor().max(0.0) as u32;
-            project.blurs.iter().filter(|b| b.lane == lane).map(|b| (b.id, b.start, b.end())).collect()
-        } else if row.shake {
-            project.shakes.iter().map(|z| (z.id, z.start, z.end())).collect()
-        } else {
-            project.zooms.iter().map(|z| (z.id, z.start, z.end())).collect()
-        };
-        for (id, start, end) in spans {
+        // Blur rows: only the sub-lane under the pointer.
+        let lane = if row.blur { ((p.y - row.rect.top()) / BLUR_LANE_H).floor().max(0.0) as u32 } else { 0 };
+        let spans = project.block_spans().filter(|b| b.kind == row.kind() && b.lane == lane);
+        for void_core::BlockSpan { id, start, end, .. } in spans {
             let (x0, x1) = (self.x(lanes, start), self.x(lanes, end));
             if x1 - x0 >= 3.0 * EDGE_PX {
                 if (p.x - x0).abs() <= EDGE_PX {
@@ -1549,23 +1532,10 @@ impl TimelineView {
             Rect::from_min_max(Pos2::new(self.x(lanes, start), row.top()), Pos2::new(self.x(lanes, end), row.bottom()))
         };
         for l in layout.iter().filter(|l| l.track.is_none()) {
-            if l.blur {
-                for b in &project.blurs {
-                    if span(b.start, b.end(), blur_lane_rect(l.rect, b.lane)).intersects(rect) {
-                        found.push(b.id);
-                    }
-                }
-            } else if l.shake {
-                for z in &project.shakes {
-                    if span(z.start, z.end(), l.rect).intersects(rect) {
-                        found.push(z.id);
-                    }
-                }
-            } else {
-                for z in &project.zooms {
-                    if span(z.start, z.end(), l.rect).intersects(rect) {
-                        found.push(z.id);
-                    }
+            for b in project.block_spans().filter(|b| b.kind == l.kind()) {
+                let row = if l.blur { blur_lane_rect(l.rect, b.lane) } else { l.rect };
+                if span(b.start, b.end, row).intersects(rect) {
+                    found.push(b.id);
                 }
             }
         }
@@ -1815,9 +1785,7 @@ impl TimelineView {
                 })
                 .flatten(),
         );
-        v.extend(project.zooms.iter().filter(|z| !exclude.contains(&z.id)).flat_map(|z| [z.start, z.end()]));
-        v.extend(project.blurs.iter().filter(|b| !exclude.contains(&b.id)).flat_map(|b| [b.start, b.end()]));
-        v.extend(project.shakes.iter().filter(|b| !exclude.contains(&b.id)).flat_map(|b| [b.start, b.end()]));
+        v.extend(project.block_spans().filter(|b| !exclude.contains(&b.id)).flat_map(|b| [b.start, b.end]));
         v.push(playhead);
         v.push(Time::ZERO);
         v
@@ -2840,6 +2808,68 @@ mod gesture_tests {
         let back = rows(&mut h);
         assert!(back.iter().all(|l| !l.shake));
         assert_eq!(back.iter().find(|l| l.track.is_some()).unwrap().rect.top(), v1_y);
+    }
+
+    /// The same gestures on a zoom, a blur and a shake block (the shared
+    /// block code): select, move, a refused move, both edges; one undo step
+    /// per gesture, and undo/redo walk back and forth through every state.
+    #[test]
+    fn every_block_kind_takes_the_same_gestures_with_one_undo_step_each() {
+        use void_core::BlockKind;
+        let secs = Time::from_seconds;
+        let none = egui::Modifiers::NONE;
+        for (kind, y, noun) in
+            [(BlockKind::Zoom, ZOOM_Y, "zoom"), (BlockKind::Blur, BLUR_Y, "blur"), (BlockKind::Shake, SHAKE_Y, "shake")]
+        {
+            let mut h = Harness::new();
+            let add = |p: &mut Project, start: f64, len: f64| match kind {
+                BlockKind::Zoom => p.add_zoom(secs(start), secs(len)),
+                BlockKind::Blur => p.add_blur(secs(start), secs(len)),
+                BlockKind::Shake => p.add_shake(secs(start), secs(len)),
+            };
+            let id = add(&mut h.project, 4.0, 4.0).unwrap();
+            add(&mut h.project, 14.0, 2.0).unwrap();
+            let span = |h: &Harness| {
+                let s = h.project.block_span(id).unwrap();
+                (s.start.as_seconds(), s.end.as_seconds())
+            };
+            h.click(pos(6.0, y), none);
+            assert_eq!(h.selection, [id].into_iter().collect(), "{noun}");
+
+            let mut history = crate::history::History::default();
+            let mut states = vec![h.project.clone()];
+            let gestures = [
+                (pos(6.0, y), pos(8.0, y), format!("Move {noun}"), (6.0, 10.0)),
+                (pos(10.0, y) + Vec2::new(2.0, 0.0), pos(12.0, y), format!("Resize {noun}"), (6.0, 12.0)),
+                (pos(6.0, y) - Vec2::new(2.0, 0.0), pos(5.0, y), format!("Resize {noun}"), (5.0, 12.0)),
+            ];
+            for (from, to, label, want) in gestures {
+                let before = h.project.clone();
+                let a = h.drag(from, to, none);
+                assert_eq!(h.apply(a), label);
+                assert_eq!(span(&h), want, "{label}");
+                history.push(label, before);
+                states.push(h.project.clone());
+            }
+            // Into the neighbour: refused, nothing to undo.
+            let a = h.drag(pos(8.0, y), pos(15.0, y), none);
+            assert_eq!(h.apply(a), "none", "{noun}");
+            // Delete (the app's Delete action): one more step.
+            let before = h.project.clone();
+            assert!(h.project.delete_blocks(&[id]));
+            history.push("Delete", before);
+            states.push(h.project.clone());
+
+            for want in states.iter().rev().skip(1) {
+                h.project = history.undo(&h.project).expect("an undo step").1;
+                assert_eq!(&h.project, want, "{noun}");
+            }
+            assert!(history.undo(&h.project).is_none());
+            for want in states.iter().skip(1) {
+                h.project = history.redo(&h.project).expect("a redo step").1;
+                assert_eq!(&h.project, want, "{noun}");
+            }
+        }
     }
 
     #[test]
