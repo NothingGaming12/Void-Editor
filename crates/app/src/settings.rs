@@ -146,15 +146,11 @@ pub struct Settings {
     pub font_scale: f32,
     /// Tighter spacing in panels and lists.
     pub compact: bool,
-    /// Effects quality: "low", "medium" or "high" (docs/design-system.md
-    /// section 10): blur, grain, shadows, glow and shine of the glass look.
+    /// Effects quality: "low", "medium" or "high" (docs/design-system.md,
+    /// Quality): shadows of menus and dialogs.
     pub effects_quality: String,
-    /// Glass surfaces with a blurred backdrop (off = opaque glass).
-    pub glass: bool,
-    /// Reduce animations: no springs, slides or shine; short fades only.
+    /// Reduce animations: hover fades, slides and openings jump to their end.
     pub reduce_animations: bool,
-    /// The floating toolbar fades while playing with the pointer still.
-    pub toolbar_fade: bool,
 
     /// Keys this build doesn't know, kept as they were.
     #[serde(flatten)]
@@ -220,9 +216,7 @@ impl Default for Settings {
             font_scale: 1.0,
             compact: false,
             effects_quality: crate::design::Quality::default().key().into(),
-            glass: true,
             reduce_animations: false,
-            toolbar_fade: true,
             extra: Default::default(),
         }
     }
@@ -309,11 +303,10 @@ impl Settings {
         crate::style::Look { font_scale: self.font_scale, compact: self.compact }
     }
 
-    /// The effects settings (glass look, docs/design-system.md section 10).
+    /// The effects settings (docs/design-system.md, Quality and Motion).
     pub fn effects(&self) -> crate::design::Effects {
         crate::design::Effects {
             quality: crate::design::Quality::parse(&self.effects_quality).unwrap_or_default(),
-            glass: self.glass,
             reduce_motion: self.reduce_animations,
         }
     }
@@ -349,16 +342,13 @@ mod tests {
     fn effects_settings_persist_and_old_files_load() {
         use crate::design::{Effects, Quality};
         let old = Settings::from_toml("snapping = false\n").unwrap();
-        assert_eq!(old.effects(), Effects { quality: Quality::Medium, glass: true, reduce_motion: false });
-        assert!(old.toolbar_fade);
-        let s = Settings::from_toml(
-            "effects_quality = \"high\"\nglass = false\nreduce_animations = true\ntoolbar_fade = false\n",
-        )
-        .unwrap();
-        assert_eq!(s.effects(), Effects { quality: Quality::High, glass: false, reduce_motion: true });
+        assert_eq!(old.effects(), Effects { quality: Quality::Medium, reduce_motion: false });
+        // A file from the glass showcase build keeps its old keys as unknown keys.
+        let s = Settings::from_toml("effects_quality = \"high\"\nglass = false\nreduce_animations = true\n").unwrap();
+        assert_eq!(s.effects(), Effects { quality: Quality::High, reduce_motion: true });
         let back = Settings::from_toml(&s.to_toml()).unwrap();
         assert_eq!(back.effects(), s.effects());
-        assert!(!back.toolbar_fade);
+        assert!(s.to_toml().contains("glass = false"), "unknown keys are kept");
         let bad = Settings::from_toml("effects_quality = \"ultra\"\n").unwrap();
         assert_eq!(bad.effects_quality, "medium");
     }

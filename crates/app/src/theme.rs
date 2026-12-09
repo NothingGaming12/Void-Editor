@@ -76,8 +76,6 @@ roles!(
     proxy_ready,
     proxy_building,
     info,
-    glass,
-    glass_edge,
     highlight,
     shadow,
 );
@@ -91,14 +89,6 @@ pub struct Theme {
     pub clip_fill_mix: f32,
     pub selection_alpha: f32,
     pub accent_fill_mix: f32,
-    /// Glass (docs/design-system.md, section 6): the blurred video behind
-    /// glass is multiplied by `glass_dim`; edge, highlight, grain and glow
-    /// strengths.
-    pub glass_dim: f32,
-    pub glass_edge_alpha: f32,
-    pub highlight_alpha: f32,
-    pub glass_noise_alpha: f32,
-    pub glow_alpha: f32,
 }
 
 /// What a clip represents, for picking its colour.
@@ -196,9 +186,6 @@ impl Theme {
         if !bad.is_empty() {
             return Err(bad.join("; "));
         }
-        let style = |key: &str, default: f32| {
-            file.style.get(key).copied().filter(|v| v.is_finite()).map_or(default, |v| v.clamp(0.0, 1.0))
-        };
         Ok(Self {
             name: file.name.clone().unwrap_or_default(),
             roles: Roles::resolve(lookup)?,
@@ -206,11 +193,6 @@ impl Theme {
             clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.3),
             selection_alpha: file.style.get("selection_alpha").copied().unwrap_or(0.2),
             accent_fill_mix: file.style.get("accent_fill_mix").copied().unwrap_or(0.25),
-            glass_dim: style("glass_dim", 0.55),
-            glass_edge_alpha: style("glass_edge_alpha", 0.10),
-            highlight_alpha: style("highlight_alpha", 0.22),
-            glass_noise_alpha: style("glass_noise_alpha", 0.035),
-            glow_alpha: style("glow_alpha", 0.45),
         })
     }
 
@@ -246,11 +228,6 @@ impl Theme {
     /// Accent while pressed: a little darker (design system, section 2.2).
     pub fn accent_pressed(&self) -> Color32 {
         mix(self.roles.accent, self.roles.letterbox, 0.18)
-    }
-
-    /// The glow colour of `base` (selection glow, hover glow), at the theme's glow strength.
-    pub fn glow(&self, base: Color32) -> Color32 {
-        with_alpha(base, self.glow_alpha)
     }
 
     /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
@@ -404,8 +381,7 @@ mod tests {
         assert!(contrast(t.accent_pressed(), t.roles.text) > contrast(c, t.roles.text) * 0.9);
     }
 
-    /// Design system section 11: body text keeps 4.5:1 on every dark surface,
-    /// and on glass over the worst backdrop (a white frame), dimmed and tinted.
+    /// Design system, Accessibility: body text keeps 4.5:1 on every dark surface.
     #[test]
     fn text_contrast_meets_the_design_minimums() {
         let t = Theme::parse(DEFAULT_THEME, None).unwrap();
@@ -416,12 +392,6 @@ mod tests {
             assert!(contrast(r.text_hint, bg) >= 4.5, "hint text on {name}");
         }
         assert!(contrast(r.on_accent, r.accent) >= 4.5, "label on the accent");
-        // Glass at the lowest tint any quality level uses, over pure white.
-        let white = Color32::WHITE;
-        let dimmed = mix(Color32::BLACK, white, t.glass_dim);
-        let over = mix(dimmed, r.glass, crate::design::tokens::MIN_GLASS_TINT);
-        assert!(contrast(r.text, over) >= 4.5, "text on glass over white: {}", contrast(r.text, over));
-        assert!(contrast(r.text_secondary, over) >= 4.5, "secondary on glass over white");
     }
 
     #[test]

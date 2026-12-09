@@ -74,15 +74,17 @@ pub struct Bench {
     done: bool,
     /// The effects in force (design system), printed with the UI numbers.
     pub effects: crate::design::Effects,
-    /// Backdrop blurs for glass during the run: CPU time to encode and submit each.
-    backdrop: Vec<Duration>,
+    /// The icon cache's counters, updated every frame; the first reading
+    /// after measurement starts is kept to show what the run rasterized.
+    pub icons: Option<crate::icons::cache::Stats>,
+    icons_at_start: Option<crate::icons::cache::Stats>,
     gpu: GpuBusy,
 }
 
 /// GPU utilisation sampled from the kernel while the bench runs (amdgpu's
 /// `gpu_busy_percent`; other drivers: not reported). Busy % times the
-/// frame interval is the GPU time per UI frame, all work included (UI,
-/// preview compositing, glass), without needing timestamp queries on the
+/// frame interval is the GPU time per UI frame, all work included (UI and
+/// preview compositing), without needing timestamp queries on the
 /// window's device.
 #[derive(Default)]
 struct GpuBusy {
@@ -138,7 +140,8 @@ impl Bench {
             played_stats: None,
             done: false,
             effects: Default::default(),
-            backdrop: vec![],
+            icons: None,
+            icons_at_start: None,
             gpu: GpuBusy::default(),
         }
     }
@@ -151,16 +154,12 @@ impl Bench {
     /// Time spent inside one `ui()` call.
     pub fn record_work(&mut self, d: Duration) {
         if self.started.is_some() && !self.done {
+            if self.icons_at_start.is_none() {
+                self.icons_at_start = self.icons;
+            }
             self.work.push(d);
             self.window.work_max = self.window.work_max.max(d);
             self.gpu.sample();
-        }
-    }
-
-    /// One backdrop blur for glass (CPU time to encode and submit it).
-    pub fn record_backdrop(&mut self, d: Duration) {
-        if self.started.is_some() && !self.done {
-            self.backdrop.push(d);
         }
     }
 
@@ -449,20 +448,16 @@ impl Bench {
             );
         }
         let e = self.effects;
-        print!(
-            "  effects: quality {}, glass {}{}",
-            e.quality.label(),
-            if e.glass { "on" } else { "off" },
-            if e.reduce_motion { ", reduced motion" } else { "" }
-        );
-        self.backdrop.sort();
-        match self.backdrop.len() {
-            0 => println!("; backdrop blurs 0"),
-            b => println!(
-                "; backdrop blurs {b}, CPU encode+submit p50 {:.3} ms  max {:.3} ms",
-                ms(self.backdrop[b / 2]),
-                ms(self.backdrop[b - 1])
-            ),
+        println!("  effects: quality {}{}", e.quality.label(), if e.reduce_motion { ", reduced motion" } else { "" });
+        if let (Some(a), Some(b)) = (self.icons_at_start, self.icons) {
+            // Icons are rasterized once per (icon, size); a playing run should add none.
+            println!(
+                "  icons: {} rasterized during the run, {} cache hits, {} cached in {} atlas page(s)",
+                b.rasterized - a.rasterized,
+                b.hits - a.hits,
+                b.cached,
+                b.pages
+            );
         }
         if let Some(busy) = self.gpu.average() {
             let interval = if n > 0 { self.ui_dt.iter().map(|d| ms(*d)).sum::<f64>() / n as f64 } else { 0.0 };

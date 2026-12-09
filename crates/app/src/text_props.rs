@@ -70,7 +70,7 @@ fn amount(ui: &mut egui::Ui, v: &mut f32, max: f32, suffix: &str, tip: &str) -> 
 /// A searchable list of installed font families.
 fn font_picker(ui: &mut egui::Ui, family: &mut String) -> Change {
     let mut change = Change::None;
-    egui::ComboBox::from_id_salt("text-font")
+    crate::widgets::combo("text-font")
         .selected_text(family.as_str())
         .width(ui.available_width())
         // The default closes the popup on any click inside it, including the
@@ -232,14 +232,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 resp.on_hover_text("Length of the animation");
             });
             let mut kind = a.kind;
-            egui::ComboBox::from_id_salt(("text-anim", label)).width(110.0).selected_text(kind.label()).show_ui(
-                ui,
-                |ui| {
-                    for k in AnimKind::ALL {
-                        ui.selectable_value(&mut kind, k, k.label());
-                    }
-                },
-            );
+            crate::widgets::combo(("text-anim", label)).width(110.0).selected_text(kind.label()).show_ui(ui, |ui| {
+                for k in AnimKind::ALL {
+                    ui.selectable_value(&mut kind, k, k.label());
+                }
+            });
             if kind != a.kind {
                 a.kind = kind;
                 change.merge(Change::Done);
@@ -325,7 +322,7 @@ fn row_toggle(
     controls: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
-        ui.checkbox(on, RichText::new(label).color(hint));
+        crate::widgets::checkbox(ui, on, RichText::new(label).color(hint));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_enabled_ui(*on, controls);
         });
@@ -374,7 +371,7 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
         }
     });
     ui.data_mut(|d| d.insert_temp(name_id, name));
-    ui.checkbox(&mut app.windows.captions.edit_all, "Edit style for all captions together").on_hover_text(
+    crate::widgets::checkbox(ui, &mut app.windows.captions.edit_all, "Edit style for all captions together").on_hover_text(
         "On: font, size, colours and effects apply to every caption of the set as you change them. Each caption keeps its own words",
     );
     ui.horizontal(|ui| {

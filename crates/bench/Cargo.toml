@@ -18,7 +18,5 @@ void-media.workspace = true
 anyhow.workspace = true
 env_logger.workspace = true
 void-render.workspace = true
-wgpu.workspace = true
-pollster.workspace = true
 void-engine.workspace = true
 void-captions.workspace = true

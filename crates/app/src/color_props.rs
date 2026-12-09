@@ -195,7 +195,7 @@ fn lut_rows(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, ids: &[void_cor
             choose_lut_file(&mut app.dialogs, &app.settings);
         }
         let shown = current.map_or("None".to_string(), |u| name(app, u.id));
-        egui::ComboBox::from_id_salt("lut_choice").selected_text(shown).width(110.0).show_ui(ui, |ui| {
+        crate::widgets::combo("lut_choice").selected_text(shown).width(110.0).show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), "None").clicked() {
                 choose = Some(None);
             }

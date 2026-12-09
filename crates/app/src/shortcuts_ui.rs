@@ -219,12 +219,15 @@ impl ShortcutsUi {
         let mut window_open = *open;
         let mut edit = false;
         egui::Window::new("Keyboard shortcuts")
-            .open(&mut window_open)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(CHEAT_SHEET_SIZE)
-            .max_size(CHEAT_SHEET_SIZE)
-            .show(ctx, |ui| edit = self.contents(ui, km, theme, false, CHEAT_SHEET_SIZE));
+            .fixed_size(CHEAT_SHEET_SIZE + egui::vec2(0.0, crate::widgets::WINDOW_TITLE_H))
+            .max_size(CHEAT_SHEET_SIZE + egui::vec2(0.0, crate::widgets::WINDOW_TITLE_H))
+            .show(ctx, |ui| {
+                crate::widgets::window_title(ui, "Keyboard shortcuts", &mut window_open);
+                edit = self.contents(ui, km, theme, false, CHEAT_SHEET_SIZE)
+            });
         *open = window_open && !edit;
         edit
     }
@@ -250,14 +253,11 @@ impl ShortcutsUi {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Keyboard preset").color(r.text_hint));
                 let mut pick = km.preset();
-                egui::ComboBox::from_id_salt("keymap-preset").selected_text(pick.name()).width(220.0).show_ui(
-                    ui,
-                    |ui| {
-                        for p in Preset::ALL {
-                            ui.selectable_value(&mut pick, p, p.name());
-                        }
-                    },
-                );
+                crate::widgets::combo("keymap-preset").selected_text(pick.name()).width(220.0).show_ui(ui, |ui| {
+                    for p in Preset::ALL {
+                        ui.selectable_value(&mut pick, p, p.name());
+                    }
+                });
                 if pick != km.preset() {
                     self.choose_preset(km, pick);
                 }

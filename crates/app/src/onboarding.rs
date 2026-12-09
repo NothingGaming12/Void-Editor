@@ -259,7 +259,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 });
                 ui.label(small("Help menu: Replay welcome tour, Report a bug, Keyboard presets."));
                 ui.add_space(crate::style::S6);
-                ui.checkbox(&mut app.windows.onboarding.updates, "Check for new versions once a day");
+                crate::widgets::checkbox(ui, &mut app.windows.onboarding.updates, "Check for new versions once a day");
                 ui.label(small(
                     "One request to GitHub for the latest release. It sends nothing about you or your computer \
                      (GitHub sees your IP address, like any web request). It never downloads or installs anything. \

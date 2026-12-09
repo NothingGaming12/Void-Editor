@@ -12,14 +12,12 @@
 //! void-bench project-writeloop <file.void> / project-check <file.void>   (kill -9 tests)
 //! void-bench layers <clip> <clip> <clip> --count 3 --out DIR   write layers1..N.void (overlay benches)
 //! void-bench speed <clip> --out DIR                   write speed-*.void (one clip per speed, and a mixed edit)
-//! void-bench glass  [--count N]   GPU cost of the glass backdrop blur at 1080p and 1440p
 //! void-bench all    <files...>
 //! ```
 
 mod captions;
 mod color;
 mod export;
-mod glass;
 mod project;
 
 use anyhow::{Context, Result, bail};
@@ -95,9 +93,6 @@ fn main() -> Result<()> {
             "--frame" => opts.frame = args.next().context("--frame N")?.parse()?,
             _ => opts.files.push(a.into()),
         }
-    }
-    if cmd == "glass" {
-        return glass::run(opts.count.clamp(10, 10_000));
     }
     if opts.files.is_empty() {
         bail!("usage: void-bench <probe|decode|seek|all> <files...> [--sw] [--download] [--seconds N] [--count N]");

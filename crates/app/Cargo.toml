@@ -33,3 +33,4 @@ rfd.workspace = true
 dirs.workspace = true
 crossbeam-channel.workspace = true
 parking_lot.workspace = true
+resvg.workspace = true

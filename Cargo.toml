@@ -38,6 +38,8 @@ dirs = "7"
 lru = "0.18"
 libc = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
+# SVG icons (crates/app/assets/icons): parse and rasterize only, no text or raster images.
+resvg = { version = "0.51", default-features = false }
 
 [profile.release]
 debug = 1

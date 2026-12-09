@@ -29,15 +29,6 @@ pub struct Preview {
     /// The playback statistics overlay (F3).
     pub show_stats: bool,
     pub(crate) ui_frames: crate::preview::FrameTimer,
-    /// Glass: the blurred picture behind glass surfaces that overlap it
-    /// (made on first use; UI only, never part of the export).
-    pub(crate) backdrop: Option<void_render::Backdrop>,
-    /// The blurred picture as an egui texture.
-    pub(crate) backdrop_texture: Option<egui::TextureId>,
-    /// Pictures composited so far, and the picture and blur the backdrop was
-    /// last made from (blur again only when either changed).
-    pub(crate) composites: u64,
-    pub(crate) backdrop_drawn: Option<(u64, crate::design::tokens::BlurSpec)>,
 }
 
 /// The inputs the preview texture was last composited with.
@@ -198,11 +189,11 @@ pub struct Launch {
     pub default_fps: void_core::Rational,
     /// The GPU the window renders with (Preferences > About).
     pub gpu_info: String,
-    /// `--effects`, `--glass` / `--no-glass`, `--reduce-motion`: the
+    /// `--effects`, `--reduce-motion`: the
     /// design effects for this run only (benches and screenshots; never saved).
     pub effects_override: EffectsOverride,
-    /// `--bench-ui export`: show this dialog while the bench runs (glass over
-    /// the playing picture).
+    /// `--bench-ui export`: show this dialog while the bench runs (a dialog
+    /// over the playing picture).
     pub bench_ui: Option<String>,
 }
 
@@ -210,7 +201,6 @@ pub struct Launch {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct EffectsOverride {
     pub quality: Option<crate::design::Quality>,
-    pub glass: Option<bool>,
     pub reduce_motion: Option<bool>,
 }
 
@@ -219,7 +209,6 @@ impl EffectsOverride {
     pub fn apply(&self, settings: crate::design::Effects) -> crate::design::Effects {
         crate::design::Effects {
             quality: self.quality.unwrap_or(settings.quality),
-            glass: self.glass.unwrap_or(settings.glass),
             reduce_motion: self.reduce_motion.unwrap_or(settings.reduce_motion)
                 || std::env::var_os("VOID_REDUCE_MOTION").is_some_and(|v| v == "1"),
         }

@@ -31,6 +31,7 @@ struct SpringState {
     time: f64,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 struct TweenState {
     from: f32,
@@ -98,6 +99,7 @@ pub fn spring_from(ctx: &Context, id: Id, initial: f32, target: f32, spring: Spr
 
 /// Forget the value under `id`: the next read starts fresh (a dialog that
 /// opens again pops in again).
+#[allow(dead_code)] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn reset(ctx: &Context, id: Id) {
     ctx.data_mut(|d| {
         d.remove::<SpringState>(id);
@@ -107,6 +109,7 @@ pub fn reset(ctx: &Context, id: Id) {
 
 /// The value under `id`, easing to `target` over `duration` seconds on
 /// `easing`; a new target restarts the ease from where the value is.
+#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn ease(ctx: &Context, id: Id, target: f32, duration: f32, easing: Easing) -> f32 {
     let t = now(ctx);
     let reduce = reduced(ctx) || duration <= 0.0;
@@ -142,8 +145,8 @@ pub struct Interact {
     pub focus: f32,
 }
 
-/// Hover, press and keyboard focus of `response`, each eased so colours,
-/// glows and scales blend instead of switching (design system section 9.2).
+/// Hover, press and keyboard focus of `response`, each eased so colours
+/// fade instead of switching (docs/design-system.md, Motion).
 pub fn interact(ctx: &Context, response: &Response) -> Interact {
     let id = response.id;
     let enabled = response.enabled();
@@ -156,45 +159,17 @@ pub fn interact(ctx: &Context, response: &Response) -> Interact {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct ShineState {
-    was_hovered: bool,
-    start: Option<f64>,
-}
-
-/// The one-shot shine sweep across a hovered surface: `Some(progress 0…1)`
-/// while it crosses, once per hover entry; `None` otherwise. Only when the
-/// effects allow it (High, animations on).
-pub fn shine(ctx: &Context, id: Id, hovered: bool) -> Option<f32> {
-    if !crate::design::effects(ctx).shine() {
-        return None;
-    }
-    let t = now(ctx);
-    let id = id.with("motion-shine");
-    let mut s = ctx.data(|d| d.get_temp::<ShineState>(id)).unwrap_or_default();
-    if hovered && !s.was_hovered {
-        s.start = Some(t);
-    }
-    s.was_hovered = hovered;
-    let progress = s.start.map(|start| ((t - start) as f32 / super::tokens::dur::SHINE).clamp(0.0, 1.0));
-    if progress.is_some_and(|p| p >= 1.0) {
-        s.start = None;
-    }
-    ctx.data_mut(|d| d.insert_temp(id, s));
-    let p = progress.filter(|p| *p < 1.0)?;
-    ctx.request_repaint();
-    Some(Easing::STANDARD.at(p))
-}
-
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default)]
 struct IdleState {
     /// When the condition last stopped holding.
     since: Option<f64>,
 }
 
-/// Whether `busy` has been false for at least `after` seconds (the pill
-/// toolbar's idle fade). Wakes the UI once when the time is up instead of
+/// Whether `busy` has been false for at least `after` seconds (idle
+/// hints, auto-hiding overlays). Wakes the UI once when the time is up instead of
 /// repainting meanwhile.
+#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn idle(ctx: &Context, id: Id, busy: bool, after: f64) -> bool {
     let t = now(ctx);
     let id = id.with("motion-idle");
@@ -215,27 +190,33 @@ pub fn idle(ctx: &Context, id: Id, busy: bool, after: f64) -> bool {
     }
 }
 
-/// A pop-in: `(scale, opacity)` of something that appeared when `id` was
-/// first read after a [`reset`] (dialogs, menus). With reduced motion: no
-/// scale, opacity jumps to 1.
+/// An opening: `(scale, opacity)` of something that appeared when
+/// [`start_pop`] ran for `id` (dialogs, menus): a short eased fade and a
+/// slight scale-up, no overshoot ([`super::tokens::dur::OPEN`]). With
+/// reduced motion both are 1 at once.
+#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn pop_in(ctx: &Context, id: Id) -> (f32, f32) {
-    use super::tokens::POP_FROM_SCALE;
-    let scale = spring_from(ctx, id.with("pop-scale"), POP_FROM_SCALE, 1.0, Spring::POP);
-    let opacity = ease(ctx, id.with("pop-opacity"), 1.0, super::tokens::dur::SHORT, Easing::DECELERATE);
-    // `ease` starts at its target the first time; start the fade at 0.
+    use super::tokens::dur::OPEN;
+    let scale = ease(ctx, id.with("pop-scale"), 1.0, OPEN, Easing::DECELERATE);
+    let opacity = ease(ctx, id.with("pop-opacity"), 1.0, OPEN, Easing::DECELERATE);
     (scale, opacity)
 }
 
-/// Start a pop-in under `id` (call when the thing opens): the next
-/// [`pop_in`] reads start from the "from" values.
+/// Start an opening under `id` (call when the thing opens): the next
+/// [`pop_in`] reads start from [`super::tokens::OPEN_FROM_SCALE`] and transparent.
+#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn start_pop(ctx: &Context, id: Id) {
-    reset(ctx, id.with("pop-scale"));
     let t = now(ctx);
-    ctx.data_mut(|d| d.insert_temp(id.with("pop-opacity"), TweenState { from: 0.0, to: 1.0, start: t, value: 0.0 }));
+    let from = super::tokens::OPEN_FROM_SCALE;
+    ctx.data_mut(|d| {
+        d.insert_temp(id.with("pop-scale"), TweenState { from, to: 1.0, start: t, value: from });
+        d.insert_temp(id.with("pop-opacity"), TweenState { from: 0.0, to: 1.0, start: t, value: 0.0 })
+    });
 }
 
 /// The transform that scales a layer by `scale` about `center` (pop-ins
 /// of whole windows: `Context::set_transform_layer`).
+#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn scale_about(center: egui::Pos2, scale: f32) -> egui::emath::TSTransform {
     egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale)
 }
@@ -262,7 +243,7 @@ mod tests {
         let ctx = Context::default();
         // Effects are published at the start of each frame by the app; tests
         // publish once (temp memory survives frames).
-        crate::design::set_effects(&ctx, Effects { quality: Quality::High, glass: true, reduce_motion });
+        crate::design::set_effects(&ctx, Effects { quality: Quality::High, reduce_motion });
         ctx
     }
 
@@ -271,11 +252,13 @@ mod tests {
         let ctx = ctx_with(false);
         let id = Id::unique("s");
         let mut values = vec![];
-        let still_moving = run(&ctx, 120, 1.0 / 60.0, |c| values.push(spring_from(c, id, 0.0, 1.0, Spring::POP)));
+        let still_moving = run(&ctx, 120, 1.0 / 60.0, |c| values.push(spring_from(c, id, 0.0, 1.0, Spring::SNAPPY)));
         assert_eq!(*values.last().unwrap(), 1.0, "settled exactly on the target");
         assert!(!still_moving, "a settled spring asks for no repaint");
         let peak = values.iter().copied().fold(0.0, f32::max);
-        assert!(peak > 1.01 && peak < 1.12, "pop overshoots a little: {peak}");
+        assert!(peak < 1.01, "snappy barely overshoots: {peak}");
+        // Most of the way there within the 150-220 ms motion band.
+        assert!(values[12] > 0.85, "after 200 ms: {}", values[12]);
         // Snappy barely overshoots; gentle never does.
         let ctx = ctx_with(false);
         let mut gentle = vec![];
@@ -298,7 +281,7 @@ mod tests {
         // A 2 s stall advances at most one clamped frame, no explosion.
         let ctx = ctx_with(false);
         let mut v = 0.0;
-        run(&ctx, 3, 2.0, |c| v = spring_from(c, Id::unique("stall"), 0.0, 1.0, Spring::POP));
+        run(&ctx, 3, 2.0, |c| v = spring_from(c, Id::unique("stall"), 0.0, 1.0, Spring::SNAPPY));
         assert!(v.is_finite() && (0.0..=1.2).contains(&v), "{v}");
     }
 
@@ -315,7 +298,6 @@ mod tests {
         });
         assert_eq!(v, (1.0, 5.0));
         assert!(!repaint);
-        assert!(shine(&ctx, Id::unique("x"), true).is_none(), "no shine with reduced motion");
     }
 
     #[test]
@@ -347,7 +329,6 @@ mod tests {
         let repaint = run(&ctx, 30, 1.0 / 60.0, |c| {
             spring(c, resp_id, 1.0, Spring::SNAPPY);
             ease(c, resp_id.with(1), 0.5, 0.2, Easing::STANDARD);
-            assert!(shine(c, resp_id, false).is_none());
         });
         assert!(!repaint);
     }
@@ -379,13 +360,16 @@ mod tests {
         let id = Id::unique("dialog");
         let mut first = None;
         let mut last = (0.0, 0.0);
+        let mut peak: f32 = 0.0;
         run(&ctx, 60, 1.0 / 60.0, |c| {
             if first.is_none() {
                 start_pop(c, id);
             }
             last = pop_in(c, id);
+            peak = peak.max(last.0);
             first.get_or_insert(last);
         });
+        assert!(peak <= 1.0, "no overshoot: {peak}");
         let (s0, o0) = first.unwrap();
         assert!(s0 < 1.0 && o0 < 0.5, "{s0} {o0}");
         assert_eq!(last, (1.0, 1.0));

@@ -133,7 +133,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         crate::widgets::dialog_title(ui, &theme, if d.editing.is_some() { "Edit speed ramp" } else { "Speed ramp" });
         crate::widgets::dialog_spacing(ui);
         let before = d.params.preset;
-        egui::ComboBox::from_id_salt("ramp-preset")
+        crate::widgets::combo("ramp-preset")
             .width(ui.available_width())
             .selected_text(d.params.preset.label())
             .show_ui(ui, |ui| {

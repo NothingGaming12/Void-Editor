@@ -192,8 +192,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let mut open = true;
     crate::widgets::dialog_window("Remove silence", 380.0)
         .default_pos(egui::pos2(ctx.content_rect().right() - 420.0, 80.0))
-        .open(&mut open)
+        .title_bar(false)
         .show(ctx, |ui| {
+            crate::widgets::window_title(ui, "Remove silence", &mut open);
             crate::widgets::dialog_spacing(ui);
             if !what.is_empty() {
                 ui.label(RichText::new(format!("Analysing {what}")).color(r.text_hint));

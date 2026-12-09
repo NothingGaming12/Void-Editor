@@ -77,18 +77,10 @@ success = "green"          # done, ready, meter
 proxy_ready = "green"
 proxy_building = "peach"
 info = "sapphire"          # neutral notices (design system)
-# Glass (docs/design-system.md, section 6)
-glass = "mantle"           # tint of cards and the pill toolbar (dialogs and menus use `raised`)
-glass_edge = "text"        # 1 px inside edge of glass, at `glass_edge_alpha`
-highlight = "text"         # top edge highlight and sheen, at `highlight_alpha`
-shadow = "crust"           # drop shadows of raised surfaces
+highlight = "text"         # hairline highlights (design system; used sparingly)
+shadow = "crust"           # soft shadows of menus and dialogs (docs/design-system.md, Elevation)
 
 [style]
 clip_fill_mix = 0.30       # clip body = this much clip colour mixed into `lanes`
 selection_alpha = 0.20     # selection / in-out range fill opacity
 accent_fill_mix = 0.25     # active toggles / selected rows = this much accent mixed into `panel`
-glass_dim = 0.55           # the blurred video behind glass is multiplied by this (keeps text readable)
-glass_edge_alpha = 0.10
-highlight_alpha = 0.22
-glass_noise_alpha = 0.035  # grain on glass (High; Medium uses 0.03)
-glow_alpha = 0.45          # selection glow

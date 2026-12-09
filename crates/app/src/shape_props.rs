@@ -90,7 +90,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     crate::widgets::section(ui, &theme, "Shape");
     row(ui, "Type", hint, |ui| {
         let mut kind = sc.kind;
-        egui::ComboBox::from_id_salt("shape-kind").width(150.0).selected_text(kind.label()).show_ui(ui, |ui| {
+        crate::widgets::combo("shape-kind").width(150.0).selected_text(kind.label()).show_ui(ui, |ui| {
             for k in ShapeKind::ALL {
                 ui.selectable_value(&mut kind, k, k.label());
             }
@@ -105,7 +105,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     if kind.has_fill() {
         row(ui, "Fill", hint, |ui| {
             let mut filled = st.fill[3] > 0;
-            if ui.checkbox(&mut filled, "").on_hover_text("No fill when off").changed() {
+            if crate::widgets::checkbox(ui, &mut filled, "").on_hover_text("No fill when off").changed() {
                 st.fill[3] = if filled { 110 } else { 0 };
                 change.merge(Change::Done);
             }
@@ -141,7 +141,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         crate::widgets::section(ui, &theme, "Shadow");
         row(ui, "Drop shadow", hint, |ui| {
             let mut on = st.shadow.is_some();
-            if ui.checkbox(&mut on, "").changed() {
+            if crate::widgets::checkbox(ui, &mut on, "").changed() {
                 st.shadow = on.then(ShapeShadow::default);
                 change.merge(Change::Done);
             }
@@ -194,14 +194,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 resp.on_hover_text("Length of the animation");
             });
             let mut kind = a.kind;
-            egui::ComboBox::from_id_salt(("shape-anim", label)).width(110.0).selected_text(kind.label()).show_ui(
-                ui,
-                |ui| {
-                    for k in AnimKind::SHAPES {
-                        ui.selectable_value(&mut kind, k, k.label());
-                    }
-                },
-            );
+            crate::widgets::combo(("shape-anim", label)).width(110.0).selected_text(kind.label()).show_ui(ui, |ui| {
+                for k in AnimKind::SHAPES {
+                    ui.selectable_value(&mut kind, k, k.label());
+                }
+            });
             if kind != a.kind {
                 a.kind = kind;
                 change.merge(Change::Done);

@@ -1,81 +1,95 @@
-//! Design tokens (docs/design-system.md sections 4, 5, 6, 9 and 10): the
-//! spacing grid, the corner-radius scale, elevation and shadows, glass
-//! strengths per quality level, and the motion durations, easings and
-//! springs. Every value a restyled surface uses comes from here, so the
-//! scale stays one scale.
+//! Design tokens (docs/design-system.md): the compact density scale
+//! (spacing, corner radii, control heights, icon and type sizes), borders
+//! and elevation, the effects quality, and the motion durations, easings
+//! and springs. Every value a restyled surface uses comes from here, so the
+//! scale stays one scale. Colours are not tokens here: they are theme roles
+//! (`crate::theme`).
 
-#![allow(dead_code)] // a scale: later design PRs use the remaining steps
+#![allow(dead_code)] // a scale: the restyle PRs use the remaining steps
 
-/// Spacing grid (px, 4 px base).
+/// Spacing (px). Compact: a 2 px half step and a 4 px base.
 pub mod space {
-    pub const HALF: f32 = 2.0;
-    pub const SP1: f32 = 4.0;
-    pub const SP2: f32 = 8.0;
-    pub const SP3: f32 = 12.0;
-    pub const SP4: f32 = 16.0;
-    pub const SP5: f32 = 20.0;
-    pub const SP6: f32 = 24.0;
-    pub const SP8: f32 = 32.0;
-    /// Gap between docked cards, and between a card and the window edge.
-    pub const CARD_GAP: f32 = SP2;
-    /// Padding inside a card (compact mode: [`SP2`]).
-    pub const CARD_PAD: f32 = SP3;
-    /// Padding inside a dialog.
-    pub const DIALOG_PAD: f32 = SP5;
+    /// Hairline gaps (joined segments).
+    pub const HAIR: f32 = 1.0;
+    /// Icon to label inside a control, between toolbar buttons.
+    pub const XXS: f32 = 2.0;
+    /// Inside controls, between related controls.
+    pub const XS: f32 = 4.0;
+    /// Between rows of a panel.
+    pub const SM: f32 = 6.0;
+    /// Panel padding, between control groups.
+    pub const MD: f32 = 8.0;
+    /// Dialog padding, between sections.
+    pub const LG: f32 = 12.0;
+    /// Between dialog blocks.
+    pub const XL: f32 = 16.0;
+    /// Empty states, onboarding.
+    pub const XXL: f32 = 24.0;
 }
 
-/// Corner radii (px).
+/// Corner radii (px). Small on purpose: square-ish, pro-tool corners.
 pub mod radius {
-    /// Badges, meter bars, the clip stripe.
-    pub const XS: f32 = 4.0;
-    /// Fields, checkboxes, timeline clips.
-    pub const SM: f32 = 8.0;
-    /// Buttons, segmented controls, tooltips, menu items.
-    pub const MD: f32 = 10.0;
-    /// Menus, popovers, the preview frame.
-    pub const LG: f32 = 14.0;
-    /// Docked cards.
-    pub const CARD: f32 = 16.0;
+    /// Checkboxes, tags, meter, clip corners.
+    pub const XS: f32 = 2.0;
+    /// Buttons, fields, toggles, list rows.
+    pub const SM: f32 = 3.0;
+    /// Menus, popovers, tooltips, combo popups.
+    pub const MD: f32 = 4.0;
     /// Dialogs and windows.
-    pub const XL: f32 = 22.0;
+    pub const LG: f32 = 6.0;
 
-    /// A fully round end for something `height` tall (pills, switches, chips).
-    pub fn pill(height: f32) -> f32 {
-        height / 2.0
-    }
-
-    /// The radius of something inset by `padding` inside a shape of radius
-    /// `outer` (nested corners stay concentric), never below [`XS`].
+    /// The radius inside something with radius `outer` and `padding`
+    /// (nested corners look concentric), at least 1 px.
     pub fn nested(outer: f32, padding: f32) -> f32 {
-        (outer - padding).max(XS)
+        (outer - padding).max(1.0)
     }
 
-    /// A radius as egui's whole-pixel corner radius.
+    /// `r` as egui corner radii.
     pub fn corners(r: f32) -> egui::CornerRadius {
         egui::CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)
     }
 }
 
-/// The floating pill toolbar.
-pub mod pill {
-    /// Height of the pill.
-    pub const HEIGHT: f32 = 40.0;
-    /// Horizontal padding inside the pill's ends.
-    pub const PAD_X: f32 = 14.0;
-    /// Gap between the pill and what is around it.
-    pub const MARGIN: f32 = 6.0;
-    /// Height of the band the pill floats in.
-    pub const BAND: f32 = HEIGHT + 2.0 * MARGIN;
-    /// Gap between groups of buttons.
-    pub const GROUP_GAP: f32 = 12.0;
-    /// Seconds of a still pointer, while playing, before the pill fades.
-    pub const IDLE_SECONDS: f64 = 2.0;
-    /// Opacity of the faded pill.
-    pub const FADED: f32 = 0.0;
+/// Control and bar heights (px).
+pub mod height {
+    /// Inline toggles (track header mute / solo), chips.
+    pub const SMALL: f32 = 20.0;
+    /// Panel controls, list rows, icon buttons.
+    pub const CONTROL: f32 = 22.0;
+    /// Dialog controls.
+    pub const DIALOG: f32 = 26.0;
+    /// The title / menu bar.
+    pub const TITLE_BAR: f32 = 28.0;
+    /// The docked transport / tool bar above the timeline.
+    pub const TOOL_BAR: f32 = 32.0;
+    /// The status line.
+    pub const STATUS_BAR: f32 = 20.0;
 }
 
-/// Effects quality (Preferences > Appearance; `effects_quality` in
-/// settings.toml): scales blur, grain, shadows, glow and shine.
+/// Icon sizes (logical px; rendered at the exact physical size, see `crate::icons`).
+pub mod icon {
+    /// Inline in text rows, menus, checkboxes.
+    pub const SM: f32 = 14.0;
+    /// Tool bar, track headers, panel headers, buttons (the default).
+    pub const MD: f32 = 16.0;
+    /// Transport play / pause, empty states.
+    pub const LG: f32 = 18.0;
+}
+
+/// Type sizes (px): the same scale as `crate::style` (micro, small, body,
+/// title, display) plus the dialog heading.
+pub mod text {
+    pub const MICRO: f32 = 10.5;
+    pub const SMALL: f32 = 11.5;
+    pub const BODY: f32 = 12.5;
+    pub const TITLE: f32 = 14.0;
+    pub const HEADING: f32 = 16.0;
+    pub const DISPLAY: f32 = 20.0;
+}
+
+/// Effects quality (`effects_quality` in settings.toml): how much depth
+/// and motion detail is drawn (shadows; the motion itself is controlled by
+/// Reduce animations).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Quality {
     Low,
@@ -110,91 +124,29 @@ impl Quality {
     }
 }
 
-/// The effects in force: quality, glass and reduced motion together
-/// (settings, then command-line overrides; published per frame with
+/// The effects in force: quality and reduced motion together (settings,
+/// then command-line overrides; published per frame with
 /// [`crate::design::set_effects`]).
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Effects {
     pub quality: Quality,
-    /// Glass surfaces (off = Low's opaque glass, whatever the quality).
-    pub glass: bool,
     /// Reduce animations: springs and eases jump to their targets.
     pub reduce_motion: bool,
 }
 
 impl Effects {
-    /// The glass strengths in force.
-    pub fn glass_level(&self) -> GlassLevel {
-        GlassLevel::of(if self.glass { self.quality } else { Quality::Low })
-    }
-
     /// Shadow of `elevation` at this quality, if any.
     pub fn shadow(&self, elevation: Elevation) -> Option<ShadowSpec> {
         elevation.shadow(self.quality)
     }
-
-    /// Glow on hover (High only, never with reduced motion's pulses off: the
-    /// glow itself is static, so reduced motion keeps it).
-    pub fn hover_glow(&self) -> bool {
-        self.quality == Quality::High
-    }
-
-    /// Glow on selection and focus (Medium and High).
-    pub fn selection_glow(&self) -> bool {
-        self.quality != Quality::Low
-    }
-
-    /// The one-shot shine sweep across a hovered button (High, animations on).
-    pub fn shine(&self) -> bool {
-        self.quality == Quality::High && !self.reduce_motion
-    }
 }
 
-/// How the backdrop behind glass is blurred (`void_render::Backdrop`).
-pub type BlurSpec = void_render::BackdropSpec;
-
-/// Glass strengths at one quality level (design system section 6.1).
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct GlassLevel {
-    /// Real blur over the preview picture (`None` = the cheap fake).
-    pub blur: Option<BlurSpec>,
-    /// Tint alpha for cards and the pill (e1, e2).
-    pub tint: f32,
-    /// Tint alpha for menus and dialogs (e3, e4).
-    pub tint_raised: f32,
-    /// Grain strength, multiplied with the theme's `glass_noise_alpha` (0 = off).
-    pub grain: f32,
-    /// Top sheen strength (0 = off).
-    pub sheen: f32,
-}
-
-/// The lowest tint alpha any level uses: the contrast test checks text on
-/// glass over a white frame at this tint (design system section 6.1).
-pub const MIN_GLASS_TINT: f32 = 0.74;
-
-impl GlassLevel {
-    pub fn of(q: Quality) -> Self {
-        match q {
-            Quality::Low => Self { blur: None, tint: 0.97, tint_raised: 0.98, grain: 0.0, sheen: 0.0 },
-            Quality::Medium => {
-                Self { blur: Some(BlurSpec::MEDIUM), tint: 0.82, tint_raised: 0.86, grain: 0.86, sheen: 1.0 }
-            }
-            Quality::High => {
-                Self { blur: Some(BlurSpec::HIGH), tint: MIN_GLASS_TINT, tint_raised: 0.80, grain: 1.0, sheen: 1.0 }
-            }
-        }
-    }
-}
-
-/// Elevation levels (design system section 5).
+/// Elevation: flat surfaces are separated by 1 px borders; only things that
+/// float over others get a soft, small shadow as well.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Elevation {
-    /// Lanes, fields, bars: no shadow.
+    /// Panels, bars, lanes, fields: a 1 px border, no shadow.
     Flat,
-    /// Docked cards.
-    Card,
-    /// The pill toolbar, chips.
-    Float,
     /// Menus, tooltips, combo popups.
     Popover,
     /// Dialogs and windows.
@@ -211,48 +163,35 @@ pub struct ShadowSpec {
 }
 
 impl Elevation {
-    /// At High; see [`Elevation::shadow`] for the other levels.
-    fn full(self) -> Option<ShadowSpec> {
-        let s = |blur, offset_y, alpha| Some(ShadowSpec { blur, offset_y, alpha });
-        match self {
-            Elevation::Flat => None,
-            Elevation::Card => s(14.0, 3.0, 0.35),
-            Elevation::Float => s(22.0, 6.0, 0.45),
-            Elevation::Popover => s(26.0, 8.0, 0.50),
-            Elevation::Dialog => s(44.0, 16.0, 0.55),
-        }
-    }
-
-    /// The shadow at quality `q`: full at High, ×0.75 at Medium, and at Low
-    /// only menus and dialogs keep one, at half blur.
+    /// The shadow at quality `q`: none for flat surfaces; at Low none at all
+    /// (the border carries the edge); Medium a lighter one than High.
     pub fn shadow(self, q: Quality) -> Option<ShadowSpec> {
-        let s = self.full()?;
+        let s = |blur, offset_y, alpha| Some(ShadowSpec { blur, offset_y, alpha });
+        let full = match self {
+            Elevation::Flat => None,
+            Elevation::Popover => s(8.0, 2.0, 0.30),
+            Elevation::Dialog => s(16.0, 4.0, 0.35),
+        }?;
         match q {
-            Quality::High => Some(s),
-            Quality::Medium => Some(ShadowSpec { blur: s.blur * 0.75, offset_y: s.offset_y, alpha: s.alpha * 0.75 }),
-            Quality::Low => matches!(self, Elevation::Popover | Elevation::Dialog).then_some(ShadowSpec {
-                blur: s.blur * 0.5,
-                offset_y: s.offset_y * 0.5,
-                alpha: s.alpha,
-            }),
+            Quality::Low => None,
+            Quality::Medium => Some(ShadowSpec { alpha: full.alpha * 0.75, ..full }),
+            Quality::High => Some(full),
         }
     }
 }
 
-/// Durations (seconds).
+/// Durations (seconds). Snappy: everything that moves is done in 150-220 ms.
 pub mod dur {
-    /// Colour changes, hover tints.
-    pub const MICRO: f32 = 0.09;
-    /// Toggles, checks, press release.
-    pub const SHORT: f32 = 0.14;
-    /// Menus, tab highlight (when not a spring).
-    pub const MEDIUM: f32 = 0.22;
-    /// Dialogs and panels in.
-    pub const LONG: f32 = 0.32;
-    /// Page transitions, the toolbar's idle fade.
-    pub const PAGE: f32 = 0.42;
-    /// The shine sweep across a hovered button.
-    pub const SHINE: f32 = 0.6;
+    /// Press feedback.
+    pub const PRESS: f32 = 0.08;
+    /// Hover fades, colour changes.
+    pub const HOVER: f32 = 0.12;
+    /// Toggles, checks, sliding highlights, small moves.
+    pub const MOVE: f32 = 0.18;
+    /// Menus, popovers and dialogs opening (closing is instant).
+    pub const OPEN: f32 = 0.2;
+    /// The longest anything takes (panel moves).
+    pub const MAX: f32 = 0.22;
 }
 
 /// A cubic Bézier easing curve from (0, 0) to (1, 1) with control points
@@ -269,7 +208,7 @@ impl Easing {
     pub const LINEAR: Easing = Easing { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 };
     /// Most transitions.
     pub const STANDARD: Easing = Easing { x1: 0.2, y1: 0.0, x2: 0.0, y2: 1.0 };
-    /// Larger moves: dialogs, pages, the idle fade.
+    /// Larger moves: dialogs and panels opening.
     pub const EMPHASIZED: Easing = Easing { x1: 0.3, y1: 0.0, x2: 0.0, y2: 1.0 };
     /// Things arriving.
     pub const DECELERATE: Easing = Easing { x1: 0.0, y1: 0.0, x2: 0.2, y2: 1.0 };
@@ -326,12 +265,11 @@ pub struct Spring {
 }
 
 impl Spring {
-    /// Quick, no visible overshoot: sliding highlights, switches, press scale.
+    /// Quick, no visible overshoot (under 1 %): hover and press blends,
+    /// sliding highlights. Settles in about 200 ms.
     pub const SNAPPY: Spring = Spring { response: 0.18, damping_ratio: 0.9 };
-    /// About 5 % overshoot: pop-ins of dialogs, menus and popovers.
-    pub const POP: Spring = Spring { response: 0.32, damping_ratio: 0.68 };
-    /// Soft, critically damped: panels, cards, glow.
-    pub const GENTLE: Spring = Spring { response: 0.45, damping_ratio: 1.0 };
+    /// Soft, critically damped, never overshoots: panel and splitter moves.
+    pub const GENTLE: Spring = Spring { response: 0.3, damping_ratio: 1.0 };
 
     /// Stiffness `k` (mass 1).
     pub fn stiffness(&self) -> f32 {
@@ -345,15 +283,8 @@ impl Spring {
     }
 }
 
-/// Type scale additions of the design system (px; the others are in
-/// `crate::style`: micro, small, body, title, display).
-pub const TYPE_HEADING: f32 = 17.0;
-
-/// Scale a pop-in starts from (dialogs, menus).
-pub const POP_FROM_SCALE: f32 = 0.94;
-/// Scale of a pressed button / icon button.
-pub const PRESS_SCALE: f32 = 0.97;
-pub const PRESS_SCALE_ICON: f32 = 0.94;
+/// Scale a dialog or popover opens from (with a fade; no overshoot).
+pub const OPEN_FROM_SCALE: f32 = 0.98;
 
 #[cfg(test)]
 mod tests {
@@ -378,41 +309,40 @@ mod tests {
     }
 
     #[test]
-    fn quality_round_trips_and_scales_effects() {
+    fn quality_round_trips_and_scales_shadows() {
         for q in Quality::ALL {
             assert_eq!(Quality::parse(q.key()), Some(q));
         }
         assert_eq!(Quality::parse(" HIGH "), Some(Quality::High));
         assert_eq!(Quality::parse("ultra"), None);
-        let low = GlassLevel::of(Quality::Low);
-        let med = GlassLevel::of(Quality::Medium);
-        let high = GlassLevel::of(Quality::High);
-        assert!(low.blur.is_none() && med.blur.is_some() && high.blur.is_some());
-        assert!(high.blur.unwrap().down > med.blur.unwrap().down, "High blurs wider");
-        for l in [low, med, high] {
-            assert!(l.tint >= MIN_GLASS_TINT && l.tint_raised >= l.tint, "{l:?}");
-            if let Some(b) = l.blur {
-                assert!(b.up < b.down);
-            }
+        // Flat surfaces never cast a shadow; Low draws borders only.
+        for q in Quality::ALL {
+            assert!(Elevation::Flat.shadow(q).is_none());
         }
-        // Glass off is Low's glass.
-        let off = Effects { quality: Quality::High, glass: false, reduce_motion: false };
-        assert_eq!(off.glass_level(), low);
-        // Shadows shrink with the level; Low keeps only menus and dialogs.
-        assert!(Elevation::Card.shadow(Quality::Low).is_none());
-        assert!(Elevation::Dialog.shadow(Quality::Low).is_some());
-        let blur = |q| Elevation::Dialog.shadow(q).unwrap().blur;
-        assert!(blur(Quality::Low) < blur(Quality::Medium) && blur(Quality::Medium) < blur(Quality::High));
-        assert!(Elevation::Flat.shadow(Quality::High).is_none());
+        assert!(Elevation::Dialog.shadow(Quality::Low).is_none());
+        let alpha = |q| Elevation::Dialog.shadow(q).unwrap().alpha;
+        assert!(alpha(Quality::Medium) < alpha(Quality::High));
+        // Small and subtle: no shadow wider than 16 px or darker than 35 %.
+        for e in [Elevation::Popover, Elevation::Dialog] {
+            let s = e.shadow(Quality::High).unwrap();
+            assert!(s.blur <= 16.0 && s.alpha <= 0.35, "{e:?} {s:?}");
+        }
     }
 
     #[test]
-    fn radii_nest_and_springs_have_their_feel() {
-        assert_eq!(radius::nested(radius::XL, space::DIALOG_PAD), radius::XS);
-        assert_eq!(radius::nested(radius::CARD, space::SP1), 12.0);
-        assert_eq!(radius::pill(pill::HEIGHT), 20.0);
-        // Underdamped pop, critically damped gentle.
-        const { assert!(Spring::POP.damping_ratio < 1.0 && Spring::GENTLE.damping_ratio >= 1.0) };
+    fn the_density_scale_is_compact_and_ordered() {
+        let steps = [space::HAIR, space::XXS, space::XS, space::SM, space::MD, space::LG, space::XL, space::XXL];
+        assert!(steps.windows(2).all(|w| w[0] < w[1]));
+        let radii = [radius::XS, radius::SM, radius::MD, radius::LG];
+        assert!(radii.windows(2).all(|w| w[0] < w[1]) && radius::LG <= 6.0);
+        assert_eq!(radius::nested(radius::LG, space::XS), 2.0);
+        const { assert!(icon::SM < icon::MD && icon::MD < icon::LG) };
+        // Icons fit their buttons with room for the hover fill.
+        const { assert!(icon::LG + space::XS <= height::CONTROL) };
+        // Motion stays in the 150-220 ms band (press and hover are quicker).
+        const { assert!(dur::MOVE >= 0.15 && dur::OPEN <= dur::MAX && dur::MAX <= 0.22) };
+        // Springs: snappy barely overshoots, gentle never does.
+        const { assert!(Spring::SNAPPY.damping_ratio >= 0.9 && Spring::GENTLE.damping_ratio >= 1.0) };
         let k = Spring::SNAPPY.stiffness();
         assert!((k.sqrt() - std::f32::consts::TAU / 0.18).abs() < 1e-3);
     }

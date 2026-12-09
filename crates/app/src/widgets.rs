@@ -51,78 +51,101 @@ pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     resp
 }
 
-/// A frameless square icon button for bars and panel headers. The tooltip is
-/// built only when it is shown (these sit in bars drawn every frame).
+/// The glyph size of `icon` in a bar button: play / pause are the large
+/// size (the primary transport action), everything else the default.
+pub fn bar_icon_size(icon: Icon) -> f32 {
+    use crate::design::tokens::icon;
+    if matches!(icon, Icon::Play | Icon::Pause) { icon::LG } else { icon::MD }
+}
+
+/// A frameless square icon button for bars and panel headers. The fill and
+/// the ink fade in on hover (`design::motion`); pressed darkens the fill;
+/// disabled dims the ink. The tooltip is built only when it is shown
+/// (these sit in bars drawn every frame).
 pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tooltip()));
     if ui.is_rect_visible(rect) {
-        let down = resp.is_pointer_button_down_on();
-        if resp.hovered() || down {
-            ui.painter().rect_filled(rect, style::RADIUS, if down { r.widget_active } else { r.widget_hover });
+        let i = crate::design::motion::interact(ui.ctx(), &resp);
+        if i.hover > 0.0 {
+            let fill = crate::theme::mix(r.widget_hover, r.widget_active, i.press);
+            ui.painter().rect_filled(rect, style::RADIUS, fill.gamma_multiply(i.hover));
         }
-        let ink = if !ui.is_enabled() {
-            r.text_disabled
-        } else if resp.hovered() {
-            r.text
-        } else {
-            r.text_secondary
-        };
-        icons::paint(ui.painter(), icon_rect(rect), icon, ink);
+        let ink = if ui.is_enabled() { crate::theme::mix(r.text_secondary, r.text, i.hover) } else { r.text_disabled };
+        icons::paint_sized(ui.painter(), rect.center(), bar_icon_size(icon), icon, ink);
     }
     resp.on_hover_ui(|ui| {
         ui.label(tooltip());
     })
 }
 
-/// An icon button that stays lit while `on` (snap, proxies, scrub audio).
+/// An icon button that stays lit while `on` (snap, proxies, scrub audio):
+/// accent ink on the accent fill; hover fades the ink brighter.
 pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip()));
     if ui.is_rect_visible(rect) {
-        let fill = match (on, resp.hovered()) {
-            (true, _) => Some(theme.accent_fill()),
-            (false, true) => Some(r.widget_hover),
-            (false, false) => None,
+        let i = crate::design::motion::interact(ui.ctx(), &resp);
+        let fill = if on {
+            Some(crate::theme::mix(theme.accent_fill(), theme.accent_pressed(), i.press * 0.5))
+        } else if i.hover > 0.0 {
+            Some(crate::theme::mix(r.widget_hover, r.widget_active, i.press).gamma_multiply(i.hover))
+        } else {
+            None
         };
         if let Some(fill) = fill {
             ui.painter().rect_filled(rect, style::RADIUS, fill);
         }
-        let ink = match (on, resp.hovered()) {
-            (true, true) => r.accent_hover,
-            (true, false) => r.accent,
-            (false, true) => r.text,
-            (false, false) => r.text_hint,
+        let ink = match (ui.is_enabled(), on) {
+            (false, _) => r.text_disabled,
+            (true, true) => crate::theme::mix(r.accent, r.accent_hover, i.hover),
+            (true, false) => crate::theme::mix(r.text_hint, r.text, i.hover),
         };
-        icons::paint(ui.painter(), icon_rect(rect), icon, ink);
+        icons::paint_sized(ui.painter(), rect.center(), bar_icon_size(icon), icon, ink);
     }
     resp.on_hover_ui(|ui| {
         ui.label(tooltip());
     })
 }
 
-fn icon_rect(button: egui::Rect) -> egui::Rect {
-    egui::Rect::from_center_size(button.center(), Vec2::splat(style::ICON))
-}
-
 /// A button with an icon before its label (panel headers: "Import").
 pub fn icon_text_button(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: impl Fn() -> String) -> Response {
+    icon_text(ui, theme, icon, text, style::TEXT_BODY, [style::S6, style::S4, style::S8], tooltip)
+}
+
+/// A compact [`icon_text_button`] for tight headers (the timeline's add-track buttons).
+pub fn icon_text_chip(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: impl Fn() -> String) -> Response {
+    icon_text(ui, theme, icon, text, style::TEXT_SMALL, [style::S4, style::S2, style::S6], tooltip)
+}
+
+/// An icon then a label on a widget fill; `pad` is [left, icon-to-text, right].
+fn icon_text(
+    ui: &mut Ui,
+    theme: &Theme,
+    icon: Icon,
+    text: &str,
+    font: f32,
+    pad: [f32; 3],
+    tooltip: impl Fn() -> String,
+) -> Response {
     let r = &theme.roles;
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(style::TEXT_BODY), r.text);
-    let w = style::S6 + style::ICON + style::S4 + galley.size().x + style::S8;
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(font), r.text);
+    let w = pad[0] + style::ICON + pad[1] + galley.size().x + pad[2];
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ui.spacing().interact_size.y), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
+        let i = crate::design::motion::interact(ui.ctx(), &resp);
         let p = ui.painter();
-        p.rect_filled(rect, style::RADIUS, if resp.hovered() { r.widget_hover } else { r.widget });
+        let fill = crate::theme::mix(crate::theme::mix(r.widget, r.widget_hover, i.hover), r.widget_active, i.press);
+        p.rect_filled(rect, style::RADIUS, fill);
         let icon_at = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + style::S6, rect.center().y - style::ICON / 2.0),
+            egui::pos2(rect.left() + pad[0], rect.center().y - style::ICON / 2.0),
             Vec2::splat(style::ICON),
         );
-        icons::paint(p, icon_at, icon, r.text_secondary);
-        p.galley(egui::pos2(icon_at.right() + style::S4, rect.center().y - galley.size().y / 2.0), galley, r.text);
+        icons::paint(p, icon_at, icon, crate::theme::mix(r.text_secondary, r.text, i.hover));
+        p.galley(egui::pos2(icon_at.right() + pad[1], rect.center().y - galley.size().y / 2.0), galley, r.text);
     }
     resp.on_hover_ui(|ui| {
         ui.label(tooltip());
@@ -313,173 +336,116 @@ pub fn dialog_footer<R>(ui: &mut Ui, theme: &Theme, buttons: impl FnOnce(&mut Ui
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), buttons).inner
 }
 
-// ---- Design-system controls (docs/design-system.md section 8). The
-// `design-foundation` showcase (Export dialog) uses these; `design-widgets`
-// moves the rest of the app onto them.
+// ---- egui's built-in icons, replaced with the icon set. egui paints its own
+// combo carets, checkbox ticks, collapsing triangles, submenu arrows (a
+// font glyph) and window close crosses as 1 px tessellated lines; these route
+// them through `crate::icons` so every icon in the app is crisp and one style.
 
-/// Scoped style of a glass dialog's body: rounder, taller controls and
-/// roomier rows (colours unchanged: they come from the theme's visuals).
-pub fn glass_dialog_style(ui: &mut Ui) {
-    use crate::design::tokens::{radius, space};
-    dialog_spacing(ui);
-    let s = ui.style_mut();
-    s.spacing.interact_size.y = 28.0;
-    s.spacing.item_spacing = Vec2::new(space::SP2, space::SP2);
-    s.spacing.button_padding = Vec2::new(14.0, 6.0);
-    let r = radius::corners(radius::SM);
-    for w in [
-        &mut s.visuals.widgets.noninteractive,
-        &mut s.visuals.widgets.inactive,
-        &mut s.visuals.widgets.hovered,
-        &mut s.visuals.widgets.active,
-        &mut s.visuals.widgets.open,
-    ] {
-        w.corner_radius = r;
-    }
+/// A combo box with the icon set's caret (use instead of `egui::ComboBox::from_id_salt`).
+pub fn combo(id: impl std::hash::Hash + std::fmt::Debug) -> egui::ComboBox<'static> {
+    egui::ComboBox::from_id_salt(id).icon(combo_icon)
 }
 
-/// A round close button (dialog title rows): hover fills it, press shrinks it.
-pub fn close_button(ui: &mut Ui, theme: &Theme, label: &str) -> Response {
-    use crate::design::{motion, tokens};
-    let r = &theme.roles;
-    let size = 28.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+/// The caret of a combo box (`egui::ComboBox::icon`).
+pub fn combo_icon(ui: &Ui, rect: egui::Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
+    let size = crate::design::tokens::icon::SM;
+    icons::paint_sized(ui.painter(), rect.center(), size, Icon::ChevronDown, visuals.fg_stroke.color);
+}
+
+/// The open / closed caret of a collapsing header (`egui::CollapsingHeader::icon`).
+pub fn collapsing_icon(ui: &mut Ui, openness: f32, response: &Response) {
+    let icon = if openness > 0.5 { Icon::ChevronDown } else { Icon::ChevronRight };
+    let color = ui.style().interact(response).fg_stroke.color;
+    icons::paint_sized(ui.painter(), response.rect.center(), crate::design::tokens::icon::SM, icon, color);
+}
+
+/// A submenu entry with the icon set's caret at the right (use instead of a nested `ui.menu_button`).
+pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) {
+    use egui::containers::menu::SubMenuButton;
+    let caret = egui::AtomKind::closure(|_ui, _args| {
+        let size = Vec2::splat(crate::design::tokens::icon::SM);
+        egui::IntoSizedResult {
+            intrinsic_size: size,
+            sized: egui::SizedAtomKind::Paint {
+                paint: std::sync::Arc::new(|ui: &Ui, args: egui::AtomPaintArgs| {
+                    let size = crate::design::tokens::icon::SM;
+                    icons::paint_sized(
+                        ui.painter(),
+                        args.rect.center(),
+                        size,
+                        Icon::ChevronRight,
+                        args.fallback_text_color,
+                    );
+                }),
+                size,
+            },
+        }
+    });
+    SubMenuButton::from_button(egui::Button::new(label).right_text(caret)).ui(ui, add);
+}
+
+/// A checkbox with the icon set's tick (use instead of `ui.checkbox`):
+/// egui's box and label layout, the tick drawn from `crate::icons`.
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
+    let text: egui::WidgetText = text.into();
+    let spacing = ui.spacing();
+    let (icon_w, gap, interact_h) = (spacing.icon_width, spacing.icon_spacing, spacing.interact_size.y);
+    let has_text = !text.is_empty();
+    let wrap_w = ui.available_width() - icon_w - gap;
+    let galley = has_text.then(|| text.into_galley(ui, None, wrap_w, egui::TextStyle::Button));
+    let text_size = galley.as_ref().map_or(Vec2::ZERO, |g| g.size());
+    let w = icon_w + if has_text { gap + text_size.x } else { 0.0 };
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, text_size.y.max(interact_h)), Sense::click());
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+    let label = galley.as_ref().map_or(String::new(), |g| g.text().to_owned());
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, &label));
     if ui.is_rect_visible(rect) {
-        let i = motion::interact(ui.ctx(), &resp);
-        let scale = 1.0 - (1.0 - tokens::PRESS_SCALE_ICON) * i.press;
+        let visuals = *ui.style().interact(&resp);
+        // egui's own checkbox frame (fill, stroke, radius per state), so only the tick changes.
+        let cs: egui::widget_style::CheckboxStyle = ui.widget_style(resp.id, &egui::class::Classes::default());
+        let size = cs.checkbox_size;
+        let center = egui::pos2(rect.left() + size / 2.0, rect.center().y);
+        let frame = egui::Rect::from_center_size(center, Vec2::splat(size));
+        let f = &cs.checkbox_frame;
         let p = ui.painter();
-        let fill = crate::theme::with_alpha(r.widget_hover, i.hover);
-        p.circle_filled(rect.center(), size / 2.0 * scale, fill);
-        if resp.has_focus() {
-            p.circle_stroke(rect.center(), size / 2.0 + 2.0, Stroke::new(2.0, r.accent));
+        p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, f.fill, f.stroke, StrokeKind::Inside);
+        if *checked {
+            // The tick's drawing spans about 70 % of its square, which leaves a margin inside the frame.
+            icons::paint_sized(p, center, size.round(), Icon::Check, cs.check_stroke.color);
         }
-        let ink = crate::theme::mix(r.text_secondary, r.text, i.hover);
-        let icon = egui::Rect::from_center_size(rect.center(), Vec2::splat(style::ICON * scale));
-        icons::paint(p, icon, Icon::Close, ink);
-    }
-    resp.on_hover_text(label)
-}
-
-/// One choice out of a few, with a highlight that slides to the chosen
-/// segment (design system: segmented control). Returns true when it changed.
-pub fn segmented_slide<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
-    use crate::design::{motion, tokens::Spring, tokens::radius};
-    let r = &theme.roles;
-    let font = style::semibold(style::TEXT_BODY);
-    let galleys: Vec<_> =
-        options.iter().map(|(_, t)| ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), r.text)).collect();
-    let pad = 14.0;
-    let h = ui.spacing().interact_size.y;
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * pad).collect();
-    let inset = 3.0;
-    let (track, track_resp) =
-        ui.allocate_exact_size(Vec2::new(widths.iter().sum::<f32>() + 2.0 * inset, h), Sense::hover());
-    let mut changed = false;
-    let mut x = track.left() + inset;
-    let mut rects = vec![];
-    for (i, (option, text)) in options.iter().enumerate() {
-        let seg = egui::Rect::from_min_size(egui::pos2(x, track.top() + inset), Vec2::new(widths[i], h - 2.0 * inset));
-        x += widths[i];
-        let on = *value == *option;
-        let resp = ui.interact(seg, track_resp.id.with(i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, *text));
-        if resp.clicked() && !on {
-            *value = *option;
-            changed = true;
+        if let Some(g) = galley {
+            let pos = egui::pos2(rect.min.x + icon_w + gap, rect.center().y - g.size().y / 2.0);
+            p.galley(pos, g, visuals.text_color());
         }
-        rects.push((seg, resp));
-    }
-    if ui.is_rect_visible(track) {
-        let ctx = ui.ctx().clone();
-        let p = ui.painter();
-        let outer = radius::MD;
-        p.rect_filled(track, radius::corners(outer), r.widget);
-        if let Some(chosen) = options.iter().position(|(o, _)| *o == *value) {
-            let target = rects[chosen].0;
-            let left = motion::spring(&ctx, track_resp.id.with("slide-x"), target.left(), Spring::SNAPPY);
-            let width = motion::spring(&ctx, track_resp.id.with("slide-w"), target.width(), Spring::SNAPPY);
-            let pill = egui::Rect::from_min_size(egui::pos2(left, target.top()), Vec2::new(width, target.height()));
-            let inner = radius::corners(radius::nested(outer, inset));
-            p.rect_filled(pill, inner, theme.accent_fill());
-            p.rect_stroke(pill, inner, Stroke::new(1.0, crate::theme::with_alpha(r.accent, 0.35)), StrokeKind::Inside);
-        }
-        for (i, (seg, resp)) in rects.iter().enumerate() {
-            let on = *value == options[i].0;
-            let hover = motion::interact(&ctx, resp).hover;
-            let ink = if on { r.accent } else { crate::theme::mix(r.text_secondary, r.text, hover) };
-            let g = &galleys[i];
-            p.galley_with_override_text_color(seg.center() - g.size() / 2.0, g.clone(), ink);
-            if resp.has_focus() {
-                p.rect_stroke(seg.expand(2.0), radius::corners(outer), Stroke::new(2.0, r.accent), StrokeKind::Outside);
-            }
-        }
-    }
-    changed
-}
-
-/// The one accent-filled button of a glass dialog: a sheen on top, a glow
-/// and a one-shot shine on hover (quality permitting), a press that
-/// shrinks it. The action fires on click as always; the motion follows.
-pub fn primary_glow(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
-    use crate::design::{motion, tokens, tokens::radius};
-    let r = &theme.roles;
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), style::semibold(style::TEXT_BODY), r.on_accent);
-    let size = Vec2::new(galley.size().x + 2.0 * tokens::space::SP4 + 4.0, ui.spacing().interact_size.y);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
-    if ui.is_rect_visible(rect) {
-        let ctx = ui.ctx().clone();
-        let effects = crate::design::effects(&ctx);
-        let enabled = ui.is_enabled();
-        let i = motion::interact(&ctx, &resp);
-        let scale = 1.0 - (1.0 - tokens::PRESS_SCALE) * i.press;
-        let b = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
-        let corners = radius::corners(radius::MD);
-        let p = ui.painter();
-        if enabled && effects.hover_glow() && i.hover > 0.0 {
-            let glow = egui::epaint::Shadow {
-                offset: [0, 2],
-                blur: 14,
-                spread: 0,
-                color: theme.glow(r.accent).gamma_multiply(0.85 * i.hover),
-            };
-            p.add(glow.as_shape(b, corners));
-        }
-        let mut fill = crate::theme::mix(r.accent, r.accent_hover, i.hover);
-        fill = crate::theme::mix(fill, theme.accent_pressed(), i.press);
-        if !enabled {
-            fill = fill.gamma_multiply(ui.visuals().disabled_alpha);
-        }
-        p.rect_filled(b, corners, fill);
-        if effects.glass_level().sheen > 0.0 {
-            crate::design::glass::sheen(p, b, corners, crate::theme::with_alpha(r.highlight, 0.18));
-        }
-        if let Some(t) = motion::shine(&ctx, resp.id, enabled && resp.hovered()) {
-            // A slanted band of light crossing once from left to right.
-            let band = b.height() * 0.9;
-            let x = b.left() - band + t * (b.width() + 2.0 * band);
-            let skew = b.height() * 0.5;
-            let pts = vec![
-                egui::pos2(x, b.bottom()),
-                egui::pos2(x + skew, b.top()),
-                egui::pos2(x + skew + band * 0.5, b.top()),
-                egui::pos2(x + band * 0.5, b.bottom()),
-            ];
-            let light = crate::theme::with_alpha(r.highlight, 0.28 * (1.0 - t));
-            p.with_clip_rect(b.shrink(1.0)).add(egui::Shape::convex_polygon(pts, light, Stroke::NONE));
-        }
-        if resp.has_focus() {
-            p.rect_stroke(
-                b.expand(2.0),
-                radius::corners(radius::MD + 2.0),
-                Stroke::new(2.0, r.accent),
-                StrokeKind::Outside,
-            );
-        }
-        p.galley(b.center() - galley.size() / 2.0, galley, r.on_accent);
     }
     resp
+}
+
+/// Height of [`window_title`] (title text, padding, rule), for windows with a fixed size.
+pub const WINDOW_TITLE_H: f32 = 30.0;
+
+/// A window's title row: the title and a close button from the icon set,
+/// then a rule. Windows use `.title_bar(false)` and call this first, instead
+/// of egui's title bar (whose close cross is a 1 px painted line).
+pub fn window_title(ui: &mut Ui, title: &str, open: &mut bool) {
+    let (text, weak) = (ui.visuals().strong_text_color(), ui.visuals().weak_text_color());
+    let top = ui.cursor().top();
+    ui.horizontal(|ui| {
+        ui.set_height(22.0);
+        ui.label(RichText::new(title).font(style::semibold(style::TEXT_TITLE)).color(text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icons::button(ui, Icon::Close, 22.0, weak, text, &format!("Close {title}")).clicked() {
+                *open = false;
+            }
+        });
+    });
+    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(line.x_range(), line.center().y, ui.visuals().widgets.noninteractive.bg_stroke);
+    let used = ui.cursor().top() - top;
+    ui.add_space((WINDOW_TITLE_H - used).max(0.0));
 }
 
 #[cfg(test)]

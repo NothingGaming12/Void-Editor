@@ -45,12 +45,13 @@ pub fn show(
     let held = export.queue.held();
     let waiting = export.queue.waiting();
     egui::Window::new("Render queue")
-        .open(&mut open)
+        .title_bar(false)
         .default_size(Vec2::new(560.0, 320.0))
         .default_pos(egui::pos2(ctx.content_rect().center().x - 280.0, 90.0))
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {
+            crate::widgets::window_title(ui, "Render queue", &mut open);
             if held {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(

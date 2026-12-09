@@ -579,14 +579,8 @@ fn fmt_eta(d: std::time::Duration) -> String {
     }
 }
 
-/// The Export dialog's window id (its pop-in and layer).
-fn dialog_id() -> egui::Id {
-    egui::Id::unique("export-dialog")
-}
-
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.export.dialog.open {
-        crate::design::dialog_closed(ctx, dialog_id());
         return;
     }
     let r = app.theme.roles.clone();
@@ -598,16 +592,16 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
     let mut start_now: Option<Start> = None;
     let theme = app.theme.clone();
-    // The design-foundation showcase: the dialog on glass (docs/design-system.md).
-    crate::design::dialog(ctx, &theme.clone(), "Export", dialog_id(), 460.0, &mut open, |ui| {
+    crate::widgets::dialog_window("Export", 460.0).title_bar(false).show(ctx, |ui| {
+        crate::widgets::window_title(ui, "Export", &mut open);
         let d = &mut app.export.dialog;
         let dialogs = &app.dialogs;
         let busy = d.busy();
-        crate::widgets::glass_dialog_style(ui);
+        crate::widgets::dialog_spacing(ui);
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 let was_simple = d.simple;
-                crate::widgets::segmented_slide(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
+                crate::widgets::segmented(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
                 if was_simple && !d.simple && d.bitrate.is_none() {
                     // Advanced starts from what Simple was about to use.
                     d.bitrate = Some((d.mbps(&d.output(&project)) * 4.0).round() / 4.0);
@@ -647,12 +641,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
                 label(ui, "Export");
                 ui.horizontal(|ui| {
-                    crate::widgets::segmented_slide(
-                        ui,
-                        &theme,
-                        &mut d.audio_only,
-                        &[(false, "Video"), (true, "Audio only")],
-                    );
+                    crate::widgets::segmented(ui, &theme, &mut d.audio_only, &[(false, "Video"), (true, "Audio only")]);
                 });
                 ui.end_row();
 
@@ -689,9 +678,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
                 if !project.markers.is_empty() {
                     label(ui, "Chapters");
-                    ui.checkbox(&mut d.chapters, "Also write the markers as YouTube chapters (.txt)").on_hover_text(
-                        "A text file next to the export, named like it, with one `0:00 Name` line per marker.",
-                    );
+                    crate::widgets::checkbox(ui, &mut d.chapters, "Also write the markers as YouTube chapters (.txt)")
+                        .on_hover_text(
+                            "A text file next to the export, named like it, with one `0:00 Name` line per marker.",
+                        );
                     ui.end_row();
                 }
             });
@@ -821,7 +811,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             // A second version always goes through the queue (two files).
             let plain_blocked = queue_busy && !two;
             let export = ui
-                .add_enabled_ui(ready && !plain_blocked, |ui| crate::widgets::primary_glow(ui, &theme, "Export"))
+                .add_enabled_ui(ready && !plain_blocked, |ui| crate::widgets::primary_button(ui, &theme, "Export"))
                 .inner
                 .on_hover_text(if two { "Queues both files and starts them one after the other." } else { "" })
                 .on_disabled_hover_text("A queued export is running. Use Add to queue.");
@@ -874,7 +864,7 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
     let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
     if d.simple {
         label(ui, "Quality");
-        egui::ComboBox::from_id_salt("quality").selected_text(d.quality.label()).width(200.0).show_ui(ui, |ui| {
+        crate::widgets::combo("quality").selected_text(d.quality.label()).width(200.0).show_ui(ui, |ui| {
             for q in Quality::ALL {
                 ui.selectable_value(&mut d.quality, q, q.label()).on_hover_text(q.hint());
             }
@@ -882,7 +872,7 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
         ui.end_row();
     } else {
         label(ui, "Container");
-        egui::ComboBox::from_id_salt("container").selected_text(d.container.label()).show_ui(ui, |ui| {
+        crate::widgets::combo("container").selected_text(d.container.label()).show_ui(ui, |ui| {
             for c in Container::ALL {
                 ui.selectable_value(&mut d.container, c, c.label());
             }
@@ -932,7 +922,7 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
             if !d.container.supports(d.audio_codec) {
                 d.audio_codec = AudioFormat::Aac;
             }
-            egui::ComboBox::from_id_salt("audio-codec").selected_text(d.audio_codec.label()).show_ui(ui, |ui| {
+            crate::widgets::combo("audio-codec").selected_text(d.audio_codec.label()).show_ui(ui, |ui| {
                 for f in AudioFormat::ALL.into_iter().filter(|f| d.container.supports(*f)) {
                     ui.selectable_value(&mut d.audio_codec, f, f.label());
                 }
@@ -946,7 +936,7 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
         ui.end_row();
 
         label(ui, "Audio tracks");
-        ui.checkbox(&mut d.separate, "Keep tracks separate (one stream per track)");
+        crate::widgets::checkbox(ui, &mut d.separate, "Keep tracks separate (one stream per track)");
         ui.end_row();
     }
     encoder_row(d, ui, r, project);
@@ -961,7 +951,7 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
                 ui.radio_value(&mut d.crop, false, "Fit the whole frame");
             });
             if !d.crop {
-                ui.checkbox(&mut d.fit_blur, "Blurred background instead of black bars")
+                crate::widgets::checkbox(ui, &mut d.fit_blur, "Blurred background instead of black bars")
                     .on_hover_text("Fills the bars with a blurred, enlarged copy of the picture.");
             }
             if d.crop {
@@ -979,11 +969,11 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
 fn size_limit_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles) {
     ui.label(RichText::new("Size limit").color(r.text_hint));
     ui.horizontal(|ui| {
-        ui.checkbox(&mut d.fit_size, "Fit under").on_hover_text(
+        crate::widgets::checkbox(ui, &mut d.fit_size, "Fit under").on_hover_text(
             "Picks the bitrate, then lowers the audio, the frame rate and the resolution as needed so the file              stays under the limit. The file is checked after the export and encoded again smaller if it came              out over. Always an MP4.",
         );
         ui.add_enabled_ui(d.fit_size, |ui| {
-            egui::ComboBox::from_id_salt("size-limit").selected_text(d.fit_label()).width(130.0).show_ui(ui, |ui| {
+            crate::widgets::combo("size-limit").selected_text(d.fit_label()).width(130.0).show_ui(ui, |ui| {
                 for p in size_fit::SIZE_PRESETS {
                     ui.selectable_value(&mut d.fit_choice, p.id.to_string(), p.label);
                 }
@@ -1053,7 +1043,7 @@ fn encoder_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles,
             ui.label(small("Detecting hardware encoders…".into(), r.text_hint));
         }
         if !d.simple {
-            ui.checkbox(&mut d.software_fallback, "Fall back to software (x264 / x265 / SVT-AV1)")
+            crate::widgets::checkbox(ui, &mut d.software_fallback, "Fall back to software (x264 / x265 / SVT-AV1)")
                 .on_hover_text("If no hardware encoder works, or one fails part way, the export runs on the CPU");
         }
     });
@@ -1065,7 +1055,8 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
     let main = d.output_size(project);
     let (to_vertical, name) = (main.0 >= main.1, d.second_suffix(project));
     label(ui, "Second version");
-    ui.checkbox(
+    crate::widgets::checkbox(
+        ui,
         &mut d.dual,
         if to_vertical { "Also export a vertical 9:16 version" } else { "Also export a 16:9 version" },
     )
@@ -1082,7 +1073,7 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
         let sizes = if to_vertical { DUAL_SIZES_VERTICAL } else { DUAL_SIZES_WIDE };
         let before = d.dual_size;
         let current = format!("{w}×{h}");
-        egui::ComboBox::from_id_salt("dual-size").selected_text(current).show_ui(ui, |ui| {
+        crate::widgets::combo("dual-size").selected_text(current).show_ui(ui, |ui| {
             for (name, sw, sh) in sizes {
                 ui.selectable_value(&mut d.dual_size, Some((*sw, *sh)), *name);
             }
@@ -1195,7 +1186,7 @@ fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, p
         None => match_label.clone(),
         Some((w, h)) => SIZES.iter().find(|s| (s.1, s.2) == (w, h)).map_or(format!("{w}×{h}"), |s| s.0.to_string()),
     };
-    egui::ComboBox::from_id_salt("resolution").selected_text(current).width(240.0).show_ui(ui, |ui| {
+    crate::widgets::combo("resolution").selected_text(current).width(240.0).show_ui(ui, |ui| {
         ui.selectable_value(&mut d.size, None, match_label);
         for (name, w, h) in SIZES {
             ui.selectable_value(&mut d.size, Some((*w, *h)), *name);
@@ -1213,7 +1204,7 @@ fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, p
     let match_label = format!("Match project ({} fps)", void_engine::export::rate_label(project_fps, project_ntsc));
     let mut choice = d.fps.map(|f| (f, d.ntsc));
     let current = choice.map_or(match_label.clone(), |(f, n)| format!("{} fps", void_engine::export::rate_label(f, n)));
-    egui::ComboBox::from_id_salt("fps").selected_text(current).width(240.0).show_ui(ui, |ui| {
+    crate::widgets::combo("fps").selected_text(current).width(240.0).show_ui(ui, |ui| {
         ui.selectable_value(&mut choice, None, match_label);
         for &(f, n) in RATE_CHOICES {
             ui.selectable_value(&mut choice, Some((f, n)), format!("{} fps", void_engine::export::rate_label(f, n)));
@@ -1248,7 +1239,7 @@ fn audio_only_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Ro
     };
     label(ui, "Format");
     let before = d.audio_format;
-    egui::ComboBox::from_id_salt("audio-format").selected_text(named(d.audio_format)).width(260.0).show_ui(ui, |ui| {
+    crate::widgets::combo("audio-format").selected_text(named(d.audio_format)).width(260.0).show_ui(ui, |ui| {
         for f in AudioFormat::ALL {
             ui.selectable_value(&mut d.audio_format, f, named(f));
         }
@@ -1262,7 +1253,7 @@ fn audio_only_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Ro
     }
     if d.simple {
         label(ui, "Quality");
-        egui::ComboBox::from_id_salt("quality").selected_text(d.quality.label()).width(200.0).show_ui(ui, |ui| {
+        crate::widgets::combo("quality").selected_text(d.quality.label()).width(200.0).show_ui(ui, |ui| {
             for q in Quality::ALL {
                 ui.selectable_value(&mut d.quality, q, q.label());
             }

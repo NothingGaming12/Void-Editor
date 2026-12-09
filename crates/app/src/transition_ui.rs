@@ -168,7 +168,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
         ui.horizontal(|ui| {
             crate::widgets::row_label(ui, "Type", r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("transition-kind").selected_text(kind.label()).show_ui(ui, |ui| {
+                crate::widgets::combo("transition-kind").selected_text(kind.label()).show_ui(ui, |ui| {
                     for k in TransitionKind::ALL {
                         ui.selectable_value(&mut kind, k, k.label());
                     }
@@ -363,15 +363,12 @@ pub fn clip_rows(ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &Proje
                         crate::widgets::row_label(ui, &format!("Cut {name}"), r.text_hint);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let text = kind.map_or("None", |k| k.label());
-                            egui::ComboBox::from_id_salt(("cut-kind", id, name)).selected_text(text).show_ui(
-                                ui,
-                                |ui| {
-                                    ui.selectable_value(&mut kind, None, "None");
-                                    for k in TransitionKind::ALL {
-                                        ui.selectable_value(&mut kind, Some(k), k.label());
-                                    }
-                                },
-                            );
+                            crate::widgets::combo(("cut-kind", id, name)).selected_text(text).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut kind, None, "None");
+                                for k in TransitionKind::ALL {
+                                    ui.selectable_value(&mut kind, Some(k), k.label());
+                                }
+                            });
                         });
                     });
                     if kind != picked {

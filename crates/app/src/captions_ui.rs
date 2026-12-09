@@ -307,7 +307,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(RichText::new("Audio track").color(r.text_hint));
             let current = d.track.and_then(|t| audio_tracks.iter().find(|(id, _)| *id == t)).map(|(_, l)| l.clone());
             ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("captions-track")
+                crate::widgets::combo("captions-track")
                     .width(340.0)
                     .selected_text(current.unwrap_or_else(|| "Choose a track".into()))
                     .show_ui(ui, |ui| {
@@ -345,7 +345,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
             ui.label(RichText::new("Model").color(r.text_hint));
             ui.add_enabled_ui(!busy, |ui| {
-                egui::ComboBox::from_id_salt("captions-model")
+                crate::widgets::combo("captions-model")
                     .width(340.0)
                     .selected_text(format!("{} ({})", model_id.label(), model_id.size_label()))
                     .show_ui(ui, |ui| {
@@ -364,7 +364,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(RichText::new("Language").color(r.text_hint));
             ui.add_enabled_ui(!busy, |ui| {
                 let shown = LANGUAGES.iter().find(|(c, _)| *c == language).map_or(language.as_str(), |(_, n)| *n);
-                egui::ComboBox::from_id_salt("captions-lang").width(340.0).selected_text(shown).show_ui(ui, |ui| {
+                crate::widgets::combo("captions-lang").width(340.0).selected_text(shown).show_ui(ui, |ui| {
                     for (code, name) in LANGUAGES {
                         ui.selectable_value(&mut language, code.to_string(), name);
                     }
@@ -373,7 +373,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.end_row();
         });
         ui.add_enabled_ui(!busy, |ui| {
-            ui.checkbox(&mut gpu, "Use the GPU (Vulkan) when it works").on_hover_text(
+            crate::widgets::checkbox(ui, &mut gpu, "Use the GPU (Vulkan) when it works").on_hover_text(
                 "Much faster. If the GPU can't be used, the processor does the work, so leaving this on is safe",
             );
         });
@@ -418,22 +418,25 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 }
             });
         }
-        egui::CollapsingHeader::new(RichText::new("Models").color(r.text_hint)).default_open(false).show(ui, |ui| {
-            for m in Model::ALL {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} ({})", m.label(), m.size_label()));
-                    ui.label(RichText::new(m.note()).color(r.text_hint));
-                    if d.is_installed(m) {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Delete").on_hover_text("Remove the file from disk").clicked() {
-                                remove_model = Some(m);
-                            }
-                        });
-                    }
-                });
-            }
-            ui.label(RichText::new(format!("Folder: {}", model::models_dir().display())).color(r.text_hint));
-        });
+        egui::CollapsingHeader::new(RichText::new("Models").color(r.text_hint))
+            .default_open(false)
+            .icon(crate::widgets::collapsing_icon)
+            .show(ui, |ui| {
+                for m in Model::ALL {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} ({})", m.label(), m.size_label()));
+                        ui.label(RichText::new(m.note()).color(r.text_hint));
+                        if d.is_installed(m) {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Delete").on_hover_text("Remove the file from disk").clicked() {
+                                    remove_model = Some(m);
+                                }
+                            });
+                        }
+                    });
+                }
+                ui.label(RichText::new(format!("Folder: {}", model::models_dir().display())).color(r.text_hint));
+            });
 
         ui.add_space(6.0);
         ui.label(RichText::new("Style").color(r.text_hint));
