@@ -141,14 +141,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     // whole canvas so that window fills `screen`.
     let canvas = crate::preview_handles::virtual_canvas(screen, app.zoom_view());
     let resp = ui.interact(screen, ui.scope_id().with("blur-regions"), Sense::click_and_drag());
-    app.blur_region = app.blur_region.min(block.regions.len() - 1);
-    let active = app.blur_region;
+    app.tools.blur_region = app.tools.blur_region.min(block.regions.len() - 1);
+    let active = app.tools.blur_region;
     let active_rect = screen_rect(&block.regions[active], canvas);
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
     let corner_at = |p: Pos2| corners(active_rect).iter().position(|c| c.distance(p) <= GRAB);
     let region_at = |p: Pos2| block.regions.iter().rposition(|r| contains(r, canvas, p));
 
-    if app.blur_drag.is_none()
+    if app.tools.blur_drag.is_none()
         && let Some(p) = resp.hover_pos()
     {
         match corner_at(p) {
@@ -163,7 +163,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         && let Some(p) = ui.input(|i| i.pointer.press_origin())
     {
         let drag = |region, mode| RegionDrag { id: block.id, region, mode, start_pointer: p };
-        app.blur_drag = Some(if let Some(c) = corner_at(p) {
+        app.tools.blur_drag = Some(if let Some(c) = corner_at(p) {
             let r = block.regions[active].rect;
             let fixed = match c {
                 0 => [r[0] + r[2], r[1] + r[3]],
@@ -173,20 +173,20 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             };
             drag(active, RegionMode::Corner { fixed })
         } else if let Some(i) = region_at(p) {
-            app.blur_region = i;
+            app.tools.blur_region = i;
             drag(i, RegionMode::Move { start: block.regions[i].rect })
         } else {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             let origin = snap.snap_point(frac(p, canvas)).map(|v| v.clamp(0.0, 1.0));
             drag(block.regions.len(), RegionMode::Draw { origin })
         });
     }
 
-    if let Some(d) = app.blur_drag
+    if let Some(d) = app.tools.blur_drag
         && d.id == block.id
         && let Some(p) = pointer
     {
@@ -197,15 +197,15 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             let (rect, lines) = snapped(&d, p, canvas, &snap);
-            app.guide_lines = if done { vec![] } else { lines };
+            app.tools.guide_lines = if done { vec![] } else { lines };
             let mut params = block.clone();
             if matches!(d.mode, RegionMode::Draw { .. }) {
                 params.regions.truncate(d.region);
                 params.regions.push(BlurRegion { shape: block.regions[active].shape, rect });
-                app.blur_region = d.region;
+                app.tools.blur_region = d.region;
             } else if let Some(r) = params.regions.get_mut(d.region) {
                 r.rect = rect;
             }
@@ -217,14 +217,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             }
         }
         if done {
-            app.blur_drag = None;
-            app.guide_lines.clear();
+            app.tools.blur_drag = None;
+            app.tools.guide_lines.clear();
         }
     } else if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
         && let Some(i) = region_at(p)
     {
-        app.blur_region = i;
+        app.tools.blur_region = i;
     }
 
     // Draw from the block as it is now (after this frame's edits).
@@ -232,7 +232,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     let roles = &app.theme.roles;
     let painter = ui.painter_at(screen.expand(HANDLE));
     let color = roles.clip_blur;
-    let active = app.blur_region.min(block.regions.len() - 1);
+    let active = app.tools.blur_region.min(block.regions.len() - 1);
     for (i, region) in block.regions.iter().enumerate() {
         let r = screen_rect(region, canvas);
         let on = i == active;
@@ -284,11 +284,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         );
         painter.galley(pos, galley, roles.text);
     }
-    if app.blur_drag.is_none() {
-        app.guide_lines.clear();
+    if app.tools.blur_drag.is_none() {
+        app.tools.guide_lines.clear();
     }
     let canvas_px = [app.project.width, app.project.height];
-    crate::guides::paint(ui, &app.theme, screen, canvas, &app.guide_lines, canvas_px);
+    crate::guides::paint(ui, &app.theme, screen, canvas, &app.tools.guide_lines, canvas_px);
 }
 
 /// A labelled row, controls right-aligned.
@@ -368,7 +368,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
 
     ui.add_space(8.0);
     ui.label(RichText::new("Regions").color(r.text_hint));
-    let active = app.blur_region.min(block.regions.len() - 1);
+    let active = app.tools.blur_region.min(block.regions.len() - 1);
     let mut remove = None;
     let mut shape_change = None;
     for (i, region) in block.regions.iter().enumerate() {
@@ -378,7 +378,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
                 .on_hover_text("Edit this region on the preview")
                 .clicked()
             {
-                app.blur_region = i;
+                app.tools.blur_region = i;
             }
             let mut shape = region.shape;
             ui.selectable_value(&mut shape, BlurShape::Rectangle, "Rectangle");
@@ -394,13 +394,13 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
     if let Some((i, shape)) = shape_change {
         let mut params = block.clone();
         params.regions[i].shape = shape;
-        app.blur_region = i;
+        app.tools.blur_region = i;
         app.edit("Blur shape", |p| p.set_blur(id, &params));
     }
     if let Some(i) = remove {
         let mut params = block.clone();
         params.regions.remove(i);
-        app.blur_region = i.saturating_sub(1);
+        app.tools.blur_region = i.saturating_sub(1);
         app.edit("Remove blur region", |p| p.set_blur(id, &params));
     }
     if ui
@@ -410,7 +410,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
     {
         let mut params = block.clone();
         params.regions.push(BlurRegion::centred(block.regions[active].shape));
-        app.blur_region = params.regions.len() - 1;
+        app.tools.blur_region = params.regions.len() - 1;
         app.edit("Add blur region", |p| p.set_blur(id, &params));
     }
     ui.add_space(6.0);

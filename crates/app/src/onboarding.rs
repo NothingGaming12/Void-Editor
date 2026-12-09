@@ -185,19 +185,19 @@ fn highlight(ctx: &egui::Context, theme: &crate::theme::Theme, hole: Rect) {
 
 /// Draw the flow (call every frame; cheap when closed).
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.onboarding.open {
+    if !app.windows.onboarding.open {
         return;
     }
     let theme = app.theme.clone();
     let r = theme.roles.clone();
-    let step = app.onboarding.current();
+    let step = app.windows.onboarding.current();
     let mut outcome = Outcome::None;
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         outcome = Outcome::Skip;
     }
 
     let rect = match step {
-        Step::Tour(a) => area_rect(&app.onboarding.rects, a),
+        Step::Tour(a) => area_rect(&app.windows.onboarding.rects, a),
         _ => None,
     };
     if let Some(rect) = rect {
@@ -228,9 +228,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ));
                 ui.add_space(crate::style::S4);
                 for p in Preset::ALL {
-                    let on = app.onboarding.pick == p;
+                    let on = app.windows.onboarding.pick == p;
                     if ui.radio(on, egui::RichText::new(p.name()).color(r.text)).clicked() {
-                        app.onboarding.pick = p;
+                        app.windows.onboarding.pick = p;
                     }
                     ui.indent(p.id(), |ui| {
                         ui.label(small(p.blurb()));
@@ -247,19 +247,19 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ui.add(egui::Label::new(egui::RichText::new("Three places to know:").color(r.text_secondary)).wrap());
                 ui.horizontal(|ui| {
                     if ui.link("Preferences").clicked() {
-                        app.prefs.open_at(crate::prefs_ui::Section::General);
+                        app.windows.prefs.open_at(crate::prefs_ui::Section::General);
                     }
                     ui.label(small("(Ctrl+,) every setting, searchable"));
                 });
                 ui.horizontal(|ui| {
                     if ui.link("Keyboard shortcuts").clicked() {
-                        app.show_cheat_sheet = true;
+                        app.windows.show_cheat_sheet = true;
                     }
                     ui.label(small("(F1) the full list, rebind in place"));
                 });
                 ui.label(small("Help menu: Replay welcome tour, Report a bug, Keyboard presets."));
                 ui.add_space(crate::style::S6);
-                ui.checkbox(&mut app.onboarding.updates, "Check for new versions once a day");
+                ui.checkbox(&mut app.windows.onboarding.updates, "Check for new versions once a day");
                 ui.label(small(
                     "One request to GitHub for the latest release. It sends nothing about you or your computer \
                      (GitHub sees your IP address, like any web request). It never downloads or installs anything. \
@@ -273,25 +273,25 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             if go.clicked() || (ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 outcome = if last { Outcome::Done } else { Outcome::Next };
             }
-            if app.onboarding.step > 0 && ui.button("Back").clicked() {
+            if app.windows.onboarding.step > 0 && ui.button("Back").clicked() {
                 outcome = Outcome::Back;
             }
             if !last && ui.button("Skip").clicked() {
                 outcome = Outcome::Skip;
             }
-            ui.label(small(&format!("{} / {}", app.onboarding.step + 1, STEPS.len())));
+            ui.label(small(&format!("{} / {}", app.windows.onboarding.step + 1, STEPS.len())));
         });
     });
 
     match outcome {
         Outcome::None => {}
-        Outcome::Back => app.onboarding.back(),
+        Outcome::Back => app.windows.onboarding.back(),
         Outcome::Next => {
-            if step == Step::Keys && app.onboarding.pick != app.keymap.preset() {
-                app.keymap.set_preset(app.onboarding.pick, true);
-                app.shortcuts.save(&app.keymap);
+            if step == Step::Keys && app.windows.onboarding.pick != app.keymap.preset() {
+                app.keymap.set_preset(app.windows.onboarding.pick, true);
+                app.windows.shortcuts.save(&app.keymap);
             }
-            app.onboarding.next();
+            app.windows.onboarding.next();
         }
         Outcome::Skip | Outcome::Done => finish(app),
     }
@@ -299,10 +299,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
 /// Close the flow for good: remember it, and keep the update choice.
 pub fn finish(app: &mut EditorApp) {
-    app.onboarding.open = false;
+    app.windows.onboarding.open = false;
     app.settings.onboarding_done = true;
     app.settings.keymap_choice_stored = true;
-    app.settings.update_check = app.onboarding.updates;
+    app.settings.update_check = app.windows.onboarding.updates;
     app.settings.save();
     app.status = Some("Welcome tour: Help > Replay welcome tour shows it again".into());
 }

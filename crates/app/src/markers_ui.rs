@@ -34,14 +34,14 @@ pub fn jump(app: &mut EditorApp, forward: bool) {
 }
 
 /// Put the chapters on the clipboard.
-pub fn copy_chapters(app: &mut EditorApp, ctx: &egui::Context) {
-    let text = app.project.chapters_text();
+pub fn copy_chapters(project: &void_core::Project, status: &mut Option<String>, ctx: &egui::Context) {
+    let text = project.chapters_text();
     if text.is_empty() {
-        app.status = Some("No markers to copy. Press M to add one at the playhead".into());
+        *status = Some("No markers to copy. Press M to add one at the playhead".into());
         return;
     }
     crate::opener::copy_text(ctx, text);
-    app.status = Some(format!("Copied {} chapters", app.project.markers.len()));
+    *status = Some(format!("Copied {} chapters", project.markers.len()));
 }
 
 /// Ask where to save the chapters as a text file.
@@ -70,12 +70,12 @@ pub fn save_chapters(app: &mut EditorApp) {
 }
 
 /// The user chose a file for the chapters.
-pub fn write_chapters(app: &mut EditorApp, path: &std::path::Path) {
+pub fn write_chapters(project: &void_core::Project, status: &mut Option<String>, path: &std::path::Path) {
     let mut path = path.to_path_buf();
     if path.extension().is_none() {
         path.set_extension("txt");
     }
-    app.status = Some(match std::fs::write(&path, app.project.chapters_text()) {
+    *status = Some(match std::fs::write(&path, project.chapters_text()) {
         Ok(()) => format!("Saved chapters to {}", path.display()),
         Err(e) => format!("Couldn't save chapters: {e}"),
     });
@@ -95,7 +95,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
         "Press M to add a marker at the playhead. Markers move with ripple edits and become YouTube chapters.",
         |ui| {
             if crate::widgets::icon_button(ui, &theme, Icon::Plus, || {
-                crate::panels::tip(app, "Add a marker at the playhead", crate::keymap::Action::AddMarker)
+                crate::panels::tip(&app.keymap, "Add a marker at the playhead", crate::keymap::Action::AddMarker)
             })
             .clicked()
             {
@@ -159,7 +159,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             .clicked()
         {
             let ctx = ui.ctx().clone();
-            copy_chapters(app, &ctx);
+            copy_chapters(&app.project, &mut app.status, &ctx);
         }
         if ui.button("Save .txt…").clicked() {
             save_chapters(app);

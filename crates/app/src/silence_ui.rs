@@ -86,7 +86,7 @@ impl EditorApp {
     /// Open the dialog and start analysing.
     pub fn open_silence(&mut self) {
         let chosen = choose_scope(&self.project, &self.selection, self.player.position());
-        let d = &mut self.silence;
+        let d = &mut self.windows.silence;
         d.close();
         d.open = true;
         match chosen {
@@ -107,7 +107,7 @@ impl EditorApp {
 
     /// (Re)start the background analysis of the dialog's scope.
     fn analyse_silence(&mut self) {
-        let d = &mut self.silence;
+        let d = &mut self.windows.silence;
         d.analysis = None;
         d.cuts.clear();
         d.shown = None;
@@ -129,11 +129,11 @@ impl EditorApp {
 
     /// Cut the shown ranges out: one undo step.
     fn apply_silence(&mut self) {
-        let cuts = std::mem::take(&mut self.silence.cuts);
+        let cuts = std::mem::take(&mut self.windows.silence.cuts);
         let (n, total) = (cuts.len(), silence::total(&cuts));
         self.edit("Remove silence", |p| p.ripple_cut(&cuts) > Time::ZERO);
         self.settings.save();
-        self.silence.close();
+        self.windows.silence.close();
         self.status =
             Some(format!("Removed {n} silent stretch{} ({})", if n == 1 { "" } else { "es" }, seconds(total)));
     }
@@ -147,35 +147,36 @@ fn seconds(t: Time) -> String {
 /// Collect a finished analysis, keep the cuts in step with the settings, and
 /// draw the dialog.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.silence.open {
-        if !app.timeline.ghosts.is_empty() {
-            app.timeline.ghosts.clear();
+    if !app.windows.silence.open {
+        if !app.view.timeline.ghosts.is_empty() {
+            app.view.timeline.ghosts.clear();
         }
         return;
     }
-    if app.silence.job.as_ref().is_some_and(|j| j.finished()) {
-        let job = app.silence.job.take().unwrap();
+    if app.windows.silence.job.as_ref().is_some_and(|j| j.finished()) {
+        let job = app.windows.silence.job.take().unwrap();
         match job.state() {
-            State::Done => app.silence.analysis = job.take_result(),
-            State::Failed(e) => app.silence.error = Some(e),
-            State::Cancelled => app.silence.error = Some("Analysis cancelled".into()),
+            State::Done => app.windows.silence.analysis = job.take_result(),
+            State::Failed(e) => app.windows.silence.error = Some(e),
+            State::Cancelled => app.windows.silence.error = Some("Analysis cancelled".into()),
             State::Running => {}
         }
     }
     // An edit changed the analysed clips: the envelopes no longer describe
     // them, so analyse again.
-    if app.silence.analysis.as_ref().is_some_and(|a| !a.matches(&app.project)) {
+    if app.windows.silence.analysis.as_ref().is_some_and(|a| !a.matches(&app.project)) {
         app.analyse_silence();
     }
     let mut settings = app.silence_settings();
-    if let Some(a) = &app.silence.analysis
-        && app.silence.shown != Some(settings)
+    if let Some(a) = &app.windows.silence.analysis
+        && app.windows.silence.shown != Some(settings)
     {
-        app.silence.cuts = a.cuts(&settings, app.project.frame_rate);
-        app.silence.shown = Some(settings);
+        app.windows.silence.cuts = a.cuts(&settings, app.project.frame_rate);
+        app.windows.silence.shown = Some(settings);
     }
-    app.timeline.ghosts = if app.silence.analysis.is_some() { app.silence.cuts.clone() } else { vec![] };
-    if app.silence.running() {
+    app.view.timeline.ghosts =
+        if app.windows.silence.analysis.is_some() { app.windows.silence.cuts.clone() } else { vec![] };
+    if app.windows.silence.running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
@@ -184,7 +185,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let before = settings;
     let duration = app.project.duration();
     let (mut apply, mut cancel, mut close, mut again) = (false, false, false, false);
-    let d = &app.silence;
+    let d = &app.windows.silence;
     let (running, fraction) = (d.running(), d.job.as_ref().map_or(0.0, |j| j.fraction()));
     let (ready, n, removed) = (d.analysis.is_some(), d.cuts.len(), silence::total(&d.cuts));
     let (what, error) = (d.what.clone(), d.error.clone());
@@ -256,7 +257,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if settings != before {
         ctx.request_repaint();
     }
-    if cancel && let Some(j) = &app.silence.job {
+    if cancel && let Some(j) = &app.windows.silence.job {
         j.cancel();
     }
     if again {
@@ -266,8 +267,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         app.apply_silence();
     } else if close || !open {
         app.settings.save();
-        app.silence.close();
-        app.timeline.ghosts.clear();
+        app.windows.silence.close();
+        app.view.timeline.ghosts.clear();
     }
 }
 

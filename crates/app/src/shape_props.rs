@@ -329,7 +329,7 @@ impl EditorApp {
             return;
         }
         self.status = Some(format!("Copied {} clip{}", copied.len(), if copied.len() == 1 { "" } else { "s" }));
-        self.clip_clipboard = copied;
+        self.tools.clip_clipboard = copied;
     }
 
     /// Paste the copied clips with the earliest at the playhead.
@@ -351,16 +351,16 @@ impl EditorApp {
             self.status = Some("Nothing to duplicate: select a shape or a text clip".into());
             return;
         };
-        self.clip_clipboard = sel;
+        self.tools.clip_clipboard = sel;
         self.paste_at(end, "Duplicate");
     }
 
     fn paste_at(&mut self, at: void_core::Time, label: &str) {
-        if self.clip_clipboard.is_empty() {
+        if self.tools.clip_clipboard.is_empty() {
             self.status = Some("Nothing copied yet".into());
             return;
         }
-        let clips = self.clip_clipboard.clone();
+        let clips = self.tools.clip_clipboard.clone();
         let mut created = vec![];
         self.edit(label, |p| {
             created = p.paste_synthetic(&clips, at);

@@ -173,7 +173,7 @@ pub struct Welcome {
 /// remembers that the question was answered; closing it keeps the current
 /// keys and also counts as an answer.
 pub fn welcome(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
-    if !app.welcome.open {
+    if !app.windows.welcome.open {
         return;
     }
     let theme = app.theme.clone();
@@ -192,10 +192,10 @@ pub fn welcome(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
         );
         ui.add_space(crate::style::S6);
         for p in Preset::ALL {
-            let on = app.welcome.pick == p;
+            let on = app.windows.welcome.pick == p;
             ui.horizontal(|ui| {
                 if ui.radio(on, egui::RichText::new(p.name()).color(r.text)).clicked() {
-                    app.welcome.pick = p;
+                    app.windows.welcome.pick = p;
                 }
             });
             ui.indent(p.id(), |ui| {
@@ -214,12 +214,12 @@ pub fn welcome(app: &mut crate::app::EditorApp, ctx: &egui::Context) {
         done = Some(false);
     }
     if let Some(apply) = done {
-        app.welcome.open = false;
+        app.windows.welcome.open = false;
         app.settings.keymap_choice_stored = true;
         app.settings.save();
-        if apply && app.welcome.pick != app.keymap.preset() {
-            app.keymap.set_preset(app.welcome.pick, true);
-            app.shortcuts.save(&app.keymap);
+        if apply && app.windows.welcome.pick != app.keymap.preset() {
+            app.keymap.set_preset(app.windows.welcome.pick, true);
+            app.windows.shortcuts.save(&app.keymap);
         }
         let name = app.keymap.preset().name();
         app.status = Some(format!("Keyboard shortcuts: {name} (F1 lists them)"));

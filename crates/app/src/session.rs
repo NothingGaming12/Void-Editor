@@ -331,12 +331,12 @@ impl EditorApp {
         let mut f = ProjectFile::new(self.project.clone());
         f.view = file::ViewState {
             playhead: self.player.position(),
-            px_per_sec: self.timeline.px_per_sec,
-            scroll: self.timeline.scroll,
-            scroll_y: self.timeline.scroll_y,
+            px_per_sec: self.view.timeline.px_per_sec,
+            scroll: self.view.timeline.scroll,
+            scroll_y: self.view.timeline.scroll_y,
         };
-        f.export = Some(self.export.prefs());
-        f.proxy_resolution = Some(self.proxies.resolution().label().to_string());
+        f.export = Some(self.export.dialog.prefs());
+        f.proxy_resolution = Some(self.jobs.proxies.resolution().label().to_string());
         f
     }
 
@@ -381,13 +381,13 @@ impl EditorApp {
                 }
             }
             Purpose::ExportFolder => {
-                self.export.set_folder(&first);
+                self.export.dialog.set_folder(&first);
                 self.remember_export_settings();
             }
             Purpose::FramePng(at) => crate::frames::write_frame(self, &first, at, ctx),
-            Purpose::Chapters => crate::markers_ui::write_chapters(self, &first),
+            Purpose::Chapters => crate::markers_ui::write_chapters(&self.project, &mut self.status, &first),
             Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
-            Purpose::ProjectFolder => self.new_project.set_folder(&first),
+            Purpose::ProjectFolder => self.windows.new_project.set_folder(&first),
             Purpose::ProjectsFolder => {
                 self.settings.project_folder = Some(first.clone());
                 self.settings.save();
@@ -461,7 +461,7 @@ impl EditorApp {
 
     /// New / Open / Quit: ask about unsaved changes first.
     pub fn request(&mut self, p: Pending, ctx: &egui::Context) {
-        let export_running = matches!(p, Pending::Quit) && self.export.busy();
+        let export_running = matches!(p, Pending::Quit) && self.export.dialog.busy();
         if self.session.dirty() || export_running {
             self.session.pending = Some(p);
         } else {
@@ -499,7 +499,7 @@ impl EditorApp {
     pub fn close_project(&mut self) {
         self.session.discard_autosave();
         let (w, h) = self.default_size();
-        let f = ProjectFile::new(Project::new(self.default_fps, w, h));
+        let f = ProjectFile::new(Project::new(self.launch.default_fps, w, h));
         self.load_file(f, None, false);
         self.status = None;
     }
@@ -536,7 +536,7 @@ impl EditorApp {
             .or_else(dirs::home_dir)
             .unwrap_or_default();
         let (w, h) = self.default_size();
-        self.new_project.open_new(folder, (w, h), self.settings.project_fps);
+        self.windows.new_project.open_new(folder, (w, h), self.settings.project_fps);
     }
 
     pub fn open_path(&mut self, path: &Path) {
@@ -568,12 +568,12 @@ impl EditorApp {
         // with it, never applied to the new one (bug 7).
         self.history = Default::default();
         self.selection.clear();
-        self.fit_pending = false;
-        self.timeline.px_per_sec = f.view.px_per_sec;
-        self.timeline.scroll = f.view.scroll;
-        self.timeline.scroll_y = f.view.scroll_y;
+        self.view.fit_pending = false;
+        self.view.timeline.px_per_sec = f.view.px_per_sec;
+        self.view.timeline.scroll = f.view.scroll;
+        self.view.timeline.scroll_y = f.view.scroll_y;
         if let Some(e) = &f.export {
-            self.export.apply_prefs(e);
+            self.export.dialog.apply_prefs(e);
         }
         if let Some(res) = f.proxy_resolution.as_deref().and_then(void_engine::ProxyResolution::parse) {
             self.set_proxy_resolution(res);
@@ -602,21 +602,21 @@ impl EditorApp {
         // old project (audit bug 14).
         self.generation += 1;
         self.dialogs.generation = self.generation;
-        self.sounds.stop_preview(&self.player);
-        self.proxies.reset();
-        self.captions.cancel_job();
+        self.panels.sounds.stop_preview(&self.player);
+        self.jobs.proxies.reset();
+        self.windows.captions.cancel_job();
         crate::camera_ui::stop(self, false);
-        self.countdown = None;
-        self.silence.close();
-        self.proxy_changes = None;
-        self.reverse.reset();
-        self.reverse_changes = None;
-        self.color_clipboard = None;
+        self.tools.countdown = None;
+        self.windows.silence.close();
+        self.jobs.proxy_changes = None;
+        self.jobs.reverse.reset();
+        self.jobs.reverse_changes = None;
+        self.tools.color_clipboard = None;
         let ctx = self.egui_ctx.clone();
-        self.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
-        self.thumbs = Default::default();
+        self.jobs.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
+        self.jobs.thumbs = Default::default();
         let ctx = self.egui_ctx.clone();
-        self.waveforms = void_engine::WaveformCache::new(move || ctx.request_repaint());
+        self.jobs.waveforms = void_engine::WaveformCache::new(move || ctx.request_repaint());
     }
 
     /// Point a source at a new file (relink). An undoable edit.
@@ -734,7 +734,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context, allow_prompts: bool) {
         return; // bench mode
     }
     if ctx.input(|i| i.viewport().close_requested()) && !app.session.quit_confirmed {
-        if app.session.dirty() || app.export.busy() {
+        if app.session.dirty() || app.export.dialog.busy() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             app.session.pending = Some(Pending::Quit);
         } else {
@@ -749,7 +749,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context, allow_prompts: bool) {
 fn prompt(app: &mut EditorApp, ctx: &egui::Context) {
     let Some(p) = app.session.pending.clone() else { return };
     let dirty = app.session.dirty();
-    let export = matches!(p, Pending::Quit) && app.export.busy();
+    let export = matches!(p, Pending::Quit) && app.export.dialog.busy();
     if !dirty && !export {
         app.perform(p, ctx);
         return;

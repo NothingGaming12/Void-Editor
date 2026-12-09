@@ -103,18 +103,21 @@ const SLIDERS: [Slider; 8] = [
 ];
 
 /// The clips the Color controls act on: selected video and image clips.
-fn targets(app: &EditorApp) -> Vec<void_core::ClipId> {
-    app.selection
+fn targets(
+    project: &void_core::Project,
+    selection: &std::collections::BTreeSet<void_core::ClipId>,
+) -> Vec<void_core::ClipId> {
+    selection
         .iter()
         .copied()
-        .filter(|id| app.project.clip(*id).is_some_and(|(_, c)| c.stream == StreamRef::Video && !c.is_text()))
+        .filter(|id| project.clip(*id).is_some_and(|(_, c)| c.stream == StreamRef::Video && !c.is_text()))
         .collect()
 }
 
 pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let r = app.theme.roles.clone();
     let theme = app.theme.clone();
-    let ids = targets(app);
+    let ids = targets(&app.project, &app.selection);
     let grade = clip.color.unwrap_or_default();
     crate::widgets::section_with(
         ui,
@@ -127,14 +130,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 let ids = ids.clone();
                 app.edit("Reset color", |p| p.set_color(&ids, None));
             }
-            let on = app.grade_bypass;
+            let on = app.preview.grade_bypass;
             let label = if on { "Before" } else { "After" };
             if ui
                 .selectable_label(on, label)
                 .on_hover_text("Show the picture without colour correction in the preview (export is unaffected)")
                 .clicked()
             {
-                app.grade_bypass = !app.grade_bypass;
+                app.preview.grade_bypass = !app.preview.grade_bypass;
             }
         },
     );
@@ -189,7 +192,7 @@ fn lut_rows(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, ids: &[void_cor
     let mut choose: Option<Option<LutId>> = None;
     crate::widgets::prop_row(ui, &theme, "LUT", |ui| {
         if ui.small_button("Import…").on_hover_text("Load a .cube 3D LUT").clicked() {
-            choose_lut_file(app);
+            choose_lut_file(&mut app.dialogs, &app.settings);
         }
         let shown = current.map_or("None".to_string(), |u| name(app, u.id));
         egui::ComboBox::from_id_salt("lut_choice").selected_text(shown).width(110.0).show_ui(ui, |ui| {
@@ -207,7 +210,7 @@ fn lut_rows(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, ids: &[void_cor
         let ids = ids.to_vec();
         let intensity = current.map_or(1.0, |u| u.intensity);
         if let Some(id) = pick {
-            warm(app, id);
+            warm(&app.project, id);
         }
         app.edit("Set LUT", |p| {
             p.update_color(&ids, |mut g| {
@@ -247,15 +250,15 @@ fn lut_rows(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, ids: &[void_cor
 }
 
 /// Parse a LUT now, so the first frame that uses it doesn't pay for reading it.
-fn warm(app: &EditorApp, id: LutId) {
-    if let Some(l) = app.project.lut(id) {
+fn warm(project: &void_core::Project, id: LutId) {
+    if let Some(l) = project.lut(id) {
         let _ = void_core::lut::load_cached(&l.path);
     }
 }
 
-fn choose_lut_file(app: &mut EditorApp) {
-    let start = app.settings.lut_folder.clone();
-    app.dialogs.show(crate::file_dialog::Purpose::ImportLut, move || {
+fn choose_lut_file(dialogs: &mut crate::file_dialog::Dialogs, settings: &crate::settings::Settings) {
+    let start = settings.lut_folder.clone();
+    dialogs.show(crate::file_dialog::Purpose::ImportLut, move || {
         crate::file_dialog::open_file("Import LUT", Some(("3D LUT", &["cube"])), start.as_deref()).into_iter().collect()
     });
 }
@@ -301,7 +304,7 @@ impl EditorApp {
         let path = path.canonicalize().unwrap_or(path);
         let name = chosen.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "LUT".into());
         let fingerprint = void_core::Fingerprint::of(&path).ok();
-        let ids = targets(self);
+        let ids = targets(&self.project, &self.selection);
         let mut added = None;
         self.edit("Import LUT", |p| {
             let id = p.add_lut(&name, path.clone(), fingerprint);
@@ -313,7 +316,7 @@ impl EditorApp {
             true
         });
         if let Some(id) = added {
-            warm(self, id);
+            warm(&self.project, id);
             self.status = Some(format!("Added LUT {name}"));
         }
     }
@@ -340,7 +343,7 @@ impl EditorApp {
             void_core::lut::forget(&old);
         }
         void_core::lut::forget(chosen);
-        warm(self, id);
+        warm(&self.project, id);
     }
 
     /// Copy the colour grade of the first selected video clip (else the one
@@ -354,18 +357,18 @@ impl EditorApp {
             self.status = Some("Select a video clip to copy its color".into());
             return;
         };
-        self.color_clipboard = Some(clip.color.unwrap_or_default());
+        self.tools.color_clipboard = Some(clip.color.unwrap_or_default());
         self.status = Some(if clip.color.is_some() { "Color copied" } else { "Color copied (no correction)" }.into());
     }
 
     /// Put the copied grade on every selected video and image clip: one undo
     /// step, "Paste color".
     pub fn paste_color(&mut self) {
-        let Some(grade) = self.color_clipboard else {
+        let Some(grade) = self.tools.color_clipboard else {
             self.status = Some("Nothing copied: use Copy color first".into());
             return;
         };
-        let ids = targets(self);
+        let ids = targets(&self.project, &self.selection);
         if ids.is_empty() {
             self.status = Some("Select the clips to paste the color onto".into());
             return;
@@ -378,9 +381,11 @@ impl EditorApp {
 
     /// Before / after: bypass colour correction in the preview.
     pub fn toggle_color_bypass(&mut self) {
-        self.grade_bypass = !self.grade_bypass;
-        self.status =
-            Some(if self.grade_bypass { "Color correction off in the preview" } else { "Color correction on" }.into());
+        self.preview.grade_bypass = !self.preview.grade_bypass;
+        self.status = Some(
+            if self.preview.grade_bypass { "Color correction off in the preview" } else { "Color correction on" }
+                .into(),
+        );
     }
 }
 

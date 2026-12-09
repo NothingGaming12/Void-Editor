@@ -29,7 +29,7 @@ impl Shot {
 
 /// Called at the start of every frame while a shot is pending.
 pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
-    let Some(shot) = app.screenshot.as_mut() else { return };
+    let Some(shot) = app.launch.screenshot.as_mut() else { return };
     shot.frame += 1;
     let frame = shot.frame;
     let ui = shot.ui.clone();
@@ -38,51 +38,51 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         match ui.as_str() {
             "new-project" => app.open_new_project_dialog(),
             "export" | "export-advanced" | "export-back" => {
-                app.export.open = true;
-                app.export.simple = ui == "export";
+                app.export.dialog.open = true;
+                app.export.dialog.simple = ui == "export";
             }
             "export-dual" => {
-                app.export.open = true;
-                app.export.simple = false;
-                app.export.dual = true;
-                app.export.dual_offset = 0.4;
+                app.export.dialog.open = true;
+                app.export.dialog.simple = false;
+                app.export.dialog.dual = true;
+                app.export.dialog.dual_offset = 0.4;
             }
             "queue" => {
                 // A scratch queue: the real one lives in the user's cache.
                 let dir = std::env::temp_dir().join(format!("void-queue-shot-{}", std::process::id()));
-                app.queue = void_engine::queue::RenderQueue::open(&dir);
+                app.export.queue = void_engine::queue::RenderQueue::open(&dir);
                 let project = app.project.clone();
                 for name in ["clip.mp4", "clip-vertical.mp4"] {
                     let s = void_engine::export::ExportSettings { path: dir.join(name), ..Default::default() };
-                    let _ = app.queue.add(&project, "Episode 12", s, false);
+                    let _ = app.export.queue.add(&project, "Episode 12", s, false);
                 }
-                app.show_queue = true;
+                app.export.show_queue = true;
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
             // `prefs` (General), `prefs-<section>` (`prefs-storage`, `prefs-keyboard`, …)
             // or `prefs-search-<words>`.
             p if p == "prefs" || p.starts_with("prefs-") => {
                 use crate::prefs_ui::Section;
-                app.prefs.open = true;
+                app.windows.prefs.open = true;
                 let rest = p.strip_prefix("prefs-").unwrap_or("general");
                 if let Some(q) = rest.strip_prefix("search-") {
-                    app.prefs.query = q.replace('-', " ");
+                    app.windows.prefs.query = q.replace('-', " ");
                 } else if let Some(s) = Section::ALL.into_iter().find(|s| s.title().to_lowercase().starts_with(rest)) {
-                    app.prefs.section = s;
+                    app.windows.prefs.section = s;
                 }
             }
             "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
-            "bleep" => app.bleep.open(),
+            "bleep" => app.windows.bleep.open(),
             "onboarding" | "onboarding-media" | "onboarding-timeline" | "onboarding-last" => {
-                app.onboarding.start(app.keymap.preset(), true);
-                app.onboarding.step = match ui.as_str() {
+                app.windows.onboarding.start(app.keymap.preset(), true);
+                app.windows.onboarding.step = match ui.as_str() {
                     "onboarding-media" => 1,
                     "onboarding-timeline" => 3,
                     "onboarding-last" => crate::onboarding::STEPS.len() - 1,
                     _ => 0,
                 };
             }
-            "report" => app.report.open_bug(),
+            "report" => app.windows.report.open_bug(),
             "history" => {
                 use crate::keymap::Action;
                 for action in [Action::AddMarker, Action::Split, Action::ToggleSnap, Action::AddMarker] {
@@ -90,7 +90,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                     app.run(action, ctx);
                 }
                 app.run(Action::Undo, ctx);
-                app.show_history = true;
+                app.windows.show_history = true;
             }
             "silence" => {
                 app.player.seek(void_core::Time::from_seconds(1.0));
@@ -168,9 +168,9 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         }
     }
     if frame == SETTLE_FRAMES / 2 && ui == "export-back" {
-        app.export.simple = true;
+        app.export.dialog.simple = true;
     }
-    let Some(shot) = app.screenshot.as_mut() else { return };
+    let Some(shot) = app.launch.screenshot.as_mut() else { return };
     if frame == SETTLE_FRAMES && !shot.requested {
         shot.requested = true;
         let path = shot.path.clone();

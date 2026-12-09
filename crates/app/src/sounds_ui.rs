@@ -145,14 +145,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     let theme = app.theme.clone();
     let r = theme.roles.clone();
     // The saved folder is scanned the first time the tab is shown, not at start-up.
-    if !app.sounds.opened {
-        app.sounds.opened = true;
+    if !app.panels.sounds.opened {
+        app.panels.sounds.opened = true;
         let folder = app.settings.sounds_folder.clone();
-        app.sounds.set_folder(folder.as_deref());
+        app.panels.sounds.set_folder(folder.as_deref());
     }
-    app.sounds.refresh();
+    app.panels.sounds.refresh();
     poll_preview(app);
-    if !app.sounds.has_library() {
+    if !app.panels.sounds.has_library() {
         ui.add_space(crate::style::S12);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("Pick a folder of sound effects").color(r.text_hint));
@@ -164,7 +164,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
         return;
     }
     // Folder line.
-    let folder = app.sounds.library.as_ref().map(|l| l.folder().to_path_buf()).unwrap_or_default();
+    let folder = app.panels.sounds.library.as_ref().map(|l| l.folder().to_path_buf()).unwrap_or_default();
     ui.horizontal(|ui| {
         let name = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into());
         ui.add(egui::Label::new(RichText::new(name).color(r.text_secondary)).truncate())
@@ -177,36 +177,37 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     });
     // Search and the favourites filter.
     ui.horizontal(|ui| {
-        let on = app.sounds.favourites_only;
+        let on = app.panels.sounds.favourites_only;
         if star_button(ui, &theme, on, "Show only favourites").clicked() {
-            app.sounds.favourites_only = !on;
+            app.panels.sounds.favourites_only = !on;
         }
         ui.add(
-            egui::TextEdit::singleline(&mut app.sounds.query)
+            egui::TextEdit::singleline(&mut app.panels.sounds.query)
                 .hint_text("Search sounds")
                 .desired_width(ui.available_width()),
         );
     });
-    let status = if app.sounds.done {
-        format!("{} sounds", app.sounds.entries.len())
+    let status = if app.panels.sounds.done {
+        format!("{} sounds", app.panels.sounds.entries.len())
     } else {
-        format!("Scanning… {} of {}", app.sounds.entries.len(), app.sounds.total)
+        format!("Scanning… {} of {}", app.panels.sounds.entries.len(), app.panels.sounds.total)
     };
     crate::widgets::hint(ui, &theme, status);
     ui.add_space(crate::style::S2);
 
     let keys: Vec<(String, String)> =
-        app.sounds.entries.iter().map(|i| (i.entry.rel.clone(), i.lower.clone())).collect();
+        app.panels.sounds.entries.iter().map(|i| (i.entry.rel.clone(), i.lower.clone())).collect();
     let favs = &app.settings.sound_favourites;
     let list = rows(
         &keys,
-        |i| favs.iter().any(|f| Path::new(f) == app.sounds.entries[i].entry.path),
-        &app.sounds.query,
-        app.sounds.favourites_only,
-        &app.sounds.collapsed,
+        |i| favs.iter().any(|f| Path::new(f) == app.panels.sounds.entries[i].entry.path),
+        &app.panels.sounds.query,
+        app.panels.sounds.favourites_only,
+        &app.panels.sounds.collapsed,
     );
-    if list.is_empty() && app.sounds.done {
-        let msg = if app.sounds.entries.is_empty() { "No sound files in this folder" } else { "Nothing matches" };
+    if list.is_empty() && app.panels.sounds.done {
+        let msg =
+            if app.panels.sounds.entries.is_empty() { "No sound files in this folder" } else { "Nothing matches" };
         ui.label(RichText::new(msg).color(r.text_hint));
         return;
     }
@@ -218,7 +219,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
         for row in &list[range] {
             match row {
                 Row::Header(folder) => {
-                    let open = app.sounds.query.trim().is_empty() && !app.sounds.collapsed.contains(folder);
+                    let open =
+                        app.panels.sounds.query.trim().is_empty() && !app.panels.sounds.collapsed.contains(folder);
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
                     let c = Pos2::new(rect.left() + 8.0, rect.center().y);
                     let (a, b) = if open { (3.5, 2.5) } else { (2.5, 3.5) };
@@ -240,9 +242,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                     }
                 }
                 Row::Entry(i) => {
-                    let e = &app.sounds.entries[*i].entry;
+                    let e = &app.panels.sounds.entries[*i].entry;
                     let fav = favs.iter().any(|f| Path::new(f) == e.path);
-                    let playing = app.sounds.previewing.as_deref() == Some(e.path.as_path());
+                    let playing = app.panels.sounds.previewing.as_deref() == Some(e.path.as_path());
                     let id = ui.make_persistent_id(("sound", &e.path));
                     let bg = ui.painter().add(egui::Shape::Noop);
                     let star_w = 22.0;
@@ -310,9 +312,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
         }
     });
     if let Some(f) = toggle_folder
-        && !app.sounds.collapsed.remove(&f)
+        && !app.panels.sounds.collapsed.remove(&f)
     {
-        app.sounds.collapsed.insert(f);
+        app.panels.sounds.collapsed.insert(f);
     }
     if let Some(p) = toggle_star {
         let key = p.to_string_lossy().into_owned();
@@ -326,12 +328,12 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
         app.settings.save();
     }
     if let Some(p) = add {
-        app.sounds.stop_preview(&app.player);
+        app.panels.sounds.stop_preview(&app.player);
         app.place_sound(&p, app.player.position(), 0);
     } else if let Some(p) = click {
         toggle_preview(app, p, ui.ctx());
     }
-    if app.sounds.previewing.is_some() {
+    if app.panels.sounds.previewing.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
@@ -346,11 +348,11 @@ pub(crate) fn choose_folder(app: &mut EditorApp) {
 impl EditorApp {
     /// Screenshot runs: open the Sounds tab on `$VOID_SOUNDS_DIR` (not saved to settings).
     pub fn show_sounds_for_screenshot(&mut self) {
-        self.sounds.tab = MediaTab::Sounds;
-        self.sounds.opened = true;
+        self.panels.sounds.tab = MediaTab::Sounds;
+        self.panels.sounds.opened = true;
         self.settings.sound_favourites.clear();
         let dir = std::env::var_os("VOID_SOUNDS_DIR").map(PathBuf::from);
-        self.sounds.set_folder(dir.as_deref());
+        self.panels.sounds.set_folder(dir.as_deref());
     }
 }
 
@@ -358,17 +360,17 @@ impl EditorApp {
 pub fn folder_chosen(app: &mut EditorApp, folder: &Path) {
     app.settings.sounds_folder = Some(folder.to_path_buf());
     app.settings.save();
-    app.sounds.stop_preview(&app.player);
-    app.sounds.set_folder(Some(folder));
+    app.panels.sounds.stop_preview(&app.player);
+    app.panels.sounds.set_folder(Some(folder));
 }
 
 /// Click on an entry: stop it if it is the one sounding, else start it.
 fn toggle_preview(app: &mut EditorApp, path: PathBuf, ctx: &egui::Context) {
-    if app.sounds.previewing.as_deref() == Some(path.as_path()) {
-        app.sounds.stop_preview(&app.player);
+    if app.panels.sounds.previewing.as_deref() == Some(path.as_path()) {
+        app.panels.sounds.stop_preview(&app.player);
         return;
     }
-    app.sounds.stop_preview(&app.player);
+    app.panels.sounds.stop_preview(&app.player);
     if app.player.is_playing() {
         app.status = Some("Pause playback to preview a sound".into());
         return;
@@ -385,29 +387,29 @@ fn toggle_preview(app: &mut EditorApp, path: PathBuf, ctx: &egui::Context) {
         let _ = tx.send(r);
         c.request_repaint();
     });
-    app.sounds.previewing = Some(path);
-    app.sounds.loading = Some(rx);
+    app.panels.sounds.previewing = Some(path);
+    app.panels.sounds.loading = Some(rx);
 }
 
 /// Start the decoded preview when it arrives; forget it when it ends or
 /// playback starts.
 fn poll_preview(app: &mut EditorApp) {
-    if let Some(rx) = app.sounds.loading.take() {
+    if let Some(rx) = app.panels.sounds.loading.take() {
         match rx.try_recv() {
             Ok(Ok(samples)) => {
                 if !app.player.play_sound(&samples) {
-                    app.sounds.previewing = None;
+                    app.panels.sounds.previewing = None;
                 }
             }
             Ok(Err(e)) => {
                 app.status = Some(format!("Preview failed: {e:#}"));
-                app.sounds.previewing = None;
+                app.panels.sounds.previewing = None;
             }
-            Err(crossbeam_channel::TryRecvError::Empty) => app.sounds.loading = Some(rx),
-            Err(_) => app.sounds.previewing = None,
+            Err(crossbeam_channel::TryRecvError::Empty) => app.panels.sounds.loading = Some(rx),
+            Err(_) => app.panels.sounds.previewing = None,
         }
-    } else if app.sounds.previewing.is_some() && !app.player.sound_playing() {
-        app.sounds.previewing = None;
+    } else if app.panels.sounds.previewing.is_some() && !app.player.sound_playing() {
+        app.panels.sounds.previewing = None;
     }
 }
 

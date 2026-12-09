@@ -9,6 +9,7 @@
 //!   [--screenshot PATH.ppm [--screenshot-ui WHAT]] [--zoom F]  (see `screenshot`)
 //! Files given on the command line are imported and appended to the timeline.
 
+mod actions;
 mod app;
 mod bench;
 mod bleep;
@@ -39,6 +40,7 @@ mod opener;
 mod panels;
 mod pixels;
 mod prefs_ui;
+mod preview;
 mod preview_handles;
 mod queue_ui;
 mod ramp_ui;
@@ -53,6 +55,7 @@ mod shape_ui;
 mod shortcuts_ui;
 mod silence_ui;
 mod sounds_ui;
+mod state;
 mod style;
 mod text_props;
 mod theme;
@@ -137,12 +140,12 @@ fn main() -> Result<()> {
                     proxy_res,
                 )?;
                 if no_proxies {
-                    app.use_proxies = false;
+                    app.jobs.use_proxies = false;
                 }
-                app.bench_export = bench_export;
-                app.bench_autosave = bench_autosave;
-                app.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui));
-                if app.screenshot.is_some() {
+                app.launch.bench_export = bench_export;
+                app.launch.bench_autosave = bench_autosave;
+                app.launch.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui));
+                if app.launch.screenshot.is_some() {
                     // A throwaway run: no recovery offer, no autosaves, no prompts.
                     app.session.recovery.clear();
                 }

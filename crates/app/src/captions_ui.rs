@@ -140,7 +140,7 @@ impl EditorApp {
             .copied()
             .filter(|id| self.project.clip(*id).is_some_and(|(_, c)| matches!(c.stream, StreamRef::Audio(_))))
             .collect();
-        let d = &mut self.captions;
+        let d = &mut self.windows.captions;
         d.open = true;
         d.replace = None;
         d.error = None;
@@ -165,7 +165,7 @@ impl EditorApp {
     /// Regenerate): the dialog opens with the replacement noted.
     pub fn regenerate_captions(&mut self, set: void_core::CaptionSetId) {
         self.open_captions();
-        self.captions.replace = Some(set);
+        self.windows.captions.replace = Some(set);
     }
 
     /// Add generated captions as one caption set in the chosen style (one
@@ -174,7 +174,7 @@ impl EditorApp {
         let chosen = self.chosen_caption_style();
         let style = chosen.style_for(self.project.height);
         let transform = chosen.transform(Transform::IDENTITY);
-        let replace = self.captions.replace.take();
+        let replace = self.windows.captions.replace.take();
         let mut added = None;
         self.edit(if replace.is_some() { "Regenerate captions" } else { "Add captions" }, |p| {
             if let Some(old) = replace {
@@ -240,30 +240,30 @@ fn fmt_time(t: Time) -> String {
 /// Show the dialog; a finished job's captions are added here.
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     // Finished download: refresh what is on disk. Finished job: use the result.
-    if app.captions.download.as_ref().is_some_and(|d| d.finished()) {
-        if let Some(ModelState::Failed(e)) = app.captions.download.as_ref().map(|d| d.state()) {
-            app.captions.error = Some(e);
+    if app.windows.captions.download.as_ref().is_some_and(|d| d.finished()) {
+        if let Some(ModelState::Failed(e)) = app.windows.captions.download.as_ref().map(|d| d.state()) {
+            app.windows.captions.error = Some(e);
         }
-        app.captions.download = None;
-        app.captions.refresh_models();
+        app.windows.captions.download = None;
+        app.windows.captions.refresh_models();
     }
-    if app.captions.job.as_ref().is_some_and(|j| j.finished()) {
-        let job = app.captions.job.take().unwrap();
+    if app.windows.captions.job.as_ref().is_some_and(|j| j.finished()) {
+        let job = app.windows.captions.job.take().unwrap();
         match job.state() {
             JobState::Done => {
                 let items = job.take_result().unwrap_or_default();
-                app.captions.open = false;
+                app.windows.captions.open = false;
                 app.add_captions(items);
             }
-            JobState::Failed(e) => app.captions.error = Some(e),
+            JobState::Failed(e) => app.windows.captions.error = Some(e),
             JobState::Cancelled => app.status = Some("Caption generation cancelled".into()),
             _ => {}
         }
     }
-    if !app.captions.open {
+    if !app.windows.captions.open {
         return;
     }
-    if app.captions.running() || app.captions.download.is_some() {
+    if app.windows.captions.running() || app.windows.captions.download.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
@@ -287,7 +287,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let style_entries = app.caption_style_entries();
     let style_name = app.settings.caption_style.clone();
     let mut style_pick = None;
-    let d = &mut app.captions;
+    let d = &mut app.windows.captions;
     let busy = d.running();
     let modal = crate::widgets::modal(ctx, egui::Id::unique("captions")).show(ctx, |ui| {
         ui.set_width(520.0);
@@ -512,7 +512,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         Some(crate::caption_styles_ui::Pick::Delete(name)) => app.delete_caption_style(&name),
         None => {}
     }
-    let d = &mut app.captions;
+    let d = &mut app.windows.captions;
     if let Some(m) = start_download {
         d.confirm = Some(m);
     }
@@ -549,7 +549,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         d.open = false;
     }
     if remove_all {
-        app.captions.open = false;
+        app.windows.captions.open = false;
         app.selection.clear();
         app.remove_captions();
     }

@@ -659,11 +659,11 @@ fn gather_about() -> AboutInfo {
 }
 
 /// A cache folder of the Storage section.
-fn cache_path(app: &EditorApp, key: &str) -> Option<PathBuf> {
+fn cache_path(jobs: &crate::state::Background, key: &str) -> Option<PathBuf> {
     let cache = || dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
     Some(match key {
-        "cache_proxies" => app.proxies.cache_dir().to_path_buf(),
-        "cache_reverse" => app.reverse.cache_dir().to_path_buf(),
+        "cache_proxies" => jobs.proxies.cache_dir().to_path_buf(),
+        "cache_reverse" => jobs.reverse.cache_dir().to_path_buf(),
         "cache_peaks" => cache().join("peaks"),
         "cache_queue" => void_engine::queue::default_dir(),
         "cache_sounds" => cache().join("sounds"),
@@ -839,26 +839,26 @@ fn take_answer<T>(rx: &mut Option<Receiver<T>>) -> Option<T> {
 
 /// Draw the window (call every frame).
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.prefs.open {
+    if !app.windows.prefs.open {
         return;
     }
     // The Keyboard section's key caps take the presses before anything else.
-    if app.prefs.section == Section::Keyboard || !app.prefs.query.trim().is_empty() {
-        app.shortcuts.capture_keys(ctx, &mut app.keymap);
+    if app.windows.prefs.section == Section::Keyboard || !app.windows.prefs.query.trim().is_empty() {
+        app.windows.shortcuts.capture_keys(ctx, &mut app.keymap);
     }
     let theme = app.theme.clone();
-    let shown: Vec<&'static Item> = if app.prefs.query.trim().is_empty() {
-        ITEMS.iter().filter(|i| i.section == app.prefs.section).collect()
+    let shown: Vec<&'static Item> = if app.windows.prefs.query.trim().is_empty() {
+        ITEMS.iter().filter(|i| i.section == app.windows.prefs.section).collect()
     } else {
-        filtered(&app.prefs.query)
+        filtered(&app.windows.prefs.query)
     };
     let dirs: Vec<(&'static str, PathBuf)> = if shown.iter().any(|i| i.section == Section::Storage) {
-        ITEMS.iter().filter_map(|i| cache_path(app, i.key).map(|d| (i.key, d))).collect()
+        ITEMS.iter().filter_map(|i| cache_path(&app.jobs, i.key).map(|d| (i.key, d))).collect()
     } else {
         vec![]
     };
-    app.prefs.poll(dirs, &shown);
-    if app.prefs.waiting() {
+    app.windows.prefs.poll(dirs, &shown);
+    if app.windows.prefs.waiting() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     let mut open = true;
@@ -891,23 +891,24 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             });
         });
     if !open {
-        app.prefs.open = false;
-        app.shortcuts.cancel();
+        app.windows.prefs.open = false;
+        app.windows.shortcuts.cancel();
     }
 }
 
 /// The left column: search, section list, Reset all.
 fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
-    let search = egui::TextEdit::singleline(&mut app.prefs.query).hint_text("Search settings").desired_width(NAV_W);
+    let search =
+        egui::TextEdit::singleline(&mut app.windows.prefs.query).hint_text("Search settings").desired_width(NAV_W);
     let resp = crate::widgets::field(ui, search);
     if resp.changed() {
-        app.shortcuts.cancel();
+        app.windows.shortcuts.cancel();
     }
     ui.add_space(crate::style::S8);
-    let searching = !app.prefs.query.trim().is_empty();
-    for (section, hits) in app.prefs.visible_sections() {
-        let current = !searching && app.prefs.section == section;
+    let searching = !app.windows.prefs.query.trim().is_empty();
+    for (section, hits) in app.windows.prefs.visible_sections() {
+        let current = !searching && app.windows.prefs.section == section;
         let ink = if current {
             r.accent
         } else if searching && hits == 0 {
@@ -922,14 +923,14 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             .frame_when_inactive(current)
             .min_size(Vec2::new(NAV_W, crate::style::CONTROL_H + 2.0));
         if ui.add(row).clicked() {
-            app.prefs.section = section;
-            app.prefs.query.clear();
-            app.prefs.sizes_stale = true;
-            app.shortcuts.cancel();
+            app.windows.prefs.section = section;
+            app.windows.prefs.query.clear();
+            app.windows.prefs.sizes_stale = true;
+            app.windows.shortcuts.cancel();
         }
     }
     ui.add_space(crate::style::S16);
-    if app.prefs.confirm_reset_all {
+    if app.windows.prefs.confirm_reset_all {
         ui.label(
             RichText::new("Reset every setting in this window to its default? Shortcuts, saved caption styles and starred sounds are kept.")
                 .size(crate::style::TEXT_SMALL)
@@ -938,16 +939,16 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         ui.horizontal(|ui| {
             if crate::widgets::danger_button(ui, theme, "Reset all").clicked() {
                 reset_all_settings(app, ui.ctx());
-                app.prefs.confirm_reset_all = false;
+                app.windows.prefs.confirm_reset_all = false;
             }
             if ui.button("Cancel").clicked() {
-                app.prefs.confirm_reset_all = false;
+                app.windows.prefs.confirm_reset_all = false;
             }
         });
     } else if ui.button("Reset all settings…").clicked() {
-        app.prefs.confirm_reset_all = true;
+        app.windows.prefs.confirm_reset_all = true;
     }
-    if let Some(m) = &app.prefs.message {
+    if let Some(m) = &app.windows.prefs.message {
         ui.add_space(crate::style::S4);
         ui.add(egui::Label::new(RichText::new(m).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap());
     }
@@ -968,7 +969,7 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
 fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static Item]) {
     let r = &theme.roles;
     crate::widgets::dialog_spacing(ui);
-    let searching = !app.prefs.query.trim().is_empty();
+    let searching = !app.windows.prefs.query.trim().is_empty();
     if shown.is_empty() {
         ui.label(RichText::new("No setting matches.").color(r.text_hint));
         return;
@@ -1000,7 +1001,7 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
 /// A labelled setting: label (and restart note), control, Reset; the hint below.
 fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     let r = &theme.roles;
-    let changed_restart = item.restart && app.prefs.started.differs(&app.settings, item.key);
+    let changed_restart = item.restart && app.windows.prefs.started.differs(&app.settings, item.key);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ui.spacing().interact_size.y), egui::Sense::hover());
         ui.painter().with_clip_rect(rect).text(
@@ -1055,7 +1056,7 @@ fn reset_all_settings(app: &mut EditorApp, ctx: &egui::Context) {
     let before = app.settings.clone();
     reset_all(&mut app.settings);
     apply(app, &before, ctx);
-    app.prefs.message = Some("Every setting is back to its default.".into());
+    app.windows.prefs.message = Some("Every setting is back to its default.".into());
 }
 
 /// Make the running program follow `app.settings` where it differs from
@@ -1072,16 +1073,16 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
         app.player.set_audio_scrub(s.audio_scrub);
     }
     if s.proxy_cache_gb != before.proxy_cache_gb || s.reverse_cache_gb != before.reverse_cache_gb {
-        app.proxies.set_cache_limit(s.proxy_cache_limit());
-        app.reverse.set_cache_limit(s.reverse_cache_limit());
-        app.prefs.sizes_stale = true;
+        app.jobs.proxies.set_cache_limit(s.proxy_cache_limit());
+        app.jobs.reverse.set_cache_limit(s.reverse_cache_limit());
+        app.windows.prefs.sizes_stale = true;
     }
-    if s.use_proxies != before.use_proxies && app.use_proxies != s.use_proxies {
-        app.use_proxies = s.use_proxies;
-        app.proxy_changes = None;
+    if s.use_proxies != before.use_proxies && app.jobs.use_proxies != s.use_proxies {
+        app.jobs.use_proxies = s.use_proxies;
+        app.jobs.proxy_changes = None;
     }
-    app.snapping = s.snapping;
-    app.default_fps = void_core::Rational::new(s.project_fps.clamp(1, 240), 1);
+    app.view.snapping = s.snapping;
+    app.launch.default_fps = void_core::Rational::new(s.project_fps.clamp(1, 240), 1);
     app.session.recent_max = s.recent_projects;
     app.session.autosave_interval = s.autosave_interval();
     if s.accent != before.accent || s.font_scale != before.font_scale || s.compact != before.compact {
@@ -1092,12 +1093,12 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     }
     if s.caption_models_folder != before.caption_models_folder {
         void_captions::model::set_models_dir(s.caption_models_folder.clone());
-        app.captions.refresh_models();
+        app.windows.captions.refresh_models();
     }
     if s.sounds_folder != before.sounds_folder {
-        app.sounds.stop_preview(&app.player);
-        if app.sounds.has_library() || s.sounds_folder.is_none() {
-            app.sounds.set_folder(s.sounds_folder.as_deref());
+        app.panels.sounds.stop_preview(&app.player);
+        if app.panels.sounds.has_library() || s.sounds_folder.is_none() {
+            app.panels.sounds.set_folder(s.sounds_folder.as_deref());
         }
     }
     if s.export_encoder != before.export_encoder {
@@ -1105,12 +1106,12 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
         // render); decoding keeps what the player started with.
         let decode = void_media::backend::choices().0;
         void_media::backend::configure(decode, void_media::backend::Choice::parse(&s.export_encoder));
-        app.export.force_software = s.export_encoder == "software";
+        app.export.dialog.force_software = s.export_encoder == "software";
     }
     if app.settings.export != before.export {
         // The dialog holds the live export settings; settings.export mirrors it.
-        app.export.apply_prefs(&app.settings.export.clone());
-        app.settings.export = app.export.prefs();
+        app.export.dialog.apply_prefs(&app.settings.export.clone());
+        app.settings.export = app.export.dialog.prefs();
     }
     if s.audio_device != before.audio_device {
         void_audio::set_preferred_device(Some(s.audio_device.clone()));
@@ -1261,13 +1262,13 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "decoder" => {
-            if let Some(v) = backend_choice(app, ui, theme, &s.decoder) {
+            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.decoder) {
                 change(app, &ctx, |s| s.decoder = v);
             }
         }
         "audio_device" => {
             let mut options = vec![(String::new(), "System default".to_string())];
-            match &app.prefs.devices {
+            match &app.windows.prefs.devices {
                 Some(list) => options.extend(list.iter().map(|d| (d.clone(), d.clone()))),
                 None => {
                     ui.spinner();
@@ -1389,7 +1390,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "export_encoder" => {
-            if let Some(v) = backend_choice(app, ui, theme, &s.export_encoder) {
+            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.export_encoder) {
                 change(app, &ctx, |s| s.export_encoder = v);
             }
         }
@@ -1453,13 +1454,13 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 app.opener.open_folder(p);
             }
             if s.sounds_folder.is_some() && ui.button("Rescan").clicked() {
-                app.sounds.set_folder(s.sounds_folder.as_deref());
+                app.panels.sounds.set_folder(s.sounds_folder.as_deref());
             }
         }
         "accent" => {
             for (name, label, _) in crate::theme::ACCENTS {
                 let colour = if name.is_empty() {
-                    *app.prefs.theme_accent.get_or_insert_with(|| crate::theme::Theme::load().roles.accent)
+                    *app.windows.prefs.theme_accent.get_or_insert_with(|| crate::theme::Theme::load().roles.accent)
                 } else {
                     theme.palette.get(*name).copied().unwrap_or(theme.roles.accent)
                 };
@@ -1523,9 +1524,9 @@ fn toggle(
 /// list, the cache rows and About.
 fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     match item.key {
-        "keyboard" if !app.prefs.query.trim().is_empty() => {
+        "keyboard" if !app.windows.prefs.query.trim().is_empty() => {
             // While searching: point at the Keyboard page, filtered the same way.
-            let query = app.prefs.query.trim().to_lowercase();
+            let query = app.windows.prefs.query.trim().to_lowercase();
             let hits = crate::keymap::Action::ALL
                 .iter()
                 .filter(|&&a| crate::shortcuts_ui::matches(&query, a, &app.keymap))
@@ -1538,8 +1539,8 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                     "Open keyboard shortcuts".to_string()
                 };
                 if ui.button(text).clicked() {
-                    app.shortcuts.query = if hits > 0 { query.clone() } else { String::new() };
-                    app.prefs.open_at(Section::Keyboard);
+                    app.windows.shortcuts.query = if hits > 0 { query.clone() } else { String::new() };
+                    app.windows.prefs.open_at(Section::Keyboard);
                 }
             });
         }
@@ -1550,9 +1551,9 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                     .color(theme.roles.text),
             );
             let size = Vec2::new(ui.available_width(), (ui.available_height() - 110.0).clamp(160.0, PREFS_SIZE.y));
-            app.shortcuts.editor(ui, &mut app.keymap, theme, size);
+            app.windows.shortcuts.editor(ui, &mut app.keymap, theme, size);
         }
-        "caption_models" => models(app, ui, theme),
+        "caption_models" => models(&mut app.windows.captions, ui, theme),
         "hw_detect" => hardware(app, ui, theme),
         "privacy" => privacy(app, ui, theme),
         "about" => about(app, ui, theme),
@@ -1563,7 +1564,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
 /// Auto / VAAPI / NVIDIA (experimental) / Software for decoding or
 /// encoding, with the experimental warning and a bug-report button when
 /// NVIDIA is picked. Returns the new settings value when changed.
-fn backend_choice(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, current: &str) -> Option<String> {
+fn backend_choice(opener: &crate::opener::Opener, ui: &mut egui::Ui, theme: &Theme, current: &str) -> Option<String> {
     use void_media::backend::{Backend, Choice, EXPERIMENTAL_NOTE};
     let r = &theme.roles;
     let mut v = Choice::parse(current);
@@ -1575,7 +1576,7 @@ fn backend_choice(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, current
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(EXPERIMENTAL_NOTE).size(crate::style::TEXT_SMALL).color(r.warning));
                     if ui.small_button("Report a bug").on_hover_text(void_media::backend::BUG_REPORT_URL).clicked() {
-                        app.opener.open_url(void_media::backend::BUG_REPORT_URL);
+                        opener.open_url(void_media::backend::BUG_REPORT_URL);
                     }
                 });
             }
@@ -1674,13 +1675,13 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 /// Captions > Models: every model with its size, Download / Delete.
-fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, theme: &Theme) {
     use void_captions::Model;
     use void_captions::model::ModelState;
     let r = &theme.roles;
     crate::widgets::section(ui, theme, "Models");
-    if app.captions.installed.is_empty() {
-        app.captions.refresh_models();
+    if captions.installed.is_empty() {
+        captions.refresh_models();
     }
     let mut download = None;
     let mut remove = None;
@@ -1696,7 +1697,7 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             );
             ui.label(RichText::new(m.note()).size(crate::style::TEXT_SMALL).color(r.text_hint));
             ui.horizontal(|ui| {
-                let d = &app.captions;
+                let d = &captions;
                 if let Some(dl) = d.download.as_ref().filter(|dl| dl.model == m) {
                     if let ModelState::Downloading { done, total } = dl.state() {
                         let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
@@ -1714,7 +1715,7 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
                         download = Some(m);
                     }
                     if ui.small_button("Not now").clicked() {
-                        app.captions.confirm = None;
+                        captions.confirm = None;
                     }
                 } else if ui
                     .add_enabled(d.download.is_none(), egui::Button::new("Download…").small())
@@ -1732,11 +1733,11 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         theme,
         "Downloading a model is the only time the program uses the network; transcription runs offline.",
     );
-    if let Some(e) = &app.captions.error {
+    if let Some(e) = &captions.error {
         ui.label(RichText::new(e).size(crate::style::TEXT_SMALL).color(r.danger));
     }
     ui.add_space(crate::style::S8);
-    let d = &mut app.captions;
+    let d = captions;
     if let Some(m) = confirm {
         d.confirm = Some(m);
     }
@@ -1760,7 +1761,7 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
 /// One Storage row: what it is, its size, Clear and Open folder.
 fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item, key: &str) {
     let r = &theme.roles;
-    let path = cache_path(app, key);
+    let path = cache_path(&app.jobs, key);
     let (size, note) = match key {
         "cache_thumbs" => (
             format!("{} sources", app.project.sources.len()),
@@ -1789,7 +1790,7 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
         _ => None,
     };
     let size = if path.is_some() {
-        match (app.prefs.sizes.get(key), limit) {
+        match (app.windows.prefs.sizes.get(key), limit) {
             (Some(b), Some(l)) => format!("{} of {}", bytes_label(*b), bytes_label(l)),
             (Some(b), None) => bytes_label(*b),
             (None, _) => "…".to_string(),
@@ -1810,7 +1811,7 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
             [150.0, ui.spacing().interact_size.y],
             egui::Label::new(RichText::new(size).font(crate::style::mono(crate::style::TEXT_SMALL)).color(r.text)),
         );
-        let busy = key == "cache_queue" && app.queue.running();
+        let busy = key == "cache_queue" && app.export.queue.running();
         if ui
             .add_enabled(!busy, egui::Button::new("Clear"))
             .on_disabled_hover_text("An export from the queue is running")
@@ -1851,46 +1852,46 @@ fn clear_cache(app: &mut EditorApp, key: &str) {
     };
     let result = match key {
         "cache_proxies" => {
-            app.proxies.reset();
-            app.player.set_proxies(Default::default(), app.use_proxies);
-            let r = swept(void_engine::disk_cache::clear(app.proxies.cache_dir(), &|_| false));
+            app.jobs.proxies.reset();
+            app.player.set_proxies(Default::default(), app.jobs.use_proxies);
+            let r = swept(void_engine::disk_cache::clear(app.jobs.proxies.cache_dir(), &|_| false));
             for src in app.project.sources.clone() {
-                app.proxies.request(&src);
+                app.jobs.proxies.request(&src);
             }
-            app.proxy_changes = None;
+            app.jobs.proxy_changes = None;
             r
         }
         "cache_reverse" => {
-            app.reverse.reset();
+            app.jobs.reverse.reset();
             app.player.set_reversed(vec![]);
-            let r = swept(void_engine::disk_cache::clear(app.reverse.cache_dir(), &|_| false));
-            app.reverse.request(&app.project);
-            app.reverse_changes = None;
+            let r = swept(void_engine::disk_cache::clear(app.jobs.reverse.cache_dir(), &|_| false));
+            app.jobs.reverse.request(&app.project);
+            app.jobs.reverse_changes = None;
             app.refresh_reverse_pending();
             r
         }
         "cache_thumbs" => {
             let ctx = app.egui_ctx.clone();
-            app.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
-            app.thumbs = Default::default();
+            app.jobs.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
+            app.jobs.thumbs = Default::default();
             for src in &app.project.sources {
                 if let Some(v) = &src.video {
                     let image = v.kind != void_core::VideoKind::Video;
-                    app.thumb_worker.request(src.id, src.path.clone(), src.duration, image);
+                    app.jobs.thumb_worker.request(src.id, src.path.clone(), src.duration, image);
                 }
             }
             Ok(())
         }
         "cache_queue" => {
-            app.queue.clear_finished();
+            app.export.queue.clear_finished();
             Ok(())
         }
-        other => match cache_path(app, other) {
+        other => match cache_path(&app.jobs, other) {
             Some(dir) => clear_dir(&dir),
             None => Ok(()),
         },
     };
-    app.prefs.message = Some(match result {
+    app.windows.prefs.message = Some(match result {
         Ok(()) if kept > 0 => format!(
             "Cleared, except {kept} file{} in use by a running export or build (cleared next time, or remove them \
              once it ends).",
@@ -1899,7 +1900,7 @@ fn clear_cache(app: &mut EditorApp, key: &str) {
         Ok(()) => "Cleared.".to_string(),
         Err(e) => format!("Couldn't clear everything: {e}"),
     });
-    app.prefs.sizes_stale = true;
+    app.windows.prefs.sizes_stale = true;
 }
 
 /// Privacy: what is sent (one optional request), what is not, and the update
@@ -1932,11 +1933,11 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     );
     let now = crate::update::unix_now();
     ui.horizontal(|ui| {
-        let checking = app.updates.checking();
+        let checking = app.jobs.updates.checking();
         if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
-            app.update_status = None;
+            app.jobs.update_status = None;
             let ctx = ui.ctx().clone();
-            app.updates.check_now(&ctx);
+            app.jobs.updates.check_now(&ctx);
         }
         if checking {
             ui.spinner();
@@ -1944,7 +1945,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         }
     });
     crate::widgets::value_row(ui, theme, "Last checked", crate::update::ago(app.settings.update_last_check, now));
-    if let Some(s) = &app.update_status {
+    if let Some(s) = &app.jobs.update_status {
         ui.label(RichText::new(s.as_str()).size(crate::style::TEXT_SMALL).color(r.text_hint));
     }
     if let Some(release) = crate::update::notice(&app.settings) {
@@ -1966,7 +1967,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     );
     ui.horizontal(|ui| {
         if ui.button("Report a bug…").clicked() {
-            app.report.open_bug();
+            app.windows.report.open_bug();
         }
         let dir = crate::crash::dir();
         let open = ui.add_enabled(dir.as_ref().is_some_and(|d| d.is_dir()), egui::Button::new("Open crash folder"));
@@ -1999,15 +2000,15 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             .color(r.text_hint),
     );
     crate::widgets::section(ui, theme, "System");
-    crate::widgets::value_row(ui, theme, "GPU", &app.gpu_info);
+    crate::widgets::value_row(ui, theme, "GPU", &app.launch.gpu_info);
     crate::widgets::value_row(ui, theme, "Decoding", app.player_accel_label());
     if let Some(d) = void_media::backend::detection() {
         ui.add(egui::Label::new(RichText::new(d.summary()).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap());
     }
     if ui.link("Hardware acceleration settings").clicked() {
-        app.prefs.open_at(Section::Hardware);
+        app.windows.prefs.open_at(Section::Hardware);
     }
-    match &app.prefs.about {
+    match &app.windows.prefs.about {
         Some(a) => {
             crate::widgets::value_row(ui, theme, "FFmpeg libraries", &a.ffmpeg_libs);
             crate::widgets::value_row(ui, theme, "ffmpeg program", &a.ffmpeg_cli);

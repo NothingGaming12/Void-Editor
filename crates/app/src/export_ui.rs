@@ -536,8 +536,8 @@ fn fmt_len(seconds: f64) -> String {
 }
 
 /// One-line progress for the transport bar while the dialog is closed.
-pub fn status_line(app: &EditorApp) -> Option<String> {
-    let job = app.export.job.as_ref()?;
+pub fn status_line(export: &crate::state::Exports) -> Option<String> {
+    let job = export.dialog.job.as_ref()?;
     let p = job.progress.lock();
     match &p.phase {
         Phase::Done | Phase::Cancelled | Phase::Failed(_) => None,
@@ -559,7 +559,7 @@ fn fmt_eta(d: std::time::Duration) -> String {
 }
 
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.export.open {
+    if !app.export.dialog.open {
         return;
     }
     let r = app.theme.roles.clone();
@@ -567,12 +567,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let project = app.player.project().clone();
     let marks = project.marked_range();
     let offline_count = app.offline.len();
-    let queue_busy = app.queue.running();
+    let queue_busy = app.export.queue.running();
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
     let mut start_now: Option<Start> = None;
     let theme = app.theme.clone();
     crate::widgets::dialog_window("Export", 460.0).open(&mut open).show(ctx, |ui| {
-        let d = &mut app.export;
+        let d = &mut app.export.dialog;
         let dialogs = &app.dialogs;
         let busy = d.busy();
         crate::widgets::dialog_spacing(ui);
@@ -810,7 +810,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             }
         });
     });
-    if std::mem::take(&mut app.export.report_bug) {
+    if std::mem::take(&mut app.export.dialog.report_bug) {
         app.opener.open_url(void_media::backend::BUG_REPORT_URL);
     }
     // A field edit still open becomes its own undo step before the export
@@ -820,7 +820,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     }
     match start_now {
         Some(Start::Now) => {
-            start(&mut app.export, project.clone(), marks, &default_name, ctx);
+            start(&mut app.export.dialog, project.clone(), marks, &default_name, ctx);
             app.remember_export_settings();
         }
         Some(Start::Queue) => {
@@ -831,7 +831,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         None => {}
     }
     if !open {
-        app.export.open = false; // export keeps running; progress shows in the transport bar
+        app.export.dialog.open = false; // export keeps running; progress shows in the transport bar
         app.remember_export_settings();
     }
 }
@@ -1291,12 +1291,12 @@ pub fn enqueue(
     marks: Option<(void_core::Time, void_core::Time)>,
     default_name: &str,
 ) {
-    let jobs = app.export.jobs(project, marks, default_name);
-    let chapters = app.export.chapters && !project.markers.is_empty();
+    let jobs = app.export.dialog.jobs(project, marks, default_name);
+    let chapters = app.export.dialog.chapters && !project.markers.is_empty();
     let name = if app.session.path.is_some() { app.session.name() } else { "Untitled".to_string() };
     let mut added = 0;
     for (i, settings) in jobs.into_iter().enumerate() {
-        match app.queue.add(project, &name, settings, chapters && i == 0) {
+        match app.export.queue.add(project, &name, settings, chapters && i == 0) {
             Ok(_) => added += 1,
             Err(e) => {
                 app.status = Some(e);
@@ -1312,8 +1312,8 @@ pub fn enqueue(
     }
     // Restored jobs wait for a decision: show them (and every new job, if
     // Preferences > Export says so).
-    if app.queue.held() || (added > 0 && app.settings.queue_show_on_add) {
-        app.show_queue = true;
+    if app.export.queue.held() || (added > 0 && app.settings.queue_show_on_add) {
+        app.export.show_queue = true;
     }
 }
 

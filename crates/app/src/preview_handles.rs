@@ -128,7 +128,7 @@ pub fn to_frac(r: Rect, canvas: Rect) -> [f32; 4] {
 /// Smart-guide targets at `t`: the frame's guides plus the visible picture
 /// of every layer on screen except `except` (the one being dragged).
 pub fn guide_targets(app: &EditorApp, project: &Project, t: Time, except: Option<ClipId>) -> Targets {
-    let texts = text_sizes(app, project, t);
+    let texts = text_sizes(&app.player, project, t);
     let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
     visible_at(project, t)
         .into_iter()
@@ -138,8 +138,8 @@ pub fn guide_targets(app: &EditorApp, project: &Project, t: Time, except: Option
 }
 
 /// Whether smart guides snap this frame: on in the settings and Alt not held.
-pub fn guides_on(app: &EditorApp, ui: &egui::Ui) -> bool {
-    app.settings.smart_guides && !ui.input(|i| i.modifiers.alt)
+pub fn guides_on(settings: &crate::settings::Settings, ui: &egui::Ui) -> bool {
+    settings.smart_guides && !ui.input(|i| i.modifiers.alt)
 }
 
 /// Video/image clips visible at `t`, top layer first.
@@ -148,13 +148,13 @@ fn visible_at(project: &Project, t: Time) -> Vec<ClipId> {
 }
 
 /// The drawn sizes of the text clips visible at `t`.
-fn text_sizes(app: &EditorApp, project: &Project, t: Time) -> TextSizes {
-    visible_at(project, t).into_iter().filter_map(|id| Some((id, app.player.text_size(id)?))).collect()
+fn text_sizes(player: &void_engine::Player, project: &Project, t: Time) -> TextSizes {
+    visible_at(project, t).into_iter().filter_map(|id| Some((id, player.text_size(id)?))).collect()
 }
 
 /// The selected layer at the playhead (topmost if several are selected).
-fn selected_layer(app: &EditorApp, t: Time) -> Option<ClipId> {
-    visible_at(&app.project, t).into_iter().find(|id| app.selection.contains(id))
+fn selected_layer(project: &Project, selection: &std::collections::BTreeSet<ClipId>, t: Time) -> Option<ClipId> {
+    visible_at(project, t).into_iter().find(|id| selection.contains(id))
 }
 
 /// Where the whole canvas lies on screen when the preview shows only `view`
@@ -275,9 +275,9 @@ pub fn snap_fields(snap: &Snapper, t: Transform, r: [f32; 4], axes: [bool; 2]) -
 }
 
 /// The visible picture of `clip` (canvas fractions) in `project` at the playhead.
-pub fn visible_frac(app: &EditorApp, project: &Project, clip: ClipId) -> Option<[f32; 4]> {
+pub fn visible_frac(player: &void_engine::Player, project: &Project, clip: ClipId) -> Option<[f32; 4]> {
     let mut texts = TextSizes::new();
-    if let Some(size) = app.player.text_size(clip) {
+    if let Some(size) = player.text_size(clip) {
         texts.insert(clip, size);
     }
     let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
@@ -286,22 +286,22 @@ pub fn visible_frac(app: &EditorApp, project: &Project, clip: ClipId) -> Option<
 
 /// Colour picking: click the preview to key out the colour under the pointer
 /// (Esc cancels). The click is serviced by the app, which reads the picture.
-fn eyedropper(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
+fn eyedropper(tools: &mut crate::state::Tools, theme: &crate::theme::Theme, ui: &mut egui::Ui, screen: Rect) {
     let resp = ui.interact(screen, ui.scope_id().with("preview-eyedropper"), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.eyedropper = None;
+        tools.eyedropper = None;
         return;
     }
     if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
-        app.pick_request = Some([(p.x - screen.left()) / screen.width(), (p.y - screen.top()) / screen.height()]);
+        tools.pick_request = Some([(p.x - screen.left()) / screen.width(), (p.y - screen.top()) / screen.height()]);
     }
     let painter = ui.painter_at(screen);
-    let roles = &app.theme.roles;
+    let roles = &theme.roles;
     let galley = painter.layout_no_wrap(
         "Click the colour to key out (Esc cancels)".to_string(),
         egui::FontId::proportional(11.0),
@@ -319,12 +319,12 @@ fn eyedropper(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
 /// Handle interaction and draw handles over the preview picture `canvas`.
 pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     // Recording a camera take: the pointer is the focus.
-    if app.camera.is_some() {
+    if app.tools.camera.is_some() {
         crate::camera_ui::overlay(app, ui, screen);
         return;
     }
     // The countdown before a take: the focus follows the pointer, unrecorded.
-    if app.countdown.is_some() {
+    if app.tools.countdown.is_some() {
         crate::camera_ui::countdown_overlay(app, ui, screen);
         return;
     }
@@ -333,8 +333,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         crate::zoom_ui::focus_marker(app, ui, screen);
         return;
     }
-    if app.eyedropper.is_some() {
-        eyedropper(app, ui, screen);
+    if app.tools.eyedropper.is_some() {
+        eyedropper(&mut app.tools, &app.theme, ui, screen);
         return;
     }
     // A selected blur block turns the paused preview into the region editor.
@@ -349,8 +349,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     // do the layer maths on the whole canvas laid out so that part fills `screen`.
     let canvas = virtual_canvas(screen, app.zoom_view());
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
-    let selected = selected_layer(app, t);
-    let texts = text_sizes(app, &project, t);
+    let selected = selected_layer(&app.project, &app.selection, t);
+    let texts = text_sizes(&app.player, &project, t);
     let sel_rect = selected.and_then(|id| screen_rect(&project, id, canvas, &texts));
     let sel_full = selected.and_then(|id| full_screen_rect(&project, id, canvas, &texts));
     // Text has no crop: its picture is only as big as the words.
@@ -369,7 +369,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     };
 
     // Cursor feedback.
-    if app.transform_drag.is_none()
+    if app.tools.transform_drag.is_none()
         && let Some(p) = resp.hover_pos()
     {
         match (corner_at(p), side_at(p)) {
@@ -433,7 +433,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             else {
                 return;
             };
-            app.transform_drag = Some(TransformDrag {
+            app.tools.transform_drag = Some(TransformDrag {
                 clip,
                 mode,
                 start: c.transform,
@@ -445,11 +445,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         }
     }
 
-    if let Some(d) = app.transform_drag
+    if let Some(d) = app.tools.transform_drag
         && let Some(p) = resp.interact_pointer_pos().or(pointer)
     {
         let done = resp.drag_stopped() || !ui.input(|i| i.pointer.any_down());
-        let snap = Snapper::new(guide_targets(app, &project, t, Some(d.clip)), canvas, guides_on(app, ui));
+        let snap = Snapper::new(guide_targets(app, &project, t, Some(d.clip)), canvas, guides_on(&app.settings, ui));
         let (transform, crop, lines) = snapped(&d, p, canvas, &snap);
         let mut edited = (*project).clone();
         let label = match d.mode {
@@ -470,21 +470,21 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             }
         };
         app.apply_live(label, edited, done);
-        app.guide_lines = if done { vec![] } else { lines };
+        app.tools.guide_lines = if done { vec![] } else { lines };
         if done {
-            app.transform_drag = None;
+            app.tools.transform_drag = None;
         }
     }
 
     // Outline and handles for the selected layer (after any change this frame).
     let project = app.player.project().clone();
-    let texts = text_sizes(app, &project, t);
-    let sel = selected_layer(app, t);
+    let texts = text_sizes(&app.player, &project, t);
+    let sel = selected_layer(&app.project, &app.selection, t);
     if let Some(r) = sel.and_then(|id| screen_rect(&project, id, canvas, &texts)) {
         let roles = &app.theme.roles;
         let painter = ui.painter_at(screen.expand(HANDLE));
         // While cropping, the whole picture is outlined faintly: the crop's limits.
-        if let Some(d) = app.transform_drag
+        if let Some(d) = app.tools.transform_drag
             && matches!(d.mode, DragMode::Crop { .. })
             && let Some(full) = full_screen_rect(&project, d.clip, canvas, &texts)
         {
@@ -506,11 +506,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             }
         }
     }
-    if app.transform_drag.is_none() {
-        app.guide_lines.clear();
+    if app.tools.transform_drag.is_none() {
+        app.tools.guide_lines.clear();
     }
     let canvas_px = [project.width, project.height];
-    crate::guides::paint(ui, &app.theme, screen, canvas, &app.guide_lines, canvas_px);
+    crate::guides::paint(ui, &app.theme, screen, canvas, &app.tools.guide_lines, canvas_px);
 }
 
 #[cfg(test)]

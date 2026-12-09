@@ -289,10 +289,10 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         p.set_text(clip.id, tc);
         // A generated caption: the look is shared by the whole set (its
         // words never are), so one gesture restyles every caption.
-        if let Some(set) = set.filter(|_| app.captions.edit_all && style_changed) {
+        if let Some(set) = set.filter(|_| app.windows.captions.edit_all && style_changed) {
             p.set_caption_style(set, &style, None);
         }
-        if let Some(set) = set.filter(|_| app.captions.edit_all && anims_changed) {
+        if let Some(set) = set.filter(|_| app.windows.captions.edit_all && anims_changed) {
             p.set_caption_anims(set, anims.0, anims.1);
         }
         edited = Some(p);
@@ -374,7 +374,7 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
         }
     });
     ui.data_mut(|d| d.insert_temp(name_id, name));
-    ui.checkbox(&mut app.captions.edit_all, "Edit style for all captions together").on_hover_text(
+    ui.checkbox(&mut app.windows.captions.edit_all, "Edit style for all captions together").on_hover_text(
         "On: font, size, colours and effects apply to every caption of the set as you change them. Each caption keeps its own words",
     );
     ui.horizontal(|ui| {

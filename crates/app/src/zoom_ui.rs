@@ -209,9 +209,9 @@ fn screen_rect(z: &ZoomBlock, focus: [f32; 2], canvas: Rect) -> Rect {
 /// selected, playback is paused, no camera take is recording and the
 /// unzoomed view is on).
 pub fn editing(app: &EditorApp) -> bool {
-    app.zoom_edit_view
-        && app.camera.is_none()
-        && app.countdown.is_none()
+    app.tools.zoom_edit_view
+        && app.tools.camera.is_none()
+        && app.tools.countdown.is_none()
         && !app.player.is_playing()
         && selected(&app.project, &app.selection).is_some()
 }
@@ -260,7 +260,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
     let inside = |p: Pos2| rects.iter().find(|(r, _)| r.contains(p)).copied();
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
 
-    if app.zoom_drag.is_none()
+    if app.tools.zoom_drag.is_none()
         && let Some(p) = resp.hover_pos()
     {
         match corner_of(p) {
@@ -287,15 +287,15 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             (FocusMode::Draw { origin: snap.snap_point(frac(p, canvas)) }, tg)
         };
-        app.zoom_drag = Some(FocusDrag { id: block.id, mode, target, start_pointer: p });
+        app.tools.zoom_drag = Some(FocusDrag { id: block.id, mode, target, start_pointer: p });
     }
 
     let mut project = app.project.clone();
-    if let Some(d) = app.zoom_drag
+    if let Some(d) = app.tools.zoom_drag
         && d.id == block.id
         && let Some(p) = pointer
     {
@@ -306,10 +306,10 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             let (edit, lines) = snapped(&block, &d, p, canvas, &snap);
-            app.guide_lines = if done { vec![] } else { lines };
+            app.tools.guide_lines = if done { vec![] } else { lines };
             let params = edited(&block, d.target, d.mode, edit);
             project.set_zoom(block.id, &params);
             app.apply_live(LABEL, project.clone(), done);
@@ -318,8 +318,8 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
             }
         }
         if done {
-            app.zoom_drag = None;
-            app.guide_lines.clear();
+            app.tools.zoom_drag = None;
+            app.tools.guide_lines.clear();
         }
     } else if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
@@ -382,11 +382,11 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand(3.0), 3.0, dim);
         painter.galley(pos, galley, roles.text);
     }
-    if app.zoom_drag.is_none() {
-        app.guide_lines.clear();
+    if app.tools.zoom_drag.is_none() {
+        app.tools.guide_lines.clear();
     }
     let canvas_px = [app.project.width, app.project.height];
-    crate::guides::paint(ui, &app.theme, canvas, canvas, &app.guide_lines, canvas_px);
+    crate::guides::paint(ui, &app.theme, canvas, canvas, &app.tools.guide_lines, canvas_px);
 }
 
 /// How a block's focus moves, as the properties' mode switch shows it.
@@ -475,7 +475,7 @@ fn record_controls(app: &mut EditorApp, ui: &mut egui::Ui) {
         app.settings.save();
     }
     let key = app.keymap.bindings(crate::keymap::Action::RecordCamera).first().map(|b| b.label());
-    let label = if app.countdown.is_some() {
+    let label = if app.tools.countdown.is_some() {
         "Cancel countdown".to_string()
     } else {
         match key {
@@ -673,10 +673,10 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
     record_controls(app, ui);
     ui.add_space(6.0);
     let resp = ui
-        .checkbox(&mut app.zoom_edit_view, RichText::new("Edit focus on the unzoomed frame").color(r.text))
+        .checkbox(&mut app.tools.zoom_edit_view, RichText::new("Edit focus on the unzoomed frame").color(r.text))
         .on_hover_text("On: the preview shows the whole frame with the focus rectangle while paused. Off: it shows the zoomed result.");
     if resp.changed() {
-        app.zoom_drag = None;
+        app.tools.zoom_drag = None;
     }
     ui.label(
         RichText::new(match &block.motion {

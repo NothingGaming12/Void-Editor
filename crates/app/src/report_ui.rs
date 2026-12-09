@@ -86,14 +86,14 @@ impl ReportDialog {
 
 /// At start-up: offer the crash report of the last run, if there is a new one
 /// and the user hasn't switched the question off. Reads one small folder.
-pub fn offer_last_crash(app: &mut EditorApp) {
-    if !app.settings.crash_ask {
+pub fn offer_last_crash(settings: &crate::settings::Settings, report: &mut ReportDialog) {
+    if !settings.crash_ask {
         return;
     }
     let Some(dir) = crate::crash::dir() else { return };
     let pending = crate::crash::pending(&dir);
     if let Some(newest) = pending.first()
-        && !app.report.open_crash(newest.clone())
+        && !report.open_crash(newest.clone())
     {
         crate::crash::mark_seen(newest);
     }
@@ -103,33 +103,33 @@ pub fn offer_last_crash(app: &mut EditorApp) {
 /// (audit bug 3; the guard already put the error in the status bar), offer
 /// the crash report the panic hook just wrote, once per run, unless the user
 /// switched crash questions off or a dialog is already open.
-pub fn check_worker_panics(app: &mut EditorApp) {
+pub fn check_worker_panics(settings: &crate::settings::Settings, report: &mut ReportDialog) {
     let n = void_media::guard::panic_count();
-    if n == app.report.seen_panics {
+    if n == report.seen_panics {
         return;
     }
-    app.report.seen_panics = n;
-    if app.report.offered_live || app.report.open || !app.settings.crash_ask {
+    report.seen_panics = n;
+    if report.offered_live || report.open || !settings.crash_ask {
         return;
     }
     let Some(dir) = crate::crash::dir() else { return };
     if let Some(newest) = crate::crash::pending(&dir).first()
-        && app.report.open_crash(newest.clone())
+        && report.open_crash(newest.clone())
     {
-        app.report.live = true;
-        app.report.offered_live = true;
+        report.live = true;
+        report.offered_live = true;
     }
 }
 
 /// Draw the dialog (call every frame; cheap when closed).
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.report.open {
+    if !app.windows.report.open {
         return;
     }
     let theme = app.theme.clone();
     let r = theme.roles.clone();
-    let crash = app.report.kind() == Kind::Crash;
-    let live = crash && app.report.live;
+    let crash = app.windows.report.kind() == Kind::Crash;
+    let live = crash && app.windows.report.live;
     let title = match (crash, live) {
         (true, true) => "A background task failed",
         (true, false) => "Void Editor crashed last time",
@@ -138,9 +138,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let (mut open_issue, mut copy, mut reset, mut dismiss, mut never, mut folder) =
         (false, false, false, false, false, false);
     let mut keep_open = true;
-    let link = app.report.link().clone();
-    let crash_dir = app.report.crash_file.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let mut text = std::mem::take(&mut app.report.text);
+    let link = app.windows.report.link().clone();
+    let crash_dir = app.windows.report.crash_file.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let mut text = std::mem::take(&mut app.windows.report.text);
     crate::widgets::dialog_window(title, 680.0).open(&mut keep_open).show(ctx, |ui| {
         crate::widgets::dialog_spacing(ui);
         ui.set_width(660.0);
@@ -220,26 +220,26 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             }
         });
     });
-    app.report.text = text;
+    app.windows.report.text = text;
     if open_issue {
-        let link = app.report.link().clone();
+        let link = app.windows.report.link().clone();
         app.opener.open_url(&link.url);
         if link.truncated {
-            crate::opener::copy_text(ctx, app.report.text.clone());
+            crate::opener::copy_text(ctx, app.windows.report.text.clone());
             app.status = Some("Opened the issue page; the full report is on your clipboard".into());
         } else {
             app.status = Some("Opened the issue page. Review it in the browser before submitting.".into());
         }
     }
     if copy {
-        crate::opener::copy_text(ctx, app.report.text.clone());
+        crate::opener::copy_text(ctx, app.windows.report.text.clone());
         app.status = Some("Report copied to the clipboard".into());
     }
-    if folder && let Some(d) = app.report.crash_file.as_ref().and_then(|p| p.parent()) {
+    if folder && let Some(d) = app.windows.report.crash_file.as_ref().and_then(|p| p.parent()) {
         app.opener.open_folder(d);
     }
     if reset {
-        app.report.open_bug();
+        app.windows.report.open_bug();
     }
     if never {
         app.settings.crash_ask = false;
@@ -250,8 +250,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             // Seen: not offered again (the files stay until they age out).
             crate::crash::mark_all_seen(&dir);
         }
-        app.report.open = false;
-        app.report.crash_file = None;
+        app.windows.report.open = false;
+        app.windows.report.crash_file = None;
     }
 }
 
