@@ -303,6 +303,9 @@ impl EditorApp {
 
     /// Apply an undoable edit. `f` returns whether it changed anything.
     /// A field edit still open is closed first as its own step (bug 7).
+    ///
+    /// The snapshot is a shallow clone: `f`'s first write to a collection the
+    /// snapshot shares copies that collection only ([`void_core::Shared`]).
     pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Project) -> bool) {
         self.close_live();
         let before = self.project.clone();
@@ -314,7 +317,8 @@ impl EditorApp {
     }
 
     /// A continuous edit step (dragging a volume, …): applied and heard live;
-    /// `done` closes it as a single undo step.
+    /// `done` closes it as a single undo step. `edited` is usually a clone of
+    /// [`Self::project`] with one change, which copied only what changed.
     pub fn apply_live(&mut self, label: &str, edited: Project, done: bool) {
         let before = std::mem::replace(&mut self.project, edited);
         self.history.live(label, before, &self.project, done);
@@ -376,7 +380,8 @@ impl EditorApp {
             .collect();
     }
 
-    /// Push the working project to the engine.
+    /// Push the working project to the engine. The engine's copy shares
+    /// the project's collections (a shallow clone, no deep copy).
     pub fn commit(&mut self) {
         // Forget selected clips that no longer exist.
         prune_selection(&self.project, &mut self.selection);

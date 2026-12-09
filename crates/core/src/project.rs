@@ -9,6 +9,7 @@ use crate::effects::{BlurBlock, BlurFill, ChromaKey, Glow, Vignette};
 use crate::file::Fingerprint;
 use crate::markers::Marker;
 use crate::repair::finite_or;
+use crate::shared::Shared;
 use crate::text::TextClip;
 use crate::transition::Transition;
 use crate::zoom::ZoomBlock;
@@ -416,8 +417,9 @@ pub struct Track {
     pub id: TrackId,
     pub kind: TrackKind,
     pub name: String,
-    /// Sorted by `start`, non-overlapping.
-    pub clips: Vec<Clip>,
+    /// Sorted by `start`, non-overlapping. Shared copy-on-write between
+    /// project snapshots ([`Shared`]).
+    pub clips: Shared<Vec<Clip>>,
     /// Track volume in dB (audio tracks).
     pub volume_db: f32,
     pub mute: bool,
@@ -459,31 +461,31 @@ pub struct Project {
     pub frame_rate: Rational,
     pub width: u32,
     pub height: u32,
-    pub sources: Vec<Source>,
+    pub sources: Shared<Vec<Source>>,
     /// Video tracks (bottom → top) and audio tracks, in creation order per kind.
     pub tracks: Vec<Track>,
     /// In / out marks (I / O), used for range export.
     pub in_point: Option<Time>,
     pub out_point: Option<Time>,
     /// The zoom lane: zoom blocks sorted by start, non-overlapping.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub zooms: Vec<ZoomBlock>,
+    #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
+    pub zooms: Shared<Vec<ZoomBlock>>,
     /// The blur lane: blur blocks sorted by sub-lane, then start; blocks of
     /// one sub-lane never overlap.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub blurs: Vec<BlurBlock>,
+    #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
+    pub blurs: Shared<Vec<BlurBlock>>,
     /// The shake lane: shake blocks sorted by start, non-overlapping.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub shakes: Vec<crate::shake::ShakeBlock>,
+    #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
+    pub shakes: Shared<Vec<crate::shake::ShakeBlock>>,
     /// Markers / chapters, sorted by time, one per time.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markers: Vec<Marker>,
+    #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
+    pub markers: Shared<Vec<Marker>>,
     /// Speed ramps, sorted by id; their pieces carry [`Clip::ramp`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ramps: Vec<crate::ramp::SpeedRamp>,
+    #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
+    pub ramps: Shared<Vec<crate::ramp::SpeedRamp>>,
     /// 3D LUT files that clips refer to ([`Clip::color`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub luts: Vec<crate::grade::LutEntry>,
+    #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
+    pub luts: Shared<Vec<crate::grade::LutEntry>>,
     next_id: u64,
 }
 
@@ -504,16 +506,16 @@ impl Project {
             frame_rate,
             width,
             height,
-            sources: vec![],
+            sources: Shared::default(),
             tracks: vec![],
             in_point: None,
             out_point: None,
-            zooms: vec![],
-            blurs: vec![],
-            shakes: vec![],
-            markers: vec![],
-            ramps: vec![],
-            luts: vec![],
+            zooms: Shared::default(),
+            blurs: Shared::default(),
+            shakes: Shared::default(),
+            markers: Shared::default(),
+            ramps: Shared::default(),
+            luts: Shared::default(),
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -569,7 +571,7 @@ impl Project {
             TrackKind::Audio => format!("A{n}"),
         };
         let id = self.next_id() as TrackId;
-        self.tracks.push(Track { id, kind, name, clips: vec![], volume_db: 0.0, mute: false, solo: false });
+        self.tracks.push(Track { id, kind, name, clips: Shared::default(), volume_db: 0.0, mute: false, solo: false });
         id
     }
 

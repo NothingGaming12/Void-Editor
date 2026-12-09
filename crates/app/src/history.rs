@@ -1,5 +1,13 @@
-//! Undo/redo: snapshots of the whole project (cheap: a few thousand clips at
-//! most), labelled for the status line.
+//! Undo/redo: labelled snapshots of the whole project.
+//!
+//! A snapshot is a `Project` clone, which is cheap: each track's clips, the
+//! sources and every block lane are [`void_core::Shared`] (copy on write), so
+//! a clone bumps a few reference counts and the snapshots, the working copy
+//! and the engine's copy share every collection an edit did not write. An
+//! edit copies only the lists it changes (one track's clips, the zoom
+//! lane, ...), and undo/redo/jump move snapshots around without copying
+//! (refactor R10, audit bug 18). Comparing a snapshot with the project (a
+//! gesture that changed nothing leaves no step) skips shared lists.
 
 use void_core::Project;
 

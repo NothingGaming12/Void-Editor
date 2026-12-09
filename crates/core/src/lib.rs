@@ -19,6 +19,7 @@ pub mod ramp;
 pub mod repair;
 pub mod shake;
 pub mod shape;
+pub mod shared;
 pub mod text;
 pub mod time;
 pub mod transition;
@@ -47,6 +48,7 @@ pub use shake::{
     DEFAULT_SHAKE_SECONDS, MAX_SHAKE_EDGE, MAX_SHAKE_HZ, MIN_SHAKE_HZ, ShakeBlock, ShakeId, ShakeView, cover_scale,
 };
 pub use shape::{DEFAULT_SHAPE_SECONDS, ShapeClip, ShapeDraw, ShapeKind, ShapeShadow, ShapeStyle, ShapeStylePreset};
+pub use shared::Shared;
 pub use text::{
     AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, Rgba, TextAlign, TextAnim, TextClip, TextFx,
     TextStyle,

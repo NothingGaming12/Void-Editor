@@ -69,13 +69,16 @@ pub(crate) fn only_track(project: Arc<Project>, track: void_core::TrackId, sub: 
         if t.kind == void_core::TrackKind::Video {
             if t.id == track {
                 // Text and shape clips have no frames to decode; the player and compositor draw them.
-                t.clips.retain(|c| !c.is_synthetic());
+                if t.clips.iter().any(|c| c.is_synthetic()) {
+                    t.clips.retain(|c| !c.is_synthetic());
+                }
                 if transitions || sub != 0 {
                     let [a, b] = t.resolved_lanes();
-                    t.clips = if sub == 0 { a } else { b };
+                    t.clips = (if sub == 0 { a } else { b }).into();
                 }
             } else {
-                t.clips.clear();
+                // Not `clear()`: that would first copy the shared list.
+                t.clips = Default::default();
             }
         }
     }
@@ -92,7 +95,10 @@ pub(crate) fn without_offline(project: Arc<Project>) -> Arc<Project> {
     }
     let mut p = (*project).clone();
     for t in &mut p.tracks {
-        t.clips.retain(|c| !offline.contains(&c.source));
+        // Only tracks that change get their own copy of the shared list.
+        if t.clips.iter().any(|c| offline.contains(&c.source)) {
+            t.clips.retain(|c| !offline.contains(&c.source));
+        }
     }
     Arc::new(p)
 }

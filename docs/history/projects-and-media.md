@@ -71,3 +71,18 @@ No model or file-format change (no `.void` bump). **Privacy is a hard rule: noth
 - **Two windows** (`void_engine::lock`, flock): the first owns the render queue (the second's queue is off), the export registry is locked, `write_atomic` temps are `<pid>-<n>` and only dead processes' are swept. Windows: locks always granted and free space unknown until the port.
 - Bench (back to back with main): LATE 0 and underruns 0 everywhere; UI work p95 unchanged at 1080p60 and 120 fps; numbers in PR #52.
 
+
+## Undo snapshots share structure (R10)
+Audit bug 18: `History` stored full `Project` clones, and every edit deep-copied the project twice (the undo snapshot in `EditorApp::edit` and the engine's copy in `commit`); undo, redo and every jump step deep-copied it again.
+- **Design:** structural sharing in the model instead of an `Arc<Project>` working copy. `void_core::Shared<T>` (`core/src/shared.rs`) is an `Arc` with copy-on-write `DerefMut` (`Arc::make_mut`), transparent `Serialize`/`Deserialize`/`Debug`, and a `PartialEq` that returns early for two clones of one allocation. `Track::clips`, `Project::sources` and the lanes (`zooms`, `blurs`, `shakes`, `markers`, `ramps`, `luts`) are `Shared<Vec<_>>`. Cloning a project costs one `Vec<Track>` of headers and some reference counts. An edit copies only the lists it writes, so snapshots, the working copy and the engine's `Arc<Project>` share everything else. `History`, `edit`, `apply_live`, `finish_live`, `close_live` and `commit` kept their code and contracts; their clones are just cheap now.
+- **Why not `Arc<Project>` + `make_mut`:** it removes one of the two copies per edit but still copies the whole project once per edit and drag frame, and the history still holds one full project per step (no memory saved). It would also have changed the type of `EditorApp::project` at all 111 call sites that take `&mut EditorApp`.
+- **Rules:** a `&mut` access to a shared list copies it, even if nothing changes. So per-frame code must not take one, and code that throws a list away assigns `Default::default()` rather than calling `clear()`. `engine::without_offline`, the per-lane project and `frames::clip_alone` were adjusted this way.
+- **Numbers** (`cargo run --release -p void-core --example history_cost`, the app's history plumbing on a generated project; main vs this branch, same session):
+
+| Project | History memory (steps) | Edit | Drag frame | Undo / redo |
+|---|---|---|---|---|
+| small (14 clips) | 8.1 MB -> 3.6 MB (445) | 0.011 -> 0.004 ms | 0.008 -> 0.000 ms | 0.005 -> 0.000 ms |
+| large (2,405 clips, 200 sources, 200 blocks, 2.2 MB) | 575 MB -> 142 MB (394) | 0.58 -> 0.11 ms | 0.22 -> 0.12 ms | 0.35 -> 0.000 ms |
+
+  The remaining cost per step is the one track's clip list an edit touches (about 650 clips here).
+- **Tests:** `app/src/history_tests.rs` runs 4 x 600 random steps (clip edits, blocks, text, shapes, field edits left open, live drags, timeline replacements, loading a fixture, opening a project, undo/redo/jump) on the app's plumbing and on a reference whose every project is rebuilt from its `.void` text (no sharing, like the old clones). After each step both must serialize identically, with the same steps, position, open gesture and selection. Then every state is revisited by jumping. The state digests printed by that test are identical when it runs on main. `core::shared` tests check what is shared after an edit.

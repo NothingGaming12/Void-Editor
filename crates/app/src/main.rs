@@ -28,6 +28,8 @@ mod frames;
 mod fs_util;
 mod guides;
 mod history;
+#[cfg(test)]
+mod history_tests;
 mod history_ui;
 mod icons;
 mod key_props;

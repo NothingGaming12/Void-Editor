@@ -411,7 +411,7 @@ fn version_8_file_migrates() {
     assert!(clips.iter().any(|c| !c.speed.is_normal()));
     assert_eq!((f.project.blur_lanes(), f.project.zooms.len()), (2, 1));
     let v1 = f.project.tracks_of(TrackKind::Video).next().unwrap();
-    assert_eq!(v1.resolved_lanes(), [v1.clips.clone(), vec![]], "plays exactly as before");
+    assert_eq!(v1.resolved_lanes(), [(*v1.clips).clone(), vec![]], "plays exactly as before");
     let text = file::to_string(&f);
     assert!(text.contains(&format!("version: {}", file::VERSION)) && !text.contains("transition_in"));
     assert_eq!(file::from_str(&text).unwrap(), f);
