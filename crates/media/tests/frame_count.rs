@@ -40,7 +40,8 @@ fn frame_counts_are_exact_in_every_container() {
     let vp9: &[&str] = &["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "500k"];
     let aac: &[&str] = &["-c:a", "aac"];
     let opus: &[&str] = &["-c:a", "libopus"];
-    let cases: [(&str, u32, &[&str], Option<&[&str]>); 7] = [
+    type Case<'a> = (&'a str, u32, &'a [&'a str], Option<&'a [&'a str]>);
+    let cases: [Case; 7] = [
         ("a.mp4", 240, h264, Some(aac)),
         ("a.mkv", 240, h264, Some(aac)),
         ("v.mkv", 240, h264, None),
