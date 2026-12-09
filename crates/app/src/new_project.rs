@@ -366,8 +366,7 @@ mod tests {
 
     #[test]
     fn ntsc_rates_can_be_chosen_and_are_kept_by_project_settings() {
-        let mut d = NewProjectDialog::default();
-        d.fps = ntsc_index(1); // 29.97
+        let mut d = NewProjectDialog { fps: ntsc_index(1), ..Default::default() }; // 29.97
         assert_eq!((d.rate(), d.ntsc()), (30, true));
         assert_eq!(rate_choice_label(d.fps), "29.97 fps");
         d.open_settings(1920, 1080, Rational::new(60000, 1001));
