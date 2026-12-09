@@ -121,6 +121,9 @@ pub struct TimelineView {
     /// Waveform meshes of the audio clips on screen, reused while nothing
     /// they depend on changes (see [`WaveKey`]).
     wave_cache: std::cell::RefCell<std::collections::HashMap<void_core::ClipId, (WaveKey, std::sync::Arc<egui::Mesh>)>>,
+    /// Tests: what each frame of a gesture produced.
+    #[cfg(test)]
+    trace: Vec<LiveTrace>,
 }
 
 /// What every step of one frame reads: the committed project and its
@@ -151,6 +154,8 @@ impl Default for TimelineView {
             reverse_pending: Default::default(),
             ghosts: vec![],
             wave_cache: Default::default(),
+            #[cfg(test)]
+            trace: vec![],
         }
     }
 }
@@ -223,6 +228,10 @@ impl TimelineView {
         // Live preview of the gesture.
         let released = !input.resp.dragged_by(egui::PointerButton::Primary) && !primary_started;
         let mut live = self.drag_update(ui, &cx, input.pointer, player, selection);
+        #[cfg(test)]
+        if !matches!(self.drag, Drag::None) {
+            self.trace.push(LiveTrace::of(&live));
+        }
         if released && let Some(a) = self.release(base, &mut live) {
             action = Some(a);
         }

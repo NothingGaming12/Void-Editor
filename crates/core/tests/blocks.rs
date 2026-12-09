@@ -82,6 +82,7 @@ for_every_kind! {
     splits => splitting_clips_leaves_blocks_alone;
     deletes => delete_removes_only_the_given_blocks;
     overlap => group_moves_stop_against_a_neighbour;
+    clamp => drags_clamp_to_the_nearest_free_spot;
     ripple => ripple_edits_carry_blocks_and_cut_overlaps;
     ripple_cut => ripple_cut_drops_blocks_inside_a_range;
     round_trip => save_and_load_keep_blocks_byte_identical;
@@ -194,6 +195,31 @@ fn group_moves_stop_against_a_neighbour<B: Block>() {
     assert!(p.move_blocks(&[a], secs(-9.0)));
     assert!(p.move_blocks(&[a, b], secs(-2.0)));
     assert_eq!((span::<B>(&p, a).0, span::<B>(&p, b).0), (0.0, 4.0), "together, until a reaches zero");
+}
+
+fn drags_clamp_to_the_nearest_free_spot<B: Block>() {
+    let (mut p, _) = project();
+    let a = add::<B>(&mut p, 2.0, 2.0).unwrap();
+    let b = add::<B>(&mut p, 6.0, 2.0).unwrap();
+    add::<B>(&mut p, 12.0, 2.0).unwrap();
+    // Free: the whole way, past a neighbour too.
+    assert_eq!(p.block_move_clamp(a, secs(1.0), 0), Some(secs(1.0)));
+    assert_eq!(p.block_move_clamp(a, secs(6.0), 0), Some(secs(6.0)));
+    // Before zero: flush against zero.
+    assert_eq!(p.block_move_clamp(a, secs(-5.0), 0), Some(secs(-2.0)));
+    // Into the right neighbour (6-8): flush against it.
+    assert_eq!(p.block_move_clamp(a, secs(3.0), 0), Some(secs(2.0)));
+    // Past it into the next (12-14): flush against that one, in the gap.
+    assert_eq!(p.block_move_clamp(a, secs(9.0), 0), Some(secs(8.0)));
+    // Into the left neighbour (2-4): flush against its end.
+    assert_eq!(p.block_move_clamp(b, secs(-3.0), 0), Some(secs(-2.0)));
+    // A sub-lane that can't exist: refused.
+    assert_eq!(p.block_move_clamp(a, secs(1.0), B::LANES), None);
+    // Groups clamp by the most restrictive block.
+    assert_eq!(p.blocks_move_clamp(&[a, b], secs(5.0)), Some(secs(4.0)));
+    assert_eq!(p.blocks_move_clamp(&[a, b], secs(-5.0)), Some(secs(-2.0)));
+    assert!(p.move_blocks(&[a, b], secs(-5.0)));
+    assert_eq!(starts::<B>(&p), vec![0.0, 4.0, 12.0]);
 }
 
 fn ripple_edits_carry_blocks_and_cut_overlaps<B: Block>() {

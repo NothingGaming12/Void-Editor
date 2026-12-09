@@ -3,39 +3,37 @@
 use super::*;
 
 impl TimelineView {
-    /// A move of the span `(start, end)` by `raw`, quantised to frames and
-    /// snapped (if enabled) so whichever edge lands closest to a snap point
-    /// sits on it. Returns the delta and the snap point used.
+    /// A move of the spans whose edges are `edges` by `raw`, quantised to
+    /// frames and snapped (if enabled) so whichever edge lands closest to a
+    /// snap point sits on it. A snap point wins only where the move it makes
+    /// is `valid` (no overlap): the nearest valid one within reach is used,
+    /// else the unsnapped delta (which the caller clamps). Returns the delta
+    /// and the snap point used.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn snap_move(
         &self,
         project: &Project,
         exclude: &[ClipId],
-        (start, end): (Time, Time),
+        edges: &[Time],
         raw: Time,
         playhead: Time,
         snapping: bool,
+        valid: impl Fn(Time) -> bool,
     ) -> (Time, Option<Time>) {
         let fps = project.frame_rate;
-        let mut delta = Time::from_frame(raw.to_frame(fps), fps);
-        let mut snapped = None;
-        if snapping {
-            let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
-            let targets = self.snap_targets(project, exclude, playhead);
-            let mut best: Option<(Time, Time)> = None;
-            for e in [start + delta, end + delta] {
-                for &t in &targets {
-                    let d = t - e;
-                    if d.0.abs() <= tol.0 && best.is_none_or(|(bd, _)| d.0.abs() < bd.0.abs()) {
-                        best = Some((d, t));
-                    }
-                }
-            }
-            if let Some((d, t)) = best {
-                delta += d;
-                snapped = Some(t);
-            }
+        let delta = Time::from_frame(raw.to_frame(fps), fps);
+        if !snapping {
+            return (delta, None);
         }
-        (delta, snapped)
+        let tol = Time::from_seconds((SNAP_PX / self.px_per_sec) as f64);
+        let targets = self.snap_targets(project, exclude, playhead);
+        let mut near: Vec<(Time, Time)> = edges
+            .iter()
+            .flat_map(|&e| targets.iter().map(move |&t| (t - (e + delta), t)))
+            .filter(|(d, _)| d.0.abs() <= tol.0)
+            .collect();
+        near.sort_by_key(|(d, _)| d.0.abs());
+        near.into_iter().find(|(d, _)| valid(delta + *d)).map_or((delta, None), |(d, t)| (delta + d, Some(t)))
     }
 
     /// Snap points: clip edges (except `exclude`'s), the playhead and zero.

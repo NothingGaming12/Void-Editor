@@ -16,10 +16,12 @@ fn shake_blocks_select_move_resize_and_join_a_block_selection() {
     let a = h.drag(pos(6.0, SHAKE_Y), pos(8.0, SHAKE_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(a), "Move shake");
     assert_eq!(shakes(&h), vec![(6.0, 4.0), (14.0, 2.0)]);
-    // Into the neighbour: refused.
+    // Into the neighbour: lands flush against it (was: refused, snapped back).
+    let before = h.project.clone();
     let a = h.drag(pos(8.0, SHAKE_Y), pos(14.0, SHAKE_Y), egui::Modifiers::NONE);
-    assert_eq!(h.apply(a), "none");
-    assert_eq!(shakes(&h), vec![(6.0, 4.0), (14.0, 2.0)]);
+    assert_eq!(h.apply(a), "Move shake");
+    assert_eq!(shakes(&h), vec![(10.0, 4.0), (14.0, 2.0)]);
+    h.project = before;
     // The end edge resizes, stopping at the neighbour.
     let a = h.drag(pos(10.0, SHAKE_Y) + Vec2::new(2.0, 0.0), pos(20.0, SHAKE_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(a), "Resize shake");
@@ -102,9 +104,15 @@ fn every_block_kind_takes_the_same_gestures_with_one_undo_step_each() {
             history.push(label, before);
             states.push(h.project.clone());
         }
-        // Into the neighbour: refused, nothing to undo.
+        // Into the neighbour (14-16): lands flush against it, one more step
+        // (was: refused, nothing to undo).
+        let before = h.project.clone();
         let a = h.drag(pos(8.0, y), pos(15.0, y), none);
-        assert_eq!(h.apply(a), "none", "{noun}");
+        let label = format!("Move {noun}");
+        assert_eq!(h.apply(a), label);
+        assert_eq!(span(&h), (7.0, 14.0), "{noun}");
+        history.push(label, before);
+        states.push(h.project.clone());
         // Delete (the app's Delete action): one more step.
         let before = h.project.clone();
         assert!(h.project.delete_blocks(&[id]));
@@ -135,10 +143,12 @@ fn zoom_blocks_select_move_and_resize() {
     let a = h.drag(pos(6.0, ZOOM_Y), pos(8.0, ZOOM_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(a), "Move zoom");
     assert_eq!(h.zooms(), vec![(6.0, 4.0), (14.0, 2.0)]);
-    // Moving into the neighbour is refused: the move is not applied.
+    // Moving into the neighbour lands flush against it (was: refused).
+    let before = h.project.clone();
     let a = h.drag(pos(8.0, ZOOM_Y), pos(14.0, ZOOM_Y), egui::Modifiers::NONE);
-    assert_eq!(h.apply(a), "none");
-    assert_eq!(h.zooms(), vec![(6.0, 4.0), (14.0, 2.0)]);
+    assert_eq!(h.apply(a), "Move zoom");
+    assert_eq!(h.zooms(), vec![(10.0, 4.0), (14.0, 2.0)]);
+    h.project = before;
     // Drag the end edge: resizes, stopping at the neighbour.
     let a = h.drag(pos(10.0, ZOOM_Y) + Vec2::new(2.0, 0.0), pos(12.0, ZOOM_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(a), "Resize zoom");
@@ -172,10 +182,12 @@ fn blur_blocks_select_move_and_resize() {
     let a = h.drag(pos(6.0, BLUR_Y), pos(8.0, BLUR_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(a), "Move blur");
     assert_eq!(h.blurs(), vec![(6.0, 4.0), (14.0, 2.0)]);
-    // Into the neighbour: refused (nothing applied).
+    // Into the neighbour: lands flush against it (was: refused).
+    let before = h.project.clone();
     let a = h.drag(pos(8.0, BLUR_Y), pos(14.0, BLUR_Y), egui::Modifiers::NONE);
-    assert_eq!(h.apply(a), "none");
-    assert_eq!(h.blurs(), vec![(6.0, 4.0), (14.0, 2.0)]);
+    assert_eq!(h.apply(a), "Move blur");
+    assert_eq!(h.blurs(), vec![(10.0, 4.0), (14.0, 2.0)]);
+    h.project = before;
     // End edge, then start edge.
     let a = h.drag(pos(10.0, BLUR_Y) + Vec2::new(2.0, 0.0), pos(12.0, BLUR_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(a), "Resize blur");
@@ -216,9 +228,12 @@ fn overlapping_blur_blocks_stack_and_drag_between_lanes() {
     let act = h.drag(pos(9.0, LANE_1), pos(13.0, BLUR_Y), egui::Modifiers::NONE);
     assert_eq!(h.apply(act), "Move blur");
     assert_eq!((lanes(&h), spans(&h)), ((0, 0), [4.0, 10.0]));
-    // Along the lane onto the other block: refused.
+    // Along the lane onto the other block: flush against its end (was: refused).
+    let before = h.project.clone();
     let act = h.drag(pos(11.0, BLUR_Y), pos(7.0, BLUR_Y), egui::Modifiers::NONE);
-    assert!(act.is_none());
+    assert_eq!(h.apply(act), "Move blur");
+    assert_eq!((lanes(&h), spans(&h)), ((0, 0), [4.0, 8.0]));
+    h.project = before;
     // Below the last sub-lane: a new one, so the blocks can overlap.
     let act = h.drag(pos(11.0, BLUR_Y), pos(7.0, 100.0), egui::Modifiers::NONE);
     assert_eq!(h.apply(act), "Move blur");
