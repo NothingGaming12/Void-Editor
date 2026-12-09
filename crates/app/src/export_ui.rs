@@ -536,8 +536,8 @@ fn fmt_len(seconds: f64) -> String {
 }
 
 /// One-line progress for the transport bar while the dialog is closed.
-pub fn status_line(app: &EditorApp) -> Option<String> {
-    let job = app.export.dialog.job.as_ref()?;
+pub fn status_line(export: &crate::state::Exports) -> Option<String> {
+    let job = export.dialog.job.as_ref()?;
     let p = job.progress.lock();
     match &p.phase {
         Phase::Done | Phase::Cancelled | Phase::Failed(_) => None,

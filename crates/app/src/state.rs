@@ -28,7 +28,7 @@ pub struct Preview {
     pub(crate) grade_bypass: bool,
     /// The playback statistics overlay (F3).
     pub show_stats: bool,
-    pub(crate) ui_frames: crate::app::FrameTimer,
+    pub(crate) ui_frames: crate::preview::FrameTimer,
 }
 
 /// The inputs the preview texture was last composited with.

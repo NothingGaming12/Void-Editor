@@ -86,14 +86,14 @@ impl ReportDialog {
 
 /// At start-up: offer the crash report of the last run, if there is a new one
 /// and the user hasn't switched the question off. Reads one small folder.
-pub fn offer_last_crash(app: &mut EditorApp) {
-    if !app.settings.crash_ask {
+pub fn offer_last_crash(settings: &crate::settings::Settings, report: &mut ReportDialog) {
+    if !settings.crash_ask {
         return;
     }
     let Some(dir) = crate::crash::dir() else { return };
     let pending = crate::crash::pending(&dir);
     if let Some(newest) = pending.first()
-        && !app.windows.report.open_crash(newest.clone())
+        && !report.open_crash(newest.clone())
     {
         crate::crash::mark_seen(newest);
     }
@@ -103,21 +103,21 @@ pub fn offer_last_crash(app: &mut EditorApp) {
 /// (audit bug 3; the guard already put the error in the status bar), offer
 /// the crash report the panic hook just wrote, once per run, unless the user
 /// switched crash questions off or a dialog is already open.
-pub fn check_worker_panics(app: &mut EditorApp) {
+pub fn check_worker_panics(settings: &crate::settings::Settings, report: &mut ReportDialog) {
     let n = void_media::guard::panic_count();
-    if n == app.windows.report.seen_panics {
+    if n == report.seen_panics {
         return;
     }
-    app.windows.report.seen_panics = n;
-    if app.windows.report.offered_live || app.windows.report.open || !app.settings.crash_ask {
+    report.seen_panics = n;
+    if report.offered_live || report.open || !settings.crash_ask {
         return;
     }
     let Some(dir) = crate::crash::dir() else { return };
     if let Some(newest) = crate::crash::pending(&dir).first()
-        && app.windows.report.open_crash(newest.clone())
+        && report.open_crash(newest.clone())
     {
-        app.windows.report.live = true;
-        app.windows.report.offered_live = true;
+        report.live = true;
+        report.offered_live = true;
     }
 }
 

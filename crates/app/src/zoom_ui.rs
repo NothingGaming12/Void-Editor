@@ -287,7 +287,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             (FocusMode::Draw { origin: snap.snap_point(frac(p, canvas)) }, tg)
         };
@@ -306,7 +306,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             let (edit, lines) = snapped(&block, &d, p, canvas, &snap);
             app.tools.guide_lines = if done { vec![] } else { lines };

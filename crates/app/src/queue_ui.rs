@@ -5,7 +5,6 @@
 //!
 //! The queue itself is [`void_engine::queue::RenderQueue`].
 
-use crate::app::EditorApp;
 use egui::{RichText, Vec2};
 use void_engine::queue::{JobId, JobStatus};
 
@@ -28,17 +27,23 @@ fn clock(d: std::time::Duration) -> String {
 }
 
 /// Show the window while `app.export.show_queue` is on.
-pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if !app.export.show_queue {
+pub fn show(
+    export: &mut crate::state::Exports,
+    opener: &crate::opener::Opener,
+    theme: &std::sync::Arc<crate::theme::Theme>,
+    status: &mut Option<String>,
+    ctx: &egui::Context,
+) {
+    if !export.show_queue {
         return;
     }
-    let theme = app.theme.clone();
+    let theme = theme.clone();
     let r = &theme.roles;
     let mut open = true;
     let mut acts: Vec<Act> = vec![];
     let (mut resume, mut discard, mut clear) = (false, false, false);
-    let held = app.export.queue.held();
-    let waiting = app.export.queue.waiting();
+    let held = export.queue.held();
+    let waiting = export.queue.waiting();
     egui::Window::new("Render queue")
         .open(&mut open)
         .default_size(Vec2::new(560.0, 320.0))
@@ -61,7 +66,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 });
                 ui.separator();
             }
-            if app.export.queue.is_empty() {
+            if export.queue.is_empty() {
                 crate::widgets::hint(
                     ui,
                     &theme,
@@ -73,7 +78,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ui,
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    for job in app.export.queue.jobs() {
+                    for job in export.queue.jobs() {
                         egui::Frame::new()
                             .fill(r.field)
                             .corner_radius(crate::style::RADIUS_SMALL)
@@ -87,42 +92,41 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(app.export.queue.jobs().iter().any(|j| j.status.finished()), egui::Button::new("Clear finished")).clicked() {
+                if ui.add_enabled(export.queue.jobs().iter().any(|j| j.status.finished()), egui::Button::new("Clear finished")).clicked() {
                     clear = true;
                 }
             });
         });
     if !open {
-        app.export.show_queue = false;
+        export.show_queue = false;
     }
     if resume {
-        app.export.queue.resume();
+        export.queue.resume();
     }
     if discard {
-        app.export.queue.discard_waiting();
+        export.queue.discard_waiting();
     }
     if clear {
-        app.export.queue.clear_finished();
+        export.queue.clear_finished();
     }
     for a in acts {
         match a {
-            Act::Cancel(id) => app.export.queue.cancel(id),
+            Act::Cancel(id) => export.queue.cancel(id),
             Act::Retry(id) => {
-                if !app.export.queue.retry(id) {
-                    app.status = Some("That job can't be retried: its snapshot is gone".into());
+                if !export.queue.retry(id) {
+                    *status = Some("That job can't be retried: its snapshot is gone".into());
                 }
             }
-            Act::Remove(id) => app.export.queue.remove(id),
+            Act::Remove(id) => export.queue.remove(id),
             Act::Open(id) => {
-                if let Some(dir) =
-                    app.export.queue.job(id).and_then(|j| j.settings.path.parent().map(|p| p.to_path_buf()))
+                if let Some(dir) = export.queue.job(id).and_then(|j| j.settings.path.parent().map(|p| p.to_path_buf()))
                 {
-                    app.opener.open_folder(&dir);
+                    opener.open_folder(&dir);
                 }
             }
         }
     }
-    if app.export.queue.running() {
+    if export.queue.running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 }

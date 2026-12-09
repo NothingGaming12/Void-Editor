@@ -312,7 +312,7 @@ pub fn interact(
         let snap = Snapper::new(
             crate::preview_handles::guide_targets(app, project, t, Some(d.primary)),
             canvas,
-            crate::preview_handles::guides_on(app, ui),
+            crate::preview_handles::guides_on(&app.settings, ui),
         );
         let (points, lines) = dragged(&d, p, canvas, &snap);
         let mut edited = app.project.clone();

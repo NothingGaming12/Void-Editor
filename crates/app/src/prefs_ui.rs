@@ -659,11 +659,11 @@ fn gather_about() -> AboutInfo {
 }
 
 /// A cache folder of the Storage section.
-fn cache_path(app: &EditorApp, key: &str) -> Option<PathBuf> {
+fn cache_path(jobs: &crate::state::Background, key: &str) -> Option<PathBuf> {
     let cache = || dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
     Some(match key {
-        "cache_proxies" => app.jobs.proxies.cache_dir().to_path_buf(),
-        "cache_reverse" => app.jobs.reverse.cache_dir().to_path_buf(),
+        "cache_proxies" => jobs.proxies.cache_dir().to_path_buf(),
+        "cache_reverse" => jobs.reverse.cache_dir().to_path_buf(),
         "cache_peaks" => cache().join("peaks"),
         "cache_queue" => void_engine::queue::default_dir(),
         "cache_sounds" => cache().join("sounds"),
@@ -853,7 +853,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         filtered(&app.windows.prefs.query)
     };
     let dirs: Vec<(&'static str, PathBuf)> = if shown.iter().any(|i| i.section == Section::Storage) {
-        ITEMS.iter().filter_map(|i| cache_path(app, i.key).map(|d| (i.key, d))).collect()
+        ITEMS.iter().filter_map(|i| cache_path(&app.jobs, i.key).map(|d| (i.key, d))).collect()
     } else {
         vec![]
     };
@@ -1262,7 +1262,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "decoder" => {
-            if let Some(v) = backend_choice(app, ui, theme, &s.decoder) {
+            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.decoder) {
                 change(app, &ctx, |s| s.decoder = v);
             }
         }
@@ -1390,7 +1390,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "export_encoder" => {
-            if let Some(v) = backend_choice(app, ui, theme, &s.export_encoder) {
+            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.export_encoder) {
                 change(app, &ctx, |s| s.export_encoder = v);
             }
         }
@@ -1553,7 +1553,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
             let size = Vec2::new(ui.available_width(), (ui.available_height() - 110.0).clamp(160.0, PREFS_SIZE.y));
             app.windows.shortcuts.editor(ui, &mut app.keymap, theme, size);
         }
-        "caption_models" => models(app, ui, theme),
+        "caption_models" => models(&mut app.windows.captions, ui, theme),
         "hw_detect" => hardware(app, ui, theme),
         "privacy" => privacy(app, ui, theme),
         "about" => about(app, ui, theme),
@@ -1564,7 +1564,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
 /// Auto / VAAPI / NVIDIA (experimental) / Software for decoding or
 /// encoding, with the experimental warning and a bug-report button when
 /// NVIDIA is picked. Returns the new settings value when changed.
-fn backend_choice(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, current: &str) -> Option<String> {
+fn backend_choice(opener: &crate::opener::Opener, ui: &mut egui::Ui, theme: &Theme, current: &str) -> Option<String> {
     use void_media::backend::{Backend, Choice, EXPERIMENTAL_NOTE};
     let r = &theme.roles;
     let mut v = Choice::parse(current);
@@ -1576,7 +1576,7 @@ fn backend_choice(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, current
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(EXPERIMENTAL_NOTE).size(crate::style::TEXT_SMALL).color(r.warning));
                     if ui.small_button("Report a bug").on_hover_text(void_media::backend::BUG_REPORT_URL).clicked() {
-                        app.opener.open_url(void_media::backend::BUG_REPORT_URL);
+                        opener.open_url(void_media::backend::BUG_REPORT_URL);
                     }
                 });
             }
@@ -1675,13 +1675,13 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
 }
 
 /// Captions > Models: every model with its size, Download / Delete.
-fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, theme: &Theme) {
     use void_captions::Model;
     use void_captions::model::ModelState;
     let r = &theme.roles;
     crate::widgets::section(ui, theme, "Models");
-    if app.windows.captions.installed.is_empty() {
-        app.windows.captions.refresh_models();
+    if captions.installed.is_empty() {
+        captions.refresh_models();
     }
     let mut download = None;
     let mut remove = None;
@@ -1697,7 +1697,7 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             );
             ui.label(RichText::new(m.note()).size(crate::style::TEXT_SMALL).color(r.text_hint));
             ui.horizontal(|ui| {
-                let d = &app.windows.captions;
+                let d = &captions;
                 if let Some(dl) = d.download.as_ref().filter(|dl| dl.model == m) {
                     if let ModelState::Downloading { done, total } = dl.state() {
                         let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
@@ -1715,7 +1715,7 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
                         download = Some(m);
                     }
                     if ui.small_button("Not now").clicked() {
-                        app.windows.captions.confirm = None;
+                        captions.confirm = None;
                     }
                 } else if ui
                     .add_enabled(d.download.is_none(), egui::Button::new("Download…").small())
@@ -1733,11 +1733,11 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         theme,
         "Downloading a model is the only time the program uses the network; transcription runs offline.",
     );
-    if let Some(e) = &app.windows.captions.error {
+    if let Some(e) = &captions.error {
         ui.label(RichText::new(e).size(crate::style::TEXT_SMALL).color(r.danger));
     }
     ui.add_space(crate::style::S8);
-    let d = &mut app.windows.captions;
+    let d = captions;
     if let Some(m) = confirm {
         d.confirm = Some(m);
     }
@@ -1761,7 +1761,7 @@ fn models(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
 /// One Storage row: what it is, its size, Clear and Open folder.
 fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item, key: &str) {
     let r = &theme.roles;
-    let path = cache_path(app, key);
+    let path = cache_path(&app.jobs, key);
     let (size, note) = match key {
         "cache_thumbs" => (
             format!("{} sources", app.project.sources.len()),
@@ -1886,7 +1886,7 @@ fn clear_cache(app: &mut EditorApp, key: &str) {
             app.export.queue.clear_finished();
             Ok(())
         }
-        other => match cache_path(app, other) {
+        other => match cache_path(&app.jobs, other) {
             Some(dir) => clear_dir(&dir),
             None => Ok(()),
         },

@@ -43,14 +43,14 @@ fn media_info(s: &void_core::Source) -> String {
 
 /// A 64×36 thumbnail: a frame for video (early in the clip), the picture for
 /// images, a speaker for audio files.
-fn media_thumb(ui: &mut egui::Ui, app: &EditorApp, s: &void_core::Source) {
-    let r = &app.theme.roles;
+fn media_thumb(ui: &mut egui::Ui, theme: &crate::theme::Theme, jobs: &crate::state::Background, s: &void_core::Source) {
+    let r = &theme.roles;
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(64.0, 36.0), Sense::hover());
     ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, r.letterbox);
     match &s.video {
         Some(v) => {
             let at = if v.kind == void_core::VideoKind::Video { Time(s.duration.0 / 16) } else { Time::ZERO };
-            if let Some(tex) = app.jobs.thumbs.nearest(s.id, at) {
+            if let Some(tex) = jobs.thumbs.nearest(s.id, at) {
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
                 ui.painter().image(tex, rect, uv, crate::theme::NO_TINT);
             }
@@ -71,7 +71,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
         app.panels.sounds.tab = tab;
         if tab == MediaTab::Media {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let import = || tip(app, "Import media", Action::Import);
+                let import = || tip(&app.keymap, "Import media", Action::Import);
                 if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked() {
                     app.open_import_dialog();
                 }
@@ -111,7 +111,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                     .dnd_drag_source(id, s.id, |ui| {
                         ui.set_width(ui.available_width() - trash_w - ui.spacing().item_spacing.x);
                         ui.horizontal(|ui| {
-                            media_thumb(ui, app, s);
+                            media_thumb(ui, &app.theme, &app.jobs, s);
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.add(egui::Label::new(RichText::new(&s.name).color(r.text)).truncate());
@@ -612,8 +612,8 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     p.set_transform(clip.id, nt);
                     // Dragging X / Y snaps to the smart guides like a drag on the preview.
                     if (dragging[0] || dragging[1])
-                        && crate::preview_handles::guides_on(app, ui)
-                        && let Some(r) = crate::preview_handles::visible_frac(app, &p, clip.id)
+                        && crate::preview_handles::guides_on(&app.settings, ui)
+                        && let Some(r) = crate::preview_handles::visible_frac(&app.player, &p, clip.id)
                     {
                         let at = app.player.position();
                         let targets = crate::preview_handles::guide_targets(app, &project, at, Some(clip.id));
@@ -655,7 +655,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                 if ui
                     .small_button("All settings…")
                     .on_hover_text(tip(
-                        app,
+                        &app.keymap,
                         "Every setting, in the Preferences window",
                         crate::keymap::Action::Preferences,
                     ))
@@ -706,7 +706,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             crate::widgets::hint(
                 ui,
                 &theme,
-                format!("Used while scrubbing. Cache: {:.1} GB", proxy_cache_bytes(app, ui) as f64 / 1e9),
+                format!("Used while scrubbing. Cache: {:.1} GB", proxy_cache_bytes(&app.jobs, ui) as f64 / 1e9),
             );
             if chosen != current {
                 app.set_proxy_resolution(chosen);
@@ -717,7 +717,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
 
 /// Size of the proxy cache on disk. Listing the folder costs about 0.1 ms, so
 /// the number is refreshed once a second, not on every frame.
-fn proxy_cache_bytes(app: &EditorApp, ui: &egui::Ui) -> u64 {
+fn proxy_cache_bytes(jobs: &crate::state::Background, ui: &egui::Ui) -> u64 {
     let id = egui::Id::unique("proxy-cache-bytes");
     let now = ui.input(|i| i.time);
     if let Some((at, bytes)) = ui.data(|d| d.get_temp::<(f64, u64)>(id))
@@ -725,24 +725,24 @@ fn proxy_cache_bytes(app: &EditorApp, ui: &egui::Ui) -> u64 {
     {
         return bytes;
     }
-    let bytes = app.jobs.proxies.cache_bytes();
+    let bytes = jobs.proxies.cache_bytes();
     ui.data_mut(|d| d.insert_temp(id, (now, bytes)));
     bytes
 }
 
 /// "Split at playhead (S)": a tooltip with the action's first key binding.
 /// Tooltip of the Bleep button: both of its shortcuts.
-pub(crate) fn bleep_tip(app: &EditorApp) -> String {
+pub(crate) fn bleep_tip(keymap: &crate::keymap::Keymap) -> String {
     use crate::keymap::Action;
     format!(
         "{}; {}",
-        tip(app, "Add a bleep tone at the playhead", Action::AddBleep),
-        tip(app, "bleep the selection", Action::BleepSelection)
+        tip(keymap, "Add a bleep tone at the playhead", Action::AddBleep),
+        tip(keymap, "bleep the selection", Action::BleepSelection)
     )
 }
 
-pub(crate) fn tip(app: &EditorApp, text: &str, action: crate::keymap::Action) -> String {
-    match app.keymap.bindings(action).first() {
+pub(crate) fn tip(keymap: &crate::keymap::Keymap, text: &str, action: crate::keymap::Action) -> String {
+    match keymap.bindings(action).first() {
         Some(b) => format!("{text} ({})", b.label()),
         None => text.to_string(),
     }
@@ -923,7 +923,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             let export = crate::widgets::primary_button(ui, &theme, text);
             app.windows.onboarding.rects.export = Some(export.rect);
             let export = export.on_hover_ui(|ui| {
-                ui.label(tip(app, "Export the timeline", Action::Export));
+                ui.label(tip(&app.keymap, "Export the timeline", Action::Export));
             });
             if export.clicked() {
                 run = Some(Action::Export);
@@ -976,7 +976,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::RippleDelete, "Ripple delete (closes the gap)", Action::RippleDelete),
         ];
         for (icon, text, action) in tools {
-            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
+            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
                 run = Some(action);
             }
         }
@@ -988,7 +988,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::Shake, "Add a shake block (impact) at the playhead", Action::AddShake),
         ];
         for (icon, text, action) in add {
-            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
+            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
                 run = Some(action);
             }
         }
@@ -1002,11 +1002,11 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::Silence, "Remove silence from audio", Action::RemoveSilence),
         ];
         for (icon, text, action) in make {
-            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
+            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
                 run = Some(action);
             }
         }
-        if icon_button(ui, &theme, Icon::Bleep, || bleep_tip(app)).clicked() {
+        if icon_button(ui, &theme, Icon::Bleep, || bleep_tip(&app.keymap)).clicked() {
             run = Some(Action::AddBleep);
         }
     });
@@ -1026,7 +1026,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             (Icon::NextEdit, "Next edit point", Action::NextEdit),
         ];
         for (icon, text, action) in buttons {
-            if icon_button(ui, &theme, icon, || tip(app, text, action)).clicked() {
+            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
                 run = Some(action);
             }
         }
@@ -1052,28 +1052,31 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.ctx().request_repaint();
         }
         ui.add_space(crate::style::S6);
-        if icon_button(ui, &theme, Icon::Keyboard, || tip(app, "Keyboard shortcuts", Action::CheatSheet)).clicked() {
+        if icon_button(ui, &theme, Icon::Keyboard, || tip(&app.keymap, "Keyboard shortcuts", Action::CheatSheet))
+            .clicked()
+        {
             run = Some(Action::CheatSheet);
         }
         gap(ui);
-        let scrub = || tip(app, "Play audio snippets while scrubbing", Action::ToggleAudioScrub);
+        let scrub = || tip(&app.keymap, "Play audio snippets while scrubbing", Action::ToggleAudioScrub);
         if icon_toggle(ui, &theme, Icon::Audio, app.player.audio_scrub(), scrub).clicked() {
             run = Some(Action::ToggleAudioScrub);
         }
-        let proxies = || tip(app, "Use proxies for playback and scrubbing", Action::ToggleProxies);
+        let proxies = || tip(&app.keymap, "Use proxies for playback and scrubbing", Action::ToggleProxies);
         if icon_toggle(ui, &theme, Icon::Proxy, app.jobs.use_proxies, proxies).clicked() {
             run = Some(Action::ToggleProxies);
         }
-        if icon_toggle(ui, &theme, Icon::Snap, app.view.snapping, || tip(app, "Snapping", Action::ToggleSnap)).clicked()
+        if icon_toggle(ui, &theme, Icon::Snap, app.view.snapping, || tip(&app.keymap, "Snapping", Action::ToggleSnap))
+            .clicked()
         {
             run = Some(Action::ToggleSnap);
         }
-        let guides = || tip(app, "Smart guides on the preview (hold Alt to skip)", Action::ToggleGuides);
+        let guides = || tip(&app.keymap, "Smart guides on the preview (hold Alt to skip)", Action::ToggleGuides);
         if icon_toggle(ui, &theme, Icon::Guides, app.settings.smart_guides, guides).clicked() {
             run = Some(Action::ToggleGuides);
         }
         gap(ui);
-        if icon_button(ui, &theme, Icon::Fit, || tip(app, "Fit the timeline", Action::ZoomFit)).clicked() {
+        if icon_button(ui, &theme, Icon::Fit, || tip(&app.keymap, "Fit the timeline", Action::ZoomFit)).clicked() {
             run = Some(Action::ZoomFit);
         }
     });
@@ -1106,7 +1109,7 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     app.opener.open_url(&release.url);
                 }
             }
-            if let Some(line) = proxy_summary(app) {
+            if let Some(line) = proxy_summary(&app.project, &app.jobs) {
                 ui.label(small(line, r.proxy_building));
             }
             if let Some(line) = app.export.queue.chip() {
@@ -1119,7 +1122,7 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                 }
             }
-            if let Some(line) = crate::export_ui::status_line(app) {
+            if let Some(line) = crate::export_ui::status_line(&app.export) {
                 if ui.link(small(line, r.accent)).on_hover_text("Show export").clicked() {
                     app.export.dialog.open = true;
                 }
@@ -1137,11 +1140,11 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
 }
 
 /// "proxies 42%" while any proxy is being built or waits its turn.
-fn proxy_summary(app: &EditorApp) -> Option<String> {
+fn proxy_summary(project: &void_core::Project, jobs: &crate::state::Background) -> Option<String> {
     use void_engine::ProxyStatus;
     let (mut building, mut waiting) = (None, 0);
-    for s in &app.project.sources {
-        match app.jobs.proxies.status(s.id) {
+    for s in &project.sources {
+        match jobs.proxies.status(s.id) {
             Some(ProxyStatus::Building(p)) => building = Some(p),
             Some(ProxyStatus::Queued) => waiting += 1,
             _ => {}

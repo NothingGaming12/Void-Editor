@@ -385,7 +385,7 @@ impl EditorApp {
                 self.remember_export_settings();
             }
             Purpose::FramePng(at) => crate::frames::write_frame(self, &first, at, ctx),
-            Purpose::Chapters => crate::markers_ui::write_chapters(self, &first),
+            Purpose::Chapters => crate::markers_ui::write_chapters(&self.project, &mut self.status, &first),
             Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
             Purpose::ProjectFolder => self.windows.new_project.set_folder(&first),
             Purpose::ProjectsFolder => {

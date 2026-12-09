@@ -179,7 +179,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             let origin = snap.snap_point(frac(p, canvas)).map(|v| v.clamp(0.0, 1.0));
             drag(block.regions.len(), RegionMode::Draw { origin })
@@ -197,7 +197,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             let snap = crate::guides::Snapper::new(
                 crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
                 canvas,
-                crate::preview_handles::guides_on(app, ui),
+                crate::preview_handles::guides_on(&app.settings, ui),
             );
             let (rect, lines) = snapped(&d, p, canvas, &snap);
             app.tools.guide_lines = if done { vec![] } else { lines };

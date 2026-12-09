@@ -40,6 +40,7 @@ mod opener;
 mod panels;
 mod pixels;
 mod prefs_ui;
+mod preview;
 mod preview_handles;
 mod queue_ui;
 mod ramp_ui;
