@@ -105,6 +105,9 @@ struct StoredSettings {
     width: u32,
     height: u32,
     fps: i64,
+    /// `fps` × 1000/1001 (see [`Preset::ntsc`]); absent in older indexes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ntsc: bool,
     preset_kbps: (u32, u32),
     codec: String,
     bitrate_kbps: u32,
@@ -134,6 +137,7 @@ impl StoredSettings {
             width: s.preset.width,
             height: s.preset.height,
             fps: s.preset.fps,
+            ntsc: s.preset.ntsc,
             preset_kbps: s.preset.bitrate_kbps,
             codec: s.codec.id().into(),
             bitrate_kbps: s.bitrate_kbps,
@@ -163,6 +167,7 @@ impl StoredSettings {
                 width: self.width,
                 height: self.height,
                 fps: self.fps,
+                ntsc: self.ntsc,
                 bitrate_kbps: self.preset_kbps,
             },
             codec: Codec::parse(&self.codec),
@@ -568,6 +573,22 @@ pub fn container_of(path: &Path) -> Option<Container> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_settings_keep_an_ntsc_rate_and_old_files_are_whole() {
+        let s = ExportSettings {
+            preset: Preset::matching_rate(1920, 1080, void_core::Rational::new(60000, 1001)),
+            ..Default::default()
+        };
+        let text = ron::to_string(&StoredSettings::of(&s)).unwrap();
+        let back: StoredSettings = ron::from_str(&text).unwrap();
+        assert_eq!(back.settings().preset.rate(), void_core::Rational::new(60000, 1001));
+        // A whole rate writes nothing new (older builds read it as before).
+        let whole = ron::to_string(&StoredSettings::of(&ExportSettings::default())).unwrap();
+        assert!(!whole.contains("ntsc"), "{whole}");
+        let back: StoredSettings = ron::from_str(&whole).unwrap();
+        assert_eq!(back.settings().preset.rate(), void_core::Rational::new(60, 1));
+    }
 
     #[test]
     fn stored_settings_keep_the_blurred_bars_and_old_files_have_none() {

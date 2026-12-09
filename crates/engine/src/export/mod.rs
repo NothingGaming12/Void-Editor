@@ -37,6 +37,7 @@ pub use plan::{apply_fit, audio_stream_count, estimate_size, export_range, fit_i
 pub use process::{cleanup_stale, encoder_label, partial_path, vaapi_works};
 pub use settings::{
     AUDIO_RATE, AudioFormat, Codec, Container, ExportSettings, Framing, Preset, Quality, RateMode, even_dim,
+    parse_rate, rate_label, rate_of, split_rate,
 };
 pub use video::{FrameImage, render_frame, render_frame_with};
 
@@ -51,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use void_core::{Project, Rational, Time};
+use void_core::{Project, Time};
 use void_media::backend as hw;
 
 /// Write `text` as the chapters file of the finished export `output`:
@@ -241,7 +242,7 @@ fn run(
     if end <= start {
         bail!("nothing to export (empty range)");
     }
-    let fps = Rational::new(s.preset.fps, 1);
+    let fps = s.preset.rate();
     let total = if s.audio_only { 0 } else { (end - start).to_frame(fps) as u64 };
     {
         let mut p = progress.lock();
@@ -293,7 +294,7 @@ fn run(
                     audio = Some((range, files));
                 }
                 let files = &audio.as_ref().expect("rendered above").1;
-                let total = (range.1 - range.0).to_frame(Rational::new(fs.preset.fps, 1)) as u64;
+                let total = (range.1 - range.0).to_frame(fs.preset.rate()) as u64;
                 progress.lock().frames_total = total;
                 encode_video_file(
                     project,

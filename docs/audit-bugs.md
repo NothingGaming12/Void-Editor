@@ -32,7 +32,7 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 9 | Two instances share the render queue, export registry and atomic-write temp names without locking **(fixed, #52)** | S2 | Low | M | Reading |
 | 10 | VFR / mis-reported `avg_frame_rate` drives frame maths (held frames, reverse ranges, proxies) **(fixed, fix-bug-batch-2)** | S2 | Medium for phone/screen captures | M–L | Verified (tool) for the bad rate; effect from reading |
 | 11 | Odd output sizes give a wrong NV12 layout (`w/2` vs FFmpeg's `ceil`) **(fixed, #51)** | S2 | Very low (hand-edited sizes only) | S | Reading |
-| 12 | Export frame rate is an integer everywhere; a 29.97/23.976 project exports at 30/24 | S2 | Low (New Project only offers integers) | M | Reading |
+| 12 | Export frame rate is an integer everywhere; a 29.97/23.976 project exports at 30/24 **(fixed, fix-bug-batch-2)** | S2 | Low (New Project only offers integers) | M | Reading |
 | 13 | NaN/inf in floats (hand-edited files, zero-size preview) pass every `clamped()` **(fixed, #51)** | S3 | Very low | S | Reading |
 | 14 | Background results land in the next project after Open/Close (speech, file-dialog answers) **(fixed, #52)** | S3 | Low | S | Reading |
 | 15 | Chapters `.txt` is written when the export *starts* and silently overwrites `<name>.txt` **(fixed, #52)** | S4 | Medium (whenever chapters are on) | S | Reading |
@@ -140,6 +140,7 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 - **Where:** `Preset.fps: i64` (`export.rs:252`), `export_ui.rs:350/1147` rounds the project rate, and `export_range` uses `Rational::new(fps, 1)`.
 - **Effect:** a 30000/1001 project (v1 files, hand edits, a future NTSC option) exports at 30 fps. Audio and length stay right, but the file isn't 29.97, and frame sampling drifts against the preview's frame grid by one frame every ~33 s.
 - **Fix (M):** make `Preset.fps` a `Rational` (serde-compatible: accept an integer). Until then, refuse fractional project rates in `repair()` with a clear message.
+- **Fixed (fix-bug-batch-2):** NTSC rates (x000/1001) end to end: `Preset::ntsc` and `Preset::rate()`, `-r 30000/1001` to the encoder, range snapping and frame totals on the exact grid, the size-limit planner keeps NTSC (59.94 halves to 29.97), the queue stores the flag, and the export dialog, Preferences and New Project / Project Settings offer 23.976, 29.97, 59.94 and 119.88. Other fractional project rates still round (no real video rate needs them). No `.void` change. See `docs/history/export.md`. Tests: `crates/engine/tests/containers.rs::an_ntsc_project_exports_at_its_exact_rate` (r_frame_rate 30000/1001, exact frame count and audio length, MP4 and MKV, x264 and VAAPI), plus unit tests in `export::settings`, `export::plan`, `export::process`, `queue`, `export_ui` and `new_project`.
 
 ### 13. NaN and infinity pass the clamps (S3, reading)
 **Fixed in [#51](https://github.com/NothingGaming12/Void-Editor/pull/51)** (`fix-load-robustness`): see `crates/core/src/repair.rs` and `crates/core/tests/robustness.rs`. The text below is the original finding.

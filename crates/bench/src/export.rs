@@ -39,7 +39,8 @@ pub struct ExportOpts {
     pub cbr: bool,
     /// Output size `WxH` and frame rate overriding the preset.
     pub size: Option<String>,
-    pub fps: Option<i64>,
+    /// (rate, NTSC): `--fps 60`, `--fps 29.97`, `--fps 30000/1001`.
+    pub fps: Option<(i64, bool)>,
     /// Fit under this many MB (`void_engine::size_fit`).
     pub size_mb: Option<f64>,
 }
@@ -125,9 +126,10 @@ pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
     let project = build_project(files, o.long, o.mute_a1)?;
     let mut p = preset(o.preset.as_deref());
     if let Some((w, h)) = o.size.as_deref().and_then(|s| s.split_once('x')) {
-        p = Preset::matching(w.parse()?, h.parse()?, o.fps.unwrap_or(p.fps));
-    } else if let Some(fps) = o.fps {
-        p = Preset::matching(p.width, p.height, fps);
+        let (fps, ntsc) = o.fps.unwrap_or((p.fps, p.ntsc));
+        p = Preset { ntsc, ..Preset::matching(w.parse()?, h.parse()?, fps) };
+    } else if let Some((fps, ntsc)) = o.fps {
+        p = Preset { ntsc, ..Preset::matching(p.width, p.height, fps) };
     }
     let codec = Codec::parse(o.codec.as_deref().unwrap_or("h264"));
     let audio_only =
@@ -346,7 +348,7 @@ fn diff(a: &[u8], b: &[u8]) -> (f64, u8, f64, f64) {
 
 fn verify(project: &Project, s: &ExportSettings, out: &Path, samples: usize) -> Result<()> {
     let (start, end) = export::export_range(project, s);
-    let fps = Rational::new(s.preset.fps, 1);
+    let fps = s.preset.rate();
     let expected = (end - start).to_frame(fps);
     let size = std::fs::metadata(out)?.len();
     println!("  file: {} ({:.1} MB)", out.display(), size as f64 / 1e6);
@@ -376,7 +378,7 @@ fn verify(project: &Project, s: &ExportSettings, out: &Path, samples: usize) -> 
     println!(
         "  frames: {n} exported, {expected} expected ({} timeline at {} fps) — {}; timestamp mismatches {bad_pts}",
         end - start,
-        s.preset.fps,
+        s.preset.rate_label(),
         if n == expected { "exact" } else { "MISMATCH" }
     );
 

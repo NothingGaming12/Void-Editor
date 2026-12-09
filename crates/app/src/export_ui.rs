@@ -44,7 +44,19 @@ fn base_name(name: &str) -> &str {
 }
 
 /// Frame rates offered besides "Match project".
-pub const FRAME_RATES: &[i64] = &[24, 25, 30, 50, 60, 120];
+/// The frame rate choices: (rate, NTSC: × 1000/1001), slowest first.
+pub const RATE_CHOICES: &[(i64, bool)] = &[
+    (24, true),
+    (24, false),
+    (25, false),
+    (30, true),
+    (30, false),
+    (50, false),
+    (60, true),
+    (60, false),
+    (120, true),
+    (120, false),
+];
 
 pub struct ExportDialog {
     pub open: bool,
@@ -57,6 +69,8 @@ pub struct ExportDialog {
     /// `None` = match the project.
     size: Option<(u32, u32)>,
     fps: Option<i64>,
+    /// The chosen `fps` is an NTSC rate (× 1000/1001: 30 is 29.97).
+    ntsc: bool,
     codec: Codec,
     /// Mbit/s; `None` = the default for the size, frame rate and codec.
     bitrate: Option<f32>,
@@ -146,6 +160,7 @@ impl Default for ExportDialog {
             quality: Quality::Balanced,
             size: None,
             fps: None,
+            ntsc: false,
             codec: Codec::H264,
             bitrate: None,
             rate_mode: RateMode::Vbr,
@@ -215,7 +230,7 @@ impl ExportDialog {
             simple: self.simple,
             quality: self.quality.key().into(),
             resolution: self.size.map_or("match".into(), |(w, h)| format!("{w}x{h}")),
-            fps: self.fps.map_or("match".into(), |f| f.to_string()),
+            fps: self.fps.map_or("match".into(), |f| void_engine::export::rate_label(f, self.ntsc)),
             rate_mode: if self.rate_mode == RateMode::Cbr { "cbr" } else { "vbr" }.into(),
             container: self.container.ext().into(),
             audio_codec: self.audio_codec.key().into(),
@@ -262,7 +277,9 @@ impl ExportDialog {
                 self.size = Some((ew, eh));
             }
         }
-        self.fps = p.fps.parse().ok().or(legacy.map(|(_, fps)| fps)).filter(|f| *f > 0);
+        let parsed = void_engine::export::parse_rate(&p.fps);
+        self.fps = parsed.map(|(f, _)| f).or(legacy.map(|(_, fps)| fps)).filter(|f| *f > 0);
+        self.ntsc = parsed.is_some_and(|(_, ntsc)| ntsc);
         self.codec = Codec::parse(&p.codec);
         self.bitrate = p.bitrate_mbps;
         self.use_marks = p.use_marks;
@@ -362,10 +379,14 @@ impl ExportDialog {
     }
 
     /// Output size, frame rate and the bitrate that goes with them.
+    /// "Match project" keeps an NTSC project rate (29.97) exact; other
+    /// fractional rates round to whole frames per second.
     fn output(&self, project: &void_core::Project) -> Preset {
-        let project_fps = (project.frame_rate.num as f64 / project.frame_rate.den.max(1) as f64).round() as i64;
         let (w, h) = self.size.unwrap_or((project.width, project.height));
-        Preset::matching(w, h, self.fps.unwrap_or(project_fps))
+        match self.fps {
+            Some(fps) => Preset { ntsc: self.ntsc, ..Preset::matching(w, h, fps) },
+            None => Preset::matching_rate(w, h, project.frame_rate),
+        }
     }
 
     /// Video bitrate in Mbit/s as it will be encoded.
@@ -412,7 +433,7 @@ impl ExportDialog {
         }
         let mut s = self.settings(project, marks, default_name);
         let (w, h) = self.second_size(project);
-        s.preset = Preset::matching(w, h, s.preset.fps);
+        s.preset = s.preset.resized(w, h);
         s.bitrate_kbps = (self.mbps_with(&s.preset, self.dual_bitrate) * 1000.0).round() as u32;
         if self.dual_fit {
             s.framing = Framing::Fit;
@@ -670,7 +691,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             String::new()
         } else {
             let p = d.output(&project);
-            format!(" · {}×{} @ {} fps", p.width, p.height, p.fps)
+            format!(" · {}×{} @ {} fps", p.width, p.height, p.rate_label())
         };
         ui.horizontal(|ui| {
             ui.label(
@@ -1058,7 +1079,7 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
             d.dual_bitrate = None;
         }
         if !d.simple {
-            let preset = Preset::matching(w, h, d.output(project).fps);
+            let preset = d.output(project).resized(w, h);
             let mut mbps = d.mbps_with(&preset, d.dual_bitrate);
             if crate::widgets::field(
                 ui,
@@ -1155,7 +1176,7 @@ fn rounded_note(w: u32, h: u32, ew: u32, eh: u32) -> String {
 /// Resolution and frame rate dropdowns.
 fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, project: &void_core::Project) {
     let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
-    let before = (d.size, d.fps);
+    let before = (d.size, d.fps, d.ntsc);
     label(ui, "Resolution");
     let match_label = format!("Match project ({}×{})", project.width, project.height);
     let current = match d.size {
@@ -1176,17 +1197,19 @@ fn size_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, p
     }
 
     label(ui, "Frame rate");
-    let project_fps = (project.frame_rate.num as f64 / project.frame_rate.den.max(1) as f64).round() as i64;
-    let match_label = format!("Match project ({project_fps} fps)");
-    let current = d.fps.map_or(match_label.clone(), |f| format!("{f} fps"));
+    let (project_fps, project_ntsc) = void_engine::export::split_rate(project.frame_rate);
+    let match_label = format!("Match project ({} fps)", void_engine::export::rate_label(project_fps, project_ntsc));
+    let mut choice = d.fps.map(|f| (f, d.ntsc));
+    let current = choice.map_or(match_label.clone(), |(f, n)| format!("{} fps", void_engine::export::rate_label(f, n)));
     egui::ComboBox::from_id_salt("fps").selected_text(current).width(240.0).show_ui(ui, |ui| {
-        ui.selectable_value(&mut d.fps, None, match_label);
-        for f in FRAME_RATES {
-            ui.selectable_value(&mut d.fps, Some(*f), format!("{f} fps"));
+        ui.selectable_value(&mut choice, None, match_label);
+        for &(f, n) in RATE_CHOICES {
+            ui.selectable_value(&mut choice, Some((f, n)), format!("{} fps", void_engine::export::rate_label(f, n)));
         }
     });
+    (d.fps, d.ntsc) = (choice.map(|(f, _)| f), choice.is_some_and(|(_, n)| n));
     ui.end_row();
-    if (d.size, d.fps) != before {
+    if (d.size, d.fps, d.ntsc) != before {
         d.size_note = None;
         d.bitrate = None; // back to the default for the new size
     }
@@ -1353,6 +1376,30 @@ mod tests {
         assert_eq!(s.path.file_name().unwrap(), "clip.mp4");
         assert_eq!(s.audio_format, AudioFormat::Aac);
         assert!(!s.audio_only);
+    }
+
+    #[test]
+    fn ntsc_rates_match_the_project_and_round_trip_through_the_settings() {
+        let ntsc = void_core::Rational::new(30000, 1001);
+        let p = Project::new(ntsc, 1920, 1080);
+        // Match project: exactly 29.97 (was 30).
+        let d = ExportDialog::default();
+        let s = d.settings(&p, None, "x");
+        assert_eq!(s.preset.rate(), ntsc);
+        // The second version keeps it.
+        let mut dual = ExportDialog::default();
+        dual.dual = true;
+        assert_eq!(dual.second_settings(&p, None, "x").unwrap().preset.rate(), ntsc);
+        // An explicit 59.94 survives the settings file.
+        let mut d = ExportDialog::default();
+        (d.fps, d.ntsc) = (Some(60), true);
+        assert_eq!(d.prefs().fps, "59.94");
+        let back = ExportDialog::from_prefs(&d.prefs());
+        assert_eq!(back.settings(&project(), None, "x").preset.rate(), void_core::Rational::new(60000, 1001));
+        // Whole rates are written as before.
+        d.ntsc = false;
+        assert_eq!(d.prefs().fps, "60");
+        assert!(!ExportDialog::from_prefs(&d.prefs()).ntsc);
     }
 
     #[test]

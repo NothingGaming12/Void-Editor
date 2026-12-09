@@ -204,7 +204,10 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, b
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd.args(be.device_args());
     // Video from our pipe: NV12 already BT.709 limited range.
-    cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s", &format!("{w}x{h}"), "-r", &fps.to_string()]);
+    // An NTSC rate as its exact fraction (30000/1001); a whole one as before.
+    let rate = s.preset.rate();
+    let rate = if s.preset.ntsc { format!("{}/{}", rate.num, rate.den) } else { fps.to_string() };
+    cmd.args(["-f", "rawvideo", "-pix_fmt", "nv12", "-s", &format!("{w}x{h}"), "-r", &rate]);
     cmd.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
     cmd.args(["-i", "pipe:0"]);
     for (path, _) in audio {
@@ -302,6 +305,18 @@ mod tests {
         unregister(&partial);
         assert!(!listed());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ntsc_rate_reaches_the_encoder_as_a_fraction() {
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let s = ExportSettings {
+            path: "x.mp4".into(),
+            preset: Preset::matching_rate(1920, 1080, void_core::Rational::new(30000, 1001)),
+            ..Default::default()
+        };
+        let args = args_of(&ffmpeg_command(&s, &audio, Path::new("x.partial.mp4"), Backend::Software));
+        assert!(has(&args, ["-r", "30000/1001"]), "{args:?}");
     }
 
     #[test]

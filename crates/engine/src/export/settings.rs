@@ -2,7 +2,7 @@
 //! presets, framing and [`ExportSettings`] itself.
 
 use std::path::PathBuf;
-use void_core::Time;
+use void_core::{Rational, Time};
 
 /// Audio sample rate of exports.
 pub const AUDIO_RATE: u32 = 48_000;
@@ -227,7 +227,11 @@ pub struct Preset {
     pub name: &'static str,
     pub width: u32,
     pub height: u32,
+    /// Frames per second, whole (60), or the nominal rate of an NTSC one
+    /// (`ntsc`: 60 = 59.94).
     pub fps: i64,
+    /// The rate is `fps` × 1000/1001: 23.976, 29.97, 59.94, 119.88 ([`Preset::rate`]).
+    pub ntsc: bool,
     /// Default video bitrate / cap (kbit/s) per codec: (H.264, HEVC).
     pub bitrate_kbps: (u32, u32),
 }
@@ -235,19 +239,26 @@ pub struct Preset {
 impl Preset {
     /// YouTube 1080p60: 2× YouTube's 12 Mbit/s upload recommendation, so the
     /// upload isn't the quality bottleneck before YouTube re-encodes.
-    pub const YOUTUBE_1080P60: Preset =
-        Preset { name: "YouTube 1080p60", width: 1920, height: 1080, fps: 60, bitrate_kbps: (24_000, 16_000) };
+    pub const YOUTUBE_1080P60: Preset = Preset {
+        name: "YouTube 1080p60",
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        ntsc: false,
+        bitrate_kbps: (24_000, 16_000),
+    };
     /// Shorts / TikTok: 1080×1920 vertical, same pixel rate as 1080p60.
     pub const SHORTS_1080X1920: Preset = Preset {
         name: "YouTube Shorts 1080×1920 60 fps",
         width: 1080,
         height: 1920,
         fps: 60,
+        ntsc: false,
         bitrate_kbps: (24_000, 16_000),
     };
     /// 1080p120: twice the frames, ~1.7× the bitrate (inter-frame redundancy rises with fps).
     pub const P1080_120: Preset =
-        Preset { name: "1080p120", width: 1920, height: 1080, fps: 120, bitrate_kbps: (40_000, 28_000) };
+        Preset { name: "1080p120", width: 1920, height: 1080, fps: 120, ntsc: false, bitrate_kbps: (40_000, 28_000) };
 
     pub const ALL: [Preset; 3] = [Preset::YOUTUBE_1080P60, Preset::SHORTS_1080X1920, Preset::P1080_120];
     pub const MATCH_PROJECT: &'static str = "Match project";
@@ -263,8 +274,31 @@ impl Preset {
             width,
             height,
             fps: fps.max(1),
+            ntsc: false,
             bitrate_kbps: (kbps(24_000.0), kbps(16_000.0)),
         }
+    }
+
+    /// [`Preset::matching`] at a rational rate: an NTSC rate (x000/1001)
+    /// exactly, any other one rounded to whole frames per second.
+    pub fn matching_rate(width: u32, height: u32, rate: Rational) -> Preset {
+        let (fps, ntsc) = split_rate(rate);
+        Preset { ntsc, ..Preset::matching(width, height, fps) }
+    }
+
+    /// This rate at another size (the bitrate follows the size).
+    pub fn resized(&self, width: u32, height: u32) -> Preset {
+        Preset { ntsc: self.ntsc, ..Preset::matching(width, height, self.fps) }
+    }
+
+    /// The exact frame rate.
+    pub fn rate(&self) -> Rational {
+        rate_of(self.fps, self.ntsc)
+    }
+
+    /// The rate for people and settings files: "60", "29.97", "23.976".
+    pub fn rate_label(&self) -> String {
+        rate_label(self.fps, self.ntsc)
     }
 
     pub fn default_kbps(&self, codec: Codec) -> u32 {
@@ -275,6 +309,48 @@ impl Preset {
             Codec::Hevc | Codec::Av1 => self.bitrate_kbps.1,
         }
     }
+}
+
+/// The frame rate `fps`, × 1000/1001 when `ntsc`.
+pub fn rate_of(fps: i64, ntsc: bool) -> Rational {
+    if ntsc { Rational::new(fps * 1000, 1001) } else { Rational::new(fps, 1) }
+}
+
+/// A rate as (nominal whole rate, NTSC): 30000/1001 is (30, true), 60/1 is
+/// (60, false); any other fraction is rounded to whole frames per second.
+pub fn split_rate(rate: Rational) -> (i64, bool) {
+    let r = rate.reduced();
+    if r.den == 1001 && r.num % 1000 == 0 && r.num > 0 {
+        (r.num / 1000, true)
+    } else {
+        ((r.as_f64().round() as i64).clamp(1, 1000), false)
+    }
+}
+
+/// "60", "29.97", "23.976", "119.88".
+pub fn rate_label(fps: i64, ntsc: bool) -> String {
+    if !ntsc {
+        return fps.to_string();
+    }
+    let s = format!("{:.3}", rate_of(fps, true).as_f64());
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Read a rate as written by [`rate_label`] or as a fraction: "60",
+/// "29.97", "30000/1001", "23.976". `None` for anything else (0, text).
+pub fn parse_rate(s: &str) -> Option<(i64, bool)> {
+    let s = s.trim();
+    if let Ok(n) = s.parse::<i64>() {
+        return (1..=1000).contains(&n).then_some((n, false));
+    }
+    let rate = match s.split_once('/') {
+        Some((n, d)) => Rational::new(n.trim().parse().ok()?, d.trim().parse().ok()?),
+        None => {
+            let f: f64 = s.parse().ok()?;
+            Rational::nearest_standard(f, 0.0005)?
+        }
+    };
+    rate.is_sane_fps().then(|| split_rate(rate)).filter(|(n, ntsc)| *ntsc || rate.reduced().den == 1 && *n > 0)
 }
 
 /// How the timeline frame is placed in an output of a different aspect ratio.
@@ -353,6 +429,30 @@ impl Default for ExportSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ntsc_rates_are_exact_and_whole_ones_unchanged() {
+        assert_eq!(Preset::YOUTUBE_1080P60.rate(), Rational::new(60, 1));
+        let p = Preset::matching_rate(1920, 1080, Rational::new(30000, 1001));
+        assert_eq!((p.fps, p.ntsc, p.rate(), p.rate_label()), (30, true, Rational::new(30000, 1001), "29.97".into()));
+        // The same bitrate as the whole rate it is nominally.
+        assert_eq!(p.bitrate_kbps, Preset::matching(1920, 1080, 30).bitrate_kbps);
+        assert_eq!(Preset::matching_rate(1920, 1080, Rational::new(60, 1)), Preset::matching(1920, 1080, 60));
+        // A fraction that isn't NTSC rounds, as before.
+        assert_eq!(Preset::matching_rate(1920, 1080, Rational::new(25, 2)).rate(), Rational::new(13, 1));
+        assert_eq!(p.resized(1080, 1920).rate(), Rational::new(30000, 1001));
+        for (fps, label) in [(24, "23.976"), (30, "29.97"), (60, "59.94"), (120, "119.88")] {
+            assert_eq!(rate_label(fps, true), label);
+            assert_eq!(parse_rate(label), Some((fps, true)));
+            assert_eq!(parse_rate(&format!("{}/1001", fps * 1000)), Some((fps, true)));
+            assert_eq!(split_rate(rate_of(fps, true)), (fps, true));
+        }
+        assert_eq!(parse_rate("60"), Some((60, false)));
+        assert_eq!(parse_rate("60/1"), Some((60, false)));
+        for bad in ["0", "match", "", "-30", "29.5", "1/0"] {
+            assert_eq!(parse_rate(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn output_sizes_are_made_even() {
