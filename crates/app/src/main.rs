@@ -20,6 +20,7 @@ mod captions_ui;
 mod color_props;
 mod crash;
 mod crop_props;
+mod design;
 mod effects_props;
 mod export_ui;
 mod file_dialog;
@@ -92,6 +93,8 @@ fn main() -> Result<()> {
     let mut screenshot = None;
     let mut screenshot_ui = None;
     let mut zoom = None;
+    let mut effects = state::EffectsOverride::default();
+    let mut bench_ui = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let secs = |a: Option<String>| a.and_then(|s| s.parse().ok()).unwrap_or(10.0);
@@ -110,6 +113,11 @@ fn main() -> Result<()> {
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
             "--screenshot-ui" => screenshot_ui = args.next(),
             "--zoom" => zoom = args.next().and_then(|s| s.parse::<f32>().ok()),
+            "--effects" => effects.quality = args.next().and_then(|s| design::Quality::parse(&s)),
+            "--glass" => effects.glass = Some(true),
+            "--no-glass" => effects.glass = Some(false),
+            "--reduce-motion" => effects.reduce_motion = Some(true),
+            "--bench-ui" => bench_ui = args.next(),
             _ if arg.ends_with(&format!(".{}", void_core::file::EXTENSION)) && project.is_none() => {
                 project = Some(PathBuf::from(arg))
             }
@@ -146,6 +154,8 @@ fn main() -> Result<()> {
                 }
                 app.launch.bench_export = bench_export;
                 app.launch.bench_autosave = bench_autosave;
+                app.launch.effects_override = effects;
+                app.launch.bench_ui = bench_ui;
                 app.launch.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui));
                 if app.launch.screenshot.is_some() {
                     // A throwaway run: no recovery offer, no autosaves, no prompts.

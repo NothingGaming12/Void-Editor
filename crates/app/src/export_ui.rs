@@ -579,8 +579,14 @@ fn fmt_eta(d: std::time::Duration) -> String {
     }
 }
 
+/// The Export dialog's window id (its pop-in and layer).
+fn dialog_id() -> egui::Id {
+    egui::Id::unique("export-dialog")
+}
+
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.export.dialog.open {
+        crate::design::dialog_closed(ctx, dialog_id());
         return;
     }
     let r = app.theme.roles.clone();
@@ -592,15 +598,16 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
     let mut start_now: Option<Start> = None;
     let theme = app.theme.clone();
-    crate::widgets::dialog_window("Export", 460.0).open(&mut open).show(ctx, |ui| {
+    // The design-foundation showcase: the dialog on glass (docs/design-system.md).
+    crate::design::dialog(ctx, &theme.clone(), "Export", dialog_id(), 460.0, &mut open, |ui| {
         let d = &mut app.export.dialog;
         let dialogs = &app.dialogs;
         let busy = d.busy();
-        crate::widgets::dialog_spacing(ui);
+        crate::widgets::glass_dialog_style(ui);
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 let was_simple = d.simple;
-                crate::widgets::segmented(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
+                crate::widgets::segmented_slide(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
                 if was_simple && !d.simple && d.bitrate.is_none() {
                     // Advanced starts from what Simple was about to use.
                     d.bitrate = Some((d.mbps(&d.output(&project)) * 4.0).round() / 4.0);
@@ -640,7 +647,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
                 label(ui, "Export");
                 ui.horizontal(|ui| {
-                    crate::widgets::segmented(ui, &theme, &mut d.audio_only, &[(false, "Video"), (true, "Audio only")]);
+                    crate::widgets::segmented_slide(
+                        ui,
+                        &theme,
+                        &mut d.audio_only,
+                        &[(false, "Video"), (true, "Audio only")],
+                    );
                 });
                 ui.end_row();
 
@@ -809,7 +821,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             // A second version always goes through the queue (two files).
             let plain_blocked = queue_busy && !two;
             let export = ui
-                .add_enabled_ui(ready && !plain_blocked, |ui| crate::widgets::primary_button(ui, &theme, "Export"))
+                .add_enabled_ui(ready && !plain_blocked, |ui| crate::widgets::primary_glow(ui, &theme, "Export"))
                 .inner
                 .on_hover_text(if two { "Queues both files and starts them one after the other." } else { "" })
                 .on_disabled_hover_text("A queued export is running. Use Add to queue.");

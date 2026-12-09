@@ -75,6 +75,11 @@ roles!(
     success,
     proxy_ready,
     proxy_building,
+    info,
+    glass,
+    glass_edge,
+    highlight,
+    shadow,
 );
 
 #[derive(Clone, Debug)]
@@ -86,6 +91,14 @@ pub struct Theme {
     pub clip_fill_mix: f32,
     pub selection_alpha: f32,
     pub accent_fill_mix: f32,
+    /// Glass (docs/design-system.md, section 6): the blurred video behind
+    /// glass is multiplied by `glass_dim`; edge, highlight, grain and glow
+    /// strengths.
+    pub glass_dim: f32,
+    pub glass_edge_alpha: f32,
+    pub highlight_alpha: f32,
+    pub glass_noise_alpha: f32,
+    pub glow_alpha: f32,
 }
 
 /// What a clip represents, for picking its colour.
@@ -115,6 +128,9 @@ impl Theme {
 
     /// [`Theme::load`], then the accent chosen in Preferences on top (a
     /// palette name from [`ACCENTS`]; empty = the theme file's own accent).
+    ///
+    /// `accent` may also be a custom `#rrggbb`: its hover colour is derived
+    /// (a quarter of the way to the text colour).
     pub fn load_with_accent(accent: &str) -> Self {
         let mut theme = Self::parse(DEFAULT_THEME, None).expect("built-in theme is valid");
         let mut user = None;
@@ -137,7 +153,17 @@ impl Theme {
                 Err(e) => log::error!("accent {accent}: {e}"),
             }
         }
+        if let Some(c) = parse_hex(accent.trim()) {
+            theme.set_custom_accent(c);
+        }
         theme
+    }
+
+    /// Use the custom colour `c` as the accent (Preferences' custom accent):
+    /// hover = a quarter of the way from `c` to the text colour.
+    pub fn set_custom_accent(&mut self, c: Color32) {
+        self.roles.accent = c;
+        self.roles.accent_hover = mix(c, self.roles.text, 0.25);
     }
 
     /// The built-in theme, ignoring any user file.
@@ -170,6 +196,9 @@ impl Theme {
         if !bad.is_empty() {
             return Err(bad.join("; "));
         }
+        let style = |key: &str, default: f32| {
+            file.style.get(key).copied().filter(|v| v.is_finite()).map_or(default, |v| v.clamp(0.0, 1.0))
+        };
         Ok(Self {
             name: file.name.clone().unwrap_or_default(),
             roles: Roles::resolve(lookup)?,
@@ -177,6 +206,11 @@ impl Theme {
             clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.3),
             selection_alpha: file.style.get("selection_alpha").copied().unwrap_or(0.2),
             accent_fill_mix: file.style.get("accent_fill_mix").copied().unwrap_or(0.25),
+            glass_dim: style("glass_dim", 0.55),
+            glass_edge_alpha: style("glass_edge_alpha", 0.10),
+            highlight_alpha: style("highlight_alpha", 0.22),
+            glass_noise_alpha: style("glass_noise_alpha", 0.035),
+            glow_alpha: style("glow_alpha", 0.45),
         })
     }
 
@@ -207,6 +241,16 @@ impl Theme {
     /// Quiet accent background: active toggles, selected rows, the active segment.
     pub fn accent_fill(&self) -> Color32 {
         mix(self.roles.panel, self.roles.accent, self.accent_fill_mix)
+    }
+
+    /// Accent while pressed: a little darker (design system, section 2.2).
+    pub fn accent_pressed(&self) -> Color32 {
+        mix(self.roles.accent, self.roles.letterbox, 0.18)
+    }
+
+    /// The glow colour of `base` (selection glow, hover glow), at the theme's glow strength.
+    pub fn glow(&self, base: Color32) -> Color32 {
+        with_alpha(base, self.glow_alpha)
     }
 
     /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
@@ -287,6 +331,23 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
+/// WCAG relative luminance of an opaque colour.
+#[cfg_attr(not(test), allow(dead_code))] // contrast checks: tests now, Preferences' light theme later
+pub fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// WCAG contrast ratio of two opaque colours (1 to 21).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
 pub fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0).round() as u8)
 }
@@ -331,6 +392,36 @@ mod tests {
             let t = Theme::parse(DEFAULT_THEME, Some(&with_accent(None, name).unwrap())).unwrap();
             assert_eq!(Some(&t.roles.accent), t.palette.get(*name), "{name}");
         }
+    }
+
+    #[test]
+    fn custom_hex_accent_derives_its_hover() {
+        let mut t = Theme::parse(DEFAULT_THEME, None).unwrap();
+        let c = parse_hex("#33cc99").unwrap();
+        t.set_custom_accent(c);
+        assert_eq!(t.roles.accent, c);
+        assert_eq!(t.roles.accent_hover, mix(c, t.roles.text, 0.25));
+        assert!(contrast(t.accent_pressed(), t.roles.text) > contrast(c, t.roles.text) * 0.9);
+    }
+
+    /// Design system section 11: body text keeps 4.5:1 on every dark surface,
+    /// and on glass over the worst backdrop (a white frame), dimmed and tinted.
+    #[test]
+    fn text_contrast_meets_the_design_minimums() {
+        let t = Theme::parse(DEFAULT_THEME, None).unwrap();
+        let r = &t.roles;
+        for (name, bg) in [("letterbox", r.letterbox), ("panel", r.panel), ("lanes", r.lanes), ("raised", r.raised)] {
+            assert!(contrast(r.text, bg) >= 4.5, "text on {name}");
+            assert!(contrast(r.text_secondary, bg) >= 4.5, "secondary text on {name}");
+            assert!(contrast(r.text_hint, bg) >= 4.5, "hint text on {name}");
+        }
+        assert!(contrast(r.on_accent, r.accent) >= 4.5, "label on the accent");
+        // Glass at the lowest tint any quality level uses, over pure white.
+        let white = Color32::WHITE;
+        let dimmed = mix(Color32::BLACK, white, t.glass_dim);
+        let over = mix(dimmed, r.glass, crate::design::tokens::MIN_GLASS_TINT);
+        assert!(contrast(r.text, over) >= 4.5, "text on glass over white: {}", contrast(r.text, over));
+        assert!(contrast(r.text_secondary, over) >= 4.5, "secondary on glass over white");
     }
 
     #[test]

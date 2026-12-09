@@ -201,6 +201,8 @@ impl EditorApp {
             max_audio_streams,
             default_fps: void_core::Rational::new(fps.unwrap_or(60), 1),
             gpu_info,
+            effects_override: Default::default(),
+            bench_ui: None,
         };
         let mut app = Self {
             theme,
@@ -229,6 +231,10 @@ impl EditorApp {
                 grade_bypass: false,
                 show_stats: false,
                 ui_frames: Default::default(),
+                backdrop: None,
+                backdrop_texture: None,
+                composites: 0,
+                backdrop_drawn: None,
             },
             tools: Default::default(),
             jobs,
@@ -414,6 +420,15 @@ impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
+        // The design effects in force this frame (settings, then command-line overrides).
+        let effects = self.launch.effects_override.apply(self.settings.effects());
+        crate::design::set_effects(&ctx, effects);
+        if let Some(b) = &mut self.launch.bench {
+            b.effects = effects;
+            if b.is_started() && self.launch.bench_ui.as_deref() == Some("export") {
+                self.export.dialog.open = true;
+            }
+        }
         crate::screenshot::step(self, &ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -533,6 +548,7 @@ impl eframe::App for EditorApp {
             ctx.request_repaint();
         }
         self.redraw_preview(frame);
+        self.redraw_backdrop(&ctx, frame);
         if let Some(at) = self.tools.pick_request.take() {
             self.pick_key_colour(frame, at);
             ctx.request_repaint();
@@ -631,11 +647,20 @@ impl eframe::App for EditorApp {
         crate::report_ui::show(self, &ctx);
         self.background_checks(&ctx);
         self.windows.show_cheat_sheet = open;
+        // The transport as a floating glass pill (design-foundation showcase).
         egui::Panel::bottom("transport")
-            .exact_size(crate::style::TOOL_BAR_H)
-            .frame(bar(panel_fill))
-            .show(ui, |ui| panels::tool_bar(self, ui));
+            .exact_size(crate::design::tokens::pill::BAND)
+            .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
+            .show(ui, |ui| panels::pill_toolbar(self, ui));
         let side = egui::Frame::NONE.fill(panel_fill).inner_margin(egui::Margin::same(crate::style::S8 as i8));
+        // The properties panel as a docked glass card with gaps around it (showcase).
+        let card_gap = crate::design::tokens::space::CARD_GAP;
+        let card = egui::Frame::NONE.fill(self.theme.roles.letterbox).inner_margin(egui::Margin {
+            left: card_gap as i8,
+            right: card_gap as i8,
+            top: card_gap as i8,
+            bottom: 0,
+        });
         let media = egui::Panel::left("media")
             .resizable(true)
             .default_size(240.0)
@@ -643,9 +668,10 @@ impl eframe::App for EditorApp {
             .show(ui, |ui| panels::media_list(self, ui));
         let properties = egui::Panel::right("properties")
             .resizable(true)
-            .default_size(250.0)
-            .frame(side)
-            .show(ui, |ui| panels::properties(self, ui));
+            // The card's gaps and padding: the rows keep the width they had at 250.
+            .default_size(250.0 + 2.0 * (card_gap + crate::design::tokens::space::CARD_PAD - crate::style::S8))
+            .frame(card)
+            .show(ui, |ui| panels::properties_card(self, ui));
         let preview = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
             .show(ui, |ui| self.preview(ui));

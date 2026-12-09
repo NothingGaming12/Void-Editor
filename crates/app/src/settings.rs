@@ -146,6 +146,15 @@ pub struct Settings {
     pub font_scale: f32,
     /// Tighter spacing in panels and lists.
     pub compact: bool,
+    /// Effects quality: "low", "medium" or "high" (docs/design-system.md
+    /// section 10): blur, grain, shadows, glow and shine of the glass look.
+    pub effects_quality: String,
+    /// Glass surfaces with a blurred backdrop (off = opaque glass).
+    pub glass: bool,
+    /// Reduce animations: no springs, slides or shine; short fades only.
+    pub reduce_animations: bool,
+    /// The floating toolbar fades while playing with the pointer still.
+    pub toolbar_fade: bool,
 
     /// Keys this build doesn't know, kept as they were.
     #[serde(flatten)]
@@ -210,6 +219,10 @@ impl Default for Settings {
             ui_scale: 1.0,
             font_scale: 1.0,
             compact: false,
+            effects_quality: crate::design::Quality::default().key().into(),
+            glass: true,
+            reduce_animations: false,
+            toolbar_fade: true,
             extra: Default::default(),
         }
     }
@@ -272,6 +285,9 @@ impl Settings {
         }
         self.export = std::mem::take(&mut self.export).sanitized();
         self.ramp = self.ramp.clamped();
+        if crate::design::Quality::parse(&self.effects_quality).is_none() {
+            self.effects_quality = d.effects_quality;
+        }
         self
     }
 
@@ -291,6 +307,15 @@ impl Settings {
     /// Text scale and compact spacing (Preferences > Appearance).
     pub fn look(&self) -> crate::style::Look {
         crate::style::Look { font_scale: self.font_scale, compact: self.compact }
+    }
+
+    /// The effects settings (glass look, docs/design-system.md section 10).
+    pub fn effects(&self) -> crate::design::Effects {
+        crate::design::Effects {
+            quality: crate::design::Quality::parse(&self.effects_quality).unwrap_or_default(),
+            glass: self.glass,
+            reduce_motion: self.reduce_animations,
+        }
     }
 
     /// The autosave interval (Preferences > General), at least 5 s.
@@ -319,6 +344,25 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    /// The design system's effects keys: defaults for old files, values kept, unknown quality refused.
+    #[test]
+    fn effects_settings_persist_and_old_files_load() {
+        use crate::design::{Effects, Quality};
+        let old = Settings::from_toml("snapping = false\n").unwrap();
+        assert_eq!(old.effects(), Effects { quality: Quality::Medium, glass: true, reduce_motion: false });
+        assert!(old.toolbar_fade);
+        let s = Settings::from_toml(
+            "effects_quality = \"high\"\nglass = false\nreduce_animations = true\ntoolbar_fade = false\n",
+        )
+        .unwrap();
+        assert_eq!(s.effects(), Effects { quality: Quality::High, glass: false, reduce_motion: true });
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(back.effects(), s.effects());
+        assert!(!back.toolbar_fade);
+        let bad = Settings::from_toml("effects_quality = \"ultra\"\n").unwrap();
+        assert_eq!(bad.effects_quality, "medium");
+    }
+
     #[test]
     fn non_finite_and_absurd_numbers_are_sanitised() {
         let text = "image_seconds = nan\ntransition_seconds = inf\nsilence_threshold_db = -inf\n\

@@ -94,6 +94,7 @@ impl EditorApp {
             let (w, h) = (self.project.width, self.project.height);
             let shown = self.player.layers();
             upload(&mut self.preview, frame, &shown, zoom, shake.filter(|_| !unkeyed), &blurs, &shapes, unkeyed, w, h);
+            self.preview.composites += 1;
             if let Some(rs) = frame.wgpu_render_state() {
                 // Before the first transition plays, not during it.
                 self.preview.renderer.prepare_pairs(&rs.device, &self.player.transition_slots());
@@ -108,7 +109,47 @@ impl EditorApp {
 }
 
 impl EditorApp {
+    /// Blur the preview picture for glass that overlapped it in the last
+    /// frame (docs/design-system.md 6.2). UI only: reads the compositor's
+    /// output, never changes it. Runs only when glass wants it, at a quality
+    /// with real blur, and only once per new picture.
+    pub(crate) fn redraw_backdrop(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        use crate::design::glass;
+        let wanted = glass::take_wanted(ctx);
+        let Some(spec) = crate::design::effects(ctx).glass_level().blur else { return };
+        let key = (self.preview.composites, spec);
+        if !wanted || self.preview.texture.is_none() || self.preview.backdrop_drawn == Some(key) {
+            return;
+        }
+        let Some(rs) = frame.wgpu_render_state() else { return };
+        let started = Instant::now();
+        let Preview { renderer, backdrop, backdrop_texture, backdrop_drawn, .. } = &mut self.preview;
+        let (Some(source), Some(size)) = (renderer.output_view(), renderer.output_size()) else { return };
+        let backdrop = backdrop.get_or_insert_with(|| void_render::Backdrop::new(&rs.device));
+        let recreated = backdrop.render(&rs.device, &rs.queue, source, size, spec);
+        if recreated || backdrop_texture.is_none() {
+            let view = backdrop.output_view().expect("rendered");
+            let mut r = rs.renderer.write();
+            match *backdrop_texture {
+                Some(id) => r.update_egui_texture_from_wgpu_texture(&rs.device, view, wgpu::FilterMode::Linear, id),
+                None => *backdrop_texture = Some(r.register_native_texture(&rs.device, view, wgpu::FilterMode::Linear)),
+            }
+        }
+        *backdrop_drawn = Some(key);
+        // Glass painted this frame, before the preview publishes again, uses it at once.
+        let mut published = glass::backdrop(ctx);
+        if published.picture.is_positive() {
+            published.texture = *backdrop_texture;
+            glass::publish(ctx, published);
+        }
+        if let Some(b) = &mut self.launch.bench {
+            b.record_backdrop(started.elapsed());
+        }
+    }
+
     pub(crate) fn preview(&mut self, ui: &mut egui::Ui) {
+        // Nothing for glass to blur until a picture is drawn below.
+        crate::design::glass::publish(ui.ctx(), Default::default());
         if self.project.sources.is_empty() && self.session.path.is_none() && self.launch.bench.is_none() {
             crate::session::start_screen(self, ui);
             return;
@@ -130,6 +171,15 @@ impl EditorApp {
         match self.preview.texture.filter(|_| self.player.has_picture()) {
             Some(id) => {
                 painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), crate::theme::NO_TINT);
+                // Glass over the picture samples its blurred copy (when it is of this picture).
+                let fresh = self.preview.backdrop_drawn.is_some_and(|(c, _)| c == self.preview.composites);
+                crate::design::glass::publish(
+                    ui.ctx(),
+                    crate::design::glass::Backdrop {
+                        texture: self.preview.backdrop_texture.filter(|_| fresh),
+                        picture: rect,
+                    },
+                );
             }
             None => {
                 let msg = self

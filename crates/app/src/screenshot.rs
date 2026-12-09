@@ -15,7 +15,8 @@ pub struct Shot {
     /// `export-advanced`, `export-dual`, `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
-    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window).
+    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window),
+    /// `properties` (the first clip selected: the properties card).
     pub ui: String,
     frame: u32,
     requested: bool,
@@ -169,6 +170,11 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     }
     if frame == SETTLE_FRAMES / 2 && ui == "export-back" {
         app.export.dialog.simple = true;
+    }
+    if frame == SETTLE_FRAMES / 2 && ui == "properties" {
+        // The first clip selected: the properties card with real rows.
+        let first = app.project.tracks.iter().find_map(|t| t.clips.first().map(|c| c.id));
+        app.selection = first.into_iter().collect();
     }
     let Some(shot) = app.launch.screenshot.as_mut() else { return };
     if frame == SETTLE_FRAMES && !shot.requested {

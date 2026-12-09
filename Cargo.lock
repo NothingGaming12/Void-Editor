@@ -3270,11 +3270,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "pollster 1.0.1",
  "void-captions",
  "void-core",
  "void-engine",
  "void-media",
  "void-render",
+ "wgpu",
 ]
 
 [[package]]

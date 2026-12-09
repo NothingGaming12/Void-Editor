@@ -948,7 +948,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
 /// The bar between preview and timeline: edit tools at the left, transport
 /// and timecode in the middle, toggles and the master meter at the right.
 /// Every button runs an action from the registry.
-pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
+pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) -> ToolBarWidths {
     use crate::icons::Icon;
     use crate::keymap::Action;
     use crate::widgets::{icon_button, icon_toggle};
@@ -961,7 +961,10 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
             ui.spacing_mut().item_spacing.x = crate::style::S2;
             add(ui)
-        });
+        })
+        .response
+        .rect
+        .width()
     };
     let gap = |ui: &mut egui::Ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(crate::style::S8, crate::style::ICON), Sense::hover());
@@ -969,7 +972,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     };
 
     // Left: edit tools.
-    group(ui, bar, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
+    let left = group(ui, bar, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
         let tools = [
             (Icon::Split, "Split at playhead", Action::Split),
             (Icon::Trash, "Delete (leaves a gap)", Action::Delete),
@@ -1044,7 +1047,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     });
 
     // Right: toggles and the master meter.
-    group(ui, bar, egui::Layout::right_to_left(egui::Align::Center), &mut |ui| {
+    let right = group(ui, bar, egui::Layout::right_to_left(egui::Align::Center), &mut |ui| {
         let levels = app.player.levels();
         app.panels.meter.update(levels, ui.input(|i| i.stable_dt));
         meter(ui, r, &app.panels.meter);
@@ -1083,6 +1086,75 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     if let Some(action) = run {
         app.run(action, &ctx);
     }
+    ToolBarWidths { left, middle: middle_w, right }
+}
+
+/// How wide the tool bar's three groups came out (to size the pill around them).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ToolBarWidths {
+    pub left: f32,
+    pub middle: f32,
+    pub right: f32,
+}
+
+impl ToolBarWidths {
+    /// The pill's width that fits all three groups with a gap between them.
+    pub fn pill_width(&self) -> f32 {
+        use crate::design::tokens::pill;
+        self.left + self.middle + self.right + 2.0 * pill::GROUP_GAP + 2.0 * pill::PAD_X
+    }
+}
+
+/// The transport as a floating glass pill (docs/design-system.md, section
+/// 8): the same tool bar, centred in its band and sized to its buttons, on
+/// glass, fading out while playing with the pointer still (`toolbar_fade`).
+pub fn pill_toolbar(app: &mut EditorApp, ui: &mut egui::Ui) {
+    use crate::design::{motion, tokens::Easing, tokens::dur, tokens::pill};
+    let ctx = ui.ctx().clone();
+    let band = ui.max_rect();
+    let id = egui::Id::unique("pill-toolbar");
+    // Sized from the groups' widths in the last frame (full width the first time).
+    let widths: Option<ToolBarWidths> = ctx.data(|d| d.get_temp(id));
+    let max_w = (band.width() - 2.0 * crate::design::tokens::space::SP3).max(0.0);
+    let w = widths.map_or(max_w, |w| w.pill_width().min(max_w));
+    let rect = egui::Rect::from_center_size(band.center(), egui::vec2(w, pill::HEIGHT));
+
+    // Idle fade: only while playing, with the pointer still and away from the band.
+    let over = ctx.pointer_hover_pos().is_some_and(|p| band.contains(p));
+    let moving = ctx.input(|i| i.pointer.is_moving() || i.pointer.any_down());
+    let busy =
+        !app.settings.toolbar_fade || !app.player.is_playing() || over || moving || app.launch.screenshot.is_some();
+    let idle = motion::idle(&ctx, id, busy, pill::IDLE_SECONDS);
+    let (target, time) = if idle { (pill::FADED, dur::PAGE) } else { (1.0, dur::SHORT) };
+    let opacity = motion::ease(&ctx, id.with("fade"), target, time, Easing::EMPHASIZED);
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.multiply_opacity(opacity);
+        crate::design::glass::paint(
+            ui.painter(),
+            &app.theme.clone(),
+            rect,
+            crate::design::glass::Glass::pill(pill::HEIGHT),
+        );
+        let inner = rect.shrink2(egui::vec2(pill::PAD_X, 0.0));
+        let measured = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| tool_bar(app, ui)).inner;
+        if widths != Some(measured) {
+            ctx.data_mut(|d| d.insert_temp(id, measured));
+            ctx.request_repaint();
+        }
+    });
+}
+
+/// The properties panel as a docked glass card (docs/design-system.md,
+/// section 8): glass behind the panel, its contents inset by the card padding.
+pub fn properties_card(app: &mut EditorApp, ui: &mut egui::Ui) {
+    use crate::design::{glass, tokens::space};
+    let rect = ui.max_rect();
+    glass::paint(ui.painter(), &app.theme.clone(), rect, glass::Glass::CARD);
+    let pad = if app.settings.compact { space::SP2 } else { space::CARD_PAD };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(pad)), |ui| properties(app, ui));
+    // The padding belongs to the panel too (a panel shrinks to what its contents take).
+    ui.expand_to_include_rect(rect);
 }
 
 /// Bottom line of the window: the last status message at the left; export

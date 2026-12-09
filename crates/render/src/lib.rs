@@ -4,6 +4,7 @@
 //! in layers ([`Compositor`]) into an offscreen texture that the UI displays
 //! and export reads back. Preview and export share this code (WYSIWYG).
 
+mod backdrop;
 mod blur;
 mod color;
 mod compositor;
@@ -13,6 +14,7 @@ mod shake;
 mod shapes;
 mod video;
 
+pub use backdrop::{Backdrop, BackdropSpec};
 pub use blur::{BlurPass, BlurRenderer, LayerFill, fill_sigma, glow_sigma};
 pub use color::ColorSpaceExt;
 pub use compositor::{Compositor, Layer};

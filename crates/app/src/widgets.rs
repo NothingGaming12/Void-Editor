@@ -313,6 +313,175 @@ pub fn dialog_footer<R>(ui: &mut Ui, theme: &Theme, buttons: impl FnOnce(&mut Ui
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), buttons).inner
 }
 
+// ---- Design-system controls (docs/design-system.md section 8). The
+// `design-foundation` showcase (Export dialog) uses these; `design-widgets`
+// moves the rest of the app onto them.
+
+/// Scoped style of a glass dialog's body: rounder, taller controls and
+/// roomier rows (colours unchanged: they come from the theme's visuals).
+pub fn glass_dialog_style(ui: &mut Ui) {
+    use crate::design::tokens::{radius, space};
+    dialog_spacing(ui);
+    let s = ui.style_mut();
+    s.spacing.interact_size.y = 28.0;
+    s.spacing.item_spacing = Vec2::new(space::SP2, space::SP2);
+    s.spacing.button_padding = Vec2::new(14.0, 6.0);
+    let r = radius::corners(radius::SM);
+    for w in [
+        &mut s.visuals.widgets.noninteractive,
+        &mut s.visuals.widgets.inactive,
+        &mut s.visuals.widgets.hovered,
+        &mut s.visuals.widgets.active,
+        &mut s.visuals.widgets.open,
+    ] {
+        w.corner_radius = r;
+    }
+}
+
+/// A round close button (dialog title rows): hover fills it, press shrinks it.
+pub fn close_button(ui: &mut Ui, theme: &Theme, label: &str) -> Response {
+    use crate::design::{motion, tokens};
+    let r = &theme.roles;
+    let size = 28.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    if ui.is_rect_visible(rect) {
+        let i = motion::interact(ui.ctx(), &resp);
+        let scale = 1.0 - (1.0 - tokens::PRESS_SCALE_ICON) * i.press;
+        let p = ui.painter();
+        let fill = crate::theme::with_alpha(r.widget_hover, i.hover);
+        p.circle_filled(rect.center(), size / 2.0 * scale, fill);
+        if resp.has_focus() {
+            p.circle_stroke(rect.center(), size / 2.0 + 2.0, Stroke::new(2.0, r.accent));
+        }
+        let ink = crate::theme::mix(r.text_secondary, r.text, i.hover);
+        let icon = egui::Rect::from_center_size(rect.center(), Vec2::splat(style::ICON * scale));
+        icons::paint(p, icon, Icon::Close, ink);
+    }
+    resp.on_hover_text(label)
+}
+
+/// One choice out of a few, with a highlight that slides to the chosen
+/// segment (design system: segmented control). Returns true when it changed.
+pub fn segmented_slide<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
+    use crate::design::{motion, tokens::Spring, tokens::radius};
+    let r = &theme.roles;
+    let font = style::semibold(style::TEXT_BODY);
+    let galleys: Vec<_> =
+        options.iter().map(|(_, t)| ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), r.text)).collect();
+    let pad = 14.0;
+    let h = ui.spacing().interact_size.y;
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * pad).collect();
+    let inset = 3.0;
+    let (track, track_resp) =
+        ui.allocate_exact_size(Vec2::new(widths.iter().sum::<f32>() + 2.0 * inset, h), Sense::hover());
+    let mut changed = false;
+    let mut x = track.left() + inset;
+    let mut rects = vec![];
+    for (i, (option, text)) in options.iter().enumerate() {
+        let seg = egui::Rect::from_min_size(egui::pos2(x, track.top() + inset), Vec2::new(widths[i], h - 2.0 * inset));
+        x += widths[i];
+        let on = *value == *option;
+        let resp = ui.interact(seg, track_resp.id.with(i), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, *text));
+        if resp.clicked() && !on {
+            *value = *option;
+            changed = true;
+        }
+        rects.push((seg, resp));
+    }
+    if ui.is_rect_visible(track) {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter();
+        let outer = radius::MD;
+        p.rect_filled(track, radius::corners(outer), r.widget);
+        if let Some(chosen) = options.iter().position(|(o, _)| *o == *value) {
+            let target = rects[chosen].0;
+            let left = motion::spring(&ctx, track_resp.id.with("slide-x"), target.left(), Spring::SNAPPY);
+            let width = motion::spring(&ctx, track_resp.id.with("slide-w"), target.width(), Spring::SNAPPY);
+            let pill = egui::Rect::from_min_size(egui::pos2(left, target.top()), Vec2::new(width, target.height()));
+            let inner = radius::corners(radius::nested(outer, inset));
+            p.rect_filled(pill, inner, theme.accent_fill());
+            p.rect_stroke(pill, inner, Stroke::new(1.0, crate::theme::with_alpha(r.accent, 0.35)), StrokeKind::Inside);
+        }
+        for (i, (seg, resp)) in rects.iter().enumerate() {
+            let on = *value == options[i].0;
+            let hover = motion::interact(&ctx, resp).hover;
+            let ink = if on { r.accent } else { crate::theme::mix(r.text_secondary, r.text, hover) };
+            let g = &galleys[i];
+            p.galley_with_override_text_color(seg.center() - g.size() / 2.0, g.clone(), ink);
+            if resp.has_focus() {
+                p.rect_stroke(seg.expand(2.0), radius::corners(outer), Stroke::new(2.0, r.accent), StrokeKind::Outside);
+            }
+        }
+    }
+    changed
+}
+
+/// The one accent-filled button of a glass dialog: a sheen on top, a glow
+/// and a one-shot shine on hover (quality permitting), a press that
+/// shrinks it. The action fires on click as always; the motion follows.
+pub fn primary_glow(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
+    use crate::design::{motion, tokens, tokens::radius};
+    let r = &theme.roles;
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), style::semibold(style::TEXT_BODY), r.on_accent);
+    let size = Vec2::new(galley.size().x + 2.0 * tokens::space::SP4 + 4.0, ui.spacing().interact_size.y);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    if ui.is_rect_visible(rect) {
+        let ctx = ui.ctx().clone();
+        let effects = crate::design::effects(&ctx);
+        let enabled = ui.is_enabled();
+        let i = motion::interact(&ctx, &resp);
+        let scale = 1.0 - (1.0 - tokens::PRESS_SCALE) * i.press;
+        let b = egui::Rect::from_center_size(rect.center(), rect.size() * scale);
+        let corners = radius::corners(radius::MD);
+        let p = ui.painter();
+        if enabled && effects.hover_glow() && i.hover > 0.0 {
+            let glow = egui::epaint::Shadow {
+                offset: [0, 2],
+                blur: 14,
+                spread: 0,
+                color: theme.glow(r.accent).gamma_multiply(0.85 * i.hover),
+            };
+            p.add(glow.as_shape(b, corners));
+        }
+        let mut fill = crate::theme::mix(r.accent, r.accent_hover, i.hover);
+        fill = crate::theme::mix(fill, theme.accent_pressed(), i.press);
+        if !enabled {
+            fill = fill.gamma_multiply(ui.visuals().disabled_alpha);
+        }
+        p.rect_filled(b, corners, fill);
+        if effects.glass_level().sheen > 0.0 {
+            crate::design::glass::sheen(p, b, corners, crate::theme::with_alpha(r.highlight, 0.18));
+        }
+        if let Some(t) = motion::shine(&ctx, resp.id, enabled && resp.hovered()) {
+            // A slanted band of light crossing once from left to right.
+            let band = b.height() * 0.9;
+            let x = b.left() - band + t * (b.width() + 2.0 * band);
+            let skew = b.height() * 0.5;
+            let pts = vec![
+                egui::pos2(x, b.bottom()),
+                egui::pos2(x + skew, b.top()),
+                egui::pos2(x + skew + band * 0.5, b.top()),
+                egui::pos2(x + band * 0.5, b.bottom()),
+            ];
+            let light = crate::theme::with_alpha(r.highlight, 0.28 * (1.0 - t));
+            p.with_clip_rect(b.shrink(1.0)).add(egui::Shape::convex_polygon(pts, light, Stroke::NONE));
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                b.expand(2.0),
+                radius::corners(radius::MD + 2.0),
+                Stroke::new(2.0, r.accent),
+                StrokeKind::Outside,
+            );
+        }
+        p.galley(b.center() - galley.size() / 2.0, galley, r.on_accent);
+    }
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
