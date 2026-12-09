@@ -14,12 +14,22 @@ use std::collections::BTreeSet;
 use void_core::{Clip, ClipId, Edge, Project, SourceId, StreamRef, Time, Track, TrackId, TrackKind};
 use void_engine::Player;
 
+mod clip;
+mod draw_blocks;
+mod drop;
+mod gesture;
+mod header;
 mod hit;
 mod layout;
+mod paint;
+mod ruler;
 mod snap;
+mod waveform;
 
+use gesture::*;
 use hit::*;
 use layout::*;
+use waveform::*;
 
 const HEADER_W: f32 = 132.0;
 const RULER_H: f32 = 26.0;
@@ -56,9 +66,6 @@ pub enum TimelineAction {
     /// and makes it one undo step.
     Live { label: &'static str, project: Project, done: bool },
 }
-
-/// Waveforms show the top this-many dB of level.
-const WAVEFORM_RANGE_DB: f32 = 48.0;
 
 /// Fade handle grab distance (px).
 const FADE_HANDLE: f32 = 7.0;
@@ -176,24 +183,17 @@ pub struct TimelineView {
     wave_cache: std::cell::RefCell<std::collections::HashMap<void_core::ClipId, (WaveKey, std::sync::Arc<egui::Mesh>)>>,
 }
 
-/// Everything a clip's waveform mesh is computed from. While it is equal the
-/// cached mesh is drawn again: during playback the view stands still, so the
-/// per-column peak lookups happen once, not on every frame.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct WaveKey {
-    /// The peak data (replaced by a new allocation as generation progresses).
-    peaks: usize,
-    peaks_len: u64,
-    /// First and last column, vertical centre and half height (bit patterns).
-    columns: [u32; 4],
-    /// Source time of the first column and the step per column (bit patterns).
-    time: [u64; 2],
-    color: [u8; 4],
+/// What every step of one frame reads: the committed project and its
+/// layout (gestures are hit-tested against these), the screen areas, the
+/// playhead and whether snapping is on.
+struct FrameCtx<'a> {
+    theme: &'a Theme,
+    base: &'a Project,
+    layout: &'a [RowLayout],
+    area: Areas,
+    playhead: Time,
+    snapping: bool,
 }
-
-/// Most cached waveform meshes; past it the cache starts over (the clips on
-/// screen are rebuilt on the next frame).
-const WAVE_CACHE_MAX: usize = 512;
 
 impl Default for TimelineView {
     fn default() -> Self {
@@ -288,6 +288,8 @@ impl TimelineView {
         // ---- Edit gestures (hit-tested against the committed project) ----------
         let base_layout = self.layout(base, body);
         let playhead = player.position();
+        let area = Areas { ruler, body, lanes };
+        let cx = FrameCtx { theme, base, layout: &base_layout, area, playhead, snapping };
         let mut action = None;
         let primary_started = resp.drag_started_by(egui::PointerButton::Primary);
 
@@ -557,13 +559,7 @@ impl TimelineView {
         }
 
         // Live preview of the gesture.
-        let mut preview: Option<Project> = None;
-        let mut invalid_ghost: Option<Vec<(usize, Time, Time)>> = None;
-        // (start, end, blur lane?, sub-lane) of a refused zoom or blur block move.
-        // (start, end, blur lane, shake lane, blur sub-lane)
-        let mut invalid_zoom: Option<(Time, Time, bool, bool, u32)> = None;
-        let mut snap_line: Option<Time> = None;
-        let mut select_box: Option<Rect> = None;
+        let mut live = LiveGesture::default();
         let released = !resp.dragged_by(egui::PointerButton::Primary) && !primary_started;
         match &self.drag {
             Drag::None => {}
@@ -576,11 +572,11 @@ impl TimelineView {
                 if let (Some(p), Some((_, c))) = (pointer, base.clip(*clip)) {
                     let group = base.with_links(&[*clip]);
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &group, playhead, snapping);
-                    snap_line = snapped;
+                    live.snap_line = snapped;
                     let mut edited = base.clone();
                     let _ = c;
                     edited.trim(*clip, *edge, t, *ripple);
-                    preview = Some(edited);
+                    live.preview = Some(edited);
                 }
             }
             Drag::Fade { clip, edge } => {
@@ -594,7 +590,7 @@ impl TimelineView {
                     let len = Time::from_frame(len.to_frame(fps).max(0), fps);
                     let mut edited = base.clone();
                     edited.set_fade(*clip, *edge, len);
-                    preview = Some(edited);
+                    live.preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
@@ -603,7 +599,7 @@ impl TimelineView {
                     let fps = base.frame_rate;
                     let group = base.with_links(&[*clip]);
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &group, playhead, snapping);
-                    snap_line = snapped;
+                    live.snap_line = snapped;
                     let len = match edge {
                         Edge::Start => t - c.start,
                         Edge::End => c.end() - t,
@@ -611,7 +607,7 @@ impl TimelineView {
                     let len = Time::from_frame(len.to_frame(fps).max(1), fps);
                     let mut edited = base.clone();
                     edited.set_edge_fade(*clip, *edge, len, true);
-                    preview = Some(edited);
+                    live.preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
@@ -636,13 +632,13 @@ impl TimelineView {
                             .min_by_key(|(_, d)| (*d - half).0.abs());
                         if let Some((e, d)) = best {
                             half = d;
-                            snap_line = Some(e);
+                            live.snap_line = Some(e);
                         }
                     }
                     let half = Time::from_frame(half.to_frame(fps).max(1), fps);
                     let mut edited = base.clone();
                     edited.set_transition(ids, t.transition.kind, Time(half.0 * 2));
-                    preview = Some(edited);
+                    live.preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
@@ -651,11 +647,11 @@ impl TimelineView {
                 let at = block_span(base, *id);
                 if let (Some(p), Some((start, end))) = (pointer, at) {
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), group, playhead, snapping);
-                    snap_line = snapped;
+                    live.snap_line = snapped;
                     let from = if *edge == Edge::Start { start } else { end };
                     let mut edited = base.clone();
                     edited.trim_blocks(group, *edge, t - from);
-                    preview = Some(edited);
+                    live.preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
@@ -664,12 +660,12 @@ impl TimelineView {
                 if let (Some(p), Some(span)) = (pointer, span) {
                     let raw = self.time_at(lanes, p.x) - *grab;
                     let (delta, snapped) = self.snap_move(base, group, span, raw, playhead, snapping);
-                    snap_line = snapped;
+                    live.snap_line = snapped;
                     let mut edited = base.clone();
                     // Moves the whole way when it fits, else up against the
                     // nearest block in the way.
                     if edited.move_blocks(group, delta) {
-                        preview = Some(edited);
+                        live.preview = Some(edited);
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
@@ -677,7 +673,7 @@ impl TimelineView {
             Drag::BoxSelect { from, keep } => {
                 if let Some(p) = pointer {
                     let rect = Rect::from_two_pos(*from, p);
-                    select_box = Some(rect);
+                    live.select_box = Some(rect);
                     *selection = keep.iter().copied().collect();
                     selection.extend(self.blocks_in_rect(base, &base_layout, lanes, rect));
                 }
@@ -685,10 +681,10 @@ impl TimelineView {
             Drag::ZoomTrim { id, edge, .. } | Drag::BlurTrim { id, edge, .. } => {
                 if let Some(p) = pointer {
                     let (t, snapped) = self.snap(base, self.time_at(lanes, p.x), &[*id], playhead, snapping);
-                    snap_line = snapped;
+                    live.snap_line = snapped;
                     let mut edited = base.clone();
                     edited.trim_block(*id, *edge, t);
-                    preview = Some(edited);
+                    live.preview = Some(edited);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
             }
@@ -699,7 +695,7 @@ impl TimelineView {
                 if let (Some(p), Some((start, end))) = (pointer, span) {
                     let raw = self.time_at(lanes, p.x) - *grab;
                     let (delta, snapped) = self.snap_move(base, &[*id], (start, end), raw, playhead, snapping);
-                    snap_line = snapped;
+                    live.snap_line = snapped;
                     let mut edited = base.clone();
                     // A blur block also follows the pointer between sub-lanes.
                     let from = base.blur(*id).map_or(0, |b| b.lane);
@@ -708,10 +704,10 @@ impl TimelineView {
                         .find(|l| blur && l.blur)
                         .map_or(from, |l| blur_lane_at(l.rect, p.y, base.blur_lanes()));
                     if edited.move_block(*id, delta, lane) {
-                        preview = Some(edited);
+                        live.preview = Some(edited);
                     } else if delta != Time::ZERO || (lane != from && lane < base.blur_lanes()) {
                         // Overlaps another block (or goes before zero): show it in the danger colour.
-                        invalid_zoom = Some((start + delta, end + delta, blur, shake, lane));
+                        live.invalid_zoom = Some((start + delta, end + delta, blur, shake, lane));
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
@@ -739,16 +735,16 @@ impl TimelineView {
                         }
                         if let Some((d, t)) = best {
                             delta += d;
-                            snap_line = Some(t);
+                            live.snap_line = Some(t);
                         }
                     }
                     let (vt, at) = self.track_deltas(base, &base_layout, p, *row, *kind);
                     let mut edited = base.clone();
                     if edited.move_clips(ids, delta, vt, at) {
-                        preview = Some(edited);
+                        live.preview = Some(edited);
                     } else {
                         // Show where it would go, in the danger colour.
-                        invalid_ghost = Some(
+                        live.invalid_ghost = Some(
                             ids.iter()
                                 .filter_map(|id| base.clip(*id))
                                 .filter_map(|(t, c)| {
@@ -780,7 +776,7 @@ impl TimelineView {
                 Drag::EdgeFade { .. } => Some("Fade length"),
                 _ => None,
             };
-            if let (Some(label), Some(edited)) = (label, preview.take()) {
+            if let (Some(label), Some(edited)) = (label, live.preview.take()) {
                 action = Some(TimelineAction::Edit(label, edited));
             }
             self.drag = Drag::None;
@@ -795,1089 +791,16 @@ impl TimelineView {
         }
 
         // ---- Drawing (the preview while a gesture is live) ----------------------
-        let project = preview.as_ref().unwrap_or(base);
+        let project = live.preview.as_ref().unwrap_or(base);
         let layout = self.layout(project, body);
-        let audio_tracks: Vec<_> = project.tracks_of(TrackKind::Audio).collect();
-        let heard = void_audio::mix::audible(&audio_tracks.iter().map(|t| (t.mute, t.solo)).collect::<Vec<_>>());
-        let audible: Vec<TrackId> = project
-            .tracks_of(TrackKind::Video)
-            .map(|t| t.id)
-            .chain(audio_tracks.iter().zip(&heard).filter(|(_, h)| **h).map(|(t, _)| t.id))
-            .collect();
-        self.draw_ruler(&painter, theme, ruler, project);
-        self.draw_markers(&painter, theme, ruler, project);
-        let rows_painter = painter.with_clip_rect(body);
-        // Every transition, found once for all rows.
-        let transitions = project.transitions();
-        // Gaps between rows show `letterbox`, separating tracks.
-        rows_painter.rect_filled(body, 0.0, r.letterbox);
-        for row in &layout {
-            let rect = row.rect;
-            if rect.bottom() < body.top() || rect.top() > body.bottom() {
-                continue;
-            }
-            let header = Rect::from_min_max(rect.min, Pos2::new(lanes_x, rect.bottom()));
-            let lane = Rect::from_min_max(Pos2::new(lanes_x, rect.top()), rect.max);
-            let track = row.track.and_then(|id| project.track(id));
-            rows_painter.rect_filled(header, 0.0, r.panel);
-            // Effect lanes (zoom, blur) sit on the panel colour; tracks on `lanes`.
-            rows_painter.rect_filled(lane, 0.0, if track.is_some() { r.lanes } else { r.panel });
-            // A strip in the track type's colour down the header's left edge.
-            if let Some(t) = track {
-                let kind = if t.kind == TrackKind::Audio { ClipKind::Audio } else { ClipKind::Video };
-                let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + 3.0, header.bottom()));
-                rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.panel, theme.clip_color(kind), 0.7));
-            }
-            let (name, color) = match track {
-                // The zoom lane's header holds the add-track buttons.
-                None if row.blur => ("Blur".to_string(), r.text_hint),
-                None if row.shake => ("Shake".to_string(), r.text_hint),
-                None => (String::new(), r.text_hint),
-                Some(t) => (t.name.clone(), r.text_secondary),
-            };
-            let is_audio = track.is_some_and(|t| t.kind == TrackKind::Audio);
-            let name_pos = if is_audio {
-                header.left_top() + Vec2::new(10.0, 4.0)
-            } else {
-                header.left_center() + Vec2::new(10.0, 0.0)
-            };
-            rows_painter.text(
-                name_pos,
-                if is_audio { Align2::LEFT_TOP } else { Align2::LEFT_CENTER },
-                name,
-                if track.is_none() {
-                    FontId::proportional(crate::style::TEXT_SMALL)
-                } else {
-                    crate::style::semibold(crate::style::TEXT_BODY)
-                },
-                color,
-            );
-            // Right-click a header: delete the track (the last of a kind stays).
-            if let Some(t) = track
-                && body.contains_rect(header)
-            {
-                let resp = ui.interact(header, ui.scope_id().with(("track-header", t.id)), Sense::click());
-                let last = project.tracks_of(t.kind).count() <= 1;
-                resp.context_menu(|ui| {
-                    let label = format!("Delete track {}", t.name);
-                    let item = ui.add_enabled(!last, egui::Button::new(RichText::new(label).color(r.danger)));
-                    if item.clicked() {
-                        action = Some(TimelineAction::DeleteTrack(t.id));
-                        ui.close();
-                    }
-                    if last {
-                        item.on_disabled_hover_text("A project keeps at least one track of each kind");
-                    }
-                });
-            }
-            // The corner header (zoom lane row): add tracks.
-            if track.is_none() && !row.blur && !row.shake && body.contains_rect(header) {
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(header.shrink2(Vec2::new(4.0, 2.0)))
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
-                child.spacing_mut().button_padding = Vec2::new(4.0, 0.0);
-                if child.small_button("+ Audio").on_hover_text("Add an audio track").clicked() {
-                    action = Some(TimelineAction::AddTrack(TrackKind::Audio));
-                }
-                if child.small_button("+ Video").on_hover_text("Add a video track (overlays go above V1)").clicked() {
-                    action = Some(TimelineAction::AddTrack(TrackKind::Video));
-                }
-            }
-            // Audio track controls (only when the row is fully visible).
-            if let Some(t) = track.filter(|t| t.kind == TrackKind::Audio)
-                && body.contains_rect(header)
-                && let Some(a) = self.track_controls(ui, theme, base, t, header)
-            {
-                action = Some(a);
-            }
-            if track.is_none() && row.blur {
-                let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
-                if project.blurs.is_empty() {
-                    lane_painter.text(
-                        lane.left_center() + Vec2::new(8.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        "Blur lane · B adds a blur block",
-                        FontId::proportional(crate::style::TEXT_SMALL),
-                        r.text_disabled,
-                    );
-                }
-                // Sub-lanes read like tracks: a gap line between them.
-                for i in 1..project.blur_lanes() {
-                    let y = blur_lane_rect(lane, i).top();
-                    lane_painter.line_segment(
-                        [Pos2::new(lane.left(), y), Pos2::new(lane.right(), y)],
-                        Stroke::new(1.0, r.letterbox),
-                    );
-                }
-                for b in &project.blurs {
-                    let sub = blur_lane_rect(lane, b.lane);
-                    self.draw_blur_block(&lane_painter, theme, lanes, sub, b, selection.contains(&b.id));
-                }
-            } else if track.is_none() && row.shake {
-                let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
-                for z in &project.shakes {
-                    self.draw_shake_block(&lane_painter, theme, lanes, lane, z, selection.contains(&z.id));
-                }
-            } else if track.is_none() {
-                let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
-                if project.zooms.is_empty() {
-                    lane_painter.text(
-                        lane.left_center() + Vec2::new(8.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        "Zoom lane · Z adds a zoom block",
-                        FontId::proportional(crate::style::TEXT_SMALL),
-                        r.text_disabled,
-                    );
-                }
-                for z in &project.zooms {
-                    self.draw_zoom_block(&lane_painter, theme, lanes, lane, z, selection.contains(&z.id));
-                }
-            }
-            if let Some(track) = track {
-                let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
-                for clip in &track.clips {
-                    self.draw_clip(
-                        &lane_painter,
-                        theme,
-                        project,
-                        lanes,
-                        lane,
-                        track,
-                        clip,
-                        selection.contains(&clip.id),
-                        thumbs,
-                        waveforms,
-                        audible.contains(&track.id),
-                    );
-                }
-                for t in transitions.iter().filter(|t| t.track == track.id) {
-                    let selected = selection.contains(&t.transition.id);
-                    self.draw_transition(&lane_painter, theme, lanes, lane, t, track.kind, selected);
-                }
-                if track.kind == TrackKind::Video {
-                    for clip in track.clips.iter().filter(|c| !c.is_synthetic()) {
-                        for edge in [Edge::Start, Edge::End] {
-                            if let Some(rect) = self.edge_fade_rect(lanes, lane, clip, edge) {
-                                self.draw_edge_fade(
-                                    &lane_painter,
-                                    theme,
-                                    lanes,
-                                    rect,
-                                    edge,
-                                    selection.contains(&clip.id),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+        if let Some(a) = self.paint_rows(ui, &cx, &painter, project, &layout, selection, thumbs, waveforms) {
+            action = Some(a);
         }
-        if let Some(ghosts) = invalid_ghost {
-            for (row, s, e) in ghosts {
-                let Some(l) = base_layout.get(row) else { continue };
-                let rect = Rect::from_min_max(
-                    Pos2::new(self.x(lanes, s), l.rect.top() + 1.0),
-                    Pos2::new(self.x(lanes, e), l.rect.bottom() - 1.0),
-                );
-                rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
-            }
+        self.paint_overlays(&cx, &painter, &live);
+        if let Some(a) = self.drop_targets(&cx, &resp, &painter, &layout, hover) {
+            action = Some(a);
         }
-        if let Some((s, e, blur, shake, lane)) = invalid_zoom
-            && let Some(l) = base_layout.iter().find(|l| l.track.is_none() && l.blur == blur && l.shake == shake)
-        {
-            let row = if blur { blur_lane_rect(l.rect, lane) } else { l.rect };
-            let rect = Rect::from_min_max(
-                Pos2::new(self.x(lanes, s), row.top() + 1.0),
-                Pos2::new(self.x(lanes, e), row.bottom() - 1.0),
-            );
-            rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
-        }
-        if let Some(rect) = select_box {
-            let rect = rect.intersect(body);
-            rows_painter.rect_filled(rect, 0.0, crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.5));
-            rows_painter.rect_stroke(rect, 0.0, Stroke::new(1.0, r.accent), StrokeKind::Inside);
-        }
-        if let Some(t) = snap_line {
-            let x = self.x(lanes, t);
-            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(1.0, r.warning));
-        }
-        painter.line_segment(
-            [Pos2::new(lanes_x, body.top()), Pos2::new(lanes_x, body.bottom())],
-            Stroke::new(1.0, r.border_subtle),
-        );
-
-        // In/out marks: shaded range over ruler and lanes, with edge lines.
-        if base.in_point.is_some() || base.out_point.is_some() {
-            let a = base.in_point.unwrap_or(Time::ZERO);
-            let b = base.out_point.unwrap_or(base.duration());
-            let (xa, xb) = (self.x(lanes, a).max(lanes.left()), self.x(lanes, b).min(lanes.right()));
-            if xb > xa {
-                let fill = theme.selection_fill();
-                painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(xa, ruler.top()), Pos2::new(xb, ruler.bottom())),
-                    0.0,
-                    fill,
-                );
-                painter.rect_filled(
-                    Rect::from_min_max(Pos2::new(xa, body.top()), Pos2::new(xb, body.bottom())),
-                    0.0,
-                    crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.35),
-                );
-            }
-            for (t, set) in [(a, base.in_point.is_some()), (b, base.out_point.is_some())] {
-                let x = self.x(lanes, t);
-                if set && x >= lanes.left() && x <= lanes.right() {
-                    painter.line_segment(
-                        [Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())],
-                        Stroke::new(1.0, r.accent_hover),
-                    );
-                }
-            }
-        }
-
-        // Ghost regions: what the Remove silence dialog would cut.
-        for &(a, b) in &self.ghosts {
-            let (xa, xb) = (self.x(lanes, a).max(lanes.left()), self.x(lanes, b).min(lanes.right()));
-            if xb < xa {
-                continue;
-            }
-            let w = (xb - xa).max(1.0);
-            painter.rect_filled(
-                Rect::from_min_size(Pos2::new(xa, body.top()), Vec2::new(w, body.height())),
-                0.0,
-                crate::theme::with_alpha(r.danger, 0.28),
-            );
-            painter.rect_filled(
-                Rect::from_min_size(Pos2::new(xa, ruler.top()), Vec2::new(w, ruler.height())),
-                0.0,
-                crate::theme::with_alpha(r.danger, 0.55),
-            );
-            for x in [xa, xa + w] {
-                painter.line_segment(
-                    [Pos2::new(x, body.top()), Pos2::new(x, body.bottom())],
-                    Stroke::new(1.0, crate::theme::with_alpha(r.danger, 0.8)),
-                );
-            }
-        }
-
-        // Drop target for media-list items.
-        if let Some(src) = resp.dnd_hover_payload::<SourceId>()
-            && let Some(p) = hover.filter(|p| lanes.contains(*p))
-        {
-            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
-            let x = self.x(lanes, t);
-            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
-            if let Some(s) = base.source(*src) {
-                painter.text(
-                    Pos2::new(x + 6.0, body.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    &s.name,
-                    FontId::proportional(12.0),
-                    r.text,
-                );
-            }
-        }
-        if let Some(snd) = resp.dnd_hover_payload::<crate::sounds_ui::SoundDrag>()
-            && let Some(p) = hover.filter(|p| lanes.contains(*p))
-        {
-            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
-            let x = self.x(lanes, t);
-            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
-            if let Some(name) = snd.0.file_name() {
-                painter.text(
-                    Pos2::new(x + 6.0, body.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    name.to_string_lossy(),
-                    FontId::proportional(12.0),
-                    r.text,
-                );
-            }
-        }
-        if let Some(snd) = resp.dnd_release_payload::<crate::sounds_ui::SoundDrag>()
-            && let Some(p) = hover.filter(|p| lanes.contains(*p))
-        {
-            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
-            let audio_min = layout
-                .iter()
-                .find(|row| row.rect.contains(p))
-                .and_then(|row| row.track)
-                .and_then(|id| base.tracks_of(TrackKind::Audio).position(|t| t.id == id))
-                .unwrap_or(0);
-            action = Some(TimelineAction::PlaceSound(snd.0.clone(), t, audio_min));
-        }
-        if let Some(src) = resp.dnd_release_payload::<SourceId>()
-            && let Some(p) = hover.filter(|p| lanes.contains(*p))
-        {
-            let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
-            // Dropped on a video row: that track or one above (an overlay).
-            let video_min = layout
-                .iter()
-                .find(|row| row.rect.contains(p))
-                .and_then(|row| row.track)
-                .and_then(|id| base.tracks_of(TrackKind::Video).position(|t| t.id == id))
-                .unwrap_or(0);
-            action = Some(TimelineAction::PlaceSource(*src, t, video_min));
-        }
-
-        // Playhead on top of everything.
-        let x = self.x(lanes, playhead);
-        if x >= lanes.left() && x <= lanes.right() {
-            painter.line_segment([Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())], Stroke::new(1.0, r.accent));
-            // A tab with a point, sitting in the ruler.
-            let top = ruler.top();
-            let head = vec![
-                Pos2::new(x - 5.0, top),
-                Pos2::new(x + 5.0, top),
-                Pos2::new(x + 5.0, top + 6.0),
-                Pos2::new(x, top + 11.0),
-                Pos2::new(x - 5.0, top + 6.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(head, r.accent, Stroke::NONE));
-        }
-        action
-    }
-
-    /// A fade box: the picture's opacity ramp drawn as a diagonal, and its
-    /// name when there's room.
-    fn draw_edge_fade(
-        &self,
-        painter: &egui::Painter,
-        theme: &Theme,
-        lanes: Rect,
-        rect: Rect,
-        edge: Edge,
-        selected: bool,
-    ) {
-        let r = &theme.roles;
-        if rect.right() < lanes.left() || rect.left() > lanes.right() {
-            return;
-        }
-        let radius = CornerRadius::same(3);
-        let color = theme.clip_color(ClipKind::Transition);
-        painter.rect_filled(rect, radius, crate::theme::mix(r.lanes, color, 0.55));
-        // Opacity rises from the left at a fade in, falls to the right at a fade out.
-        let (from, to, corner) = match edge {
-            Edge::Start => (rect.left_bottom(), rect.right_top(), rect.right_bottom()),
-            Edge::End => (rect.left_top(), rect.right_bottom(), rect.left_bottom()),
-        };
-        painter.add(egui::Shape::convex_polygon(
-            vec![from, to, corner],
-            crate::theme::with_alpha(color, 0.55),
-            Stroke::NONE,
-        ));
-        painter.line_segment([from, to], Stroke::new(1.0, color));
-        if rect.width() > 84.0 {
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0),
-                Align2::LEFT_TOP,
-                if edge == Edge::Start { "Fade in" } else { "Fade out" },
-                FontId::proportional(10.5),
-                r.text,
-            );
-        }
-        let (width, stroke) = if selected { (2.0, r.accent) } else { (1.0, color) };
-        painter.rect_stroke(rect, radius, Stroke::new(width, stroke), StrokeKind::Inside);
-    }
-
-    /// A transition: a box across its cut with the blend drawn as a diagonal
-    /// (outgoing above it, incoming below), and its name when there's room.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_transition(
-        &self,
-        painter: &egui::Painter,
-        theme: &Theme,
-        lanes: Rect,
-        row: Rect,
-        t: &void_core::PlacedTransition,
-        kind: TrackKind,
-        selected: bool,
-    ) {
-        let r = &theme.roles;
-        let rect = self.transition_rect(lanes, row, t);
-        if rect.right() < lanes.left() || rect.left() > lanes.right() {
-            return;
-        }
-        let radius = CornerRadius::same(3);
-        let color = theme.clip_color(ClipKind::Transition);
-        painter.rect_filled(rect, radius, crate::theme::mix(r.lanes, color, 0.55));
-        // The incoming clip's share grows from nothing to everything.
-        painter.add(egui::Shape::convex_polygon(
-            vec![rect.left_bottom(), rect.right_top(), rect.right_bottom()],
-            crate::theme::with_alpha(color, 0.55),
-            Stroke::NONE,
-        ));
-        painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0, color));
-        if rect.width() > 84.0 {
-            let label = if kind == TrackKind::Audio { "Crossfade" } else { t.transition.kind.label() };
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 2.0),
-                Align2::LEFT_TOP,
-                label,
-                FontId::proportional(10.5),
-                r.text,
-            );
-        }
-        let (width, stroke) = if selected { (2.0, r.accent) } else { (1.0, color) };
-        painter.rect_stroke(rect, radius, Stroke::new(width, stroke), StrokeKind::Inside);
-    }
-
-    fn draw_zoom_block(
-        &self,
-        painter: &egui::Painter,
-        theme: &Theme,
-        lanes: Rect,
-        lane: Rect,
-        z: &void_core::ZoomBlock,
-        selected: bool,
-    ) {
-        let r = &theme.roles;
-        let (x0, x1) = (self.x(lanes, z.start), self.x(lanes, z.end()));
-        if x1 < lanes.left() || x0 > lanes.right() {
-            return;
-        }
-        let rect =
-            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
-        let radius = CornerRadius::same(3);
-        painter.rect_filled(rect, radius, theme.clip_fill(ClipKind::Zoom));
-        // The zoom curve: how far in the picture is across the block.
-        let steps = ((rect.width() / 3.0).ceil() as usize).clamp(2, 400);
-        let curve: Vec<Pos2> = (0..=steps)
-            .map(|i| {
-                let t = z.start + Time((z.duration.0 as f64 * i as f64 / steps as f64) as i64);
-                let e = z.progress(t.min(z.end() - Time(1)));
-                Pos2::new(
-                    rect.left() + rect.width() * i as f32 / steps as f32,
-                    rect.bottom() - 2.0 - e * (rect.height() - 6.0),
-                )
-            })
-            .collect();
-        painter.add(egui::Shape::line(
-            curve,
-            Stroke::new(1.5, crate::theme::with_alpha(theme.clip_color(ClipKind::Zoom), 0.9)),
-        ));
-        painter.rect_filled(
-            Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0)),
-            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
-            theme.clip_color(ClipKind::Zoom),
-        );
-        if rect.width() > 36.0 {
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 3.0),
-                Align2::LEFT_TOP,
-                match &z.motion {
-                    None => format!("{:.1}×", z.amount),
-                    Some(void_core::FocusMotion::Glide { .. }) => format!("{:.1}× · glide", z.amount),
-                    Some(void_core::FocusMotion::Path(_)) => format!("{:.1}× · path", z.amount),
-                },
-                FontId::proportional(11.0),
-                r.text,
-            );
-        }
-        let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
-        painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
-    }
-
-    fn draw_shake_block(
-        &self,
-        painter: &egui::Painter,
-        theme: &Theme,
-        lanes: Rect,
-        lane: Rect,
-        z: &void_core::ShakeBlock,
-        selected: bool,
-    ) {
-        let r = &theme.roles;
-        let (x0, x1) = (self.x(lanes, z.start), self.x(lanes, z.end()));
-        if x1 < lanes.left() || x0 > lanes.right() {
-            return;
-        }
-        let rect =
-            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
-        let radius = CornerRadius::same(3);
-        painter.rect_filled(rect, radius, theme.clip_fill(ClipKind::Shake));
-        // The shake itself: its horizontal motion, scaled to the row, inside
-        // the decay envelope.
-        let steps = ((rect.width() / 2.0).ceil() as usize).clamp(2, 600);
-        let mid = rect.center().y + 1.0;
-        let amp = (rect.height() - 6.0) * 0.5;
-        let wave: Vec<Pos2> = (0..=steps)
-            .map(|i| {
-                let t = z.start + Time((z.duration.0 as f64 * i as f64 / steps as f64) as i64);
-                let x = z.view(t.min(z.end() - Time(1)), 16.0 / 9.0).map_or(0.0, |v| v.x);
-                let y = (x / void_core::shake::MAX_SHAKE_OFFSET).clamp(-1.0, 1.0) * amp;
-                Pos2::new(rect.left() + rect.width() * i as f32 / steps as f32, mid - y)
-            })
-            .collect();
-        painter.add(egui::Shape::line(
-            wave,
-            Stroke::new(1.2, crate::theme::with_alpha(theme.clip_color(ClipKind::Shake), 0.9)),
-        ));
-        painter.rect_filled(
-            Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0)),
-            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
-            theme.clip_color(ClipKind::Shake),
-        );
-        if rect.width() > 44.0 {
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                format!("Shake {:.0}%", z.amount * 100.0),
-                FontId::proportional(crate::style::TEXT_MICRO),
-                r.text,
-            );
-        }
-        let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
-        painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
-    }
-
-    fn draw_blur_block(
-        &self,
-        painter: &egui::Painter,
-        theme: &Theme,
-        lanes: Rect,
-        lane: Rect,
-        b: &void_core::BlurBlock,
-        selected: bool,
-    ) {
-        let r = &theme.roles;
-        let (x0, x1) = (self.x(lanes, b.start), self.x(lanes, b.end()));
-        if x1 < lanes.left() || x0 > lanes.right() {
-            return;
-        }
-        let rect =
-            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
-        let radius = CornerRadius::same(3);
-        painter.rect_filled(rect, radius, theme.clip_fill(ClipKind::Blur));
-        painter.rect_filled(
-            Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 2.0)),
-            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
-            theme.clip_color(ClipKind::Blur),
-        );
-        if rect.width() > 36.0 {
-            let kind = match b.kind {
-                void_core::BlurKind::Gaussian => "Blur",
-                void_core::BlurKind::Mosaic => "Mosaic",
-                void_core::BlurKind::BlackBox => "Black box",
-            };
-            let label = if b.regions.len() > 1 { format!("{kind} x{}", b.regions.len()) } else { kind.to_string() };
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                Pos2::new(rect.left().max(lanes.left()) + 5.0, rect.top() + 4.0),
-                Align2::LEFT_TOP,
-                label,
-                FontId::proportional(11.0),
-                r.text,
-            );
-        }
-        let (width, color) = if selected { (2.0, r.accent) } else { (1.0, r.clip_border) };
-        painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
-    }
-
-    fn draw_ruler(&self, painter: &egui::Painter, theme: &Theme, ruler: Rect, project: &Project) {
-        let r = &theme.roles;
-        painter.rect_filled(ruler, 0.0, r.panel);
-        let fps = project.frame_rate.as_f64();
-        // Smallest "nice" major step at least 90 px apart.
-        let frame = 1.0 / fps;
-        let candidates = [
-            frame,
-            2.0 * frame,
-            5.0 * frame,
-            10.0 * frame,
-            0.5,
-            1.0,
-            2.0,
-            5.0,
-            10.0,
-            15.0,
-            30.0,
-            60.0,
-            120.0,
-            300.0,
-            600.0,
-            900.0,
-            1800.0,
-            3600.0,
-        ];
-        let major = candidates.iter().copied().find(|s| s * self.px_per_sec as f64 >= 90.0).unwrap_or(3600.0);
-        let minor = major / if major * self.px_per_sec as f64 >= 200.0 { 10.0 } else { 5.0 };
-        let start = (self.scroll / minor).floor() as i64;
-        let end = ((self.scroll + (ruler.width() / self.px_per_sec) as f64) / minor).ceil() as i64;
-        let per_major = (major / minor).round() as i64;
-        for i in start..=end {
-            let secs = i as f64 * minor;
-            let x = ruler.left() + ((secs - self.scroll) * self.px_per_sec as f64) as f32;
-            if x < ruler.left() {
-                continue;
-            }
-            let is_major = i % per_major == 0;
-            let (h, color) = if is_major { (10.0, r.tick_major) } else { (4.0, r.tick_minor) };
-            painter.line_segment(
-                [Pos2::new(x, ruler.bottom() - h), Pos2::new(x, ruler.bottom())],
-                Stroke::new(1.0, color),
-            );
-            if is_major {
-                painter.text(
-                    Pos2::new(x + 4.0, ruler.top() + 3.0),
-                    Align2::LEFT_TOP,
-                    ruler_label(secs, major < 1.0, fps),
-                    crate::style::mono(crate::style::TEXT_MICRO),
-                    r.text_hint,
-                );
-            }
-        }
-        painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, r.border_subtle));
-    }
-
-    /// Markers: a mauve tick with a small flag at the bottom of the ruler, and
-    /// the name (when there is one) after it, cut off where the next marker starts.
-    fn draw_markers(&self, painter: &egui::Painter, theme: &Theme, ruler: Rect, project: &Project) {
-        let r = &theme.roles;
-        let painter = painter.with_clip_rect(ruler);
-        let x_of = |t: Time| ruler.left() + ((t.as_seconds() - self.scroll) * self.px_per_sec as f64) as f32;
-        let font = crate::style::mono(crate::style::TEXT_MICRO);
-        for (i, m) in project.markers.iter().enumerate() {
-            let x = x_of(m.time);
-            let next_x = project.markers.get(i + 1).map_or(f32::INFINITY, |n| x_of(n.time));
-            if x > ruler.right() || next_x < ruler.left() {
-                continue;
-            }
-            let (top, bottom) = (ruler.bottom() - 12.0, ruler.bottom());
-            painter.line_segment([Pos2::new(x, top), Pos2::new(x, bottom)], Stroke::new(2.0, r.accent));
-            let flag = vec![Pos2::new(x, top), Pos2::new(x + 6.0, top + 3.0), Pos2::new(x, top + 6.0)];
-            painter.add(egui::Shape::convex_polygon(flag, r.accent, Stroke::NONE));
-            if m.name.is_empty() {
-                continue;
-            }
-            let room = next_x - x - 12.0;
-            let mut name = m.name.clone();
-            let mut galley = painter.layout_no_wrap(name.clone(), font.clone(), r.accent_hover);
-            while galley.size().x > room && name.pop().is_some() {
-                galley = painter.layout_no_wrap(name.clone(), font.clone(), r.accent_hover);
-            }
-            if name.is_empty() {
-                continue;
-            }
-            let pos = Pos2::new(x + 9.0, top - 1.0);
-            painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(2.0, 0.0)), 1.0, r.panel);
-            painter.galley(pos, galley, r.accent_hover);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_clip(
-        &self,
-        painter: &egui::Painter,
-        theme: &Theme,
-        project: &Project,
-        lanes: Rect,
-        lane: Rect,
-        track: &Track,
-        clip: &Clip,
-        selected: bool,
-        thumbs: &ThumbCache,
-        waveforms: &void_engine::WaveformCache,
-        audible: bool,
-    ) {
-        let r = &theme.roles;
-        let (x0, x1) = (self.x(lanes, clip.start), self.x(lanes, clip.end()));
-        if x1 < lanes.left() || x0 > lanes.right() {
-            return;
-        }
-        let rect =
-            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
-        let kind = match track.kind {
-            TrackKind::Video if clip.is_text() => ClipKind::Text,
-            TrackKind::Video if clip.is_shape() => ClipKind::Shape,
-            TrackKind::Video => ClipKind::Video,
-            TrackKind::Audio => ClipKind::Audio,
-        };
-        // A speed ramp's pieces draw as one clip: square inner corners, one
-        // label, outline and speed curve over the whole run (see `draw_ramp`).
-        let ramp = clip.ramp.map(|_| (!ramp_inner(track, clip, Edge::Start), !ramp_inner(track, clip, Edge::End)));
-        let radius = match ramp {
-            None => CornerRadius::same(3),
-            Some((first, last)) => {
-                let (l, r) = (if first { 3 } else { 0 }, if last { 3 } else { 0 });
-                CornerRadius { nw: l, sw: l, ne: r, se: r }
-            }
-        };
-        painter.rect_filled(rect, radius, theme.clip_fill(kind));
-        // Left edge of the run the tiles line up with (the clip, or the ramp).
-        let run_left = match clip.ramp {
-            Some(id) => track.clips.iter().find(|c| c.ramp == Some(id)).map_or(rect.left(), |c| self.x(lanes, c.start)),
-            None => rect.left(),
-        };
-
-        let source = project.source(clip.source);
-        // Filmstrip: thumbnails tiled across the clip body below the label.
-        if kind == ClipKind::Video
-            && rect.width() > 24.0
-            && let Some(source) = source
-        {
-            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 1.0));
-            let tile_w = body.height() * 16.0 / 9.0;
-            let visible = body.intersect(lanes);
-            let first = ((visible.left() - run_left) / tile_w).floor().max(0.0) as i64;
-            let last = ((visible.right() - run_left) / tile_w).ceil() as i64;
-            let thumb_painter = painter.with_clip_rect(body.intersect(painter.clip_rect()));
-            for i in first..last {
-                let tx = run_left + i as f32 * tile_w;
-                let centre = self.time_at(lanes, tx + tile_w / 2.0);
-                // Across a ramp, each tile shows the piece under its centre.
-                let shown = if clip.ramp.is_some() { track.clip_at(centre).unwrap_or(clip) } else { clip };
-                let at = shown.source_time(centre.clamp(shown.start, shown.end()));
-                if let Some(tex) = thumbs.nearest(source.id, at) {
-                    let tile = Rect::from_min_size(Pos2::new(tx, body.top()), Vec2::new(tile_w, body.height()));
-                    thumb_painter.image(
-                        tex,
-                        tile,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        crate::theme::NO_TINT,
-                    );
-                }
-            }
-        }
-
-        // Waveform: one vertical line per pixel column, mirrored around the middle.
-        if let (ClipKind::Audio, Some(source), StreamRef::Audio(stream)) = (kind, source, clip.stream)
-            && let Some(peaks) = waveforms.get(source.id, stream)
-        {
-            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 2.0));
-            let visible = body.intersect(lanes).intersect(painter.clip_rect());
-            let mid = body.center().y;
-            let half = body.height() / 2.0;
-            let color = crate::theme::with_alpha(theme.clip_color(kind), if audible { 0.85 } else { 0.35 });
-            // Source seconds per pixel: a sped-up clip packs more source in.
-            let secs_per_px = clip.speed.as_f64() / self.px_per_sec as f64;
-            // Source time is linear in x within a clip: convert the first
-            // column exactly, then step (down for a reversed clip).
-            let first = visible.left().floor();
-            let start = clip.source_time(self.time_at(lanes, first)).as_seconds();
-            let step = if clip.reverse { -secs_per_px } else { secs_per_px };
-            let key = WaveKey {
-                peaks: std::sync::Arc::as_ptr(&peaks) as usize,
-                peaks_len: peaks.duration_secs().to_bits(),
-                columns: [first.to_bits(), visible.right().to_bits(), mid.to_bits(), half.to_bits()],
-                time: [start.to_bits(), step.to_bits()],
-                color: color.to_array(),
-            };
-            let mut cache = self.wave_cache.borrow_mut();
-            let mesh = match cache.get(&clip.id) {
-                Some((k, mesh)) if *k == key => mesh.clone(),
-                _ => {
-                    let mut mesh = egui::Mesh::default();
-                    let end = peaks.duration_secs();
-                    let mut x = first;
-                    let mut t0 = start;
-                    while x < visible.right() {
-                        if t0 > end {
-                            break;
-                        }
-                        // dB scale over the top 48 dB: quiet dialogue and game audio stay
-                        // readable (linear amplitude would draw them as a flat line).
-                        // A reversed clip walks the source downwards: this column
-                        // covers the source just below `t0`.
-                        let (a, b) = if clip.reverse { (t0 - secs_per_px, t0) } else { (t0, t0 + secs_per_px) };
-                        let v = peaks.peak(a.max(0.0), b);
-                        let frac =
-                            ((void_audio::mix::gain_to_db(v) + WAVEFORM_RANGE_DB) / WAVEFORM_RANGE_DB).clamp(0.0, 1.0);
-                        if frac > 0.0 {
-                            let h = (frac * half).max(0.5);
-                            // One pixel column, as a quad.
-                            mesh.add_colored_rect(
-                                Rect::from_min_max(Pos2::new(x, mid - h), Pos2::new(x + 1.0, mid + h)),
-                                color,
-                            );
-                        }
-                        x += 1.0;
-                        t0 += step;
-                    }
-                    let mesh = std::sync::Arc::new(mesh);
-                    if cache.len() >= WAVE_CACHE_MAX {
-                        cache.clear();
-                    }
-                    cache.insert(clip.id, (key, mesh.clone()));
-                    mesh
-                }
-            };
-            drop(cache);
-            if !mesh.is_empty() {
-                painter.add(egui::Shape::mesh(mesh));
-            }
-        }
-
-        // Label strip across the top, in the clip's colour (the accent's
-        // lighter shade while selected).
-        let strip = Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + LABEL_H).min(rect.bottom())));
-        let strip_color =
-            if selected { r.accent_hover } else { crate::theme::mix(r.lanes, theme.clip_color(kind), 0.68) };
-        painter.rect_filled(strip, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, strip_color);
-
-        // Fades (audio, text): shade the faded part above the gain curve
-        // (equal-power for audio, linear for text opacity), and draw the
-        // handles used to drag them.
-        if matches!(kind, ClipKind::Audio | ClipKind::Text) && rect.width() > 4.0 * FADE_HANDLE {
-            let shade = crate::theme::with_alpha(r.letterbox, 0.55);
-            let curve = Stroke::new(1.0, crate::theme::with_alpha(r.text, 0.7));
-            let top = rect.top() + 2.0;
-            let fade_px = |len: Time| (len.as_seconds() as f32 * self.px_per_sec).min(rect.width());
-            for (len, from_left) in [(clip.fade_in, true), (clip.fade_out, false)] {
-                let w = fade_px(len);
-                if w < 1.0 {
-                    continue;
-                }
-                let steps = (w / 3.0).ceil().max(2.0) as usize;
-                let pt = |i: usize| {
-                    let u = i as f32 / steps as f32; // 0..1 across the fade
-                    let g = if kind == ClipKind::Text { u } else { (u * std::f32::consts::FRAC_PI_2).sin() };
-                    let x = if from_left { rect.left() + u * w } else { rect.right() - u * w };
-                    Pos2::new(x, rect.bottom() - g * (rect.bottom() - top))
-                };
-                let line: Vec<Pos2> = (0..=steps).map(pt).collect();
-                // Shade between the curve and the top edge.
-                for pair in line.windows(2) {
-                    let poly = vec![pair[0], pair[1], Pos2::new(pair[1].x, top), Pos2::new(pair[0].x, top)];
-                    painter.add(egui::Shape::convex_polygon(poly, shade, Stroke::NONE));
-                }
-                painter.add(egui::Shape::line(line, curve));
-            }
-            let (first, last) = ramp.unwrap_or((true, true));
-            for (x, active, outer) in [
-                (rect.left() + fade_px(clip.fade_in).max(FADE_HANDLE), clip.fade_in > Time::ZERO, first),
-                (rect.right() - fade_px(clip.fade_out).max(FADE_HANDLE), clip.fade_out > Time::ZERO, last),
-            ] {
-                if !outer {
-                    continue;
-                }
-                let ppp = painter.pixels_per_point();
-                let handle = crate::pixels::square(Pos2::new(x, top + 4.0), FADE_HANDLE_DRAW, ppp);
-                painter.rect_filled(handle, 0.0, if active { r.text } else { r.widget_active });
-            }
-        }
-
-        // The label, dark on the strip (a ramp's is drawn once, over the run).
-        if rect.width() > 30.0 && ramp.is_none() {
-            let label = match (source, clip.stream) {
-                (_, StreamRef::Shape) => clip.shape.as_ref().map_or("Shape", |s| s.kind.label()).to_string(),
-                (_, StreamRef::Text) => {
-                    match clip.text.as_ref().and_then(|t| t.text.lines().find(|l| !l.trim().is_empty())) {
-                        Some(line) => line.trim().to_string(),
-                        None => "Text".into(),
-                    }
-                }
-                (Some(s), StreamRef::Audio(i)) => {
-                    let title = s.audio.iter().position(|a| a.stream == i).map(|n| format!(" · audio {}", n + 1));
-                    format!("{}{}", s.name, title.unwrap_or_default())
-                }
-                (Some(s), _) => s.name.clone(),
-                (None, _) => "missing".into(),
-            };
-            let label = if clip.gain_db.abs() >= 0.05 { format!("{label}  {:+.1} dB", clip.gain_db) } else { label };
-            let label = match (clip.speed.is_normal(), clip.keep_pitch || kind == ClipKind::Video) {
-                (true, _) => label,
-                (false, true) => format!("{label}  {}", clip.speed.label()),
-                (false, false) => format!("{label}  {} · resampled", clip.speed.label()),
-            };
-            let label = match (clip.reverse, self.reverse_pending.contains(&clip.id)) {
-                (false, _) => label,
-                (true, false) => format!("{label}  reversed"),
-                (true, true) => format!("{label}  reversed · preparing"),
-            };
-            // Clips with fade handles in their top corners start the label after the handle.
-            let inset =
-                if matches!(kind, ClipKind::Audio | ClipKind::Text) { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
-            let text_pos = Pos2::new(rect.left().max(lanes.left()) + inset, rect.top() + LABEL_H / 2.0);
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                text_pos,
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(crate::style::TEXT_MICRO),
-                r.on_accent,
-            );
-        }
-        // Muted / not soloed: dim the whole clip.
-        if !audible {
-            painter.rect_filled(rect, radius, crate::theme::with_alpha(r.lanes, 0.55));
-        }
-        // Media missing: the clip stays, marked offline until relinked.
-        let offline = self.offline.contains(&clip.source);
-        if offline {
-            painter.rect_filled(rect, radius, crate::theme::with_alpha(r.danger, 0.25));
-            if rect.width() > 50.0 {
-                painter.text(
-                    rect.left_bottom() + Vec2::new(5.0, -3.0),
-                    Align2::LEFT_BOTTOM,
-                    "offline",
-                    FontId::proportional(11.0),
-                    r.danger,
-                );
-            }
-        }
-        let (width, color) = if selected {
-            (1.5, r.accent)
-        } else if offline {
-            (1.0, r.danger)
-        } else {
-            (1.0, r.clip_border)
-        };
-        match ramp {
-            None => {
-                painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
-            }
-            // The last piece (drawn after the others) draws the run's
-            // outline, label and curve.
-            Some((_, true)) => self.draw_ramp(painter, theme, project, lanes, lane, track, clip, kind, (width, color)),
-            Some(_) => {}
-        }
-    }
-
-    /// A speed ramp over its pieces on one track: one outline, the label
-    /// with the preset, and the speed curve (piece speeds on a log scale,
-    /// normal speed dashed).
-    #[allow(clippy::too_many_arguments)]
-    fn draw_ramp(
-        &self,
-        painter: &egui::Painter,
-        theme: &Theme,
-        project: &Project,
-        lanes: Rect,
-        lane: Rect,
-        track: &Track,
-        last: &Clip,
-        kind: ClipKind,
-        (width, color): (f32, egui::Color32),
-    ) {
-        let r = &theme.roles;
-        let Some(id) = last.ramp else { return };
-        let mut pieces: Vec<&Clip> = vec![last];
-        let mut at = track.clips.iter().position(|c| c.id == last.id).unwrap_or(0);
-        while at > 0 && Project::continues(&track.clips[at - 1], pieces[pieces.len() - 1]) {
-            at -= 1;
-            pieces.push(&track.clips[at]);
-        }
-        pieces.reverse();
-        let first = pieces[0];
-        let (x0, x1) = (self.x(lanes, first.start), self.x(lanes, last.end()));
-        let rect =
-            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
-        let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        // The curve, in the body below the label strip.
-        let body =
-            Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H + 3.0), rect.max - Vec2::new(0.0, 3.0));
-        let ramp = project.ramp(id);
-        let base = ramp.map_or(1.0, |r| r.base.as_f64());
-        let speeds = pieces.iter().map(|c| c.speed.as_f64()).chain([base]);
-        let (lo, hi) = speeds.fold((f64::MAX, f64::MIN), |(a, b), s| (a.min(s), b.max(s)));
-        let (lo, hi) = (lo.ln(), hi.ln().max(lo.ln() + 1e-6));
-        let y = |s: f64| body.bottom() - ((s.ln() - lo) / (hi - lo)) as f32 * body.height();
-        if body.height() > 6.0 && x1 - x0 > 12.0 {
-            let faint = Stroke::new(1.0, crate::theme::with_alpha(r.text, 0.35));
-            let yb = y(base);
-            let mut x = rect.left();
-            while x < rect.right() {
-                clipped.line_segment([Pos2::new(x, yb), Pos2::new((x + 4.0).min(rect.right()), yb)], faint);
-                x += 8.0;
-            }
-            let pts: Vec<Pos2> = pieces
-                .iter()
-                .flat_map(|c| {
-                    let (a, b) = (self.x(lanes, c.start), self.x(lanes, c.end()));
-                    [Pos2::new(a, y(c.speed.as_f64())), Pos2::new(b, y(c.speed.as_f64()))]
-                })
-                .filter(|p| p.x >= lanes.left() - 50.0 && p.x <= lanes.right() + 50.0)
-                .collect();
-            if pts.len() >= 2 {
-                clipped.add(egui::Shape::line(pts, Stroke::new(1.5, crate::theme::with_alpha(r.text, 0.85))));
-            }
-        }
-        if rect.width() > 30.0 {
-            let name = project.source(first.source).map_or("missing".to_string(), |s| match first.stream {
-                StreamRef::Audio(i) => {
-                    let n = s.audio.iter().position(|a| a.stream == i).map_or(0, |n| n + 1);
-                    format!("{} · audio {n}", s.name)
-                }
-                _ => s.name.clone(),
-            });
-            let what = ramp.map_or("Speed ramp".to_string(), |r| {
-                format!("{} {}", r.params.preset.label(), r.params.target.label())
-            });
-            let inset = if kind == ClipKind::Audio { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
-            clipped.text(
-                Pos2::new(rect.left().max(lanes.left()) + inset, rect.top() + LABEL_H / 2.0),
-                Align2::LEFT_CENTER,
-                format!("{name}  {what}"),
-                FontId::proportional(crate::style::TEXT_MICRO),
-                r.on_accent,
-            );
-        }
-        painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(width, color), StrokeKind::Inside);
-    }
-
-    /// Mute / solo toggles and a volume control in an audio track's header.
-    fn track_controls(
-        &self,
-        ui: &mut egui::Ui,
-        theme: &Theme,
-        base: &Project,
-        track: &Track,
-        header: Rect,
-    ) -> Option<TimelineAction> {
-        let r = &theme.roles;
-        let mut action = None;
-        let y = header.top() + 22.0;
-        let toggle = |ui: &mut egui::Ui, x: f32, label: &str, on: bool, on_color: egui::Color32, id: &str| {
-            let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(20.0, 16.0));
-            let resp = ui.interact(rect, ui.scope_id().with((track.id, id)), Sense::click());
-            let fill = if on {
-                on_color
-            } else if resp.hovered() {
-                r.widget_hover
-            } else {
-                r.widget
-            };
-            ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
-            let text = if on { r.on_accent } else { r.text_secondary };
-            let font = crate::style::semibold(crate::style::TEXT_MICRO);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, text);
-            resp
-        };
-        let mute = toggle(ui, 10.0, "M", track.mute, r.danger, "mute").on_hover_text("Mute track");
-        if mute.clicked() {
-            let mut p = base.clone();
-            p.set_track_mute(track.id, !track.mute);
-            action = Some(TimelineAction::Edit(if track.mute { "Unmute track" } else { "Mute track" }, p));
-        }
-        let solo = toggle(ui, 34.0, "S", track.solo, r.warning, "solo").on_hover_text("Solo track");
-        if solo.clicked() {
-            let mut p = base.clone();
-            p.set_track_solo(track.id, !track.solo);
-            action = Some(TimelineAction::Edit(if track.solo { "Unsolo track" } else { "Solo track" }, p));
-        }
-        let mut db = track.volume_db;
-        let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 58.0, y), Vec2::new(header.width() - 64.0, 16.0));
-        // Drawn as a field well, like every number field.
-        let idle = ui.visuals().widgets.inactive;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = r.field;
-        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, r.border_subtle);
-        let resp = ui
-            .put(
-                vol_rect,
-                egui::DragValue::new(&mut db)
-                    .range(void_core::edit::MIN_GAIN_DB..=void_core::edit::MAX_GAIN_DB)
-                    .speed(0.25)
-                    .fixed_decimals(1)
-                    .suffix(" dB"),
-            )
-            .on_hover_text("Track volume (drag; −60 dB = silent)");
-        ui.visuals_mut().widgets.inactive = idle;
-        if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
-            let mut p = base.clone();
-            p.set_track_volume(track.id, db);
-            let done = !resp.dragged() && !resp.has_focus();
-            action = Some(TimelineAction::Live { label: "Track volume", project: p, done });
-        }
+        self.paint_playhead(&cx, &painter);
         action
     }
 }

@@ -4,6 +4,17 @@
 
 use super::*;
 
+/// The timeline's screen areas in one frame.
+#[derive(Clone, Copy)]
+pub(super) struct Areas {
+    /// The ruler, above the lanes (not over the headers).
+    pub(super) ruler: Rect,
+    /// Headers and lanes, under the ruler.
+    pub(super) body: Rect,
+    /// The lanes: the body right of the headers.
+    pub(super) lanes: Rect,
+}
+
 /// Height of a transition's box, a band along the bottom of its track row
 /// (the cut above it still trims as usual).
 pub(super) fn transition_band(row: Rect) -> Rect {
