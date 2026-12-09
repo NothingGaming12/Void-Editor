@@ -168,3 +168,193 @@ pub fn count_video_frames(path: &Path) -> Result<Option<u64>> {
     }
     Ok(Some(count))
 }
+
+/// How a video stream's frames are really timed, measured from its packets
+/// ([`measure_timing`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoTiming {
+    /// The rate frame maths should use: the container's average where the
+    /// timestamps agree with it (constant-rate files keep exactly what
+    /// [`probe`] reports), else the measured one.
+    pub frame_rate: Rational,
+    /// Frames come at uneven intervals (phone and screen captures). Playback
+    /// and seeking follow the timestamps; frame maths use `frame_rate`.
+    pub variable: bool,
+    /// The container's average rate disagrees with the frames' timing (for
+    /// example a raw `.h264` stream reported at 25 or 60 fps holding 30 fps).
+    pub misreported: bool,
+    /// The stream's length where the container knows none (a raw elementary
+    /// stream without timestamps): its frames counted.
+    pub duration: Option<Time>,
+}
+
+/// Video packets whose timestamps [`measure_timing`] looks at (about 10 s
+/// at 60 fps). Raw streams without timestamps are read to the end.
+const TIMING_SAMPLE: usize = 600;
+
+/// Measure the first video stream's real frame timing from its packets
+/// (demuxing only, no decoding): the intervals between the presentation
+/// timestamps of the first [`TIMING_SAMPLE`] frames, or the packet durations
+/// of a stream without timestamps. `None` without a video stream or with
+/// too few frames to tell (stills); the caller then keeps [`probe`]'s rate.
+pub fn measure_timing(path: &Path) -> Result<Option<VideoTiming>> {
+    crate::init();
+    let mut input = format::input(path).with_context(|| format!("opening {}", path.display()))?;
+    let Some(stream) = input.streams().best(media::Type::Video) else {
+        return Ok(None);
+    };
+    let index = stream.index();
+    let tb = crate::rational(stream.time_base());
+    let reported = crate::rational(stream.avg_frame_rate());
+    if !tb.is_valid() {
+        return Ok(None);
+    }
+    let (mut pts, mut durations, mut no_pts) = (vec![], vec![], 0usize);
+    for (s, packet) in input.packets() {
+        if s.index() != index {
+            continue;
+        }
+        match packet.pts() {
+            Some(p) => pts.push(p),
+            None => no_pts += 1,
+        }
+        if packet.duration() > 0 {
+            durations.push(packet.duration());
+        }
+        // A stream with timestamps needs only a sample; one without is
+        // counted to the end for its length.
+        if pts.len() >= TIMING_SAMPLE {
+            break;
+        }
+    }
+    Ok(timing_of(tb, reported, &mut pts, &mut durations, no_pts))
+}
+
+/// [`measure_timing`]'s maths on the collected packet timestamps and
+/// durations (in `tb` units).
+fn timing_of(
+    tb: Rational,
+    reported: Rational,
+    pts: &mut [i64],
+    durations: &mut [i64],
+    no_pts: usize,
+) -> Option<VideoTiming> {
+    let seconds = |ticks: f64| ticks * tb.num as f64 / tb.den as f64;
+    let differs = |fps: f64| !reported.is_sane_fps() || (reported.as_f64() - fps).abs() / fps > 0.01;
+    if pts.len() < 3 {
+        // No timestamps (a raw elementary stream): the parser's packet
+        // durations give the rate, and their count the length.
+        if no_pts < 3 || durations.len() < 3 {
+            return None;
+        }
+        durations.sort_unstable();
+        let fps = 1.0 / seconds(durations[durations.len() / 2] as f64);
+        let frame_rate = Rational::from_measured_fps(fps)?;
+        let duration = Time::from_frame(no_pts as i64, frame_rate);
+        return Some(VideoTiming { frame_rate, variable: false, misreported: differs(fps), duration: Some(duration) });
+    }
+    pts.sort_unstable();
+    let deltas: Vec<i64> = pts.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0).collect();
+    if deltas.len() < 2 {
+        return None;
+    }
+    let mut sorted = deltas.clone();
+    sorted.sort_unstable();
+    let median = sorted[sorted.len() / 2] as f64;
+    // Uneven: more than 2 % of the intervals off the usual one by more than
+    // a fifth of a frame (and more than the time base's rounding).
+    let tolerance = (median * 0.2).max(1.5);
+    let uneven = deltas.iter().filter(|&&d| (d as f64 - median).abs() > tolerance).count();
+    let variable = uneven * 50 > deltas.len() && uneven >= 2;
+    let span = seconds((pts[pts.len() - 1] - pts[0]) as f64);
+    let mean = (pts.len() - 1) as f64 / span;
+    if !variable {
+        // The usual interval, averaged over the regular ones: a few dropped
+        // frames (longer gaps) don't lower it, and a 1 ms time base's
+        // 16/17 ms steps average to 59.94.
+        let regular: Vec<i64> = deltas.iter().copied().filter(|&d| (d as f64 - median).abs() <= tolerance).collect();
+        let fps = regular.len() as f64 / seconds(regular.iter().sum::<i64>() as f64);
+        if !differs(fps) {
+            return Some(VideoTiming { frame_rate: reported, variable, misreported: false, duration: None });
+        }
+        let frame_rate = Rational::from_measured_fps(fps)?;
+        return Some(VideoTiming { frame_rate, variable, misreported: true, duration: None });
+    }
+    // Variable: the container's average covers the whole file, the sample
+    // only its start; prefer it where it is plausible. A rate within 2 % of
+    // a standard one (a phone's "30 fps" averaging 29.8) is taken as that.
+    let average =
+        if reported.is_sane_fps() && (reported.as_f64() - mean).abs() / mean < 0.25 { reported.as_f64() } else { mean };
+    let frame_rate = Rational::nearest_standard(average, 0.02).or_else(|| Rational::from_measured_fps(average))?;
+    Some(VideoTiming { frame_rate, variable, misreported: differs(mean) && differs(average), duration: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timing(tb: Rational, reported: Rational, pts: &[i64]) -> Option<VideoTiming> {
+        timing_of(tb, reported, &mut pts.to_vec(), &mut [], 0)
+    }
+
+    #[test]
+    fn constant_rate_files_keep_their_reported_rate() {
+        // 60 fps in 1/15360 (256 ticks a frame), in B-frame order.
+        let pts: Vec<i64> = (0..300).map(|n: i64| (n ^ 1) * 256).collect();
+        let t = timing(Rational::new(1, 15360), Rational::new(60, 1), &pts).unwrap();
+        assert_eq!(
+            t,
+            VideoTiming { frame_rate: Rational::new(60, 1), variable: false, misreported: false, duration: None }
+        );
+        // 59.94 in Matroska's 1 ms time base: 16/17 ms steps are still even.
+        let pts: Vec<i64> = (0..300).map(|n| (n as f64 * 1001.0 / 60.0).round() as i64).collect();
+        let t = timing(Rational::new(1, 1000), Rational::new(60000, 1001), &pts).unwrap();
+        assert_eq!((t.frame_rate, t.variable, t.misreported), (Rational::new(60000, 1001), false, false));
+    }
+
+    #[test]
+    fn a_few_dropped_frames_keep_a_constant_rate() {
+        // 60 fps in 1/90000 with a dropped frame every 60 (OBS under load).
+        let pts: Vec<i64> = (0..330).filter(|n| n % 60 != 59).map(|n| n * 1500).collect();
+        let t = timing(Rational::new(1, 90000), Rational::new(60, 1), &pts).unwrap();
+        assert_eq!((t.frame_rate, t.variable, t.misreported), (Rational::new(60, 1), false, false));
+    }
+
+    #[test]
+    fn a_misreported_rate_is_replaced_by_the_measured_one() {
+        let pts: Vec<i64> = (0..300).map(|n| n * 3000).collect(); // 30 fps in 1/90000
+        let t = timing(Rational::new(1, 90000), Rational::new(60, 1), &pts).unwrap();
+        assert_eq!((t.frame_rate, t.variable, t.misreported), (Rational::new(30, 1), false, true));
+    }
+
+    #[test]
+    fn uneven_intervals_are_variable() {
+        // A phone: mostly 30 fps with a slow stretch (20 fps), averaging ~28.
+        let mut pts = vec![];
+        let mut t = 0;
+        for n in 0..300 {
+            pts.push(t);
+            t += if (100..140).contains(&n) { 4500 } else { 3000 };
+        }
+        let mean = 299.0 / (pts[299] as f64 / 90000.0);
+        let t = timing(Rational::new(1, 90000), Rational::new(0, 0), &pts).unwrap();
+        assert!(t.variable);
+        assert!((t.frame_rate.as_f64() - mean).abs() < 0.01, "{} vs {mean}", t.frame_rate);
+        // The container's average (over the whole file) wins where it is plausible.
+        let t = timing(Rational::new(1, 90000), Rational::new(2999, 100), &pts).unwrap();
+        assert_eq!((t.frame_rate, t.variable), (Rational::new(30, 1), true));
+    }
+
+    #[test]
+    fn raw_streams_are_timed_by_their_packet_durations() {
+        let t = timing_of(Rational::new(1, 1_200_000), Rational::new(25, 1), &mut [], &mut [40_000; 120], 120).unwrap();
+        assert_eq!(t.frame_rate, Rational::new(30, 1));
+        assert!(t.misreported && !t.variable);
+        assert_eq!(t.duration, Some(Time::from_seconds(4.0)));
+    }
+
+    #[test]
+    fn too_few_frames_say_nothing() {
+        assert_eq!(timing(Rational::new(1, 25), Rational::new(25, 1), &[0, 1]), None);
+    }
+}

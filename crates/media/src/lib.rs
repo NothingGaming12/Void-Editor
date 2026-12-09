@@ -18,7 +18,10 @@ pub use audio::{AudioChunk, AudioDecoder};
 pub use decode::{DecodedFrame, VideoDecoder};
 pub use frame::VideoFrame;
 pub use hwaccel::HwAccel;
-pub use probe::{AudioStreamInfo, ColorTags, MediaInfo, StreamInfo, VideoStreamInfo, count_video_frames, probe};
+pub use probe::{
+    AudioStreamInfo, ColorTags, MediaInfo, StreamInfo, VideoStreamInfo, VideoTiming, count_video_frames,
+    measure_timing, probe,
+};
 
 use std::sync::Once;
 

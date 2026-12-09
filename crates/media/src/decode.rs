@@ -195,7 +195,15 @@ impl VideoDecoder {
         loop {
             match self.decoder.receive_frame(&mut self.frame) {
                 Ok(()) => {
-                    let pts = self.frame.timestamp().or(self.frame.pts()).unwrap_or(0);
+                    let pts = match self.frame.timestamp().or(self.frame.pts()) {
+                        Some(pts) => pts,
+                        // No timestamps (a raw elementary stream, audit bug
+                        // 10): each frame follows the one before.
+                        None => match self.last_pts {
+                            Some(last) => last + self.current_frame_duration(),
+                            None => self.seek_target.map_or(0, |t| t.to_pts(self.time_base)) + self.start_pts,
+                        },
+                    };
                     if let Some(first) = self.skip_before {
                         if pts < first {
                             continue;
