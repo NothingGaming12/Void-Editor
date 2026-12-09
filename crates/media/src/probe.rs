@@ -143,3 +143,28 @@ fn color_tags(p: &ffmpeg_next::ffi::AVCodecParameters) -> ColorTags {
         }
     }
 }
+
+/// The exact number of frames in the first video stream of `path`: the
+/// container's own count where it stores one (MP4, MOV), else the stream's
+/// packets counted (Matroska and WebM store no count; [`probe`]'s estimate
+/// from the container duration also counts the audio track's encoder
+/// padding, one frame too many after an AAC soundtrack). Demuxes only, no
+/// decoding. `None` when the file has no video stream.
+pub fn count_video_frames(path: &Path) -> Result<Option<u64>> {
+    crate::init();
+    let mut input = format::input(path).with_context(|| format!("opening {}", path.display()))?;
+    let Some(stream) = input.streams().best(media::Type::Video) else {
+        return Ok(None);
+    };
+    if stream.frames() > 0 {
+        return Ok(Some(stream.frames() as u64));
+    }
+    let index = stream.index();
+    let mut count = 0u64;
+    for (s, _) in input.packets() {
+        if s.index() == index {
+            count += 1;
+        }
+    }
+    Ok(Some(count))
+}

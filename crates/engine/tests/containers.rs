@@ -1,0 +1,90 @@
+//! A video export with an AAC soundtrack passes the frame-count check in
+//! every container (audit bug 23: Matroska stores no frame count, and the
+//! estimate from the container duration counted the AAC padding as one more
+//! frame, so MKV exports failed and wrote nothing). Software x264 always,
+//! VAAPI H.264 where this machine has it. Skips itself without ffmpeg or a GPU.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use void_core::{Project, Rational};
+use void_engine::export::{Codec, Container, ExportSettings, Phase, Preset, start_export, vaapi_works};
+use void_engine::probe_source;
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 4 s at 60 fps with a tone: 4 s of 48 kHz AAC ends half a 1024-sample
+/// frame (10.7 ms) after the video, more than half a video frame.
+fn source(dir: &Path) -> Option<PathBuf> {
+    let out = dir.join("clip.mp4");
+    let ok = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60:d=4"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4:sample_rate=48000"])
+        .args(["-c:v", "libx264", "-g", "60", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+        .arg(&out)
+        .status()
+        .is_ok_and(|s| s.success());
+    ok.then_some(out)
+}
+
+fn counted_frames(path: &Path) -> String {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .expect("ffprobe");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn aac_video_exports_pass_the_frame_check_in_every_container() {
+    if void_render::headless_device().is_none() {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    }
+    let dir = Dir(std::env::temp_dir().join(format!("void-containers-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let Some(clip) = source(&dir.0) else {
+        eprintln!("SKIPPED: no ffmpeg");
+        return;
+    };
+    let mut p = Project::new(Rational::new(60, 1), 640, 360);
+    let s = p.add_source(probe_source(&clip).expect("probe"));
+    p.append_source(s);
+
+    let mut encoders = vec![true];
+    if vaapi_works(Codec::H264, 640, 360) {
+        encoders.push(false);
+    } else {
+        eprintln!("no VAAPI H.264 here: software only");
+    }
+    for software in encoders {
+        for container in Container::ALL {
+            let out = dir.0.join(format!("out-{software}.{}", container.ext()));
+            let preset = Preset::matching(640, 360, 60);
+            let settings = ExportSettings {
+                path: out.clone(),
+                preset,
+                codec: Codec::H264,
+                bitrate_kbps: preset.default_kbps(Codec::H264),
+                force_software: software,
+                software_fallback: software,
+                ..Default::default()
+            };
+            let job = start_export(Arc::new(p.clone()), settings, || {});
+            while !job.finished() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let phase = job.progress.lock().phase.clone();
+            assert_eq!(phase, Phase::Done, "{container:?} software={software}");
+            assert_eq!(counted_frames(&out), "240", "{container:?} software={software}");
+        }
+    }
+}

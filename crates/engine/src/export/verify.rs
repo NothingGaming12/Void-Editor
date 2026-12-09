@@ -134,8 +134,9 @@ fn encode_with(
         bail!("the encoder failed ({status}):\n{}", stderr.lock().join("\n"));
     }
     // Sanity check before accepting the file.
-    let info = void_media::probe(partial).context("checking the exported file")?;
-    let frames = info.video_streams().next().map_or(0, |v| v.frame_count) as u64;
+    // Counted exactly (packets where the container stores no count), so a
+    // single dropped or extra frame still fails.
+    let frames = void_media::count_video_frames(partial).context("checking the exported file")?.unwrap_or(0);
     if frames != total {
         bail!("exported file has {frames} frames, expected {total}");
     }
