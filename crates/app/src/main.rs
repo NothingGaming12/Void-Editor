@@ -9,6 +9,7 @@
 //!   [--screenshot PATH.ppm [--screenshot-ui WHAT]] [--zoom F]  (see `screenshot`)
 //! Files given on the command line are imported and appended to the timeline.
 
+mod actions;
 mod app;
 mod bench;
 mod bleep;

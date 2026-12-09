@@ -318,7 +318,7 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
                 let done = !resp.dragged() && !resp.has_focus();
                 let speed = void_core::Speed::from_f64(pct / 100.0);
                 let mut p = project.clone();
-                if !crate::app::set_speed_with_ramps(&mut p, &ids, speed) && shown != speed {
+                if !crate::actions::set_speed_with_ramps(&mut p, &ids, speed) && shown != speed {
                     app.status = Some(format!("Speed {}: no room, it would overlap another clip", speed.label()));
                 }
                 app.apply_live("Speed", p, done);
