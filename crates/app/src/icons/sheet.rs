@@ -69,13 +69,13 @@ pub fn write(theme: &Theme, out: &Path, zoom: usize) -> anyhow::Result<()> {
         let (cx, cy) = (PAD + (i % COLUMNS) * cell_w, PAD + (i / COLUMNS) * cell_h);
         let mut x = cx;
         for s in SIZES {
-            let m = raster::rasterize(icon.svg(), s as u32).ok_or_else(|| anyhow::anyhow!("{icon:?}"))?;
+            let m = icon.rasterize(s as u32).ok_or_else(|| anyhow::anyhow!("{icon:?}"))?;
             c.draw(&m, x, cy + (18 - s as usize) / 2, r.text_secondary);
             x += s as usize + PAD;
         }
         let mut x = cx;
         for s in SIZES {
-            let m = raster::rasterize(icon.svg(), 2 * s as u32).ok_or_else(|| anyhow::anyhow!("{icon:?}"))?;
+            let m = icon.rasterize(2 * s as u32).ok_or_else(|| anyhow::anyhow!("{icon:?}"))?;
             c.draw(&m, x, cy + 18 + PAD + (36 - 2 * s as usize), r.text_secondary);
             x += 2 * s as usize + PAD;
         }
@@ -96,7 +96,7 @@ pub fn write(theme: &Theme, out: &Path, zoom: usize) -> anyhow::Result<()> {
             if let Some(f) = fill {
                 c.fill(x, y + PAD, 22, 22, f);
             }
-            let m = raster::rasterize(icon.svg(), 16).ok_or_else(|| anyhow::anyhow!("{icon:?}"))?;
+            let m = icon.rasterize(16).ok_or_else(|| anyhow::anyhow!("{icon:?}"))?;
             c.draw(&m, x + 3, y + PAD + 3, ink);
             x += 22 + 4;
         }

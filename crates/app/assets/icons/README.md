@@ -14,7 +14,39 @@ The `raw/` SVGs are used rather than the npm package (`@phosphor-icons/core` 2.1
 ## Adding an icon
 
 1. Copy the SVG from `raw/regular/` of the same Phosphor commit (or draw a `custom-` one on the same grid: 256 viewBox, `stroke-width="16"`, round caps and joins, a short comment saying what it shows and `CC0`).
-2. Add a line to `icon_set!` in `crates/app/src/icons/mod.rs` and a row below. The tests check that every icon parses, uses 16-unit strokes, rasterizes crisply at 14, 16 and 18 px and appears on the icon sheet (`void-editor --icon-sheet out.png`).
+2. Add a line to `icon_set!` in `crates/app/src/icons/mod.rs` and a row to Files below. The tests check that every icon parses, uses 16-unit strokes, rasterizes crisply at 14, 16 and 18 px and is optically centred; if `every_icon_is_optically_centred` fails, add an `@ (dx, dy)` offset and a row to Optical centring. Check it on the icon sheet (`void-editor --icon-sheet out.png`).
+
+## Optical centring
+
+Icons are drawn centred in their cell, so in a row (tool bar, transport, track headers, menus) they line up only if each one's *optical* centre is the cell centre. The optical centre used here is the midpoint of the ink's bounding box (pixels at least a quarter covered) and its centroid: the box alone calls a top-heavy T or a play triangle centred, the centroid alone pushes a tray's arrow off. Icons whose optical centre is more than about 3 design units (0.2 px at 16 px) off are moved by an offset in design units (x right, y down) given in `icon_set!` as `Name => "file" @ (dx, dy)`. The offset is applied before hinting, so stems still land on the pixel grid; the SVG files stay byte-identical to upstream. The test `every_icon_is_optically_centred` fails if any icon's optical centre drifts more than 1 px from its cell centre at 14, 16 or 18 px at scale 1, 1.25, 1.5 or 2.
+
+| Icon | File | Offset (units) | Why | Worst drift before | After |
+|---|---|---|---|---|---|
+| `Play` | `play-fill` | (-12, 0) | triangle: the box is 24 units right of centre (Phosphor centres the centroid); moved halfway back | 1.7 px | 0.5 px |
+| `PrevEdit` | `caret-double-left` | (7, 0) | both carets point left, ink piles up on the left | 0.99 px | 0.79 px |
+| `NextEdit` | `caret-double-right` | (-7, 0) | mirror of PrevEdit | 1.0 px | 0.8 px |
+| `Split` | `scissors` | (7, 0) | the handles' rings weigh the left side | 1.2 px | 0.52 px |
+| `RippleDelete` | `arrow-line-left` | (13, 0) | the bar and arrowhead sit on the left | 1.8 px | 0.63 px |
+| `Trash` | `trash` | (0, 8) | the lid sticks out 16 units above the can | 1.5 px | 0.51 px |
+| `Text` | `text-t` | (0, 10) | the heavy top bar and thin foot make it top-heavy: it sat high in the tool bar | 1.4 px | 0.42 px |
+| `Speech` | `user-sound` | (-8, 0) | the sound waves extend it to the right | 1.4 px | 0.64 px |
+| `Captions` | `subtitles` | (0, -3) | the text lines sit in the lower half | 0.5 px | 0.43 px |
+| `Audio` | `speaker-simple-high` | (-5, 0) | the waves extend it to the right | 1.2 px | 0.37 px |
+| `Mute` | `speaker-simple-slash` | (-5, 0) | as Audio | 1.2 px | 0.37 px |
+| `Solo` | `headphones` | (0, 8) | open at the bottom, the band weighs the top | 1.1 px | 0.5 px |
+| `Proxy` | `picture-in-picture` | (-3, 0) | the inset frame weighs the right | 0.86 px | 0.33 px |
+| `Import` | `download-simple` | (0, -9) | the tray and arrowhead weigh the bottom | 1.3 px | 0.61 px |
+| `Export` | `upload-simple` | (0, -3) | the tray weighs the bottom | 0.77 px | 0.64 px |
+| `Folder` | `folder-simple` | (0, -7) | the tab is light, the body heavy and low | 0.85 px | 0.45 px |
+| `ChevronDown` | `caret-down` | (0, -7) | the point hangs below the arms' ends | 1.1 px | 0.58 px |
+| `ChevronRight` | `caret-right` | (-7, 0) | as ChevronDown, turned | 1.4 px | 0.81 px |
+| `Undo` | `arrow-u-up-left` | (0, 5) | the arrowhead weighs the top | 1.1 px | 0.52 px |
+| `Redo` | `arrow-u-up-right` | (0, 5) | as Undo | 1.1 px | 0.56 px |
+| `Reset` | `arrow-counter-clockwise` | (6, 5) | the arrowhead weighs the top left | 1.2 px | 0.7 px |
+| `Warning` | `warning` | (0, -8) | a triangle: its wide base weighs the bottom | 1.3 px | 0.51 px |
+| `Check` | `check` | (-4, -13) | the tick fills only the lower right of its square | 1.6 px | 0.53 px |
+
+Every other icon is within 0.8 px without an offset (worst over all icons, sizes and scales after the offsets: 0.81 px, `ChevronRight` at 16 px).
 
 ## Files
 

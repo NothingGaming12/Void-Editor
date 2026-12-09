@@ -17,7 +17,9 @@ pub mod sheet;
 use egui::{Color32, Painter, Pos2, Rect, Response, Sense, Ui, Vec2};
 
 macro_rules! icon_set {
-    ($( $(#[$doc:meta])* $name:ident => $file:literal, )*) => {
+    (@offset) => { (0.0f32, 0.0f32) };
+    (@offset $dx:literal, $dy:literal) => { ($dx as f32, $dy as f32) };
+    ($( $(#[$doc:meta])* $name:ident => $file:literal $(@ ($dx:literal, $dy:literal))?, )*) => {
         /// An icon of the set (the file it is drawn from is [`Icon::file`]).
         #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
         pub enum Icon { $( $(#[$doc])* $name, )* }
@@ -36,6 +38,15 @@ macro_rules! icon_set {
             pub fn svg(self) -> &'static str {
                 match self { $(Icon::$name => include_str!(concat!("../../assets/icons/", $file, ".svg"))),* }
             }
+
+            /// How far the drawing is moved (design units of the 256 grid, x right,
+            /// y down) so its optical centre sits on the cell centre. See
+            /// `crates/app/assets/icons/README.md`, Optical centring.
+            pub fn offset(self) -> (f32, f32) {
+                match self {
+                    $(Icon::$name => icon_set!(@offset $($dx, $dy)?)),*
+                }
+            }
         }
     };
 }
@@ -43,19 +54,19 @@ macro_rules! icon_set {
 icon_set! {
     // Transport
     /// Play and pause are Phosphor's fill weight: the one solid control, the primary action.
-    Play => "play-fill",
+    Play => "play-fill" @ (-12, 0),
     Pause => "pause-fill",
     /// Previous frame.
     StepBack => "skip-back",
     /// Next frame.
     StepForward => "skip-forward",
-    PrevEdit => "caret-double-left",
-    NextEdit => "caret-double-right",
+    PrevEdit => "caret-double-left" @ (7, 0),
+    NextEdit => "caret-double-right" @ (-7, 0),
     // Timeline tools
-    Split => "scissors",
+    Split => "scissors" @ (7, 0),
     /// Ripple delete: an arrow closing the gap up to a bar.
-    RippleDelete => "arrow-line-left",
-    Trash => "trash",
+    RippleDelete => "arrow-line-left" @ (13, 0),
+    Trash => "trash" @ (0, 8),
     /// Zoom block.
     Zoom => "magnifying-glass-plus",
     /// Blur block (a droplet, as before).
@@ -67,12 +78,12 @@ icon_set! {
     Shake => "custom-shake",
     /// Transition: a frame split by a diagonal (custom).
     Transition => "custom-transition",
-    Text => "text-t",
+    Text => "text-t" @ (0, 10),
     /// Shapes and callouts.
     Shape => "shapes",
     /// Text to speech: a voice.
-    Speech => "user-sound",
-    Captions => "subtitles",
+    Speech => "user-sound" @ (-8, 0),
+    Captions => "subtitles" @ (0, -3),
     /// Bleep: a sine tone.
     Bleep => "wave-sine",
     /// Remove silence: waveform with the gap cut out (custom).
@@ -81,32 +92,40 @@ icon_set! {
     Snap => "magnet-straight",
     Guides => "grid-four",
     /// Audio (a speaker).
-    Audio => "speaker-simple-high",
+    Audio => "speaker-simple-high" @ (-5, 0),
     /// Track mute.
-    Mute => "speaker-simple-slash",
+    Mute => "speaker-simple-slash" @ (-5, 0),
     /// Track solo.
-    Solo => "headphones",
+    Solo => "headphones" @ (0, 8),
     /// Proxies: a small frame standing in for a big one.
-    Proxy => "picture-in-picture",
+    Proxy => "picture-in-picture" @ (-3, 0),
     // General
-    Import => "download-simple",
-    Export => "upload-simple",
-    Folder => "folder-simple",
+    Import => "download-simple" @ (0, -9),
+    Export => "upload-simple" @ (0, -3),
+    Folder => "folder-simple" @ (0, -7),
     Plus => "plus",
     Close => "x",
-    ChevronDown => "caret-down",
-    ChevronRight => "caret-right",
-    Undo => "arrow-u-up-left",
-    Redo => "arrow-u-up-right",
-    Reset => "arrow-counter-clockwise",
+    ChevronDown => "caret-down" @ (0, -7),
+    ChevronRight => "caret-right" @ (-7, 0),
+    Undo => "arrow-u-up-left" @ (0, 5),
+    Redo => "arrow-u-up-right" @ (0, 5),
+    Reset => "arrow-counter-clockwise" @ (6, 5),
     Eyedropper => "eyedropper",
-    Warning => "warning",
-    Check => "check",
+    Warning => "warning" @ (0, -8),
+    Check => "check" @ (-4, -13),
     Keyboard => "keyboard",
     Video => "film-strip",
     Image => "image",
     /// Fit the timeline: arrows out to two bars (custom).
     Fit => "custom-fit",
+}
+
+impl Icon {
+    /// The icon's mask at `size_px` physical pixels: [`raster::rasterize_with`]
+    /// with its optical-centring [`Icon::offset`].
+    pub fn rasterize(self, size_px: u32) -> Option<raster::Mask> {
+        raster::rasterize_with(self.svg(), self.offset(), size_px, true)
+    }
 }
 
 /// Where an icon `size` points square centred on `center` is drawn on a
@@ -189,7 +208,7 @@ mod tests {
             for ppp in [1.0, 1.25, 1.5, 2.0] {
                 for size in [14.0f32, 16.0, 18.0] {
                     let px = (size * ppp).round() as u32;
-                    let m = raster::rasterize(svg, px).unwrap_or_else(|| panic!("{icon:?} does not parse"));
+                    let m = icon.rasterize(px).unwrap_or_else(|| panic!("{icon:?} does not parse"));
                     assert_eq!(m.alpha.len(), (px * px) as usize);
                     let ink: f32 = m.alpha.iter().map(|&a| a as f32 / 255.0).sum();
                     assert!(ink >= px as f32 / 2.0, "{icon:?} at {px} px draws almost nothing ({ink})");
@@ -210,18 +229,67 @@ mod tests {
     fn grid_fitting_sharpens_and_straight_icons_are_crisp_at_1x() {
         for &icon in Icon::ALL {
             for px in [14, 16, 18, 20, 21, 24, 27, 28, 32, 36] {
-                let fitted = raster::blur(&coverage(&raster::rasterize(icon.svg(), px).unwrap()));
-                let plain = raster::blur(&coverage(&raster::rasterize_with(icon.svg(), px, false).unwrap()));
+                let fitted = raster::blur(&coverage(&icon.rasterize(px).unwrap()));
+                let plain =
+                    raster::blur(&coverage(&raster::rasterize_with(icon.svg(), icon.offset(), px, false).unwrap()));
                 assert!(fitted <= plain + 1e-3, "{icon:?} at {px} px: fitted {fitted:.3} > plain {plain:.3}");
             }
         }
         // Measured: 0.05-0.26 with hinting (0.17-1.23 with a whole-icon shift only).
         for icon in [Icon::Plus, Icon::Pause, Icon::Proxy, Icon::Silence, Icon::Shake, Icon::Guides] {
             for px in [14, 16, 18] {
-                let b = raster::blur(&coverage(&raster::rasterize(icon.svg(), px).unwrap()));
+                let b = raster::blur(&coverage(&icon.rasterize(px).unwrap()));
                 assert!(b < 0.3, "{icon:?} at {px} px: blur {b:.2}");
             }
         }
+    }
+
+    /// The optical centre of `m` relative to its cell centre, in pixels: the
+    /// midpoint of the ink's bounding box (pixels at least a quarter covered)
+    /// and its centroid. The box alone would call a top-heavy T or a play
+    /// triangle centred; the centroid alone would push a tray's arrow off.
+    fn optical_offset(m: &raster::Mask) -> (f32, f32) {
+        let n = m.size as usize;
+        let (mut lo, mut hi) = ([n, n], [0, 0]);
+        let (mut sum, mut ink) = ([0.0f32; 2], 0.0f32);
+        for y in 0..n {
+            for x in 0..n {
+                let a = m.alpha[y * n + x] as f32 / 255.0;
+                if a >= 0.25 {
+                    lo = [lo[0].min(x), lo[1].min(y)];
+                    hi = [hi[0].max(x), hi[1].max(y)];
+                }
+                sum[0] += a * (x as f32 + 0.5);
+                sum[1] += a * (y as f32 + 0.5);
+                ink += a;
+            }
+        }
+        let c = n as f32 / 2.0;
+        let axis = |i: usize| ((lo[i] + hi[i] + 1) as f32 / 2.0 + sum[i] / ink) / 2.0 - c;
+        (axis(0), axis(1))
+    }
+
+    /// Every icon's optical centre is within a pixel of its cell centre at
+    /// every UI size and scale, so icons in one row (tool bar, transport,
+    /// track headers, menus) line up. A new or redrawn icon that fails this
+    /// needs an `@ (dx, dy)` offset in `icon_set!` (icons README).
+    #[test]
+    fn every_icon_is_optically_centred() {
+        let mut worst = (Icon::Plus, 0, 0.0f32);
+        for &icon in Icon::ALL {
+            for ppp in [1.0, 1.25, 1.5, 2.0] {
+                for size in [14.0f32, 16.0, 18.0] {
+                    let px = (size * ppp).round() as u32;
+                    let (dx, dy) = optical_offset(&icon.rasterize(px).unwrap());
+                    let d = dx.abs().max(dy.abs());
+                    if d > worst.2 {
+                        worst = (icon, px, d);
+                    }
+                    assert!(d <= 1.0, "{icon:?} at {px} px: optical centre off by ({dx:+.2}, {dy:+.2}) px");
+                }
+            }
+        }
+        eprintln!("worst optical offset: {:?} at {} px, {:.2} px", worst.0, worst.1, worst.2);
     }
 
     /// Drawing icons fills the cache once; later frames only hit it (no

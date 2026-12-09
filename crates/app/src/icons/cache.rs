@@ -5,7 +5,6 @@
 //! at the new sizes.
 
 use super::Icon;
-use super::raster;
 use egui::{Color32, ColorImage, Context, Pos2, Rect, TextureHandle, TextureId, TextureOptions, Vec2};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -107,7 +106,7 @@ pub fn get(ctx: &Context, icon: Icon, size_px: u32, ppp: f32) -> Option<Entry> {
         c.stats.hits += 1;
         return Some(e);
     }
-    let mask = raster::rasterize(icon.svg(), size_px)?;
+    let mask = icon.rasterize(size_px)?;
     c.stats.rasterized += 1;
     let size = mask.size as usize;
     // White, premultiplied by coverage: the mesh colour tints it (hover,

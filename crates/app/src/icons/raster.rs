@@ -77,16 +77,20 @@ struct Shape {
     stroke: Option<(tiny_skia::LineCap, tiny_skia::LineJoin)>,
 }
 
-/// The icon's paths (transforms applied), or `None` if the SVG does not parse.
-fn shapes(svg: &str) -> Option<Vec<Shape>> {
+/// The icon's paths (transforms applied, then moved by `offset` design
+/// units), or `None` if the SVG does not parse.
+fn shapes(svg: &str, offset: (f32, f32)) -> Option<Vec<Shape>> {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &Default::default()).ok()?;
     let mut out = vec![];
-    fn walk(g: &usvg::Group, out: &mut Vec<Shape>) {
+    let nudge = tiny_skia::Transform::from_translate(offset.0, offset.1);
+    fn walk(g: &usvg::Group, nudge: tiny_skia::Transform, out: &mut Vec<Shape>) {
         for node in g.children() {
             match node {
-                usvg::Node::Group(g) => walk(g, out),
+                usvg::Node::Group(g) => walk(g, nudge, out),
                 usvg::Node::Path(p) if p.is_visible() => {
-                    let Some(path) = p.data().clone().transform(p.abs_transform()) else { continue };
+                    let Some(path) = p.data().clone().transform(p.abs_transform().post_concat(nudge)) else {
+                        continue;
+                    };
                     if p.fill().is_some() {
                         out.push(Shape { path: path.clone(), stroke: None });
                     }
@@ -108,7 +112,7 @@ fn shapes(svg: &str) -> Option<Vec<Shape>> {
             }
         }
     }
-    walk(tree.root(), &mut out);
+    walk(tree.root(), nudge, &mut out);
     Some(out)
 }
 
@@ -287,15 +291,18 @@ fn best_shift(measure: impl Fn(f32) -> f32) -> f32 {
 /// Rasterize icon source `svg` at `size_px` physical pixels square:
 /// whole-pixel strokes, hinted or grid-fitted, text gamma. `None` if the
 /// SVG does not parse (a test checks every bundled icon does).
+#[cfg(test)]
 pub fn rasterize(svg: &str, size_px: u32) -> Option<Mask> {
-    rasterize_with(svg, size_px, true)
+    rasterize_with(svg, (0.0, 0.0), size_px, true)
 }
 
-/// [`rasterize`], with hinting and grid fitting on or off (`fit`; tests compare the two).
-pub fn rasterize_with(svg: &str, size_px: u32, fit: bool) -> Option<Mask> {
+/// [`rasterize`], with the drawing moved by `offset` design units first
+/// (optical centring, [`crate::icons::Icon::offset`]; hinting then snaps the
+/// moved stems) and hinting and grid fitting on or off (`fit`; tests compare the two).
+pub fn rasterize_with(svg: &str, offset: (f32, f32), size_px: u32, fit: bool) -> Option<Mask> {
     let size_px = size_px.clamp(1, 512);
     let stroke = stroke_px(size_px);
-    let shapes = shapes(svg)?;
+    let shapes = shapes(svg, offset)?;
     let scale = size_px as f32 / VIEWBOX;
     let plain = AxisMap::plain(scale);
     let (cov, hinted, shift) = if fit {
