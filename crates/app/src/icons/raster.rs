@@ -105,6 +105,7 @@ fn shapes(svg: &str, offset: (f32, f32)) -> Option<Vec<Shape>> {
                             usvg::LineJoin::Bevel => tiny_skia::LineJoin::Bevel,
                             _ => tiny_skia::LineJoin::Miter,
                         };
+                        let path = reseat_closed_contours(&path).unwrap_or(path);
                         out.push(Shape { path, stroke: Some((cap, join)) });
                     }
                 }
@@ -114,6 +115,172 @@ fn shapes(svg: &str, offset: (f32, f32)) -> Option<Vec<Shape>> {
     }
     walk(tree.root(), nudge, &mut out);
     Some(out)
+}
+
+/// Size (px) of the plain raster [`mirror_lines`] compares halves on.
+const MIRROR_PROBE: u32 = 64;
+
+/// The icon's mirror lines (units) as drawn, per axis: (x of a left-right
+/// mirror line, y of a top-bottom one), found by comparing a plain raster
+/// with its mirror image. Stems alone miss diagonals and curves (a chevron,
+/// the close X, a triangle), which still must not come out lopsided.
+fn mirror_lines(shapes: &[Shape]) -> (Option<f32>, Option<f32>) {
+    let n = MIRROR_PROBE as usize;
+    let plain = AxisMap::plain(MIRROR_PROBE as f32 / VIEWBOX);
+    let c = coverage(shapes, MIRROR_PROBE, stroke_px(MIRROR_PROBE), &plain, &plain, (0.0, 0.0));
+    let line = |vertical: bool| {
+        let get = |x: usize, y: usize| if vertical { c[y * n + x] } else { c[x * n + y] };
+        // Mirror x to k - 1 - x: the line at k / 2 px.
+        // Lines within 6 px (24 units) of the centre: optical offsets are at most 13 units.
+        (n as i32 - 12..=n as i32 + 12)
+            .map(|k| {
+                let mut worst = 0.0f32;
+                // Rows from the middle out: most wrong lines fail within a row or two.
+                'rows: for i in 0..n {
+                    let y = if i % 2 == 0 { n / 2 + i / 2 } else { n / 2 - 1 - i / 2 };
+                    for x in 0..n {
+                        let m = k - 1 - x as i32;
+                        let b = if (0..n as i32).contains(&m) { get(m as usize, y) } else { 0.0 };
+                        worst = worst.max((get(x, y) - b).abs());
+                        if worst > MIRROR_MAX_DIFF {
+                            break 'rows;
+                        }
+                    }
+                }
+                (k, worst)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|&(_, worst)| worst <= MIRROR_MAX_DIFF)
+            .map(|(k, _)| k as f32 / 2.0 * VIEWBOX / MIRROR_PROBE as f32)
+    };
+    (line(true), line(false))
+}
+
+/// Make `cov` (`n` square) exactly mirror-symmetric about the line at
+/// `line` px (left-right if `vertical`, else top-bottom) by averaging it
+/// with its mirror image, when the line is on a pixel centre or edge and the
+/// halves already agree to within [`SYMMETRIZE_MAX_DIFF`]. tiny-skia's
+/// anti-aliasing of diagonals is not exactly mirror-symmetric (a chevron's
+/// rising and falling strokes differ by up to ~0.4 coverage); this removes
+/// that noise and nothing else: a real misplacement (a stroke a pixel off)
+/// differs by about 1 and is left alone, for the tests to catch.
+fn symmetrize(cov: &mut [f32], n: usize, line: Option<f32>, vertical: bool) {
+    let Some(line) = line else { return };
+    let k2 = (2.0 * line).round();
+    if (2.0 * line - k2).abs() > 1e-3 {
+        return;
+    }
+    let k = k2 as i32;
+    let idx = |x: usize, y: usize| if vertical { y * n + x } else { x * n + y };
+    let mirror = |x: usize| {
+        let m = k - 1 - x as i32;
+        (0..n as i32).contains(&m).then_some(m as usize)
+    };
+    let mut worst = 0.0f32;
+    for y in 0..n {
+        for x in 0..n {
+            let b = mirror(x).map_or(0.0, |m| cov[idx(m, y)]);
+            worst = worst.max((cov[idx(x, y)] - b).abs());
+        }
+    }
+    if worst >= SYMMETRIZE_MAX_DIFF {
+        return;
+    }
+    let src = cov.to_vec();
+    for y in 0..n {
+        for x in 0..n {
+            let b = mirror(x).map_or(0.0, |m| src[idx(m, y)]);
+            cov[idx(x, y)] = (src[idx(x, y)] + b) / 2.0;
+        }
+    }
+}
+
+/// Above this coverage difference two mirrored pixels are a real difference
+/// in the drawing (a stroke half a pixel or more off), not anti-aliasing noise.
+const SYMMETRIZE_MAX_DIFF: f32 = 0.5;
+
+/// Largest coverage difference between a probe raster and its mirror image
+/// for the icon to count as mirror-symmetric (anti-aliasing noise is ~0.1).
+const MIRROR_MAX_DIFF: f32 = 0.2;
+
+/// `path` with every closed contour restarted at the midpoint of its longest
+/// straight edge. A stroked closed contour's start is also where its last
+/// edge joins the first, and tiny-skia leaves a little extra coverage at that
+/// seam; usvg starts a rounded rectangle just after its top-left corner, so
+/// that corner came out darker than the others and symmetric icons (a frame,
+/// a grid, a keyboard) looked lopsided. In the middle of a straight edge the
+/// seam is a straight continuation and leaves nothing. Open contours keep
+/// their start (it is a line end, drawn with the line cap).
+fn reseat_closed_contours(path: &tiny_skia::Path) -> Option<tiny_skia::Path> {
+    use tiny_skia::{PathSegment as S, Point};
+    /// One contour: where it starts, its edges as (from, segment), whether it is closed.
+    struct Contour {
+        start: Point,
+        edges: Vec<(Point, S)>,
+        closed: bool,
+    }
+    let mut contours: Vec<Contour> = vec![];
+    let mut cur = Point::zero();
+    for seg in path.segments() {
+        match seg {
+            S::MoveTo(p) => {
+                contours.push(Contour { start: p, edges: vec![], closed: false });
+                cur = p;
+            }
+            S::Close => {
+                if let Some(c) = contours.last_mut() {
+                    if cur != c.start {
+                        c.edges.push((cur, S::LineTo(c.start)));
+                    }
+                    c.closed = true;
+                    cur = c.start;
+                }
+            }
+            S::LineTo(p) | S::QuadTo(_, p) | S::CubicTo(_, _, p) => {
+                contours.last_mut()?.edges.push((cur, seg));
+                cur = p;
+            }
+        }
+    }
+    let mut pb = tiny_skia::PathBuilder::new();
+    let push = |pb: &mut tiny_skia::PathBuilder, seg: S| match seg {
+        S::LineTo(p) => pb.line_to(p.x, p.y),
+        S::QuadTo(a, p) => pb.quad_to(a.x, a.y, p.x, p.y),
+        S::CubicTo(a, b, p) => pb.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y),
+        S::MoveTo(_) | S::Close => {}
+    };
+    for Contour { start, edges, closed } in contours {
+        let longest = edges
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (from, seg))| match seg {
+                S::LineTo(p) => Some((i, from.distance(*p), *from, *p)),
+                _ => None,
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        match (closed, longest) {
+            (true, Some((k, _, from, to))) => {
+                let mid = Point::from_xy((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+                pb.move_to(mid.x, mid.y);
+                pb.line_to(to.x, to.y);
+                for &(_, seg) in edges[k + 1..].iter().chain(&edges[..k]) {
+                    push(&mut pb, seg);
+                }
+                pb.line_to(mid.x, mid.y);
+                pb.close();
+            }
+            _ => {
+                pb.move_to(start.x, start.y);
+                for &(_, seg) in &edges {
+                    push(&mut pb, seg);
+                }
+                if closed {
+                    pb.close();
+                }
+            }
+        }
+    }
+    pb.finish()
 }
 
 /// A stem: a straight vertical (for x) or horizontal (for y) segment's
@@ -155,6 +322,27 @@ fn stems(shapes: &[Shape]) -> (Vec<Stem>, Vec<Stem>) {
     (xs, ys)
 }
 
+/// How close (units) two stems must be to count as mirror images.
+const MIRROR_TOLERANCE: f32 = 1.0;
+
+/// The axis (units) the sorted, deduplicated `stems` are mirror-symmetric
+/// about, if they are: every stem has a partner of the same kind (stroke or
+/// fill edge) at the same distance on the other side.
+fn mirror_axis(stems: &[Stem]) -> Option<f32> {
+    let (first, last) = (stems.first()?, stems.last()?);
+    if stems.len() < 2 {
+        return None;
+    }
+    let axis = (first.at + last.at) / 2.0;
+    let n = stems.len();
+    (0..n)
+        .all(|i| {
+            let (a, b) = (stems[i], stems[n - 1 - i]);
+            a.stroke == b.stroke && (a.at + b.at - 2.0 * axis).abs() < MIRROR_TOLERANCE
+        })
+        .then_some(axis)
+}
+
 /// A monotonic map from design units to pixels on one axis that puts each
 /// stem on the pixel grid and interpolates linearly between stems (outside
 /// them it keeps the plain scale, shifted with the nearest stem).
@@ -184,12 +372,45 @@ impl AxisMap {
             same
         });
         let odd = stroke_px % 2 == 1;
+        // A stroke's centre goes on a pixel centre (odd widths) or edge (even);
+        // a fill's edge goes on a pixel edge.
+        let snap = |s: &Stem, v: f32| if s.stroke && odd { (v - 0.5).round() + 0.5 } else { v.round() };
+        let mut targets: Vec<f32> = stems.iter().map(|s| snap(s, s.at * scale)).collect();
+        if let Some(axis) = mirror_axis(&stems) {
+            // Mirror-symmetric stems (a T's bar ends around its stem, a frame's
+            // sides) snapped one by one can land a pixel off-centre: a 1 px stem
+            // must sit on a pixel centre while the midpoint of the snapped ends
+            // may be a pixel edge. Snap the axis first (the centre stem, or the
+            // nearest half pixel), then each left stem, and mirror it: the
+            // mirror of a grid position about a half pixel is a grid position.
+            // Of the two nearest places for the axis, the one that moves the
+            // stems least (a mirrored set can move a stem up to 3/4 px).
+            let n = stems.len();
+            let centre = stems.iter().position(|s| (s.at - axis).abs() < MIRROR_TOLERANCE);
+            let v = axis * scale;
+            let (lo, step) = match centre {
+                Some(i) if stems[i].stroke && odd => ((v - 0.5).floor() + 0.5, 1.0),
+                Some(_) => (v.floor(), 1.0),
+                None => ((2.0 * v).floor() / 2.0, 0.5),
+            };
+            let place = |ta: f32| {
+                let mut t = targets.clone();
+                for i in 0..n / 2 {
+                    let left = snap(&stems[i], ta - (axis - stems[i].at) * scale);
+                    t[i] = left;
+                    t[n - 1 - i] = 2.0 * ta - left;
+                }
+                let cost: f32 = stems.iter().zip(&t).map(|(s, &t)| (t - s.at * scale).abs()).sum();
+                if let Some(i) = centre {
+                    t[i] = ta;
+                }
+                (t, cost)
+            };
+            let (a, b) = (place(lo), place(lo + step));
+            targets = if b.1 < a.1 - 1e-4 { b.0 } else { a.0 };
+        }
         let (mut from, mut to) = (vec![], vec![]);
-        for s in stems {
-            let v = s.at * scale;
-            // A stroke's centre goes on a pixel centre (odd widths) or edge (even);
-            // a fill's edge goes on a pixel edge.
-            let t = if s.stroke && odd { (v - 0.5).round() + 0.5 } else { v.round() };
+        for (s, t) in stems.into_iter().zip(targets) {
             if let (Some(&pf), Some(&pt)) = (from.last(), to.last()) {
                 // Keep stems apart that were apart; never fold the map back.
                 let gap = (s.at - pf) * scale;
@@ -273,15 +494,20 @@ fn coverage(shapes: &[Shape], size_px: u32, stroke_px: u32, mx: &AxisMap, my: &A
 
 /// The shift in `steps` that makes `measure` smallest; ties go to the
 /// smallest shift, so an icon only moves when that makes it sharper.
-fn best_shift(measure: impl Fn(f32) -> f32) -> f32 {
-    let mut best = (0.0f32, measure(0.0));
-    for k in -SHIFT_STEPS / 2..SHIFT_STEPS / 2 {
-        let shift = k as f32 / SHIFT_STEPS as f32;
-        if shift == 0.0 {
-            continue;
+fn best_shift(measure: impl Fn(f32) -> f32, mirror_px: Option<f32>) -> f32 {
+    // On a mirror-symmetric axis only the shifts that put the mirror line on a
+    // pixel centre or edge keep the two halves alike pixel for pixel.
+    let candidates: Vec<f32> = match mirror_px {
+        Some(p) => {
+            let s0 = (2.0 * p).round() / 2.0 - p;
+            [s0, s0 - 0.5, s0 + 0.5].into_iter().filter(|s| (-0.5..0.5).contains(s)).collect()
         }
+        None => (-SHIFT_STEPS / 2..SHIFT_STEPS / 2).map(|k| k as f32 / SHIFT_STEPS as f32).collect(),
+    };
+    let mut best = (f32::NAN, f32::MAX);
+    for shift in candidates {
         let b = measure(shift);
-        if b < best.1 - 1e-4 || (b < best.1 + 1e-4 && shift.abs() < best.0.abs()) {
+        if best.0.is_nan() || b < best.1 - 1e-4 || (b < best.1 + 1e-4 && shift.abs() < best.0.abs()) {
             best = (shift, b);
         }
     }
@@ -305,25 +531,39 @@ pub fn rasterize_with(svg: &str, offset: (f32, f32), size_px: u32, fit: bool) ->
     let shapes = shapes(svg, offset)?;
     let scale = size_px as f32 / VIEWBOX;
     let plain = AxisMap::plain(scale);
-    let (cov, hinted, shift) = if fit {
+    let (mirror_x, mirror_y) = if fit { mirror_lines(&shapes) } else { (None, None) };
+    let (mxp, myp) = (mirror_x.map(|a| a * scale), mirror_y.map(|a| a * scale));
+    let (cov, hinted, shift, maps) = if fit {
         // Hinted stems.
         let (xs, ys) = stems(&shapes);
         let (hx, hy) = (AxisMap::new(xs, scale, stroke), AxisMap::new(ys, scale, stroke));
         // An axis without stems is grid-fitted by shifting instead.
         let fit = |s: (f32, f32)| blur(&coverage(&shapes, size_px, stroke, &hx, &hy, s));
-        let hdx = if hx.from.is_empty() { best_shift(|s| fit((s, 0.0))) } else { 0.0 };
-        let hdy = if hy.from.is_empty() { best_shift(|s| fit((hdx, s))) } else { 0.0 };
+        let hdx = if hx.from.is_empty() { best_shift(|s| fit((s, 0.0)), mxp) } else { 0.0 };
+        let hdy = if hy.from.is_empty() { best_shift(|s| fit((hdx, s)), myp) } else { 0.0 };
         let hinted = coverage(&shapes, size_px, stroke, &hx, &hy, (hdx, hdy));
         // The whole icon shifted, axis by axis (a horizontal shift barely changes
         // how horizontal strokes land, so two 1-D searches do).
         let measure = |s: (f32, f32)| blur(&coverage(&shapes, size_px, stroke, &plain, &plain, s));
-        let dx = best_shift(|s| measure((s, 0.0)));
-        let dy = best_shift(|s| measure((dx, s)));
+        let dx = best_shift(|s| measure((s, 0.0)), mxp);
+        let dy = best_shift(|s| measure((dx, s)), myp);
         let shifted = coverage(&shapes, size_px, stroke, &plain, &plain, (dx, dy));
-        if blur(&hinted) <= blur(&shifted) { (hinted, true, (hdx, hdy)) } else { (shifted, false, (dx, dy)) }
+        if blur(&hinted) <= blur(&shifted) {
+            (hinted, true, (hdx, hdy), Some((hx, hy)))
+        } else {
+            (shifted, false, (dx, dy), None)
+        }
     } else {
-        (coverage(&shapes, size_px, stroke, &plain, &plain, (0.0, 0.0)), false, (0.0, 0.0))
+        (coverage(&shapes, size_px, stroke, &plain, &plain, (0.0, 0.0)), false, (0.0, 0.0), None)
     };
+    // Where each mirror line landed, in pixels.
+    let (lx, ly) = match &maps {
+        Some((hx, hy)) => (mirror_x.map(|a| hx.map(a) + shift.0), mirror_y.map(|a| hy.map(a) + shift.1)),
+        None => (mirror_x.map(|a| a * scale + shift.0), mirror_y.map(|a| a * scale + shift.1)),
+    };
+    let mut cov = cov;
+    symmetrize(&mut cov, size_px as usize, lx, true);
+    symmetrize(&mut cov, size_px as usize, ly, false);
     let gamma = crate::style::TEXT_GAMMA;
     let alpha = cov.iter().map(|&c| (c.powf(gamma) * 255.0).round() as u8).collect();
     Some(Mask { size: size_px, alpha, hinted, shift, stroke_px: stroke })
@@ -387,10 +627,19 @@ mod tests {
             assert!(m.hinted, "{size}");
             crisp_rows(&m, 3 * m.stroke_px as usize);
         }
-        let map = AxisMap::new([40.0, 128.0, 216.0].map(|at| Stem { at, stroke: true }).to_vec(), 14.0 / VIEWBOX, 1);
-        for at in [40.0f32, 128.0, 216.0] {
+        // Stems snapped one by one move at most half a pixel.
+        let map = AxisMap::new([40.0, 128.0, 200.0].map(|at| Stem { at, stroke: true }).to_vec(), 14.0 / VIEWBOX, 1);
+        for at in [40.0f32, 128.0, 200.0] {
             let (plain, hinted) = (at * 14.0 / VIEWBOX, map.map(at));
             assert!((hinted - plain).abs() <= 0.5 + 1e-4 && (hinted - 0.5).fract().abs() < 1e-4, "{at}: {hinted}");
+        }
+        // Mirrored stems stay mirrored about the snapped centre stem (at most 3/4 px moved).
+        let map = AxisMap::new([40.0, 128.0, 216.0].map(|at| Stem { at, stroke: true }).to_vec(), 14.0 / VIEWBOX, 1);
+        let [l, c, r] = [40.0f32, 128.0, 216.0].map(|at| map.map(at));
+        assert!((c - l - (r - c)).abs() < 1e-4, "{l} {c} {r}");
+        for (at, hinted) in [(40.0f32, l), (128.0, c), (216.0, r)] {
+            let plain = at * 14.0 / VIEWBOX;
+            assert!((hinted - plain).abs() <= 0.75 + 1e-4 && (hinted - 0.5).fract().abs() < 1e-4, "{at}: {hinted}");
         }
         // Monotonic between and outside the stems.
         let mut last = f32::MIN;

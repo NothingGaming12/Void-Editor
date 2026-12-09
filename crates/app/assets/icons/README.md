@@ -48,6 +48,16 @@ Icons are drawn centred in their cell, so in a row (tool bar, transport, track h
 
 Every other icon is within 0.8 px without an offset (worst over all icons, sizes and scales after the offsets: 0.81 px, `ChevronRight` at 16 px).
 
+## Mirror symmetry
+
+An icon drawn mirror-symmetric (the T, plus, close, frames, chevrons, pause, triangles) comes out mirror-symmetric pixel for pixel at every size and scale. Three things in the rasterizer (`crates/app/src/icons/raster.rs`) make sure of it:
+
+1. **Mirrored stems are snapped as pairs.** Stems snapped one by one could disagree: in the T at 16 px the bar's ends land on pixel centres 3.5 and 12.5, so their midpoint 8.0 is a pixel edge, while the 1 px stem must sit on a pixel centre and rounded to 8.5, so the bar overhung the stem 5 px on the left and 4 on the right. Now, when an axis's stems are mirror-symmetric, the centre stem (or the mirror line) is placed first, at whichever of its two nearest grid positions moves the stems least, and each left stem is snapped and mirrored. A stem can move up to 3/4 px this way instead of 1/2.
+2. **Closed outlines start mid-edge.** tiny-skia leaves a little extra coverage where a stroked closed contour's last edge meets its first, and usvg starts a rectangle just after its top-left corner, so that corner was darker than the others. Closed contours are restarted at the midpoint of their longest straight edge, where the seam is invisible.
+3. **Shifts keep the mirror line on the grid.** On a symmetric axis without straight stems (a chevron, the close X, a triangle) the sub-pixel shift is chosen only among those that put the mirror line on a pixel centre or edge, and the mask is then averaged with its mirror image to remove tiny-skia's slightly asymmetric anti-aliasing of diagonals (up to 0.4 coverage). Masks whose halves differ by half a pixel or more are not averaged, so a real misplacement still shows and fails the tests.
+
+The mirror lines are found on a 64 px plain raster of the drawing (`mirror_lines`), so a new icon needs no annotation. Tests: `the_text_icon_bar_overhangs_its_stem_equally` (the T's bar overhangs its stem by the same number of pixels on both sides; the stem is 1 px at 1x, 2 px from 24 px, and at every UI size the bar span has the same parity as the stem, so the centre is exact, never 1 px either way) and `mirror_symmetric_icons_render_symmetric` (the listed symmetric icons equal their mirror image to within 2/255 at every size and scale; add a new symmetric icon to its list). Before the fix, ten icons were a whole pixel out of mirror at some size (Text, Import, Export, Guides, Pause, Shake, Silence, Solo, Video at up to seven sizes each) and two by half a pixel (ChevronDown at 14 px, StepBack at 27 px).
+
 ## Files
 
 | File | From | sha256 (first 16) |

@@ -222,7 +222,8 @@ mod tests {
         m.alpha.iter().map(|&a| (a as f32 / 255.0).powf(1.0 / crate::style::TEXT_GAMMA)).collect()
     }
 
-    /// Grid fitting never makes an icon softer, at any UI size and scale; and
+    /// Grid fitting never makes an icon softer (beyond 2 %, the price of
+    /// symmetry on diagonal-only icons), at any UI size and scale; and
     /// icons built from straight strokes come out crisp at 1x (the owner's
     /// 1080p screen): most of their ink is in fully covered pixels.
     #[test]
@@ -232,7 +233,10 @@ mod tests {
                 let fitted = raster::blur(&coverage(&icon.rasterize(px).unwrap()));
                 let plain =
                     raster::blur(&coverage(&raster::rasterize_with(icon.svg(), icon.offset(), px, false).unwrap()));
-                assert!(fitted <= plain + 1e-3, "{icon:?} at {px} px: fitted {fitted:.3} > plain {plain:.3}");
+                // Symmetric diagonal-only icons (PrevEdit, NextEdit) give up a little: the
+                // shift is limited to ones that keep them symmetric and the anti-aliasing
+                // noise between their halves is averaged out (at most +1.1 % measured).
+                assert!(fitted <= plain * 1.02 + 1e-3, "{icon:?} at {px} px: fitted {fitted:.3} > plain {plain:.3}");
             }
         }
         // Measured: 0.05-0.26 with hinting (0.17-1.23 with a whole-icon shift only).
@@ -351,5 +355,115 @@ mod tests {
             assert!((w - 20.0).abs() < 1e-3, "16 pt at 1.25x is 20 px: {w}");
         });
         out.textures_delta.clear();
+    }
+
+    /// The sizes and scales icons are drawn at, as physical pixel sizes.
+    fn ui_pixel_sizes() -> Vec<u32> {
+        let mut v: Vec<u32> = [1.0f32, 1.25, 1.5, 2.0]
+            .iter()
+            .flat_map(|ppp| [14.0f32, 16.0, 18.0].map(|s| (s * ppp).round() as u32))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The T's top bar overhangs its stem by the same number of pixels on
+    /// both sides at every UI size and scale. (Stems snapped one by one put a
+    /// 1 px stem half a pixel right of the bar's centre at 14-18 px at 1x.)
+    #[test]
+    fn the_text_icon_bar_overhangs_its_stem_equally() {
+        for px in ui_pixel_sizes() {
+            let m = Icon::Text.rasterize(px).unwrap();
+            let n = m.size as usize;
+            let inked = |x: usize, y: usize| m.alpha[y * n + x] >= 128;
+            let span = |y: usize| {
+                let xs: Vec<usize> = (0..n).filter(|&x| inked(x, y)).collect();
+                Some((*xs.first()?, *xs.last()?))
+            };
+            // The bar: the row with the widest ink; the stem: a row in its lower part.
+            let (_, (bar_l, bar_r)) =
+                (0..n).filter_map(|y| span(y).map(|s| (y, s))).max_by_key(|&(_, (l, r))| r - l).unwrap();
+            let (stem_l, stem_r) = span(n / 2 + n / 8).unwrap();
+            let (left, right) = (stem_l - bar_l, bar_r - stem_r);
+            assert_eq!(left, right, "Text at {px} px: bar {bar_l}..{bar_r}, stem {stem_l}..{stem_r}");
+        }
+    }
+
+    /// Largest alpha difference (0-1) between `m` and its mirror image about
+    /// the best mirror line (left-right if `vertical`, else top-bottom).
+    fn mirror_difference(m: &raster::Mask, vertical: bool) -> f32 {
+        let n = m.size as usize;
+        let get = |x: usize, y: usize| m.alpha[if vertical { y * n + x } else { x * n + y }] as f32 / 255.0;
+        (n as i32 - 8..=n as i32 + 8)
+            .map(|k| {
+                let mut worst = 0.0f32;
+                for y in 0..n {
+                    for x in 0..n {
+                        let mx = k - 1 - x as i32;
+                        let b = if (0..n as i32).contains(&mx) { get(mx as usize, y) } else { 0.0 };
+                        worst = worst.max((get(x, y) - b).abs());
+                    }
+                }
+                worst
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
+    /// Icons drawn mirror-symmetric come out mirror-symmetric pixel for pixel
+    /// at every UI size and scale: no stroke a pixel longer on one side, no
+    /// corner darker than its mirror. The list is every icon whose drawing is
+    /// symmetric (checked on a 256 px raster when it was written); a new
+    /// symmetric icon belongs in it.
+    #[test]
+    fn mirror_symmetric_icons_render_symmetric() {
+        use Icon::*;
+        let left_right = [
+            Pause,
+            Trash,
+            CameraFollow,
+            Shake,
+            Text,
+            Silence,
+            Guides,
+            Solo,
+            Import,
+            Export,
+            Plus,
+            Close,
+            ChevronDown,
+            Warning,
+            Keyboard,
+            Video,
+            Fit,
+        ];
+        let top_bottom = [
+            Play,
+            Pause,
+            StepBack,
+            StepForward,
+            PrevEdit,
+            NextEdit,
+            RippleDelete,
+            CameraFollow,
+            Shake,
+            Silence,
+            Guides,
+            Audio,
+            Plus,
+            Close,
+            ChevronRight,
+            Video,
+            Fit,
+        ];
+        for (icons, vertical) in [(&left_right[..], true), (&top_bottom[..], false)] {
+            for &icon in icons {
+                for px in ui_pixel_sizes() {
+                    let d = mirror_difference(&icon.rasterize(px).unwrap(), vertical);
+                    let axis = if vertical { "left-right" } else { "top-bottom" };
+                    assert!(d <= 2.0 / 255.0, "{icon:?} at {px} px is not {axis} symmetric (differs by {d:.2})");
+                }
+            }
+        }
     }
 }
