@@ -28,10 +28,10 @@ This file is loaded into every session, so it stays short. Per-phase design note
 | `engine` (`void-engine`) | `Player` (one video worker per video track/sub-lane, audio worker, frame cache, scrub logic), proxies, reverse renders, waveforms, thumbnails, export (`export/`: `mod` job and worker, `settings`, `plan` range/estimate/framing/size-fit hooks, `audio`, `video` layers/compositing/frame pipe, `process` thread/ffmpeg/registry/cleanup, `verify` encoder retry and file checks; public API re-exported from `export`), render queue, size fitting, silence analysis, sound index, text pictures | |
 | `text` (`void-text`) | cosmic-text layout and CPU rasterizer for text clips | |
 | `captions` (`void-captions`) | whisper.cpp auto captions (Vulkan feature), layout, planning, model download | core + media only |
-| `app` (`void-editor`) | the eframe window: shell, frame loop and edit plumbing (`app.rs`), state groups (`state.rs`), action dispatch (`actions/`: `mod` router, `playback`, `edit`, `effects`, `speed`, `file`, `tools`, `view`), the preview picture (`preview.rs`), `timeline.rs`, `panels.rs`, dialogs (`export_ui`, `prefs_ui`, ...), `keymap`, `settings`, `theme`/`style`/`widgets`/`icons` | |
+| `app` (`void-editor`) | the eframe window: shell, frame loop and edit plumbing (`app.rs`), state groups (`state.rs`), action dispatch (`actions/`: `mod` router, `playback`, `edit`, `effects`, `speed`, `file`, `tools`, `view`), the preview picture (`preview.rs`), the timeline widget (`timeline/`: `mod` with `TimelineView::show` as a short per-frame coordinator, `layout`, `hit`, `snap`, `input`, `menu`, `gesture` drag state/press/click/release, `drag` one live handler per gesture, `paint`, `header`, `clip`, `waveform`, `draw_blocks`, `ruler`, `drop`, `gesture_tests/`), `panels.rs`, dialogs (`export_ui`, `prefs_ui`, ...), `keymap`, `settings`, `theme`/`style`/`widgets`/`icons` | |
 | `bench` (`void-bench`) | decode/seek/export/project benchmarks and project generators on real footage | |
 
-The full per-module list is in [docs/history/architecture-and-keys.md](docs/history/architecture-and-keys.md). Large known files: `app/timeline.rs`, `app/prefs_ui.rs`, `app/export_ui.rs` (`engine/export.rs` was split in R8, `app/app.rs` in R9); see [docs/audit-code.md](docs/audit-code.md).
+The full per-module list is in [docs/history/architecture-and-keys.md](docs/history/architecture-and-keys.md). Large known files: `app/prefs_ui.rs`, `app/export_ui.rs` (`engine/export.rs` was split in R8, `app/app.rs` in R9, `app/timeline.rs` in R7); see [docs/audit-code.md](docs/audit-code.md).
 
 ## Build / test / bench
 Arch/Artix deps: `rust ffmpeg rubberband libva mesa clang cmake vulkan-headers shaderc spirv-headers glslang` (bindgen needs clang; rubberband is linked directly; the last five build whisper.cpp with Vulkan; `curl` fetches models and does the update check). Optional: `espeak-ng` (text to speech).
@@ -96,7 +96,7 @@ Claims in earlier versions of this file that do not match the code or the repo (
 ## Index: when to read what
 - [docs/history/README.md](docs/history/README.md): index of the 18 history files (one per phase or feature area); read the row for the area you touch.
 - [docs/audit-bugs.md](docs/audit-bugs.md): ranked list of 24 known bugs with repro and suggested fixes; read before touching `repair()`, workers, caches, history gestures, queue, or time maths.
-- [docs/audit-code.md](docs/audit-code.md): code health audit, oversized files, duplicated logic, test gaps, Windows blockers and the R1-R14 refactor plan; read before a refactor or when adding to `app.rs`, `timeline.rs`, `prefs_ui.rs` or `export/`.
+- [docs/audit-code.md](docs/audit-code.md): code health audit, oversized files, duplicated logic, test gaps, Windows blockers and the R1-R14 refactor plan; read before a refactor or when adding to `app.rs`, `timeline/`, `prefs_ui.rs` or `export/`.
 - [docs/camera-follow-design.md](docs/camera-follow-design.md): camera follow design and the decisions made autonomously.
 - [docs/keymap-presets.md](docs/keymap-presets.md): per-editor keyboard preset mappings.
 - [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md): user-facing docs.

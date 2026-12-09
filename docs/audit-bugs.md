@@ -45,6 +45,7 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 22 | Audio up to 21.3 ms early after every seek and cut with FFmpeg 9.0 (first AAC frame after a seek dropped; the renderer assumes the chunk starts at the target) **(fixed, fix-ffmpeg-9-1)** | S2 | Certain with FFmpeg 9.0 libraries; not with 9.1 | S | Verified (ran), found 2026-12-05 |
 | 23 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing | S2 | Likely for MKV + AAC | S | Verified (ran) |
 | 24 | The export registry keeps an entry when the temp folder can't be created | S4 | Very low | S | Reading |
+| 25 | Dropping a media-list item on the timeline does nothing: the sound-drop check runs first and egui's `dnd_release_payload` takes the payload whatever its type **(fixed, refactor-timeline)** | S3 | Certain (every media drop since the Sounds tab, #31) | S | Verified (ran), found 2026-12-09 |
 
 ## Findings
 
@@ -203,6 +204,13 @@ Found while moving the code in R8; not fixed there (structural refactor only).
 - **Where:** `export/mod.rs` (`run`): `register(&partial)` runs before `std::fs::create_dir_all(&tmp)?`, and that `?` returns before `with_cleanup` and `unregister`.
 - **Effect:** the `<pid>\t<partial>` line stays in `in-progress.txt` until the next start (`cleanup_stale` then tries to remove a partial that was never written). Harmless, but the registry is wrong for the rest of the session.
 - **Fix (S):** create the temp folder before `register`, or unregister on that error.
+
+### 25. Media-list drops on the timeline are lost (S3, verified, fixed)
+Found while adding drop tests in the timeline refactor (R7); fixed there with a one-line guard because it is one line and obvious.
+
+- **Where:** `app/timeline/drop.rs` (before R7, the end of `Timeline::show`): the release of a `SoundDrag` is checked before the release of a `SourceId`. egui 0.37's `Response::dnd_release_payload::<T>` calls `DragAndDrop::take_payload`, which takes the payload out *before* the type check, so a `SourceId` payload is dropped by the sound check and the media check finds nothing.
+- **Effect:** dragging a clip from the media list onto the timeline draws the drop line but places nothing (since #31 added the Sounds tab). Sounds drop fine because they are checked first.
+- **Fix (S, done):** ask for a sound only when `DragAndDrop::has_payload_of_type::<SoundDrag>` holds. Test: `timeline::gesture_tests::input::dropping_media_places_it_snapped_on_the_video_row_under_the_pointer` (fails without the guard).
 
 ## Areas checked with no finding
 - **Size-limit planner** (`size_fit.rs`): guards an empty or zero range, fps ≥ 1 and audio ≥ 1, the retry count is bounded, the partial is reused per attempt and removed on failure.

@@ -1,0 +1,168 @@
+//! Track headers: name, type strip, the Delete track menu, the add-track
+//! buttons in the corner, and audio track controls (mute, solo, volume).
+
+use super::*;
+
+impl TimelineView {
+    /// A row's header (`header`, beside lane `lane`): background, type
+    /// strip and name; right-click a track's to delete it; the add-track
+    /// buttons in the zoom lane's; audio track controls. Returns what was asked for.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn row_header(
+        &self,
+        ui: &mut egui::Ui,
+        cx: &FrameCtx,
+        project: &Project,
+        rows_painter: &egui::Painter,
+        row: &RowLayout,
+        track: Option<&Track>,
+        header: Rect,
+        lane: Rect,
+    ) -> Option<TimelineAction> {
+        let (theme, base, body) = (cx.theme, cx.base, cx.area.body);
+        let r = &theme.roles;
+        let mut action = None;
+        rows_painter.rect_filled(header, 0.0, r.panel);
+        // Effect lanes (zoom, blur) sit on the panel colour; tracks on `lanes`.
+        rows_painter.rect_filled(lane, 0.0, if track.is_some() { r.lanes } else { r.panel });
+        // A strip in the track type's colour down the header's left edge.
+        if let Some(t) = track {
+            let kind = if t.kind == TrackKind::Audio { ClipKind::Audio } else { ClipKind::Video };
+            let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + 3.0, header.bottom()));
+            rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.panel, theme.clip_color(kind), 0.7));
+        }
+        let (name, color) = match track {
+            // The zoom lane's header holds the add-track buttons.
+            None if row.blur => ("Blur".to_string(), r.text_hint),
+            None if row.shake => ("Shake".to_string(), r.text_hint),
+            None => (String::new(), r.text_hint),
+            Some(t) => (t.name.clone(), r.text_secondary),
+        };
+        let is_audio = track.is_some_and(|t| t.kind == TrackKind::Audio);
+        let name_pos = if is_audio {
+            header.left_top() + Vec2::new(10.0, 4.0)
+        } else {
+            header.left_center() + Vec2::new(10.0, 0.0)
+        };
+        rows_painter.text(
+            name_pos,
+            if is_audio { Align2::LEFT_TOP } else { Align2::LEFT_CENTER },
+            name,
+            if track.is_none() {
+                FontId::proportional(crate::style::TEXT_SMALL)
+            } else {
+                crate::style::semibold(crate::style::TEXT_BODY)
+            },
+            color,
+        );
+        // Right-click a header: delete the track (the last of a kind stays).
+        if let Some(t) = track
+            && body.contains_rect(header)
+        {
+            let resp = ui.interact(header, ui.scope_id().with(("track-header", t.id)), Sense::click());
+            let last = project.tracks_of(t.kind).count() <= 1;
+            resp.context_menu(|ui| {
+                let label = format!("Delete track {}", t.name);
+                let item = ui.add_enabled(!last, egui::Button::new(RichText::new(label).color(r.danger)));
+                if item.clicked() {
+                    action = Some(TimelineAction::DeleteTrack(t.id));
+                    ui.close();
+                }
+                if last {
+                    item.on_disabled_hover_text("A project keeps at least one track of each kind");
+                }
+            });
+        }
+        // The corner header (zoom lane row): add tracks.
+        if track.is_none() && !row.blur && !row.shake && body.contains_rect(header) {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(header.shrink2(Vec2::new(4.0, 2.0)))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            child.spacing_mut().button_padding = Vec2::new(4.0, 0.0);
+            if child.small_button("+ Audio").on_hover_text("Add an audio track").clicked() {
+                action = Some(TimelineAction::AddTrack(TrackKind::Audio));
+            }
+            if child.small_button("+ Video").on_hover_text("Add a video track (overlays go above V1)").clicked() {
+                action = Some(TimelineAction::AddTrack(TrackKind::Video));
+            }
+        }
+        // Audio track controls (only when the row is fully visible).
+        if let Some(t) = track.filter(|t| t.kind == TrackKind::Audio)
+            && body.contains_rect(header)
+            && let Some(a) = self.track_controls(ui, theme, base, t, header)
+        {
+            action = Some(a);
+        }
+        action
+    }
+}
+
+impl TimelineView {
+    /// Mute / solo toggles and a volume control in an audio track's header.
+    pub(super) fn track_controls(
+        &self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        base: &Project,
+        track: &Track,
+        header: Rect,
+    ) -> Option<TimelineAction> {
+        let r = &theme.roles;
+        let mut action = None;
+        let y = header.top() + 22.0;
+        let toggle = |ui: &mut egui::Ui, x: f32, label: &str, on: bool, on_color: egui::Color32, id: &str| {
+            let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(20.0, 16.0));
+            let resp = ui.interact(rect, ui.scope_id().with((track.id, id)), Sense::click());
+            let fill = if on {
+                on_color
+            } else if resp.hovered() {
+                r.widget_hover
+            } else {
+                r.widget
+            };
+            ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
+            let text = if on { r.on_accent } else { r.text_secondary };
+            let font = crate::style::semibold(crate::style::TEXT_MICRO);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, text);
+            resp
+        };
+        let mute = toggle(ui, 10.0, "M", track.mute, r.danger, "mute").on_hover_text("Mute track");
+        if mute.clicked() {
+            let mut p = base.clone();
+            p.set_track_mute(track.id, !track.mute);
+            action = Some(TimelineAction::Edit(if track.mute { "Unmute track" } else { "Mute track" }, p));
+        }
+        let solo = toggle(ui, 34.0, "S", track.solo, r.warning, "solo").on_hover_text("Solo track");
+        if solo.clicked() {
+            let mut p = base.clone();
+            p.set_track_solo(track.id, !track.solo);
+            action = Some(TimelineAction::Edit(if track.solo { "Unsolo track" } else { "Solo track" }, p));
+        }
+        let mut db = track.volume_db;
+        let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 58.0, y), Vec2::new(header.width() - 64.0, 16.0));
+        // Drawn as a field well, like every number field.
+        let idle = ui.visuals().widgets.inactive;
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = r.field;
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, r.border_subtle);
+        let resp = ui
+            .put(
+                vol_rect,
+                egui::DragValue::new(&mut db)
+                    .range(void_core::edit::MIN_GAIN_DB..=void_core::edit::MAX_GAIN_DB)
+                    .speed(0.25)
+                    .fixed_decimals(1)
+                    .suffix(" dB"),
+            )
+            .on_hover_text("Track volume (drag; −60 dB = silent)");
+        ui.visuals_mut().widgets.inactive = idle;
+        if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
+            let mut p = base.clone();
+            p.set_track_volume(track.id, db);
+            let done = !resp.dragged() && !resp.has_focus();
+            action = Some(TimelineAction::Live { label: "Track volume", project: p, done });
+        }
+        action
+    }
+}

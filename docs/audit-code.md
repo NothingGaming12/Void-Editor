@@ -21,7 +21,7 @@ Read-only review of `main` at 6182313 for long-term maintainability. Nothing was
 ### Oversized files (≥ 1,000 lines)
 | File | Lines | What's in it |
 |---|---|---|
-| `app/src/timeline.rs` | 3,017 | widget state, hit-testing, every drag gesture, painting of clips/blocks/waveforms/ruler/markers, snapping, context menus, gesture tests |
+| `app/src/timeline.rs` | 3,017 | widget state, hit-testing, every drag gesture, painting of clips/blocks/waveforms/ruler/markers, snapping, context menus, gesture tests **(split in R7 into `app/src/timeline/`: 14 modules of 85-362 lines plus `gesture_tests/` of 4 files; `mod.rs` 261 lines)** |
 | `app/src/prefs_ui.rs` | 2,164 | item registry, search, every section's UI, apply/reset logic, cache sizing and clearing, About probing |
 | `engine/src/export.rs` | 1,828 | settings types, presets, container/codec rules, range, audio render, encoder choice and retry, per-layer decode threads, compositing, NV12 readback, ffmpeg piping, verification, registry/cleanup, size-fit glue **(split in R8 into `engine/src/export/`: `mod` 409, `settings` 391, `plan` 203, `audio` 159, `video` 391, `process` 494, `verify` 166 lines, tests included)** |
 | `app/src/export_ui.rs` | 1,784 | dialog state, prefs mapping, dual export, crop preview, size limit, enqueue |
@@ -37,13 +37,13 @@ Read-only review of `main` at 6182313 for long-term maintainability. Nothing was
 ### Longest functions
 | Function | ≈ Lines |
 |---|---|
-| `Timeline::show` (`timeline.rs:321`) | **927** |
+| `Timeline::show` (`timeline.rs:321`) | **927** **(R7: 62, a coordinator; the largest handler, `drag::drag_move_clips`, is 57)** |
 | `captions_ui::show` (`captions_ui.rs:241`) | 317 |
 | `prefs_ui::control` (`prefs_ui.rs:1156`) | 316 |
 | `EditorApp::ui` (`app.rs:1184`) | 282 |
 | `EditorApp::run` (action dispatch, `app.rs:874`) | 277 **(R9: a routing match in `actions/mod.rs`; the largest handler, `actions::edit::run`, is 92)** |
 | `export_ui::show` (`export_ui.rs:544`) | 274 |
-| `Timeline::draw_clip` (`timeline.rs:1945`) | 271 |
+| `Timeline::draw_clip` (`timeline.rs:1945`) | 271 **(R7: 201 in `timeline/clip.rs`; the waveform is `waveform::draw_waveform`)** |
 | `icons::paint` | 256 (a match over 35 icons; fine) |
 | `panels::properties_body` | 253 |
 | `shape_props::show` / `text_props::show` | 225 / 216 |
@@ -51,7 +51,7 @@ Read-only review of `main` at 6182313 for long-term maintainability. Nothing was
 | `panels::menu_bar` | 198 |
 | Engine/core: `export::run` 130, `ramp::generate` 129, `video_thread::play_step` 125, `proxy::build` 124, `composite_frame` 118 | |
 
-`Timeline::show` is the worst: press hit-testing, every `Drag` variant's update and release, box selection, drops, scrolling and zooming live in one function. Every new lane or gesture has made it longer.
+`Timeline::show` is the worst: press hit-testing, every `Drag` variant's update and release, box selection, drops, scrolling and zooming live in one function. Every new lane or gesture has made it longer. **(Done in R7: see the R7 row in §10.)**
 
 ## 2. Mixed responsibilities
 - **`EditorApp` is a god object.** It has 84 fields, and 34 modules take `&mut EditorApp` or add `impl EditorApp` blocks (10 files do the latter). UI modules reach into the player, the proxy manager, the queue, settings and history directly. This makes the UI hard to test without a whole app. Most `*_ui` tests build pure helpers for that reason.
@@ -143,7 +143,7 @@ Each PR keeps behaviour identical unless stated otherwise. "Byte-identical expor
 | R4 | `fix-cache-limits` | Proxy LRU cap and in-use guards for Clear (bugs #4, #5) | Low | proxy tests; Preferences tests |
 | R5 (**done**, `refactor-cleanup`: helpers, deps, dead code; `setpriority` replacing `nice`/`ionice` and the pid start-time check were left out on purpose because they change behaviour) | `refactor-deps-cleanup` | Remove unused deps (§4), dead code, duplicate helpers into a `fs_util` / `process` module (§3), `process_alive` with start time (#17), direct `setpriority` instead of `nice`/`ionice` (#20) | Low | full test suite; proxy and reverse command tests updated on purpose; byte-identical proxies (frame md5) |
 | R6 (**done**, branch `refactor-blocks`: `Block` trait in `core/blocks.rs`, zoom and shake are one-sub-lane lanes, timeline lane hit/box select/snap/trim/move use the kind-generic helpers) | `refactor-blocks-lane` | One generic implementation of block move/trim/delete for zoom, shake and blur | Medium (core edit maths) | existing `zoom/shake/effects/blocks` tests unchanged and passing; gesture tests |
-| R7 | `refactor-timeline-gestures` | Split `Timeline::show` into `press`, `drag_update`, `release` per `Drag` variant, and painting into a `timeline/paint.rs` submodule (timeline becomes a folder) | Medium | all gesture tests unchanged; `--screenshot` pixel diff of the main window; bench (UI p95) |
+| R7 (**done**, branch `refactor-timeline`: `timeline/` folder; `show` calls `areas`, `Input::read`, `navigate`, `hover_cursor`, `cut_menu`, `press`/`click`, `drag_update` (one handler per `Drag` variant), `release`, `follow_playhead`, then `paint_rows`, `paint_overlays`, `drop_targets`, `paint_playhead`; per-frame gesture output in `LiveGesture`, read-only frame inputs in `FrameCtx`; see [architecture-and-keys.md](history/architecture-and-keys.md#timeline-module-split-r7-2026-12)) | `refactor-timeline-gestures` | Split `Timeline::show` into `press`, `drag_update`, `release` per `Drag` variant, and painting into a `timeline/paint.rs` submodule (timeline becomes a folder) | Medium | all gesture tests unchanged; `--screenshot` pixel diff of the main window; bench (UI p95) |
 | R8 | `refactor-export-split` | Split `export.rs` into `export/{settings, plan, audio, video, process, verify}.rs` (move only, no logic change) **(done: branch `refactor-split-export`)** | Low | byte-identical export; export tests |
 | R9 (**done**, branch `refactor-editor-app`: `app/state.rs` field groups, `app/actions/` per-area handlers, `app/preview.rs`, 24 helpers narrowed; what still takes `&mut EditorApp` is listed in §2) | `refactor-app-dispatch` | Move `EditorApp::run`'s action arms to per-area handlers (`actions/{edit, view, file, effects}.rs`) and group fields into sub-structs (`Background { proxies, reverse, waveforms, thumbs }`, `Dialogs { … }`) | Medium (wide but mechanical) | full suite; screenshots of every `--screenshot-ui` target diffed; bench |
 | R10 (**done**, branch `refactor-undo-arc`: structural sharing instead of an `Arc<Project>` working copy: `void_core::Shared` copy-on-write lists for each track's clips, the sources and the block lanes, so snapshots, the working copy and the engine's copy share whatever an edit left alone; see [projects-and-media.md](history/projects-and-media.md#undo-snapshots-share-structure-r10)) | `refactor-history-arc` | `Arc<Project>` working copy with `make_mut`; history and player share snapshots (#18) | Medium | history tests; a memory check on `long.void` with 100 edits; bench |
