@@ -46,6 +46,8 @@ Severity scale: **S1** crash or data loss · **S2** wrong output · **S3** UI gl
 | 23 | An MKV video export with an AAC soundtrack fails the frame-count check ("2161 frames, expected 2160") and writes nothing | S2 | Likely for MKV + AAC | S | Verified (ran) |
 | 24 | The export registry keeps an entry when the temp folder can't be created | S4 | Very low | S | Reading |
 | 25 | Dropping a media-list item on the timeline does nothing: the sound-drop check runs first and egui's `dnd_release_payload` takes the payload whatever its type **(fixed, refactor-timeline)** | S3 | Certain (every media drop since the Sounds tab, #31) | S | Verified (ran), found 2026-12-09 |
+| 26 | Tracks a clip drag created (past the last track) stay forever once empty **(fixed, fix-bug-batch-2)** | S3 | Certain (every drag back up) | S | Verified (ran), found 2026-12-09 |
+| 27 | Dragging a clip between video tracks lands one track off (V2 onto V1 stays on V2): `track_deltas` counted one lane row, not the zoom, blur and shake rows **(fixed, fix-bug-batch-2)** | S3 | Certain with 2+ video tracks | S | Verified (ran), found 2026-12-09 |
 
 ## Findings
 
@@ -211,6 +213,21 @@ Found while adding drop tests in the timeline refactor (R7); fixed there with a 
 - **Where:** `app/timeline/drop.rs` (before R7, the end of `Timeline::show`): the release of a `SoundDrag` is checked before the release of a `SourceId`. egui 0.37's `Response::dnd_release_payload::<T>` calls `DragAndDrop::take_payload`, which takes the payload out *before* the type check, so a `SourceId` payload is dropped by the sound check and the media check finds nothing.
 - **Effect:** dragging a clip from the media list onto the timeline draws the drop line but places nothing (since #31 added the Sounds tab). Sounds drop fine because they are checked first.
 - **Fix (S, done):** ask for a sound only when `DragAndDrop::has_payload_of_type::<SoundDrag>` holds. Test: `timeline::gesture_tests::input::dropping_media_places_it_snapped_on_the_video_row_under_the_pointer` (fails without the guard).
+
+### 26. Empty tracks left behind by a clip drag (S3, verified, fixed)
+Reported 2026-12-09.
+
+- **Where:** `core/src/edit.rs` `move_clips` creates tracks when a clip is dragged past the last one and nothing ever removed them.
+- **Effect:** dragging OBS clips (several linked audio clips) down past A4 makes A5, A6, ...; dragging them back up left the empty tracks for good.
+- **Fix (done):** a track made by a move is flagged `Track::implicit` (a defaulted field, written only when set, so old files re-save unchanged and an old build ignores it harmlessly; no format bump). `move_clips` ends with `prune_implicit_tracks`, which removes flagged tracks that are empty and renumbers the rest. The live preview is recomputed from the committed project every frame, so a track the clip passes through or leaves disappears during the same drag; the release commits the same project as one undo step, and undo/redo restore the exact track set (snapshots). Tracks from + Video / + Audio, from placing media, and flagged tracks that still hold a clip stay. Tests: `timeline::gesture_tests::tracks`, `edit::tests::tracks_a_move_created_are_removed_once_empty`.
+- **Decision:** pruning runs only on moves (the gesture that creates such tracks). Deleting the last clip on a drag-made track keeps the track until the next move, so a delete never shifts rows under the pointer.
+
+### 27. Track row mapping off by one with the blur and shake lanes (S3, verified, fixed)
+Reported 2026-12-09.
+
+- **Where:** `app/timeline/layout.rs` `track_deltas` assumed one effect-lane row (zoom) above the tracks; the blur lane (and the shake lane when shown) were added later.
+- **Effect:** dragging a clip from V2 down onto V1 left it on V2; audio moves were off by one at the bottom (the last row counted as "past the last").
+- **Fix (done):** count every row without a track above the first track. Tests: `timeline::gesture_tests::tracks::{video,audio}_clip_moves_between_*_tracks_with_any_lanes_shown` (with and without the shake lane and two blur sub-lanes).
 
 ## Areas checked with no finding
 - **Size-limit planner** (`size_fit.rs`): guards an empty or zero range, fps ≥ 1 and audio ≥ 1, the retry count is bounded, the partial is reused per attempt and removed on failure.

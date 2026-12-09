@@ -424,6 +424,11 @@ pub struct Track {
     pub volume_db: f32,
     pub mute: bool,
     pub solo: bool,
+    /// Created implicitly by dragging clips past the last track (not with
+    /// the + Video / + Audio buttons): such a track is removed again when a
+    /// move leaves it empty ([`Project::move_clips`]). Old builds ignore it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub implicit: bool,
 }
 
 impl Track {
@@ -571,7 +576,16 @@ impl Project {
             TrackKind::Audio => format!("A{n}"),
         };
         let id = self.next_id() as TrackId;
-        self.tracks.push(Track { id, kind, name, clips: Shared::default(), volume_db: 0.0, mute: false, solo: false });
+        self.tracks.push(Track {
+            id,
+            kind,
+            name,
+            clips: Shared::default(),
+            volume_db: 0.0,
+            mute: false,
+            solo: false,
+            implicit: false,
+        });
         id
     }
 
@@ -584,7 +598,7 @@ impl Project {
         Some(removed)
     }
 
-    fn renumber_tracks(&mut self) {
+    pub(crate) fn renumber_tracks(&mut self) {
         let (mut v, mut a) = (0, 0);
         for t in &mut self.tracks {
             t.name = match t.kind {

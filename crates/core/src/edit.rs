@@ -632,7 +632,10 @@ impl Project {
         }
         for &(kind, idx, _) in &plan {
             while self.tracks_of(kind).count() <= idx {
-                self.add_track(kind);
+                let id = self.add_track(kind);
+                if let Some(t) = self.track_mut(id) {
+                    t.implicit = true;
+                }
             }
         }
         let moving_ids: Vec<ClipId> = moving.iter().map(|(_, c)| c.id).collect();
@@ -651,7 +654,21 @@ impl Project {
             let dest = self.tracks_of(kind).nth(idx).unwrap().id;
             self.track_mut(dest).unwrap().insert(c);
         }
+        self.prune_implicit_tracks();
         self.fit_transitions();
+        true
+    }
+
+    /// Remove the tracks a drag created ([`crate::Track::implicit`]) that are
+    /// empty now, renumbering the rest. Tracks added with + Video / + Audio
+    /// and tracks with clips stay. Returns whether any were removed.
+    pub fn prune_implicit_tracks(&mut self) -> bool {
+        let before = self.tracks.len();
+        self.tracks.retain(|t| !(t.implicit && t.clips.is_empty()));
+        if self.tracks.len() == before {
+            return false;
+        }
+        self.renumber_tracks();
         true
     }
 
@@ -1314,5 +1331,38 @@ mod tests {
         let (a, b) = (v1(&p), v1(&q));
         assert_eq!((a[0], a[2].2), (b[0], b[1].2));
         assert_eq!(p.clip(new).unwrap().1.duration, secs(1.0));
+    }
+
+    #[test]
+    fn tracks_a_move_created_are_removed_once_empty() {
+        let (mut p, v) = project(2);
+        let audio = p.with_links(&[v[1]]).into_iter().find(|&id| id != v[1]).unwrap();
+        let a1 = p.tracks_of(TrackKind::Audio).next().unwrap().id;
+        let deliberate = p.add_track(TrackKind::Audio);
+        // Two tracks down: A3 is made by the move.
+        assert!(p.move_clips(&[audio], Time::ZERO, 0, 2));
+        let made: Vec<bool> = p.tracks_of(TrackKind::Audio).map(|t| t.implicit).collect();
+        assert_eq!(made, vec![false, false, true]);
+        // One further: the new A4 holds it, the emptied A3 goes (A4 becomes A3).
+        assert!(p.move_clips(&[audio], Time::ZERO, 0, 1));
+        let names: Vec<&str> = p.tracks_of(TrackKind::Audio).map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["A1", "A2", "A3"], "the emptied A3 went");
+        assert_eq!(p.track_of(audio), p.tracks_of(TrackKind::Audio).nth(2).map(|t| t.id));
+        // Back to A1: every made track goes, the deliberate one stays.
+        assert!(p.move_clips(&[audio], Time::ZERO, 0, -2));
+        let ids: Vec<TrackId> = p.tracks_of(TrackKind::Audio).map(|t| t.id).collect();
+        assert_eq!(ids, vec![a1, deliberate]);
+        // A move several tracks past the last leaves no empty made tracks between.
+        assert!(p.move_clips(&[audio], Time::ZERO, 0, 4));
+        assert_eq!(p.tracks_of(TrackKind::Audio).count(), 3);
+        assert!(p.move_clips(&[audio], Time::ZERO, 0, -2));
+        // A made track that still holds a clip stays.
+        let first_audio = p.with_links(&[v[0]]).into_iter().find(|&id| id != v[0]).unwrap();
+        assert!(p.move_clips(&[audio, first_audio], Time::ZERO, 0, 2));
+        assert!(p.move_clips(&[audio], Time::ZERO, 0, -2));
+        assert_eq!(p.tracks_of(TrackKind::Audio).count(), 3);
+        // The flag isn't written for ordinary tracks (old files re-save unchanged).
+        let text = ron::to_string(&p).unwrap();
+        assert_eq!(text.matches("implicit").count(), 1, "{text}");
     }
 }

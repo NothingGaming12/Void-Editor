@@ -169,18 +169,23 @@ impl TimelineView {
         kind: TrackKind,
     ) -> (i32, i32) {
         let videos = project.tracks_of(TrackKind::Video).count() as i32;
+        // The effect lanes (zoom, blur, shake when shown) sit above the tracks.
+        let lanes = layout.iter().take_while(|l| l.track.is_none()).count() as i32;
         // Row under the pointer; above everything counts as "one more track up".
         let row = layout.iter().position(|l| p.y < l.rect.bottom() + ROW_GAP).map_or(layout.len() as i32, |r| r as i32);
         let row = if p.y < layout.first().map_or(0.0, |l| l.rect.top()) { -1 } else { row };
         match kind {
-            // Video rows are 1..=videos (top = Vn); index from V1 = videos - row.
+            // Video rows are lanes..lanes + videos (top = Vn); any lane row
+            // above them is "one more track up" (index `videos`).
             TrackKind::Video => {
-                let idx = |r: i32| (videos - r.clamp(0, videos)).max(0);
+                let idx = |r: i32| videos - (r - lanes + 1).clamp(0, videos);
                 (idx(row) - idx(grab_row as i32), 0)
             }
+            // Audio rows follow (A1 first); anything below the last is "one
+            // more track down" (index `audios`).
             TrackKind::Audio => {
                 let audios = project.tracks_of(TrackKind::Audio).count() as i32;
-                let idx = |r: i32| (r - 1 - videos).clamp(0, audios);
+                let idx = |r: i32| (r - lanes - videos).clamp(0, audios);
                 (0, idx(row) - idx(grab_row as i32))
             }
         }
