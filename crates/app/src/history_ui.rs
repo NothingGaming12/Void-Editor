@@ -55,8 +55,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         if last != Some(current) {
                             ui.scroll_to_rect(rect, None);
                         }
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, r.widget_hover);
+                    } else {
+                        let hover = crate::widgets::row_hover(ui, &resp);
+                        if hover > 0.0 {
+                            let fill = r.widget_hover.gamma_multiply(hover);
+                            ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
+                        }
                     }
                     // Edits that were undone and could be redone are dimmed.
                     let color = if is_current {

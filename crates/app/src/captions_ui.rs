@@ -300,7 +300,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         ui.add_space(8.0);
         if audio_tracks.is_empty() {
             ui.label(RichText::new("The project has no audio tracks.").color(r.warning));
-            close = ui.button("Close").clicked();
+            close = crate::widgets::button(ui, "Close").clicked();
             return;
         }
         egui::Grid::new("captions-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -391,7 +391,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     bytes_label(done),
                     bytes_label(total)
                 )));
-                abort_download = ui.button("Cancel download").clicked();
+                abort_download = crate::widgets::button(ui, "Cancel download").clicked();
             }
         } else if d.confirm == Some(model_id) {
             ui.label(
@@ -404,8 +404,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 .color(r.warning),
             );
             ui.horizontal(|ui| {
-                confirm_yes = ui.button(format!("Download {}", model_id.size_label())).clicked();
-                confirm_no = ui.button("Not now").clicked();
+                confirm_yes = crate::widgets::button(ui, format!("Download {}", model_id.size_label())).clicked();
+                confirm_no = crate::widgets::button(ui, "Not now").clicked();
             });
         } else {
             ui.horizontal(|ui| {
@@ -413,7 +413,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     RichText::new(format!("{} isn't downloaded ({}).", model_id.label(), model_id.size_label()))
                         .color(r.warning),
                 );
-                if ui.add_enabled(d.download.is_none(), egui::Button::new("Download...")).clicked() {
+                if crate::widgets::add_button_enabled(ui, d.download.is_none(), egui::Button::new("Download..."))
+                    .clicked()
+                {
                     start_download = Some(model_id);
                 }
             });
@@ -476,7 +478,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         }
         crate::widgets::dialog_footer(ui, &theme, |ui| {
             if busy {
-                cancel_job = ui.button("Cancel").clicked();
+                cancel_job = crate::widgets::button(ui, "Cancel").clicked();
             } else {
                 let ok = d.track.is_some() && d.is_installed(model_id);
                 generate = ui
@@ -488,7 +490,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         "Download the model first"
                     })
                     .clicked();
-                close = ui.button("Close").clicked();
+                close = crate::widgets::button(ui, "Close").clicked();
             }
         });
     });

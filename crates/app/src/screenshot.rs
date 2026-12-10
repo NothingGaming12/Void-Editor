@@ -217,19 +217,22 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
         }
         _ => None,
     };
+    // The input lands about 30 frames before the capture, so what it opens
+    // has finished opening (menus fade and scale in over `dur::OPEN`) even
+    // on a high refresh rate display.
     if let Some((at, button)) = point {
-        if frame == SETTLE_FRAMES - 14 {
+        if frame == SETTLE_FRAMES - 34 {
             raw.events.push(egui::Event::PointerMoved(at));
         }
         // Press and release on separate frames, like a real click. A middle
         // "click" only hovers (nothing in the bars reacts to it).
-        let step = frame.wrapping_sub(SETTLE_FRAMES - 12);
+        let step = frame.wrapping_sub(SETTLE_FRAMES - 32);
         if step < 2 && button != egui::PointerButton::Middle {
             let pressed = step == 0;
             raw.events.push(egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() });
         }
     }
-    if shot.ui == "export-focus" && (SETTLE_FRAMES - 16..SETTLE_FRAMES - 10).contains(&frame) {
+    if shot.ui == "export-focus" && (SETTLE_FRAMES - 36..SETTLE_FRAMES - 30).contains(&frame) {
         // Keyboard focus moves only in a focused window (the shot's window may not have it).
         raw.focused = true;
         let pressed = frame % 2 == 0;

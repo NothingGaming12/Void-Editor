@@ -284,7 +284,8 @@ impl ShortcutsUi {
             }
             if editable {
                 ui.add_enabled_ui(!km.all_default(), |ui| {
-                    if ui.button("Reset all").on_hover_text("Restore every default shortcut").clicked() {
+                    if crate::widgets::button(ui, "Reset all").on_hover_text("Restore every default shortcut").clicked()
+                    {
                         self.reset_all(km);
                     }
                 });
@@ -309,7 +310,11 @@ impl ShortcutsUi {
         }
         ui.add_space(crate::style::S4);
         let query = self.query.trim().to_lowercase();
-        egui::ScrollArea::vertical().id_salt(editable).auto_shrink([false, false]).max_height(size.y).show(ui, |ui| {
+        // Never taller than the room left under the header rows (a conflict
+        // box or a message above takes some), so the window around it keeps
+        // its size.
+        let list_h = size.y.min(ui.available_height()).max(0.0);
+        egui::ScrollArea::vertical().id_salt(editable).auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
             let mut shown = 0;
             let mut group = "";
             egui::Grid::new("keys").num_columns(3).spacing([16.0, 4.0]).striped(false).show(ui, |ui| {
@@ -377,13 +382,13 @@ impl ShortcutsUi {
                     .color(r.warning),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Keep mine on top").clicked() {
+                    if crate::widgets::button(ui, "Keep mine on top").clicked() {
                         self.finish_switch(km, Some(true));
                     }
-                    if ui.button("Use the preset only").clicked() {
+                    if crate::widgets::button(ui, "Use the preset only").clicked() {
                         self.finish_switch(km, Some(false));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::widgets::button(ui, "Cancel").clicked() {
                         self.finish_switch(km, None);
                     }
                 });
@@ -414,13 +419,13 @@ impl ShortcutsUi {
                         .color(r.text_hint),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Swap").clicked() {
+                    if crate::widgets::button(ui, "Swap").clicked() {
                         self.resolve(km, Some(Resolve::Swap));
                     }
-                    if ui.button("Replace").clicked() {
+                    if crate::widgets::button(ui, "Replace").clicked() {
                         self.resolve(km, Some(Resolve::Replace));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::widgets::button(ui, "Cancel").clicked() {
                         self.resolve(km, None);
                     }
                 });

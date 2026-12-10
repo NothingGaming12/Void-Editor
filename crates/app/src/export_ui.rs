@@ -579,6 +579,10 @@ fn fmt_eta(d: std::time::Duration) -> String {
     }
 }
 
+/// Height of the export form: the tallest page (Advanced, 523 points at the
+/// default text sizes). A second version's extra rows scroll inside it.
+const FORM_H: f32 = 528.0;
+
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.export.dialog.open {
         return;
@@ -608,82 +612,104 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 }
             });
             ui.add_space(4.0);
-            egui::Grid::new("export-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
+            // One height for Simple, Advanced and Audio only (the tallest,
+            // Advanced with a second version), so switching never resizes
+            // the dialog; a taller form scrolls inside it.
+            let form_h = FORM_H.min((ui.ctx().content_rect().height() - 320.0).max(160.0));
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt("export-form-scroll")
+                .auto_shrink([false, false])
+                .max_height(form_h)
+                .min_scrolled_height(form_h);
+            scroll.show(ui, |ui| {
+                egui::Grid::new("export-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
 
-                label(ui, "Folder");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(270.0));
-                    if ui.button("Browse…").clicked() {
-                        let current = PathBuf::from(d.folder.trim());
-                        dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
-                            crate::file_dialog::pick_folder("Export to", Some(&current)).into_iter().collect()
-                        });
-                    }
-                });
-                ui.end_row();
-
-                label(ui, "File name");
-                ui.horizontal(|ui| {
-                    if d.name.trim().is_empty() {
-                        d.name = default_name.clone();
-                    }
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut d.name).desired_width(270.0).hint_text(default_name.clone()),
-                    );
-                    if edit.changed() {
-                        // The format supplies the extension; never keep a typed one.
-                        d.name = base_name(&d.name).to_string();
-                    }
-                    ui.label(RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint));
-                });
-                ui.end_row();
-
-                label(ui, "Export");
-                ui.horizontal(|ui| {
-                    crate::widgets::segmented(ui, &theme, &mut d.audio_only, &[(false, "Video"), (true, "Audio only")]);
-                });
-                ui.end_row();
-
-                if d.audio_only {
-                    audio_only_rows(d, ui, &r);
-                } else {
-                    video_rows(d, ui, &theme, &project);
-                }
-
-                label(ui, "Range");
-                let has_marks = marks.is_some();
-                ui.vertical(|ui| {
+                    label(ui, "Folder");
                     ui.horizontal(|ui| {
-                        ui.add_enabled_ui(has_marks, |ui| {
-                            ui.radio(d.use_marks && has_marks, "In to out").clicked().then(|| d.use_marks = true)
-                        })
-                        .response
-                        .on_disabled_hover_text(
-                            "Set in and out marks on the timeline (I and O) to export just that part.",
-                        );
-                        if ui.radio(!(d.use_marks && has_marks), "Whole timeline").clicked() {
-                            d.use_marks = false;
+                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(270.0));
+                        if crate::widgets::button(ui, "Browse…").clicked() {
+                            let current = PathBuf::from(d.folder.trim());
+                            dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
+                                crate::file_dialog::pick_folder("Export to", Some(&current)).into_iter().collect()
+                            });
                         }
                     });
-                    if !has_marks {
-                        ui.label(
-                            RichText::new("No in/out marks set. Press I and O on the timeline to export a range.")
-                                .size(crate::style::TEXT_SMALL)
-                                .color(r.text_disabled),
-                        );
-                    }
-                });
-                ui.end_row();
+                    ui.end_row();
 
-                if !project.markers.is_empty() {
-                    label(ui, "Chapters");
-                    crate::widgets::checkbox(ui, &mut d.chapters, "Also write the markers as YouTube chapters (.txt)")
+                    label(ui, "File name");
+                    ui.horizontal(|ui| {
+                        if d.name.trim().is_empty() {
+                            d.name = default_name.clone();
+                        }
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut d.name)
+                                .desired_width(270.0)
+                                .hint_text(default_name.clone()),
+                        );
+                        if edit.changed() {
+                            // The format supplies the extension; never keep a typed one.
+                            d.name = base_name(&d.name).to_string();
+                        }
+                        ui.label(RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint));
+                    });
+                    ui.end_row();
+
+                    label(ui, "Export");
+                    ui.horizontal(|ui| {
+                        crate::widgets::segmented(
+                            ui,
+                            &theme,
+                            &mut d.audio_only,
+                            &[(false, "Video"), (true, "Audio only")],
+                        );
+                    });
+                    ui.end_row();
+
+                    if d.audio_only {
+                        audio_only_rows(d, ui, &r);
+                    } else {
+                        video_rows(d, ui, &theme, &project);
+                    }
+
+                    label(ui, "Range");
+                    let has_marks = marks.is_some();
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(has_marks, |ui| {
+                                ui.radio(d.use_marks && has_marks, "In to out").clicked().then(|| d.use_marks = true)
+                            })
+                            .response
+                            .on_disabled_hover_text(
+                                "Set in and out marks on the timeline (I and O) to export just that part.",
+                            );
+                            if ui.radio(!(d.use_marks && has_marks), "Whole timeline").clicked() {
+                                d.use_marks = false;
+                            }
+                        });
+                        if !has_marks {
+                            ui.label(
+                                RichText::new("No in/out marks set. Press I and O on the timeline to export a range.")
+                                    .size(crate::style::TEXT_SMALL)
+                                    .color(r.text_disabled),
+                            );
+                        }
+                    });
+                    ui.end_row();
+
+                    if !project.markers.is_empty() {
+                        label(ui, "Chapters");
+                        crate::widgets::checkbox(
+                            ui,
+                            &mut d.chapters,
+                            "Also write the markers as YouTube chapters (.txt)",
+                        )
                         .on_hover_text(
                             "A text file next to the export, named like it, with one `0:00 Name` line per marker.",
                         );
-                    ui.end_row();
-                }
+                        ui.end_row();
+                    }
+                });
             });
         });
         ui.separator();
@@ -755,7 +781,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                             p.encoder
                         ),
                     };
-                    ui.add(egui::ProgressBar::new(p.fraction()).show_percentage().fill(r.accent));
+                    ui.add(egui::ProgressBar::new(p.fraction()).show_percentage().fill(theme.primary()));
                     ui.label(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint));
                     if let Some(fit) = &p.fit {
                         ui.label(RichText::new(fit).size(crate::style::TEXT_SMALL).color(r.text_hint));
@@ -786,19 +812,19 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     d.confirm_replace = None;
                     start_now = Some(action);
                 }
-                if ui.button("Keep it").clicked() {
+                if crate::widgets::button(ui, "Keep it").clicked() {
                     d.confirm_replace = None;
                 }
                 let text = if two { "A file exists. Replace it?" } else { "File exists. Replace it?" };
                 ui.label(RichText::new(text).color(r.warning));
                 return;
             }
-            let queue = ui.add_enabled_ui(ready, |ui| ui.button("Add to queue")).inner.on_hover_text(
+            let queue = ui.add_enabled_ui(ready, |ui| crate::widgets::button(ui, "Add to queue")).inner.on_hover_text(
                 "Snapshot the project and these settings as a job. Jobs run one at a time in the background, \
                      so you can keep editing.",
             );
             if busy {
-                if ui.button("Cancel export").clicked()
+                if crate::widgets::button(ui, "Cancel export").clicked()
                     && let Some(j) = &d.job
                 {
                     j.cancel();
@@ -1065,18 +1091,26 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
     let main = d.output_size(project);
     let (to_vertical, name) = (main.0 >= main.1, d.second_suffix(project));
     label(ui, "Second version");
-    crate::widgets::checkbox(
+    let turned_on = crate::widgets::checkbox(
         ui,
         &mut d.dual,
         if to_vertical { "Also export a vertical 9:16 version" } else { "Also export a 16:9 version" },
     )
     .on_hover_text(format!(
         "Queues a second file next to the first, named like it with {name} added, cropped to the other shape."
-    ));
+    ))
+    .changed()
+        && d.dual;
     ui.end_row();
     if !d.dual {
         return;
     }
+    // The form keeps its height: bring the rows this reveals into view.
+    let reveal = |ui: &mut egui::Ui| {
+        if turned_on {
+            ui.scroll_to_cursor(Some(egui::Align::Max));
+        }
+    };
     let (w, h) = d.second_size(project);
     label(ui, "Size");
     ui.horizontal(|ui| {
@@ -1113,6 +1147,7 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
     });
     ui.end_row();
     if d.dual_fit {
+        reveal(ui);
         return;
     }
 
@@ -1145,6 +1180,7 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
         });
     });
     ui.end_row();
+    reveal(ui);
 }
 
 /// Size of the crop preview's box.

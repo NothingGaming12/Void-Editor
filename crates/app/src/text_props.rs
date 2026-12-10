@@ -267,8 +267,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 )
                 .color(r.warning),
             );
-            regenerate =
-                ui.button("Regenerate captions").on_hover_text("Transcribe again and replace this set").clicked();
+            regenerate = crate::widgets::button(ui, "Regenerate captions")
+                .on_hover_text("Transcribe again and replace this set")
+                .clicked();
         }
         let _ = set;
     }
@@ -359,8 +360,7 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
     let mut name: String = ui.data_mut(|d| d.get_temp(name_id).unwrap_or_default());
     ui.horizontal(|ui| {
         ui.add(TextEdit::singleline(&mut name).desired_width(110.0).hint_text("Name"));
-        if ui
-            .add_enabled(!name.trim().is_empty(), egui::Button::new("Save as style"))
+        if crate::widgets::add_button_enabled(ui, !name.trim().is_empty(), egui::Button::new("Save as style"))
             .on_hover_text("Keep this caption's font, colours, position and animations as your own style")
             .clicked()
         {
@@ -373,16 +373,22 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
         "On: font, size, colours and effects apply to every caption of the set as you change them. Each caption keeps its own words",
     );
     ui.horizontal(|ui| {
-        if ui.button("Select all").clicked() {
+        if crate::widgets::button(ui, "Select all").clicked() {
             app.selection = members.iter().copied().collect();
         }
-        if ui.button("Position for all").on_hover_text("Put every caption of the set where this one is").clicked() {
+        if crate::widgets::button(ui, "Position for all")
+            .on_hover_text("Put every caption of the set where this one is")
+            .clicked()
+        {
             let (style, transform) = (clip.text.as_ref().map(|t| t.style.clone()), clip.transform);
             if let Some(style) = style {
                 app.edit("Caption position", |p| p.set_caption_style(set, &style, Some(transform)));
             }
         }
-        if ui.button("Remove all").on_hover_text("Delete every caption of the set (one undo step)").clicked() {
+        if crate::widgets::button(ui, "Remove all")
+            .on_hover_text("Delete every caption of the set (one undo step)")
+            .clicked()
+        {
             app.selection = [clip.id].into_iter().collect();
             app.remove_captions();
         }

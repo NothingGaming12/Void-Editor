@@ -256,11 +256,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     apply = crate::widgets::primary_button(ui, &theme, "Remove").clicked();
                 });
                 if running {
-                    cancel = ui.button("Cancel analysis").clicked();
+                    cancel = crate::widgets::button(ui, "Cancel analysis").clicked();
                 } else {
-                    close = ui.button("Close").clicked();
+                    close = crate::widgets::button(ui, "Close").clicked();
                     if error.is_some() && !what.is_empty() {
-                        again = ui.button("Analyse again").clicked();
+                        again = crate::widgets::button(ui, "Analyse again").clicked();
                     }
                 }
             });

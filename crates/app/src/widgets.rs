@@ -9,12 +9,34 @@ use egui::{Align, Color32, Layout, Response, RichText, Role, Sense, Stroke, Stro
 /// A text button painted with explicit colours (primary / danger buttons):
 /// `rest` fades to `hover` under the pointer and shows `pressed` while held.
 /// Keyboard focus is drawn by [`focus_ring`], like every other control.
-fn filled_button(ui: &mut Ui, text: &str, colors: [Color32; 4], ink_hover: Color32, bold: bool) -> Response {
+/// Side padding of a filled button: roomier in dialog rows.
+fn button_pad(ui: &Ui) -> f32 {
+    if ui.spacing().interact_size.y > style::CONTROL_H { style::S12 } else { style::S8 + style::S2 }
+}
+
+/// The width that fits every label in `labels` as a button in this row
+/// (semibold, the widest case), for a row of equal buttons.
+pub fn button_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let font = style::semibold(style::TEXT_BODY);
+    let widest = labels
+        .iter()
+        .map(|t| ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), Color32::PLACEHOLDER).size().x)
+        .fold(0.0, f32::max);
+    widest + 2.0 * button_pad(ui)
+}
+
+fn filled_button(
+    ui: &mut Ui,
+    text: &str,
+    colors: [Color32; 4],
+    ink_hover: Color32,
+    bold: bool,
+    min_width: f32,
+) -> Response {
     let [rest, hover, pressed, ink] = colors;
     let font = if bold { style::semibold(style::TEXT_BODY) } else { egui::FontId::proportional(style::TEXT_BODY) };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
-    let pad = if ui.spacing().interact_size.y > style::CONTROL_H { style::S12 } else { style::S8 + style::S2 };
-    let size = Vec2::new(galley.size().x + 2.0 * pad, ui.spacing().interact_size.y);
+    let size = Vec2::new((galley.size().x + 2.0 * button_pad(ui)).max(min_width), ui.spacing().interact_size.y);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
@@ -32,17 +54,68 @@ fn filled_button(ui: &mut Ui, text: &str, colors: [Color32; 4], ink_hover: Color
     resp
 }
 
-/// The one accent-filled button of a dialog or bar (Export, Create, Add).
+/// A standard button (egui's, same size and layout) whose fill fades
+/// between idle, hover and pressed through [`crate::design::motion`]
+/// instead of switching. Use it in place of `ui.button`.
+pub fn button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    add_button(ui, egui::Button::new(text))
+}
+
+/// Add `button` with its fill and edge faded like [`button`] (for buttons
+/// built with `egui::Button::new`: sizes, shortcuts, small). Not for buttons
+/// that set their own fill or frame, or selected buttons.
+pub fn add_button(ui: &mut Ui, button: egui::Button<'_>) -> Response {
+    let id = ui.next_auto_id();
+    let ctx = ui.ctx().clone();
+    let w = &ui.visuals().widgets;
+    // The state egui styles this frame by (the response of the last one),
+    // and its edge width, so the frame keeps its layout.
+    let (hovered, pressed, width) = match ctx.read_response(id) {
+        Some(r) => (
+            r.enabled() && (r.hovered() || r.is_pointer_button_down_on()),
+            r.enabled() && r.is_pointer_button_down_on(),
+            ui.style().interact(&r).bg_stroke.width,
+        ),
+        None => (false, false, w.inactive.bg_stroke.width),
+    };
+    let snappy = crate::design::tokens::Spring::SNAPPY;
+    let hover = crate::design::motion::spring(&ctx, id.with("motion-hover"), hovered as u8 as f32, snappy);
+    let press = crate::design::motion::spring(&ctx, id.with("motion-press"), pressed as u8 as f32, snappy);
+    let blend = |a: Color32, b: Color32, c: Color32| a.lerp_to_gamma(b, hover).lerp_to_gamma(c, press);
+    let fill = blend(w.inactive.weak_bg_fill, w.hovered.weak_bg_fill, w.active.weak_bg_fill);
+    let edge = blend(w.inactive.bg_stroke.color, w.hovered.bg_stroke.color, w.active.bg_stroke.color);
+    ui.add(button.fill(fill).stroke(Stroke::new(width, edge)))
+}
+
+/// [`add_button`], enabled only when `enabled` (`ui.add_enabled` for a button).
+pub fn add_button_enabled(ui: &mut Ui, enabled: bool, button: egui::Button<'_>) -> Response {
+    ui.add_enabled_ui(enabled, |ui| add_button(ui, button)).inner
+}
+
+/// Eased hover (0 to 1) of a list row's `response`, for fading its hover
+/// fill in and out (media, history and recent-project rows).
+pub fn row_hover(ui: &Ui, response: &Response) -> f32 {
+    crate::design::motion::interact(ui.ctx(), response).hover
+}
+
+/// The one accent-filled button of a dialog or bar (Export, Create, Add):
+/// light text on the accent's deep fill ([`Theme::primary`]).
 pub fn primary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
+    primary_button_sized(ui, theme, text, 0.0)
+}
+
+/// [`primary_button`] at least `min_width` wide (a row of equal buttons).
+pub fn primary_button_sized(ui: &mut Ui, theme: &Theme, text: &str, min_width: f32) -> Response {
     let r = &theme.roles;
-    filled_button(ui, text, [r.accent, r.accent_hover, theme.accent_pressed(), r.on_accent], r.on_accent, true)
+    let fills = [theme.primary(), theme.primary_hover(), theme.primary_pressed(), r.text];
+    filled_button(ui, text, fills, r.text, true, min_width)
 }
 
 /// A destructive action: quiet until hovered, then filled in the danger colour.
 pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     let r = &theme.roles;
     let pressed = crate::theme::mix(r.danger, r.letterbox, 0.18);
-    filled_button(ui, text, [r.widget, r.danger, pressed, r.danger], r.on_accent, false)
+    filled_button(ui, text, [r.widget, r.danger, pressed, r.danger], r.on_accent, false, 0.0)
 }
 
 /// The glyph size of `icon` in a bar button: play / pause are the large
@@ -82,20 +155,26 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: im
     resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip()));
     if ui.is_rect_visible(rect) {
         let i = crate::design::motion::interact(ui.ctx(), &resp);
-        let fill = if on {
-            Some(crate::theme::mix(theme.accent_fill(), theme.accent_pressed(), i.press * 0.5))
-        } else if i.hover > 0.0 {
-            Some(crate::theme::mix(r.widget_hover, r.widget_active, i.press).gamma_multiply(i.hover))
-        } else {
-            None
-        };
-        if let Some(fill) = fill {
+        // Switching on or off cross-fades the fill and the ink.
+        let lit = crate::design::motion::spring(
+            ui.ctx(),
+            resp.id.with("motion-on"),
+            on as u8 as f32,
+            crate::design::tokens::Spring::SNAPPY,
+        )
+        .clamp(0.0, 1.0);
+        let off_fill = crate::theme::mix(r.widget_hover, r.widget_active, i.press).gamma_multiply(i.hover);
+        let on_fill = crate::theme::mix(theme.accent_fill(), theme.accent_pressed(), i.press * 0.5);
+        let fill = off_fill.lerp_to_gamma(on_fill, lit);
+        if fill.a() > 0 {
             ui.painter().rect_filled(rect, style::RADIUS, fill);
         }
-        let ink = match (ui.is_enabled(), on) {
-            (false, _) => r.text_disabled,
-            (true, true) => crate::theme::mix(r.accent, r.accent_hover, i.hover),
-            (true, false) => crate::theme::mix(r.text_secondary, r.text, i.hover),
+        let ink = if ui.is_enabled() {
+            let off = crate::theme::mix(r.text_secondary, r.text, i.hover);
+            let on = crate::theme::mix(r.accent, r.accent_hover, i.hover);
+            crate::theme::mix(off, on, lit)
+        } else {
+            r.text_disabled
         };
         icons::paint_sized(ui.painter(), rect.center(), bar_icon_size(icon), icon, ink);
     }
@@ -441,8 +520,86 @@ pub fn dialog_window(title: &str, width: f32) -> egui::Window<'_> {
 }
 
 /// A modal dialog with the window frame (raised fill, outline, shadow, 12 px padding).
+///
+/// The dim behind it is painted here, on its own layer under the dialog,
+/// instead of by egui inside the dialog's layer, so the dialog can pop in
+/// (fade and a slight scale, [`pop_in_layers`]) while the dim only fades.
 pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
-    egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style()))
+    use crate::design::motion;
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        motion::start_pop(ctx, id);
+    }
+    let (_, opacity) = motion::pop_in(ctx, id);
+    let dim = crate::theme::with_alpha(ctx.global_style().visuals.extreme_bg_color, 0.45 * opacity);
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, id.with("modal-dim"))).rect_filled(
+        ctx.content_rect(),
+        0.0,
+        dim,
+    );
+    egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style())).backdrop_color(Color32::TRANSPARENT)
+}
+
+/// Pop-in for everything that floats (call once per frame, after the UI):
+/// a window, dialog, menu, popup or tooltip that appeared this frame scales
+/// from [`crate::design::tokens::OPEN_FROM_SCALE`] to 1 over
+/// [`crate::design::tokens::dur::OPEN`] while egui fades it in over the same
+/// time (`Style::animation_time`). Windows and dialogs grow from their
+/// centre, menus and popups from their top edge. Closing is instant. With
+/// Reduce animations nothing scales. No allocation once the layer list has
+/// grown to its size; nothing is requested once every pop has settled.
+pub fn pop_in_layers(ctx: &egui::Context) {
+    use crate::design::motion;
+    use egui::Order;
+    #[derive(Clone, Default)]
+    struct Pops {
+        /// Layers that are scaled right now (their transform must be cleared when done).
+        scaled: Vec<egui::LayerId>,
+        /// This frame's floating layers: id, new this frame, rect.
+        seen: Vec<(egui::LayerId, bool, egui::Rect)>,
+    }
+    let key = egui::Id::unique("void-pop-in-layers");
+    let mut pops = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Pops>(key)));
+    pops.seen.clear();
+    let screen = ctx.content_rect();
+    ctx.memory(|m| {
+        for layer in m.layer_ids() {
+            if matches!(layer.order, Order::Middle | Order::Foreground | Order::Tooltip) && m.areas().is_visible(&layer)
+            {
+                let new = !m.areas().visible_last_frame(&layer);
+                pops.seen.push((layer, new, m.area_rect(layer.id).unwrap_or(screen)));
+            }
+        }
+    });
+    for i in 0..pops.seen.len() {
+        let (layer, new, rect) = pops.seen[i];
+        if new {
+            motion::start_pop(ctx, layer.id);
+        }
+        let (scale, _) = motion::pop_in(ctx, layer.id);
+        let was_scaled = pops.scaled.contains(&layer);
+        if scale < 1.0 {
+            let whole_screen = rect.width() >= screen.width() * 0.9 && rect.height() >= screen.height() * 0.9;
+            let origin = if layer.order == Order::Middle || whole_screen { rect.center() } else { rect.center_top() };
+            ctx.set_transform_layer(layer, motion::scale_about(origin, scale));
+            if !was_scaled {
+                pops.scaled.push(layer);
+            }
+        } else if was_scaled {
+            ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
+            pops.scaled.retain(|l| *l != layer);
+        }
+    }
+    // A layer that closed while still scaling keeps no transform.
+    let seen = &pops.seen;
+    pops.scaled.retain(|l| {
+        let open = seen.iter().any(|(s, _, _)| s == l);
+        if !open {
+            ctx.set_transform_layer(*l, egui::emath::TSTransform::IDENTITY);
+        }
+        open
+    });
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<Pops>(key) = pops);
 }
 
 /// Title line of a modal dialog (windows have their own title bar).
@@ -540,17 +697,39 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, &label));
     if ui.is_rect_visible(rect) {
         let visuals = *ui.style().interact(&resp);
-        // egui's own checkbox frame (fill, stroke, radius per state), so only the tick changes.
+        // egui's own checkbox frame (radius, margin, tick colour); the fill and
+        // edge fade between idle and hover, and the tick fades in and out.
         let cs: egui::widget_style::CheckboxStyle = ui.widget_style(resp.id, &egui::class::Classes::default());
         let size = cs.checkbox_size;
         let center = egui::pos2(rect.left() + size / 2.0, rect.center().y);
         let frame = egui::Rect::from_center_size(center, Vec2::splat(size));
         let f = &cs.checkbox_frame;
+        let i = crate::design::motion::interact(ui.ctx(), &resp);
+        let w = &ui.visuals().widgets;
+        let (fill, edge) = if ui.is_enabled() {
+            let fill =
+                w.inactive.bg_fill.lerp_to_gamma(w.hovered.bg_fill, i.hover).lerp_to_gamma(w.active.bg_fill, i.press);
+            let edge = w.inactive.bg_stroke.color.lerp_to_gamma(w.hovered.bg_stroke.color, i.hover);
+            (fill, Stroke::new(f.stroke.width, edge))
+        } else {
+            (f.fill, f.stroke)
+        };
         let p = ui.painter();
-        p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, f.fill, f.stroke, StrokeKind::Inside);
-        if *checked {
-            // The tick's drawing spans about 70 % of its square, which leaves a margin inside the frame.
-            icons::paint_sized(p, center, size.round(), Icon::Check, cs.check_stroke.color);
+        p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, fill, edge, StrokeKind::Inside);
+        let tick = crate::design::motion::spring(
+            ui.ctx(),
+            resp.id.with("motion-tick"),
+            *checked as u8 as f32,
+            crate::design::tokens::Spring::SNAPPY,
+        )
+        .clamp(0.0, 1.0);
+        if tick > 0.0 {
+            // The tick's drawing spans about 70 % of its square, which leaves a
+            // margin inside the frame. It fades rather than grows: icons are
+            // rasterized per pixel size, so a growing tick would rasterize
+            // one icon per frame of the animation.
+            let ink = cs.check_stroke.color.gamma_multiply(tick);
+            icons::paint_sized(p, center, size.round(), Icon::Check, ink);
         }
         if let Some(g) = galley {
             let pos = egui::pos2(rect.min.x + icon_w + gap, rect.center().y - g.size().y / 2.0);
@@ -776,5 +955,77 @@ mod tests {
         assert!((height.get() - style::DIALOG_CONTROL_H).abs() < 0.5, "{}", height.get());
         click(&ctx, origin.get() + Vec2::new(90.0, height.get() / 2.0), &mut show);
         assert!(v > 0.5, "clicking right of centre on the rail moves the value: {v}");
+    }
+
+    /// Run `frames` frames 1/60 s apart starting at `t0` with the pointer
+    /// moved to `at`; returns whether the last frame asked for a repaint.
+    fn frames(ctx: &egui::Context, t0: f64, frames: usize, at: egui::Pos2, mut f: impl FnMut(&mut Ui)) -> bool {
+        let mut repaint = false;
+        for i in 0..frames {
+            let mut input = egui::RawInput { time: Some(t0 + i as f64 / 60.0), ..Default::default() };
+            if i == 0 {
+                // Moved once: the pointer stays there (an input event repaints by itself).
+                input.events.push(egui::Event::PointerMoved(at));
+            }
+            let mut out = ctx.run_ui(input, |ui| f(ui));
+            out.textures_delta.clear();
+            repaint = out.viewport_output.values().any(|v| v.repaint_delay.is_zero());
+        }
+        repaint
+    }
+
+    /// Plain buttons fade their fill on hover (repainting while it moves),
+    /// then settle and stop repainting.
+    #[test]
+    fn buttons_fade_on_hover_and_settle() {
+        let (ctx, _) = context();
+        crate::design::set_effects(&ctx, crate::design::Effects::default());
+        let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+        let mut show = |ui: &mut Ui| rect.set(button(ui, "Open project…").rect);
+        frames(&ctx, 0.0, 3, egui::pos2(-50.0, -50.0), &mut show);
+        let at = rect.get().center();
+        assert!(frames(&ctx, 1.0, 3, at, &mut show), "fading in");
+        assert!(!frames(&ctx, 1.05, 40, at, &mut show), "a settled hover asks for no repaint");
+    }
+
+    /// A popup that opens is scaled up from 0.98 for the opening time, then
+    /// left untransformed; with Reduce animations it is never scaled.
+    #[test]
+    fn popups_pop_in_and_reduce_animations_skips_it() {
+        for reduce in [false, true] {
+            let (ctx, _) = context();
+            crate::design::set_effects(&ctx, crate::design::Effects { reduce_motion: reduce, ..Default::default() });
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("test-popup"));
+            let mut scaled = vec![];
+            for frame in 0..30 {
+                let input = egui::RawInput { time: Some(frame as f64 / 60.0), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    if frame >= 2 {
+                        egui::Area::new(layer.id).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+                            ui.label("menu");
+                        });
+                    }
+                    pop_in_layers(ui.ctx());
+                });
+                out.textures_delta.clear();
+                scaled.push(ctx.memory(|m| m.to_global.contains_key(&layer)));
+            }
+            if reduce {
+                assert!(scaled.iter().all(|s| !s), "no scaling with Reduce animations");
+            } else {
+                assert!(scaled[2], "scaled on the frame it opens");
+                assert!(!scaled[29], "untransformed once the opening is over");
+            }
+        }
+    }
+
+    /// Reduce animations also takes egui's own fades and openings to zero.
+    #[test]
+    fn reduce_animations_stops_egui_animations() {
+        let (ctx, theme) = context();
+        style::apply_look(&ctx, &theme, style::Look { reduce_motion: true, ..Default::default() });
+        assert_eq!(ctx.global_style().animation_time, 0.0);
+        style::apply_look(&ctx, &theme, style::Look::default());
+        assert_eq!(ctx.global_style().animation_time, crate::design::tokens::dur::OPEN);
     }
 }

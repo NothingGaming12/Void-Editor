@@ -200,7 +200,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 button.request_focus();
             }
             go = button.clicked();
-            close = ui.button("Cancel").clicked();
+            close = crate::widgets::button(ui, "Cancel").clicked();
             if d.editing.is_some() {
                 remove_it = crate::widgets::danger_button(ui, &theme, "Remove ramp").clicked();
             }
@@ -296,7 +296,8 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, project: &Project, id:
     ui.add_space(crate::style::S4);
     curve(ui, &theme, &ramp.params, ramp.base, project.frame_rate);
     ui.horizontal(|ui| {
-        if ui.button("Edit…").on_hover_text("Change the preset, lengths or speed (Shift+R)").clicked() {
+        if crate::widgets::button(ui, "Edit…").on_hover_text("Change the preset, lengths or speed (Shift+R)").clicked()
+        {
             open(app);
         }
         if ui

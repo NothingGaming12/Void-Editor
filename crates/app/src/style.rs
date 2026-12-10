@@ -144,11 +144,13 @@ pub struct Look {
     pub compact: bool,
     /// Effects quality: how strong the shadows of floating surfaces are.
     pub quality: Quality,
+    /// Reduce animations: egui's own fades and openings take no time.
+    pub reduce_motion: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { font_scale: 1.0, compact: false, quality: Quality::default() }
+        Self { font_scale: 1.0, compact: false, quality: Quality::default(), reduce_motion: false }
     }
 }
 
@@ -176,8 +178,10 @@ pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     ]
     .into();
     style.drag_value_text_style = TextStyle::Monospace;
-    // Short hover fades only: nothing keeps the UI repainting.
-    style.animation_time = tokens::dur::PRESS;
+    // egui's own animations (menus, popups, tooltips and windows fading in,
+    // collapsing sections opening) take the opening time; none with Reduce
+    // animations. They repaint only while they run.
+    style.animation_time = if look.reduce_motion { 0.0 } else { tokens::dur::OPEN };
 
     // The compact density scale (docs/design-system.md, section 4): 22 px
     // controls, 4 px between rows and related controls, 8 px inside buttons.
@@ -303,9 +307,12 @@ mod tests {
         install_fonts(&ctx);
         apply(&ctx, &Theme::load_default());
         let mut widths = None;
-        // The second frame knows the content overflows and shows the bar.
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(Default::default(), |ui| {
+        // The second frame knows the content overflows and shows the bar;
+        // its gutter then eases in over egui's animation time (the opening
+        // time, `dur::OPEN`), so look once that has passed.
+        for frame in 0..20 {
+            let input = egui::RawInput { time: Some(frame as f64 / 30.0), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
                 let outer = ui.available_width();
                 egui::ScrollArea::vertical().max_height(100.0).auto_shrink([false, false]).show(ui, |ui| {
                     widths = Some((outer, ui.available_width()));

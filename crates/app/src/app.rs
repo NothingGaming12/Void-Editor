@@ -424,7 +424,11 @@ impl eframe::App for EditorApp {
         let effects = self.launch.effects_override.apply(self.settings.effects());
         crate::design::set_effects(&ctx, effects);
         // Shadows follow the effects quality (`--effects` included); a compare while unchanged.
-        let look = crate::style::Look { quality: effects.quality, ..self.settings.look() };
+        let look = crate::style::Look {
+            quality: effects.quality,
+            reduce_motion: effects.reduce_motion,
+            ..self.settings.look()
+        };
         crate::style::ensure_look(&ctx, &self.theme, look);
         if let Some(b) = &mut self.launch.bench {
             b.effects = effects;
@@ -674,6 +678,7 @@ impl eframe::App for EditorApp {
         self.windows.onboarding.rects.preview = Some(preview.response.rect);
 
         crate::widgets::focus_ring(&ctx, &self.theme);
+        crate::widgets::pop_in_layers(&ctx);
 
         let continuous = self.player.is_playing() || self.launch.bench.is_some();
         self.preview.ui_frames.end_frame(frame_start, continuous);

@@ -440,8 +440,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             add = crate::widgets::primary_button(ui, &theme, "Add")
                 .on_hover_text("Place the tone at the playhead")
                 .clicked();
-            close = ui.button("Close").clicked();
-            preview = ui.button("Preview").on_hover_text("Hear the tone at this length, pitch and volume").clicked();
+            close = crate::widgets::button(ui, "Close").clicked();
+            preview = crate::widgets::button(ui, "Preview")
+                .on_hover_text("Hear the tone at this length, pitch and volume")
+                .clicked();
         });
     });
     if modal.should_close() {

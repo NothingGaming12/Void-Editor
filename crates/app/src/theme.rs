@@ -89,6 +89,12 @@ pub struct Theme {
     pub clip_fill_mix: f32,
     pub selection_alpha: f32,
     pub accent_fill_mix: f32,
+    /// Fill of accent-filled controls that carry text (primary buttons,
+    /// progress bars, guide labels): the accent's hue, deep enough for
+    /// `text` to read on it at 4.5:1 or more. See [`Theme::primary`].
+    primary: Color32,
+    /// [`Theme::primary`] while hovered: a little lighter, still 4.5:1.
+    primary_hover: Color32,
 }
 
 /// What a clip represents, for picking its colour.
@@ -154,6 +160,7 @@ impl Theme {
     pub fn set_custom_accent(&mut self, c: Color32) {
         self.roles.accent = c;
         self.roles.accent_hover = mix(c, self.roles.text, 0.25);
+        (self.primary, self.primary_hover) = deep_fills(c, self.roles.text);
     }
 
     /// The built-in theme, ignoring any user file.
@@ -186,9 +193,13 @@ impl Theme {
         if !bad.is_empty() {
             return Err(bad.join("; "));
         }
+        let roles = Roles::resolve(lookup)?;
+        let (primary, primary_hover) = deep_fills(roles.accent, roles.text);
         Ok(Self {
             name: file.name.clone().unwrap_or_default(),
-            roles: Roles::resolve(lookup)?,
+            roles,
+            primary,
+            primary_hover,
             palette: file.palette.iter().filter_map(|(k, v)| Some((k.clone(), parse_hex(v)?))).collect(),
             clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.3),
             selection_alpha: file.style.get("selection_alpha").copied().unwrap_or(0.2),
@@ -228,6 +239,29 @@ impl Theme {
     /// Accent while pressed: a little darker (design system, section 2.2).
     pub fn accent_pressed(&self) -> Color32 {
         mix(self.roles.accent, self.roles.letterbox, 0.18)
+    }
+
+    /// The fill of an accent control that carries text: primary buttons,
+    /// progress bars, guide labels. Its label is `roles.text`.
+    ///
+    /// Not the accent itself: dark text on the bright accent renders thinner
+    /// and grainier than the light text everywhere else (egui rasterizes all
+    /// text into one glyph atlas with one coverage curve, tuned for light on
+    /// dark, and blends in display space), so these fills keep the accent's
+    /// hue at a depth where light text passes WCAG AA. Derived from the
+    /// accent, so it follows Preferences' accent choice.
+    pub fn primary(&self) -> Color32 {
+        self.primary
+    }
+
+    /// [`Theme::primary`] while hovered.
+    pub fn primary_hover(&self) -> Color32 {
+        self.primary_hover
+    }
+
+    /// [`Theme::primary`] while pressed.
+    pub fn primary_pressed(&self) -> Color32 {
+        mix(self.primary, self.roles.letterbox, 0.18)
     }
 
     /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
@@ -318,8 +352,65 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
+/// The deep fill for light `text` on an accent-coloured control and its
+/// hover shade (see [`Theme::primary`]): `accent`'s hue at a saturation of
+/// at most 0.55, at the highest HSL lightness where `text` reads at 5:1
+/// (hover: 4.5:1, at most 0.04 lighter).
+fn deep_fills(accent: Color32, text: Color32) -> (Color32, Color32) {
+    let (h, s, l) = hsl(accent);
+    let s = s.min(0.55);
+    let at = |l: f32| from_hsl(h, s, l);
+    let fits = |l: f32, ratio: f32| contrast(text, at(l)) >= ratio;
+    let mut base = l.min(0.6);
+    while base > 0.05 && !fits(base, 5.0) {
+        base -= 0.005;
+    }
+    let mut hover = base + 0.04;
+    while hover > base && !fits(hover, 4.5) {
+        hover -= 0.005;
+    }
+    (at(base), at(hover))
+}
+
+/// Hue (0..1), saturation and lightness of `c`.
+fn hsl(c: Color32) -> (f32, f32, f32) {
+    let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d == 0.0 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h / 6.0, s, l)
+}
+
+/// The colour with hue `h` (0..1), saturation `s` and lightness `l`.
+fn from_hsl(h: f32, s: f32, l: f32) -> Color32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = h * 6.0;
+    let x = c * (1.0 - (hp.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let u = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(u(r), u(g), u(b))
+}
+
 /// WCAG relative luminance of an opaque colour.
-#[cfg_attr(not(test), allow(dead_code))] // contrast checks: tests now, Preferences' light theme later
 pub fn luminance(c: Color32) -> f32 {
     let lin = |v: u8| {
         let v = v as f32 / 255.0;
@@ -329,7 +420,6 @@ pub fn luminance(c: Color32) -> f32 {
 }
 
 /// WCAG contrast ratio of two opaque colours (1 to 21).
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
@@ -411,13 +501,30 @@ mod tests {
             ("hint in a field", r.text_hint, r.field),
             ("label on a selected row", r.text, t.accent_fill()),
             ("accent ink on its fill", r.accent, t.accent_fill()),
-            ("label on a hovered primary", r.on_accent, r.accent_hover),
+            ("label on a primary button", r.text, t.primary()),
+            ("label on a hovered primary", r.text, t.primary_hover()),
+            ("label on a pressed primary", r.text, t.primary_pressed()),
         ] {
             assert!(contrast(fg, bg) >= 4.5, "{name}: {:.2}", contrast(fg, bg));
         }
         // Focus rings and control edges: 3:1 against the surfaces they sit on.
         for bg in [r.panel, r.raised] {
             assert!(contrast(r.accent, bg) >= 3.0, "focus ring");
+        }
+    }
+
+    #[test]
+    fn primary_fills_keep_the_accent_hue_and_pass_aa_for_every_accent() {
+        let t = Theme::load_default();
+        assert_eq!(t.primary(), Color32::from_rgb(0x7c, 0x37, 0xbe), "mauve's deep fill");
+        let accents = ACCENTS.iter().filter_map(|(n, _, _)| t.palette.get(*n)).copied();
+        for a in accents.chain([Color32::from_rgb(255, 0, 0), Color32::from_rgb(250, 250, 250)]) {
+            let (p, hover) = deep_fills(a, t.roles.text);
+            assert!(contrast(t.roles.text, p) >= 5.0, "{a:?}: {:.2}", contrast(t.roles.text, p));
+            assert!(contrast(t.roles.text, hover) >= 4.5, "{a:?} hover");
+            if hsl(a).1 > 0.1 {
+                assert!((hsl(p).0 - hsl(a).0).abs() < 0.02, "{a:?} keeps its hue");
+            }
         }
     }
 

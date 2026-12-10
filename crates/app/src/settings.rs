@@ -300,7 +300,13 @@ impl Settings {
 
     /// Text scale and compact spacing (Preferences > Appearance).
     pub fn look(&self) -> crate::style::Look {
-        crate::style::Look { font_scale: self.font_scale, compact: self.compact, quality: self.effects().quality }
+        let effects = self.effects();
+        crate::style::Look {
+            font_scale: self.font_scale,
+            compact: self.compact,
+            quality: effects.quality,
+            reduce_motion: effects.reduce_motion,
+        }
     }
 
     /// The effects settings (docs/design-system.md, Quality and Motion).

@@ -191,10 +191,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             if crate::widgets::primary_button(ui, &theme, "Open GitHub issue").clicked() {
                 open_issue = true;
             }
-            if ui.button("Copy report").clicked() {
+            if crate::widgets::button(ui, "Copy report").clicked() {
                 copy = true;
             }
-            if link.truncated && ui.button("Copy full report").clicked() {
+            if link.truncated && crate::widgets::button(ui, "Copy full report").clicked() {
                 copy = true;
             }
             if crash {
@@ -205,17 +205,20 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 {
                     never = true;
                 }
-                if ui.button("Dismiss").clicked() {
+                if crate::widgets::button(ui, "Dismiss").clicked() {
                     dismiss = true;
                 }
                 if crash_dir.is_some() && ui.small_button("Open folder").clicked() {
                     folder = true;
                 }
             } else {
-                if ui.button("Close").clicked() {
+                if crate::widgets::button(ui, "Close").clicked() {
                     dismiss = true;
                 }
-                if ui.button("Start over").on_hover_text("Rebuild the report, discarding your edits").clicked() {
+                if crate::widgets::button(ui, "Start over")
+                    .on_hover_text("Rebuild the report, discarding your edits")
+                    .clicked()
+                {
                     reset = true;
                 }
             }

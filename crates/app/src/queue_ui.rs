@@ -61,7 +61,7 @@ pub fn show(
                     if crate::widgets::primary_button(ui, &theme, "Resume").clicked() {
                         resume = true;
                     }
-                    if ui.button("Discard").clicked() {
+                    if crate::widgets::button(ui, "Discard").clicked() {
                         discard = true;
                     }
                 });
@@ -93,7 +93,7 @@ pub fn show(
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(export.queue.jobs().iter().any(|j| j.status.finished()), egui::Button::new("Clear finished")).clicked() {
+                if crate::widgets::add_button_enabled(ui, export.queue.jobs().iter().any(|j| j.status.finished()), egui::Button::new("Clear finished")).clicked() {
                     clear = true;
                 }
             });
@@ -149,16 +149,20 @@ fn row(ui: &mut egui::Ui, theme: &crate::theme::Theme, job: &void_engine::queue:
         ui.label(RichText::new(job.file_name()).font(crate::style::semibold(crate::style::TEXT_BODY)).color(r.text))
             .on_hover_text(s.path.display().to_string());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if matches!(job.status, JobStatus::Queued | JobStatus::Running) && ui.button("Cancel").clicked() {
+            if matches!(job.status, JobStatus::Queued | JobStatus::Running)
+                && crate::widgets::button(ui, "Cancel").clicked()
+            {
                 acts.push(Act::Cancel(job.id));
             }
-            if matches!(job.status, JobStatus::Failed(_) | JobStatus::Cancelled) && ui.button("Retry").clicked() {
+            if matches!(job.status, JobStatus::Failed(_) | JobStatus::Cancelled)
+                && crate::widgets::button(ui, "Retry").clicked()
+            {
                 acts.push(Act::Retry(job.id));
             }
-            if job.status != JobStatus::Running && ui.button("Remove").clicked() {
+            if job.status != JobStatus::Running && crate::widgets::button(ui, "Remove").clicked() {
                 acts.push(Act::Remove(job.id));
             }
-            if ui.button("Open folder").clicked() {
+            if crate::widgets::button(ui, "Open folder").clicked() {
                 acts.push(Act::Open(job.id));
             }
             ui.label(small(status, color));
@@ -185,7 +189,7 @@ fn row(ui: &mut egui::Ui, theme: &crate::theme::Theme, job: &void_engine::queue:
     }
     match &job.status {
         JobStatus::Running => {
-            ui.add(egui::ProgressBar::new(job.fraction()).show_percentage().fill(r.accent));
+            ui.add(egui::ProgressBar::new(job.fraction()).show_percentage().fill(theme.primary()));
             if let Some(p) = &job.progress {
                 let p = p.lock();
                 let line = match p.phase {

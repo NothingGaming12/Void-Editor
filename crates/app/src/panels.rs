@@ -175,28 +175,32 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                         egui::Shape::rect_filled(bar, 0.0, r.accent),
                     ]),
                 );
-            } else if resp.hovered() {
-                ui.painter().set(background, egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, r.widget));
+            } else {
+                let hover = crate::widgets::row_hover(ui, &resp);
+                if hover > 0.0 {
+                    let fill = r.widget.gamma_multiply(hover);
+                    ui.painter().set(background, egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, fill));
+                }
             }
             let offline = app.offline.contains(&s.id);
             let has_proxy = s.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Video);
             resp.context_menu(|ui| {
-                if offline && ui.button("Relink…").clicked() {
+                if offline && crate::widgets::button(ui, "Relink…").clicked() {
                     relink = Some(s.id);
                     ui.close();
                 }
                 if !offline && has_proxy {
-                    if ui.button("Rebuild proxy").clicked() {
+                    if crate::widgets::button(ui, "Rebuild proxy").clicked() {
                         app.jobs.proxies.rebuild(s);
                         ui.close();
                     }
-                    if ui.button("Delete proxy (play original)").clicked() {
+                    if crate::widgets::button(ui, "Delete proxy (play original)").clicked() {
                         app.jobs.proxies.delete(s);
                         ui.close();
                     }
                     ui.separator();
                 }
-                if ui.button(RichText::new("Remove from project").color(r.danger)).clicked() {
+                if crate::widgets::button(ui, RichText::new("Remove from project").color(r.danger)).clicked() {
                     remove = Some(s.id);
                     ui.close();
                 }
@@ -254,7 +258,7 @@ pub fn remove_media_prompt(app: &mut EditorApp, ctx: &egui::Context) {
             if crate::widgets::danger_button(ui, &app.theme.clone(), &label).clicked() {
                 choice = Some(true);
             }
-            let cancel = ui.button("Cancel");
+            let cancel = crate::widgets::button(ui, "Cancel");
             if ui.memory(|m| m.focused().is_none()) {
                 cancel.request_focus();
             }
@@ -306,7 +310,7 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // A ramp's pieces show (and change) the speed outside the ramp.
             let shown = clip.ramp.and_then(|r| project.ramp(r)).map_or(clip.speed, |r| r.base);
-            let reset = ui.add_enabled(!shown.is_normal(), egui::Button::new("100%").small());
+            let reset = crate::widgets::add_button_enabled(ui, !shown.is_normal(), egui::Button::new("100%").small());
             if reset.on_hover_text("Normal speed").clicked() {
                 app.set_speed(&ids, void_core::Speed::NORMAL);
             }
@@ -569,7 +573,11 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     "Transform",
                     "Drag on the preview to move; drag a corner to resize.",
                     |ui| {
-                        let reset = ui.add_enabled(!clip.transform.is_identity(), egui::Button::new("Reset").small());
+                        let reset = crate::widgets::add_button_enabled(
+                            ui,
+                            !clip.transform.is_identity(),
+                            egui::Button::new("Reset").small(),
+                        );
                         if reset.on_hover_text("Fit the frame, centred, opaque").clicked() {
                             let id = clip.id;
                             app.edit("Reset transform", |p| p.set_transform(id, void_core::Transform::IDENTITY));
@@ -649,10 +657,14 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             row(ui, "Duration", project.duration().to_string());
             ui.add_space(crate::style::S2);
             ui.horizontal(|ui| {
-                if ui.button("Project settings…").on_hover_text("Resolution and frame rate").clicked() {
+                if crate::widgets::button(ui, "Project settings…").on_hover_text("Resolution and frame rate").clicked()
+                {
                     app.windows.new_project.open_settings(project.width, project.height, project.frame_rate);
                 }
-                if ui.button("Close project").on_hover_text("Back to the start screen (asks to save first)").clicked() {
+                if crate::widgets::button(ui, "Close project")
+                    .on_hover_text("Back to the start screen (asks to save first)")
+                    .clicked()
+                {
                     let ctx = ui.ctx().clone();
                     app.request(crate::session::Pending::Close, &ctx);
                 }
@@ -772,7 +784,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 continue;
             };
             let shortcut = app.keymap.bindings(action).first().map(|b| b.label()).unwrap_or_default();
-            if ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked() {
+            if crate::widgets::add_button(ui, egui::Button::new(text).shortcut_text(shortcut)).clicked() {
                 *run = Some(action);
                 ui.close();
             }
@@ -1281,7 +1293,7 @@ pub fn delete_track_prompt(app: &mut EditorApp, ctx: &egui::Context) {
             {
                 choice = Some(true);
             }
-            let cancel = ui.button("Cancel");
+            let cancel = crate::widgets::button(ui, "Cancel");
             if ui.memory(|m| m.focused().is_none()) {
                 cancel.request_focus();
             }

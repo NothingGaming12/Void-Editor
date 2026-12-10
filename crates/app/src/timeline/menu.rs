@@ -72,7 +72,7 @@ impl TimelineView {
                     }
                     if on {
                         ui.separator();
-                        if ui.button(RichText::new("Remove").color(r.danger)).clicked() {
+                        if crate::widgets::button(ui, RichText::new("Remove").color(r.danger)).clicked() {
                             let mut edited = base.clone();
                             if edited.set_edge_fade(clip, edge, Time::ZERO, true) {
                                 action = Some(TimelineAction::Edit("Remove fade", edited));
@@ -114,7 +114,7 @@ impl TimelineView {
                 }
                 if current.is_some() {
                     ui.separator();
-                    if ui.button(RichText::new("Remove").color(r.danger)).clicked() {
+                    if crate::widgets::button(ui, RichText::new("Remove").color(r.danger)).clicked() {
                         let mut edited = base.clone();
                         if edited.remove_transitions(&ids) {
                             action = Some(TimelineAction::Edit("Remove transition", edited));

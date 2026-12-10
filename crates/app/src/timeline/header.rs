@@ -63,7 +63,11 @@ impl TimelineView {
             let last = project.tracks_of(t.kind).count() <= 1;
             resp.context_menu(|ui| {
                 let label = format!("Delete track {}", t.name);
-                let item = ui.add_enabled(!last, egui::Button::new(RichText::new(label).color(r.danger)));
+                let item = crate::widgets::add_button_enabled(
+                    ui,
+                    !last,
+                    egui::Button::new(RichText::new(label).color(r.danger)),
+                );
                 if item.clicked() {
                     action = Some(TimelineAction::DeleteTrack(t.id));
                     ui.close();
