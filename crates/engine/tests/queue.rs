@@ -51,6 +51,15 @@ fn wav_job(dir: &Dir, name: &str) -> ExportSettings {
     }
 }
 
+/// Every test here forks `ffmpeg`, and some check who holds a queue folder's
+/// lock. A forked child holds a copy of every open descriptor, the lock's
+/// included, until its `exec`, so a folder just released can still look owned
+/// by another window while a neighbouring test spawns (as in `lock.rs`).
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn pump(q: &mut RenderQueue, mut until: impl FnMut(&RenderQueue) -> bool) {
     let end = Instant::now() + Duration::from_secs(60);
     while !until(q) {
@@ -62,6 +71,7 @@ fn pump(q: &mut RenderQueue, mut until: impl FnMut(&RenderQueue) -> bool) {
 
 #[test]
 fn jobs_run_one_at_a_time_in_order_from_their_snapshots() {
+    let _one = one_at_a_time();
     let d = dir("order");
     let Some(mut p) = tone(&d) else { return eprintln!("skipped: ffmpeg CLI not available") };
     let mut q = RenderQueue::open(&d.0.join("q"));
@@ -89,6 +99,7 @@ fn jobs_run_one_at_a_time_in_order_from_their_snapshots() {
 
 #[test]
 fn a_waiting_job_can_be_cancelled_and_retried() {
+    let _one = one_at_a_time();
     let d = dir("retry");
     let Some(p) = tone(&d) else { return eprintln!("skipped: ffmpeg CLI not available") };
     let mut q = RenderQueue::open(&d.0.join("q"));
@@ -111,6 +122,7 @@ fn a_waiting_job_can_be_cancelled_and_retried() {
 
 #[test]
 fn a_running_job_cancels_and_leaves_no_file() {
+    let _one = one_at_a_time();
     let d = dir("cancel");
     let Some(p) = tone(&d) else { return eprintln!("skipped: ffmpeg CLI not available") };
     let mut q = RenderQueue::open(&d.0.join("q"));
@@ -129,6 +141,7 @@ fn a_running_job_cancels_and_leaves_no_file() {
 
 #[test]
 fn blocked_queue_waits_and_duplicates_are_refused() {
+    let _one = one_at_a_time();
     let d = dir("blocked");
     let Some(p) = tone(&d) else { return eprintln!("skipped: ffmpeg CLI not available") };
     let mut q = RenderQueue::open(&d.0.join("q"));
@@ -145,6 +158,7 @@ fn blocked_queue_waits_and_duplicates_are_refused() {
 
 #[test]
 fn unfinished_jobs_survive_a_restart_held_until_resumed() {
+    let _one = one_at_a_time();
     let d = dir("persist");
     let Some(p) = tone(&d) else { return eprintln!("skipped: ffmpeg CLI not available") };
     let q_dir = d.0.join("q");
@@ -203,6 +217,7 @@ fn unfinished_jobs_survive_a_restart_held_until_resumed() {
 
 #[test]
 fn names_get_a_suffix_before_the_extension() {
+    let _one = one_at_a_time();
     assert_eq!(with_suffix(std::path::Path::new("/v/clip.mp4"), "-vertical"), PathBuf::from("/v/clip-vertical.mp4"));
     assert_eq!(with_suffix(std::path::Path::new("clip"), "-x"), PathBuf::from("clip-x"));
 }

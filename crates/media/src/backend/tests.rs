@@ -1,6 +1,7 @@
 use super::detect::*;
 use super::*;
 use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 const LINUX: &[Backend] = &[Backend::Vaapi, Backend::Nvidia];
@@ -113,31 +114,87 @@ fn fake(decode: fn(Backend) -> Result<(), String>, encode: fn(Backend, VideoCode
     Arc::new(Fake { decode, encode, fingerprint: "machine-1".into(), calls: AtomicUsize::new(0) })
 }
 
+/// A prober whose NVIDIA decoder probe hangs until the test lets it go. With
+/// `quiet`, both probes mute FFmpeg's log as the real ones do.
+struct Hanging {
+    quiet: bool,
+    /// The NVIDIA probe has started (and muted the log).
+    started: Sender<()>,
+    release: Mutex<Receiver<()>>,
+    /// The NVIDIA probe is over: its hold on the log is gone.
+    finished: Sender<()>,
+}
+
+/// The test's ends of a [`Hanging`] prober.
+struct Hung {
+    started: Receiver<()>,
+    release: Sender<()>,
+    finished: Receiver<()>,
+}
+
+/// Only a broken test or implementation waits this long.
+const STUCK: Duration = Duration::from_secs(60);
+
+fn hanging(quiet: bool) -> (Arc<dyn Prober>, Hung) {
+    let (started_tx, started) = channel();
+    let (release, release_rx) = channel();
+    let (finished_tx, finished) = channel();
+    let p = Hanging { quiet, started: started_tx, release: Mutex::new(release_rx), finished: finished_tx };
+    (Arc::new(p), Hung { started, release, finished })
+}
+
+impl Prober for Hanging {
+    fn decode(&self, b: Backend) -> Result<(), String> {
+        let held = self.quiet.then(QuietLog::new);
+        if b == Backend::Nvidia {
+            let _ = self.started.send(());
+            let _ = self.release.lock().unwrap().recv_timeout(STUCK);
+            drop(held);
+            let _ = self.finished.send(());
+        }
+        Ok(())
+    }
+    fn encode(&self, _: Backend, _: VideoCodec) -> Result<(), String> {
+        Ok(())
+    }
+    fn fingerprint(&self) -> String {
+        "hanging".into()
+    }
+}
+
+/// [`detect_decode_until`] where the time is up exactly when every probe but
+/// the hung one has answered and the hung one is inside its probe.
+fn detect_with_a_hung_probe(p: &Arc<dyn Prober>, hung: &Hung) -> Vec<Status> {
+    let mut answered = 0;
+    detect_decode_until(p, Duration::from_secs(2), |rx| {
+        if answered + 1 < Backend::hardware().len() {
+            answered += 1;
+            return rx.recv_timeout(STUCK).ok();
+        }
+        hung.started.recv_timeout(STUCK).expect("the hanging probe started");
+        None
+    })
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn probes_that_fail_crash_or_hang_count_as_unavailable() {
+    let (p, hung) = hanging(false);
+    let dec = detect_with_a_hung_probe(&p, &hung);
+    assert_eq!(dec[0], Status { backend: Backend::Vaapi, ok: true, detail: String::new() });
+    assert!(!dec[1].ok && dec[1].detail.starts_with("timed out"), "{dec:?}");
+    drop(hung);
+
     let p: Arc<dyn Prober> = fake(
-        |b| match b {
-            Backend::Vaapi => Ok(()),
-            Backend::Nvidia => {
-                std::thread::sleep(Duration::from_secs(5));
-                Ok(())
-            }
-            Backend::Software => panic!("never probed"),
-        },
+        |_| Ok(()),
         |b, c| match (b, c) {
             (Backend::Vaapi, VideoCodec::Av1) => Err("Unknown encoder 'av1_vaapi'".into()),
             (Backend::Nvidia, _) => panic!("driver crash"),
             _ => Ok(()),
         },
     );
-    let t = std::time::Instant::now();
-    let dec = detect_decode(&p, Duration::from_millis(200));
-    assert!(t.elapsed() < Duration::from_secs(2), "a hanging probe must not hold up the start");
-    assert_eq!(dec[0], Status { backend: Backend::Vaapi, ok: true, detail: String::new() });
-    assert!(!dec[1].ok && dec[1].detail.starts_with("timed out"), "{dec:?}");
-
-    let enc = detect_encode(&p, Duration::from_secs(2));
+    // These probes all answer at once, so the timeout only has to be generous.
+    let enc = detect_encode(&p, STUCK);
     let d = Detection { fingerprint: "x".into(), decode: dec, encode: enc, encode_done: true };
     assert_eq!(d.encode_result(Backend::Vaapi, VideoCodec::H264), Some(Ok(())));
     assert_eq!(d.encode_result(Backend::Vaapi, VideoCodec::Av1), Some(Err("Unknown encoder 'av1_vaapi'".into())));
@@ -147,45 +204,57 @@ fn probes_that_fail_crash_or_hang_count_as_unavailable() {
     assert!(d.summary().contains("VAAPI decode yes, encode H.264 HEVC"), "{}", d.summary());
 }
 
+/// The real clock: a probe that never answers is given up on. Nothing here
+/// depends on how fast the machine is (the hung probe stays hung).
+#[test]
+fn the_decode_timeout_gives_up_on_a_hung_probe() {
+    let (p, hung) = hanging(false);
+    let dec = detect_decode(&p, Duration::from_millis(10));
+    let nvidia = dec.iter().find(|s| s.backend == Backend::Nvidia);
+    if let Some(s) = nvidia {
+        assert!(!s.ok && s.detail.starts_with("timed out"), "{dec:?}");
+    }
+    drop(hung);
+}
+
 /// A decode probe that hangs while FFmpeg's log is muted: once it is
 /// abandoned the log level is back (audit bug 16: it stayed muted for the
 /// whole session), and the hung probe finishing later changes nothing.
 #[test]
+#[cfg(target_os = "linux")]
 fn an_abandoned_probe_does_not_keep_the_log_muted() {
-    let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Every test that mutes the log holds this, so the level is ours alone.
+    let _g = global();
     crate::init();
     let level = || unsafe { ffmpeg_sys_next::av_log_get_level() };
+    let holders = || QUIET.lock().unwrap().holders;
     let before = level();
+    assert_ne!(before, ffmpeg_sys_next::AV_LOG_QUIET);
     let generation = QUIET.lock().unwrap().generation;
-    let p: Arc<dyn Prober> = fake(
-        |b| {
-            let _quiet = QuietLog::new();
-            if b == Backend::Nvidia {
-                std::thread::sleep(Duration::from_millis(600));
-            }
-            Ok(())
-        },
-        |_, _| Ok(()),
-    );
-    let dec = detect_decode(&p, Duration::from_millis(150));
+    let (p, hung) = hanging(true);
+    let dec = detect_with_a_hung_probe(&p, &hung);
     assert!(!dec[1].ok && dec[1].detail.starts_with("timed out"), "{dec:?}");
-    {
-        let q = QUIET.lock().unwrap();
-        assert!(q.generation > generation);
-        if q.holders == 0 {
-            assert_eq!(level(), before, "the log level is restored");
-        }
-    }
-    // The hung probe ends: its (stale) holder doesn't touch the level.
-    std::thread::sleep(Duration::from_millis(700));
-    let q = QUIET.lock().unwrap();
-    if q.holders == 0 {
-        assert_eq!(level(), before);
-    }
+    // The hung probe is still running and still has its hold, which no
+    // longer counts.
+    assert!(QUIET.lock().unwrap().generation > generation);
+    assert_eq!(holders(), 0);
+    assert_eq!(level(), before, "the log level is restored");
+    // It ends while a newer holder has the log muted: its stale hold doesn't
+    // touch the level or the count.
+    let newer = QuietLog::new();
+    hung.release.send(()).unwrap();
+    hung.finished.recv_timeout(STUCK).expect("the hung probe ended");
+    assert_eq!((level(), holders()), (ffmpeg_sys_next::AV_LOG_QUIET, 1));
+    drop(newer);
+    assert_eq!(level(), before);
 }
 
 /// Tests that use the process-wide state run one at a time.
 static GLOBAL: Mutex<()> = Mutex::new(());
+
+fn global() -> std::sync::MutexGuard<'static, ()> {
+    GLOBAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn wait_for_encoders() {
     let t = std::time::Instant::now();
@@ -197,7 +266,7 @@ fn wait_for_encoders() {
 #[test]
 #[cfg(target_os = "linux")]
 fn detection_is_cached_per_machine_and_redetect_ignores_the_cache() {
-    let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = global();
     let dir = std::env::temp_dir().join(format!("void-hw-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cache = cache_file(&dir);
@@ -249,7 +318,7 @@ fn detection_is_cached_per_machine_and_redetect_ignores_the_cache() {
 #[test]
 #[cfg(target_os = "linux")]
 fn the_global_selection_follows_choice_and_detection() {
-    let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = global();
     let det = |vaapi: bool, nvidia: bool| Detection {
         fingerprint: String::new(),
         decode: vec![
@@ -312,7 +381,7 @@ fn the_global_selection_follows_choice_and_detection() {
 
 #[test]
 fn notices_are_queued_once_and_drained() {
-    let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = global();
     let _ = take_notices();
     assert!(take_notices().is_empty());
     push_notice("a");
@@ -420,6 +489,8 @@ fn nvenc_arguments_parse() {
 /// probes answer "unavailable" quickly and quietly; they never crash.
 #[test]
 fn nvidia_probes_are_safe_without_a_driver() {
+    // The probe mutes FFmpeg's process-wide log: not beside the tests of that.
+    let _g = global();
     let t = std::time::Instant::now();
     let dec = probe_decode(HwAccel::Nvdec);
     assert!(t.elapsed() < DECODE_TIMEOUT, "{:?}", t.elapsed());
@@ -460,7 +531,7 @@ fn frames(dec: &mut crate::VideoDecoder, n: usize) -> Vec<(i64, u64)> {
 
 #[test]
 fn a_decoder_failing_mid_file_continues_in_software_with_no_frame_lost_or_repeated() {
-    let _g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = global();
     let Some(clip) = test_clip("failover") else {
         eprintln!("skipped: no ffmpeg");
         return;
@@ -493,6 +564,8 @@ fn a_decoder_failing_mid_file_continues_in_software_with_no_frame_lost_or_repeat
 #[test]
 #[cfg(target_os = "linux")]
 fn vaapi_decodes_where_there_is_a_render_node() {
+    // The probe mutes FFmpeg's process-wide log: not beside the tests of that.
+    let _g = global();
     let r = probe_decode(HwAccel::Vaapi);
     if !std::path::Path::new("/dev/dri/renderD128").exists() {
         assert!(r.is_err());

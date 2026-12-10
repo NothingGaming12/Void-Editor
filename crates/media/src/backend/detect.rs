@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 /// Longest a decoder probe may take before its backend counts as unavailable.
@@ -135,6 +135,25 @@ impl Prober for SystemProber {
 /// answer within `timeout` counts as unavailable (its thread is left to
 /// finish on its own).
 pub fn detect_decode(prober: &Arc<dyn Prober>, timeout: Duration) -> Vec<Status> {
+    let mut deadline = None;
+    detect_decode_until(prober, timeout, |rx| {
+        // The clock starts once every probe thread has been spawned.
+        let deadline = *deadline.get_or_insert_with(|| Instant::now() + timeout);
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()
+    })
+}
+
+/// One decoder probe's answer.
+pub(super) type DecodeAnswer = (Backend, Result<(), String>);
+
+/// [`detect_decode`] with the waiting left to the caller: `next` returns the
+/// next answer, or `None` once the time is up (`timeout` is then only named
+/// in the message). Tests decide when that is, without a clock.
+pub(super) fn detect_decode_until(
+    prober: &Arc<dyn Prober>,
+    timeout: Duration,
+    mut next: impl FnMut(&Receiver<DecodeAnswer>) -> Option<DecodeAnswer>,
+) -> Vec<Status> {
     let (tx, rx) = channel();
     for &b in Backend::hardware() {
         let (thread_tx, prober) = (tx.clone(), prober.clone());
@@ -148,13 +167,11 @@ pub fn detect_decode(prober: &Arc<dyn Prober>, timeout: Duration) -> Vec<Status>
         }
     }
     drop(tx);
-    let deadline = Instant::now() + timeout;
     let mut got = vec![];
     while got.len() < Backend::hardware().len() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
-            Ok(r) => got.push(r),
-            Err(_) => break,
+        match next(&rx) {
+            Some(r) => got.push(r),
+            None => break,
         }
     }
     if got.len() < Backend::hardware().len() {
