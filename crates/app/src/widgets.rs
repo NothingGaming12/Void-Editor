@@ -118,6 +118,100 @@ pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     filled_button(ui, text, [r.widget, r.danger, pressed, r.danger], r.on_accent, false, 0.0)
 }
 
+/// A progress bar on the accent's deep fill (light text on it reads at
+/// 5:1, [`Theme::primary`]). Visible jumps glide over
+/// [`crate::design::tokens::dur::MOVE`] instead of snapping; steps under two
+/// pixels (a long export's steady creep) and restarts land at once, so a
+/// running job does not keep the UI repainting. Add text or a percentage to
+/// the returned bar as usual.
+pub fn progress_bar(ui: &Ui, theme: &Theme, fraction: f32) -> egui::ProgressBar {
+    use crate::design::{motion, tokens};
+    let ctx = ui.ctx();
+    let id = ui.next_auto_id().with("void-progress");
+    let f = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
+    let width = ui.available_width().max(1.0);
+    let target_id = id.with("target");
+    let last: Option<f32> = ctx.data(|d| d.get_temp(target_id));
+    if last != Some(f) {
+        if last.is_none_or(|l| f < l || (f - l) * width < 2.0) {
+            motion::reset(ctx, id);
+        }
+        ctx.data_mut(|d| d.insert_temp(target_id, f));
+    }
+    let shown = motion::ease(ctx, id, f, tokens::dur::MOVE, tokens::Easing::STANDARD);
+    egui::ProgressBar::new(shown).fill(theme.primary())
+}
+
+/// A small busy indicator (14 px): an arc turning once a second on a faint
+/// ring. It appears only after 150 ms of waiting (quick work never flashes
+/// one) and fades in; with Reduce animations it stands still (and asks for
+/// no repaints). Drawn as line segments: no allocation per frame.
+pub fn spinner(ui: &mut Ui, theme: &Theme) -> Response {
+    use crate::design::{motion, tokens};
+    const DELAY: f64 = 0.15;
+    let size = tokens::icon::SM;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let ctx = ui.ctx().clone();
+    let shown = motion::shown_for(&ctx, resp.id);
+    if shown < DELAY {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(DELAY - shown));
+        return resp;
+    }
+    let reduce = crate::design::effects(&ctx).reduce_motion;
+    let fade = if reduce { 1.0 } else { ((shown - DELAY) as f32 / tokens::dur::MOVE).min(1.0) };
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let r = &theme.roles;
+    let p = ui.painter();
+    let center = rect.center();
+    let radius = size / 2.0 - 1.5;
+    let stroke = |c: Color32| Stroke::new(1.5, c.gamma_multiply(fade));
+    p.circle_stroke(center, radius, stroke(r.border));
+    let start = if reduce { 0.0 } else { (ctx.input(|i| i.time) * std::f64::consts::TAU) as f32 };
+    const SEGMENTS: usize = 12;
+    let sweep = std::f32::consts::TAU * 0.3;
+    let at = |k: usize| {
+        let a = start + sweep * k as f32 / SEGMENTS as f32;
+        center + radius * Vec2::angled(a)
+    };
+    for k in 0..SEGMENTS {
+        p.line_segment([at(k), at(k + 1)], stroke(r.text_secondary));
+    }
+    if !reduce {
+        ctx.request_repaint();
+    }
+    resp
+}
+
+/// Files dragged from the desktop over the window: a 2 px accent edge
+/// inside the window and a label saying what a drop does, faded in and out
+/// ([`crate::design::tokens::dur::HOVER`]). Painting only, above everything
+/// but takes no input; nothing is drawn (or repainted) while no files hover.
+pub fn file_drop_highlight(ctx: &egui::Context, theme: &Theme) {
+    use crate::design::{motion, tokens};
+    let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+    let duration = if motion::decorative(ctx) { tokens::dur::HOVER } else { 0.0 };
+    let id = egui::Id::unique("void-file-drop");
+    let shown = motion::ease(ctx, id, hovering as u8 as f32, duration, tokens::Easing::STANDARD);
+    if shown <= 0.0 {
+        return;
+    }
+    let r = &theme.roles;
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
+    let window = ctx.content_rect();
+    p.rect_filled(window, 0.0, theme.selection_fill().gamma_multiply(0.35 * shown));
+    let edge = window.shrink(style::S4);
+    p.rect_stroke(edge, tokens::radius::LG, Stroke::new(2.0, r.accent.gamma_multiply(shown)), StrokeKind::Inside);
+    let text = "Drop to import media, or to open a project";
+    let galley = p.layout_no_wrap(text.to_owned(), style::semibold(style::TEXT_BODY), r.text);
+    let chip =
+        egui::Rect::from_center_size(window.center(), galley.size() + Vec2::new(2.0 * style::S16, 2.0 * style::S8));
+    let chip = crate::pixels::snap_rect(chip, ctx.pixels_per_point());
+    p.rect_filled(chip, tokens::radius::MD, theme.primary().gamma_multiply(shown));
+    p.galley_with_override_text_color(chip.center() - galley.size() / 2.0, galley, r.text.gamma_multiply(shown));
+}
+
 /// The glyph size of `icon` in a bar button: play / pause are the large
 /// size (the primary transport action), everything else the default.
 pub fn bar_icon_size(icon: Icon) -> f32 {
@@ -878,7 +972,11 @@ pub fn focus_ring(ctx: &egui::Context, theme: &Theme) {
     }
     let ring = Stroke::new(1.5, theme.roles.accent);
     let radius = style::RADIUS + 1.0;
-    ctx.layer_painter(resp.layer_id).rect_stroke(rect.expand(1.0), radius, ring, StrokeKind::Outside);
+    // The same band as an outside stroke 1 px off the control, kept inside
+    // the window: a control flush with the window's edge (the title bar's
+    // window buttons) still shows its whole ring.
+    let band = rect.expand(2.5).intersect(ctx.content_rect());
+    ctx.layer_painter(resp.layer_id).rect_stroke(band, radius, ring, StrokeKind::Inside);
 }
 
 #[cfg(test)]

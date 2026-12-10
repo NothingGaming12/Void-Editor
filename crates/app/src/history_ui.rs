@@ -39,57 +39,82 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             let room = (ui.available_height() - 22.0).max(60.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(room).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
+                // New edits fade in at the end; the current state's highlight
+                // slides to the step jumped to (painted behind the rows).
+                let list = egui::Id::unique("history-list");
+                let continuing = crate::design::motion::list_begin(ui.ctx(), list);
+                let origin = ui.cursor().top();
+                let highlight = [ui.painter().add(egui::Shape::Noop), ui.painter().add(egui::Shape::Noop)];
+                let mut current_rect = None;
                 // State 0 is "before the first edit kept", then one row per edit.
                 for state in 0..=steps.len() {
-                    let (text, label) = if state == 0 {
-                        ("Start".to_string(), "Before the first edit")
-                    } else {
-                        (steps[state - 1].clone(), "")
-                    };
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
-                    let is_current = state == current;
-                    if is_current {
-                        ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, theme.accent_fill());
-                        let bar = egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
-                        ui.painter().rect_filled(bar, 0.0, r.accent);
-                        if last != Some(current) {
-                            ui.scroll_to_rect(rect, None);
+                    crate::design::motion::list_item(ui, list.with(state), origin, continuing, |ui| {
+                        let (text, label) = if state == 0 {
+                            ("Start".to_string(), "Before the first edit")
+                        } else {
+                            (steps[state - 1].clone(), "")
+                        };
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+                        let is_current = state == current;
+                        if is_current {
+                            current_rect = Some(rect);
+                            if last != Some(current) {
+                                ui.scroll_to_rect(rect, None);
+                            }
+                        } else {
+                            let hover = crate::widgets::row_hover(ui, &resp);
+                            if hover > 0.0 {
+                                let fill = r.widget_hover.gamma_multiply(hover);
+                                ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
+                            }
                         }
-                    } else {
-                        let hover = crate::widgets::row_hover(ui, &resp);
-                        if hover > 0.0 {
-                            let fill = r.widget_hover.gamma_multiply(hover);
-                            ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
-                        }
-                    }
-                    // Edits that were undone and could be redone are dimmed.
-                    let color = if is_current {
-                        r.text
-                    } else if state > current {
-                        r.text_disabled
-                    } else {
-                        r.text_hint
-                    };
-                    ui.painter().text(
-                        rect.left_center() + Vec2::new(10.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        text,
-                        crate::style::mono(crate::style::TEXT_SMALL),
-                        color,
-                    );
-                    if is_current {
+                        // Edits that were undone and could be redone are dimmed.
+                        let color = if is_current {
+                            r.text
+                        } else if state > current {
+                            r.text_disabled
+                        } else {
+                            r.text_hint
+                        };
                         ui.painter().text(
-                            rect.right_center() - Vec2::new(8.0, 0.0),
-                            Align2::RIGHT_CENTER,
-                            "now",
-                            crate::style::mono(crate::style::TEXT_MICRO),
-                            r.accent,
+                            rect.left_center() + Vec2::new(10.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            text,
+                            crate::style::mono(crate::style::TEXT_SMALL),
+                            color,
                         );
+                        if is_current {
+                            ui.painter().text(
+                                rect.right_center() - Vec2::new(8.0, 0.0),
+                                Align2::RIGHT_CENTER,
+                                "now",
+                                crate::style::mono(crate::style::TEXT_MICRO),
+                                r.accent,
+                            );
+                        }
+                        let resp = if label.is_empty() { resp } else { resp.on_hover_text(label) };
+                        if resp.clicked() && !is_current {
+                            jump = Some(state);
+                        }
+                    });
+                }
+                if let Some(rect) = current_rect {
+                    let id = egui::Id::unique("history-highlight");
+                    if !continuing {
+                        // A window that just opened shows it in place.
+                        crate::design::motion::reset(ui.ctx(), id);
                     }
-                    let resp = if label.is_empty() { resp } else { resp.on_hover_text(label) };
-                    if resp.clicked() && !is_current {
-                        jump = Some(state);
-                    }
+                    let snappy = crate::design::tokens::Spring::SNAPPY;
+                    let y = crate::design::motion::spring(ui.ctx(), id, rect.top() - origin, snappy);
+                    let rect = rect.translate(Vec2::new(0.0, origin + y - rect.top()));
+                    let bar = egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
+                    let p = ui.painter();
+                    p.set(
+                        highlight[0],
+                        egui::Shape::rect_filled(rect, crate::style::RADIUS_SMALL, theme.accent_fill()),
+                    );
+                    p.set(highlight[1], egui::Shape::rect_filled(bar, 0.0, r.accent));
                 }
             });
             ui.data_mut(|d| d.insert_temp(scrolled_to, current));

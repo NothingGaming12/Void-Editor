@@ -2,9 +2,9 @@
 
 The look of the whole editor as one product: **flat, solid, dark and calm**, in the spirit of Linear, Figma and Blender rather than a busy colour-grading suite. Purple-tinted darks, the mauve `#c186f9` accent of the "nothing" palette, compact density (more editor visible), thin borders and subtle depth, crisp pixel-exact icons, and short, snappy motion that never gets in the way.
 
-Status: the foundation landed in `design-foundation` (PR #62): this document, the tokens and the motion engine (`crates/app/src/design/`), the colour roles (`crates/app/src/theme.rs`, `crates/app/assets/theme.toml`) and the icon system (`crates/app/src/icons/`, `crates/app/assets/icons/`). The first restyle slice, `design-restyle-1`, applied the tokens and roles to the global egui style, every standard and custom widget, the panels, the dialogs and the docked tool bar ([section 14](#14-restyle-slice-1-design-restyle-1)); the timeline's own drawing and the custom title bar are still to come (section 13). An earlier "liquid glass" direction (glass panels, a floating pill toolbar, rounded card panels, a GPU backdrop blur) was tried in the first version of PR #62 and dropped by the owner; its code is gone (git history keeps it) and nothing here depends on it.
+Status: the foundation landed in `design-foundation` (PR #62): this document, the tokens and the motion engine (`crates/app/src/design/`), the colour roles (`crates/app/src/theme.rs`, `crates/app/assets/theme.toml`) and the icon system (`crates/app/src/icons/`, `crates/app/assets/icons/`). The first restyle slice, `design-restyle-1`, applied the tokens and roles to the global egui style, every standard and custom widget, the panels, the dialogs and the docked tool bar ([section 14](#14-restyle-slice-1-design-restyle-1)); `design-restyle-2` the timeline's own drawing ([section 15](#15-restyle-slice-2-design-restyle-2)); `design-restyle-3` the custom title bar and the motion pass ([section 16](#16-restyle-slice-3-design-restyle-3-title-bar-and-motion)). An earlier "liquid glass" direction (glass panels, a floating pill toolbar, rounded card panels, a GPU backdrop blur) was tried in the first version of PR #62 and dropped by the owner; its code is gone (git history keeps it) and nothing here depends on it.
 
-Contents: [1 Principles](#1-principles) · [2 Colour](#2-colour) · [3 Typography](#3-typography) · [4 Density scale](#4-density-scale) · [5 Layout](#5-layout) · [6 Icons](#6-icons) · [7 Borders and elevation](#7-borders-and-elevation) · [8 Components](#8-components) · [9 Motion](#9-motion) · [10 Effects quality](#10-effects-quality) · [11 Accessibility](#11-accessibility) · [12 Performance budget](#12-performance-budget) · [13 Implementation plan](#13-implementation-plan) · [14 Restyle slice 1](#14-restyle-slice-1-design-restyle-1)
+Contents: [1 Principles](#1-principles) · [2 Colour](#2-colour) · [3 Typography](#3-typography) · [4 Density scale](#4-density-scale) · [5 Layout](#5-layout) · [6 Icons](#6-icons) · [7 Borders and elevation](#7-borders-and-elevation) · [8 Components](#8-components) · [9 Motion](#9-motion) · [10 Effects quality](#10-effects-quality) · [11 Accessibility](#11-accessibility) · [12 Performance budget](#12-performance-budget) · [13 Implementation plan](#13-implementation-plan) · [14 Restyle slice 1](#14-restyle-slice-1-design-restyle-1) · [15 Restyle slice 2](#15-restyle-slice-2-design-restyle-2) · [16 Restyle slice 3](#16-restyle-slice-3-design-restyle-3-title-bar-and-motion)
 
 ---
 
@@ -123,7 +123,8 @@ All values are logical px at 100 % (they scale with Interface scale). `design::t
 | `SMALL` | 20 | inline toggles, chips |
 | `CONTROL` | 22 | panel controls, list rows, icon buttons (hit target minimum) |
 | `DIALOG` | 26 | dialog controls |
-| `TITLE_BAR` | 28 | title / menu bar |
+| `WINDOW_BAR` | 32 | the custom title bar (menus, name, window buttons) |
+| `TITLE_BAR` | 28 | the menu bar under a system title bar (Title bar: System) |
 | `TOOL_BAR` | 32 | the docked tool / transport bar |
 | `STATUS_BAR` | 20 | status line |
 
@@ -136,7 +137,7 @@ Label column in property rows: 84 px (`style::LABEL_W`). Track header: 132 px.
 One window, everything docked, nothing floating over the picture:
 
 ```
-┌ title / menu bar (28) ── File Edit View Help ── project name ── Export ┐
+┌ title bar (32) ∅ File Edit View Help ── project name • ── Export │ – □ × ┐
 ├ media (240) ┬──────────── preview ───────────────┬ properties (250) ────┤
 │             │                                    │                      │
 ├─────────────┴────────────────────────────────────┴──────────────────────┤
@@ -149,7 +150,7 @@ One window, everything docked, nothing floating over the picture:
 - **The tool / transport bar** is full width and sits directly above the timeline, on `panel` with a 1 px `border_subtle` above and below. Left: edit tools (split, delete, ripple delete), then blocks (transition, zoom, blur, shake), then create (text, shape, speech, captions, silence, bleep), each group split by a 1 px divider. Centre: previous edit, previous frame, play/pause (18 px, the one filled icon), next frame, next edit, then the mono clock. Right: keyboard, fit, toggles (guides, snap, proxies, audio scrub; on = `accent.subtle` fill with accent ink), the captions toggle and the master meter. Icon buttons are 22 × 22 with 16 px icons and 2 px gaps.
 - **Panels** are flat `panel` areas split by 1 px `border_subtle` lines (no gaps, no rounded cards), padding 8. Every side panel starts with the same header row (`widgets::panel_header`: one 22 px row, 6 px, a 1 px rule, 6 px) so the media list and the properties line up; the header stays put while the panel scrolls. The panel's name is semibold `BODY` in `text_secondary`; the selection's own heading below it is the strong line. Sections open with 12 px, a rule, 8 px, then a semibold `BODY` title in `text` (`TITLE` made every section shout in a 250 px panel); rows are 22 px with 4 px between them (26 px pitch).
 - **Dialogs** are egui windows with our own title row (`widgets::window_title`: `TITLE` text, a 16 px close icon, a 1 px rule; 30 px), radius `LG`, padding 12, a `Dialog` shadow. They move only by a drag on the title row (top edge to the rule), like a desktop window; a drag on the body does nothing to the window. Modals and the welcome tour card are placed by the app and do not move.
-- **Title bar**: today the system frame plus the 28 px menu bar; a client-side title bar that merges them is `design-titlebar` ([13](#13-implementation-plan)).
+- **Title bar** ([section 16](#16-restyle-slice-3-design-restyle-3-title-bar-and-motion)): by default the app draws one 32 px bar that holds the menus, so the window has a single strip of chrome: the app's mark, File / Edit / View / Help, the project's name centred with the unsaved-changes dot, Export, then minimise, maximise / restore and close flush in the top-right corner. Preferences > Appearance > Title bar > System gives the window manager's frame back, with the 28 px menu bar under it (as before this slice).
 
 ## 6. Icons
 
@@ -236,11 +237,13 @@ States change fill and ink with `motion::interact` (120 ms hover fade); press sh
 
 **Springs** (`tokens::Spring`, mass 1; stiffness (2π / response)², damping 2 · ratio · 2π / response): `SNAPPY` (response 0.18 s, ratio 0.9: no visible overshoot, settles in about 200 ms) for hover/press blends and sliding highlights; `GENTLE` (0.3 s, 1.0: critically damped) for panel and splitter moves. No bouncy springs. A spring is settled when within 0.001 and slower than 0.01/s; it then snaps to the target and stops requesting repaints. Steps are clamped to 1/30 s.
 
-**What animates:** hover fades on every control; sliding highlights on segmented controls, tabs, menu items and selected rows; menus, popovers and dialogs opening (opacity 0 to 1 and scale 0.98 to 1 over `OPEN`, eased, no overshoot; closing is instant); panel resizes driven by a command (not by dragging).
+**What animates:** hover fades on every control; sliding highlights on segmented controls, tabs, menu items and selected rows; menus, popovers, tooltips and dialogs opening (opacity 0 to 1 and scale 0.98 to 1 over `OPEN`, eased, no overshoot; closing is instant); panel resizes driven by a command (not by dragging). Since slice 3 also: page and tab switches cross-fade (`motion::fade_on_change`), list rows fade in and slide into a removed row's gap (`motion::list_item`), progress bars glide over visible jumps (`widgets::progress_bar`), spinners appear after 150 ms (`widgets::spinner`), the start screen and the editor cross-fade, the welcome tour's card and highlight glide between steps, and the file-drop highlight fades. The full list is in [section 16](#16-restyle-slice-3-design-restyle-3-title-bar-and-motion).
 
 **Timeline** (slice 2): clip, block and transition hover and selection fade; shake and blur lanes and new tracks grow in over `MAX`; keyboard zoom and zoom-to-fit ease (log of px per second, the playhead kept in place); the playhead halo, a marker's line and the drop line fade. Rows jump while a drag is live, on the frame after it and when the edit it made lands, so nothing under the pointer moves on its own.
 
-**Never animated:** the playhead's position, the preview picture, anything driven directly by input (scrolling, zooming, dragging clips or splitters), meters (they smooth themselves), anything during a bench run.
+**Never animated:** the playhead's position, the preview picture, anything driven directly by input (scrolling, zooming, dragging clips, splitters, dialogs or the window), meters (they smooth themselves), anything during a bench run. Only the painting of a list row moves; its hit area is at its new place at once.
+
+**Decorative motion** (`Effects::decorative_motion`, `motion::decorative`): cross-fades, list rows, the start screen veil and the drop highlight. Off with Reduce animations *and* at Low effects quality; state feedback (hover, press, focus) follows Reduce animations only.
 
 **Reduce animations** (setting `reduce_animations`; `--reduce-motion` for one run; env `VOID_REDUCE_MOTION=1` in tests): springs and eases jump to their targets; hover still changes colour, instantly.
 
@@ -248,7 +251,7 @@ States change fill and ink with `motion::interact` (120 ms hover fade); press sh
 
 ## 10. Effects quality
 
-Setting `effects_quality` = `low` | `medium` (default) | `high` (`--effects` overrides it for one run). In the flat style it only scales shadows ([section 7](#7-borders-and-elevation)): High full, Medium 0.75 alpha, Low none. Motion is controlled by Reduce animations, not by quality. The Preferences rows (Effects quality, Reduce animations) arrive with `design-prefs`; until then the keys can be edited in `settings.toml`.
+Setting `effects_quality` = `low` | `medium` (default) | `high` (`--effects` overrides it for one run). It scales shadows ([section 7](#7-borders-and-elevation)): High full, Medium 0.75 alpha, Low none; and Low also turns off decorative motion ([section 9](#9-motion)). Hover and press feedback follow Reduce animations only. Both are rows in Preferences > Appearance (since slice 3).
 
 ## 11. Accessibility
 
@@ -279,11 +282,11 @@ Small PRs, in order, each from the latest `main`. "Bench" = `--bench-play 20 --b
 | 1 | `design-foundation` (**this**) | this document; tokens; motion engine; quality / Reduce animations / accent plumbing; the icon system (Phosphor SVGs, exact-pixel raster with hinting, atlas cache) and every icon replaced; the glass showcase removed | icon tests (pixel grid, cache, crispness); icon sheet; screens; bench |
 | 2 | `design-widgets` | tokens applied to `app::widgets`: buttons, icon buttons, toggles, checkboxes, fields, combos, segmented controls (sliding highlight), sliders, tooltips, scrollbars; `style` constants folded into `tokens` | widget tests (hit areas unchanged); screens of every dialog; UI p95 bench |
 | 3 | `design-layout` | layout and density: panel padding and row rhythm, section titles, separators, splitter handles, the 32 px tool bar's groups and dividers, the status bar | onboarding rect tests; screens at 1280, 1600, 1920 wide; bench |
-| 4 | `design-titlebar` | client-side title bar merging the menu bar (`with_decorations(false)`, drag, edge resize, double-click maximise, window controls), Settings "Use system window frame" | manual matrix: Hyprland, KDE Wayland, X11, Windows 11; screens |
+| 4 | `design-titlebar` (done as `design-restyle-3`, section 16) | client-side title bar merging the menu bar (`with_decorations(false)`, drag, edge resize, double-click maximise, window controls), Preferences "Title bar: Custom / System" | egui-level tests of every window command; manual matrix: Hyprland, KDE Wayland, X11, Windows 11; screens |
 | 5 | `design-timeline` (done as `design-restyle-2`, section 15) | clips, blocks, ruler, playhead, markers, track headers, lanes: flat fills, thin borders, crisp hairlines | `long.void` / `shapes-many-60.void` bench (UI p95 within spread); gesture tests unchanged; screens |
 | 6 | `design-panels` | media list, Sounds, properties and its sub-panels (zoom, blur, text, shape, colour, ramps, transitions, captions) | screens of each selection kind; bench |
 | 7 | `design-prefs` | dialogs and Preferences: every window on the dialog frame; Preferences > Appearance (theme dark/light, accent swatches + custom colour, effects quality, Reduce animations); light theme file | prefs tests; contrast test over the light palette; keyboard walk of every dialog |
-| 8 | `design-motion` | motion pass: sliding highlights everywhere they belong, menu / dialog open, panel moves, Reduce animations audit | idle-repaint test; screens; bench |
+| 8 | `design-motion` (done as `design-restyle-3`, section 16) | motion pass: sliding highlights everywhere they belong, menu / dialog open, panel moves, Reduce animations audit | idle-repaint test; screens; bench |
 | 9 | `design-polish` | spacing and alignment fixes found along the way, README screenshot and `docs/screenshot.png` | full bench set; screens |
 
 Rules for every design PR: colours only from roles; sizes, radii, shadows and durations only from `design::tokens`; controls from `app::widgets`; icons from `app::icons`; no `.void` change; no keyframes; bench before and after anything on the per-frame path.
@@ -321,3 +324,53 @@ The timeline's own drawing: lanes, track headers, ruler, playhead, markers, clip
 - **Motion** ([section 9](#9-motion)): all through `look::Motion` / `RowMotion` / `ZoomMotion` with the token durations, honouring Reduce animations; a frame with nothing moving requests no repaint.
 - **Cost.** Per clip the same number of shapes or fewer (the fade polygons became one mesh; no hatch or mute overlay); constant extras: one header filler rect, and while hovered one edge bar, the playhead halo or a marker line; the drop label only during a drag from the media list. Benches equal to `main` (see the PR and [history/ui.md](history/ui.md)).
 - **Screenshot targets** for review: `tl-main`, `tl-select`, `tl-hover`, `tl-marker`, `tl-drag`, `tl-box`, `tl-drop`, `tl-zoomin` (with `--screenshot-size WxH`); projects from `void-bench timeline <clips...> <image> --out DIR` (showcase, empty, 90-minute long).
+
+## 16. Restyle slice 3 (`design-restyle-3`): title bar and motion
+
+Before / after images: [design/restyle-3/](design/restyle-3/).
+
+### 16.1 The title bar
+
+`crates/app/src/titlebar/`: `mod.rs` (the bar's widgets, `Chrome` state, window memory), `platform.rs` (every window operation and the edge hit-testing), `tests.rs`.
+
+- **One bar, 32 px** (`tokens::height::WINDOW_BAR`, scales with Interface scale) on `panel`: the app's mark (a custom Phosphor-grid empty-set sign, `Icon::AppMark`, 16 px, accent), the menus (the menu bar moved *into* the title bar, as section 5 always planned: one strip of chrome instead of two, 28 px of picture back), the project's name centred in `text_secondary` with the unsaved-changes dot (it fades), Export, 8 px, then minimise / maximise-restore / close.
+- **Window buttons** are 40 × 32, flush with the top and right edges (Fitts: a maximised window's close is the corner pixel), square, no radius. Glyphs are custom icons on Phosphor's grid (`WindowMinimize`, `WindowMaximize`, `WindowRestore`, 16 px, 8 px wide) and Phosphor's X at 14 px so the three glyphs span the same width. Hover fades in `widget_hover` (close: `Theme::danger_fill`, the danger hue at the depth where light `text` reads at 5:1, a restrained red instead of the bright `danger` ink); pressed `widget_active` / `danger_pressed`; ink `text_secondary`, `text` on hover; keyboard focus draws the focus ring inside the window (the ring is clamped to the window, `widgets::focus_ring`).
+- **Unfocused window:** the mark, the name, the dot, the menu titles and the button ink step back to `text_hint` (a 180 ms fade); Export keeps its fill.
+- **Moving:** a drag on any empty part of the bar (`titlebar::drag_area`, under the bar's controls) asks the windowing system to move the window (`StartDrag`): the compositor moves it, so it never lags the pointer. A double-click maximises / restores (leaves full screen when full screen).
+- **Resizing:** a 5 px band along every edge and 14 px corner zones (`platform::resize_direction`) show the resize pointer and start a system resize (`BeginResize`). The press is taken out of egui's input in `raw_input_hook`, so nothing under the band reacts; the band beats the controls under it (the window buttons start 5 px down). After a move or resize the windowing system keeps the button's release, so the bar releases it for egui on the next frame (otherwise egui would think the button stayed down).
+- **Maximised or full screen:** no resize band, no edge, the restore glyph. Hyprland reports a tiled window as maximised, so a tiled window gets exactly that: no band and no stray outline.
+- **Normal window:** a 1 px `border_subtle` hairline inside the window's edge (on the background layer, under menus and dialogs) so it has an edge on any desktop. Corners are square always: rounded corners would need a transparent window (and a compositor that blends it), for one pixel of decoration.
+- **Title bar: System** (Preferences > Appearance, `settings.toml` `title_bar = "system"`) switches live: the window's decorations are turned on (`ViewportCommand::Decorations`) and the menu bar returns to 28 px under them; no edge band, no hairline. Default Custom everywhere (nothing is detected); the hint names tiling window managers.
+- **Window memory:** the last normal size (and position where the platform reports one: X11 and Windows; Wayland never does), and whether it was maximised, are saved in `settings.toml` `[window]` at exit and restored at the next start. Bench and screenshot runs neither use nor save it. Minimum window size 720 × 420.
+- **Windows port:** the widgets ask `platform::send(ctx, Op, state)`; egui-winit maps the commands to Win32 (caption drag, `WM_NCLBUTTONDOWN` resize). Snap layouts on Windows 11 would need the maximise button to answer `WM_NCHITTEST` with `HTMAXBUTTON`, which belongs in `platform.rs`.
+
+### 16.2 The motion pass
+
+Every animation added, with its timing. All honour Reduce animations (they jump); the decorative ones are also off at Low quality. Nothing requests a repaint once settled (tests below).
+
+| What | How | Timing |
+|---|---|---|
+| Title bar buttons | fill and ink fade on hover / press (`motion::interact`) | `SNAPPY` spring |
+| Title bar focus | mark, name, dot, menu titles and button ink fade when the window gains or loses focus | `SNAPPY` |
+| Unsaved-changes dot | fades in and out (it used to blink on) | `HOVER` 120 ms |
+| Preferences pages | the page cross-fades in on a section switch (not while typing a search); the window size is fixed (unchanged) | `MOVE` 180 ms, decelerate |
+| Export Simple / Advanced / Audio only | the rows below the switch cross-fade in; the dialog keeps its size | `MOVE` |
+| Media / Sounds tabs | the panel body cross-fades in | `MOVE` |
+| Media list, Undo history, Render queue, recent projects | a new row fades in; when a row leaves, the rows below slide up into its place (painting only) | fade `MOVE`, slide `SNAPPY` |
+| Undo history current step | the highlight slides to the step jumped to (like the Preferences section highlight) | `SNAPPY` |
+| Status messages | a new message fades in | `MOVE` |
+| Progress bars (export, render queue, captions, model download, silence analysis) | jumps of 2 px or more glide; a running job's sub-pixel creep and restarts land at once, so progress never keeps the UI repainting | `MOVE`, standard |
+| Spinners | appear after 150 ms of waiting (quick work never flashes one), fade in, turn once a second; standing still with Reduce animations | `MOVE` fade |
+| Start screen and editor | closing a project fades the start screen in; opening one lifts a letterbox veil off the picture | `MAX` 220 ms |
+| Welcome tour | the card and the highlighted hole glide from step to step; the dim fades in when the tour first points somewhere; each step's text cross-fades | `GENTLE` spring; `OPEN` 200 ms; `MOVE` |
+| Files dragged over the window | an accent edge, a faint tint and a "Drop to import media, or to open a project" label fade in and out | `HOVER` |
+| Tooltips, menus, popovers, dialogs | (already) pop in: fade and 0.98 to 1 scale | `OPEN` |
+| Collapsing sections (captions Models) | (already) egui's open animation at `OPEN` | `OPEN` |
+
+Deliberately not animated: the properties panel when the selection changes (it changes on every click; a fade there would read as lag), panel splitters, anything dragged.
+
+**Engine additions** (`design::motion`): `fade_on_change(id, key)` (first read shows at once; a new key fades in), `list_begin` / `list_row` / `list_item` (rows animate only in a list that was on screen last frame, so a dialog that opens doesn't fade its rows in; rows keep their own id so their widgets keep hover state as rows above come and go; the scope keeps the list's exact layout), `shown_for(id)` (unbroken display time, for the spinner's delay), `decorative()`. Tests: `changes_fade_in_once_and_first_reads_do_not`, `list_rows_fade_in_and_slide_into_gaps_only_in_a_list_on_screen`, `list_items_keep_the_list_layout`, `shown_for_counts_from_the_start_of_an_unbroken_run`, plus the existing `idle_ui_requests_no_repaint`.
+
+### 16.3 Screens and checks
+
+Screenshot targets added: `titlebar`, `titlebar-max` (drawn as maximised), `titlebar-unfocused`, `titlebar-system`, `titlebar-hover-close`, `titlebar-hover-max`; `menu-file` clicks File after the mark. Reviewed at 1920 × 1080 and 2560 × 1440, scale 1.0 and 1.25 (window sized by a temporary Hyprland window rule, `--screenshot-size`), with the start screen, Preferences > Appearance, Export, the render queue, the undo history and the welcome tour. Contrast (WCAG): name and idle button ink `text_secondary` on `panel` 9.4:1, unfocused `text_hint` on `panel` 7.4:1, the mark (accent) on `panel` 7.0:1, hovered button ink `text` on `widget_hover` 8.6:1, close glyph `text` on `danger_fill` at least 5:1 (test `close_button_fill_is_a_deep_red_light_text_reads_on`). All light text on deeper fills.

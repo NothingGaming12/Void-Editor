@@ -1106,8 +1106,14 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
                 crate::widgets::rule(ui, &theme);
                 ui.add_space(crate::style::S2);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for p in app.session.recent.iter().take(app.session.recent_max).cloned().collect::<Vec<_>>() {
-                    match recent_row(ui, &theme, &p) {
+                // A forgotten project's row leaves, and the rows below slide up.
+                let list = egui::Id::unique("recent-list");
+                let continuing = crate::design::motion::list_begin(ui.ctx(), list);
+                let origin = ui.cursor().top();
+                for p in app.session.recent.iter().take(app.session.recent_max) {
+                    let row = list.with(p);
+                    match crate::design::motion::list_item(ui, row, origin, continuing, |ui| recent_row(ui, &theme, p))
+                    {
                         Some(RecentClick::Open) => action = Some(Pending::Open(Some(p.clone()))),
                         Some(RecentClick::Forget) => forget = Some(p.clone()),
                         None => {}

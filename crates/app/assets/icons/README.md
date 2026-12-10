@@ -76,6 +76,10 @@ The mirror lines are found on a 64 px plain raster of the drawing (`mirror_lines
 | `custom-shake.svg` | custom, CC0 | `39e3eeb7116fa736` |
 | `custom-silence.svg` | custom, CC0 | `f20feec119b93d9f` |
 | `custom-transition.svg` | custom, CC0 | `a44d275efe62263b` |
+| `custom-void.svg` | custom, CC0 (the app's mark: an empty-set sign) | `789c87c93db5400e` |
+| `custom-window-maximize.svg` | custom, CC0 (window control) | `a52eec967ac90247` |
+| `custom-window-minimize.svg` | custom, CC0 (window control) | `6e646561c1396a67` |
+| `custom-window-restore.svg` | custom, CC0 (window control) | `6a2d057d84bb56c4` |
 | `download-simple.svg` | Phosphor `raw/regular/` | `b50cc125805422c3` |
 | `drop.svg` | Phosphor `raw/regular/` | `216b876f1878e374` |
 | `eyedropper.svg` | Phosphor `raw/regular/` | `d695b7e69d45ff81` |

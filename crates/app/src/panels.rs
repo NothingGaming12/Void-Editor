@@ -69,6 +69,9 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
         let mut tab = app.panels.sounds.tab;
         crate::widgets::segmented(ui, &theme, &mut tab, &[(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds")]);
         app.panels.sounds.tab = tab;
+        // Switching tabs cross-fades the list in (below the header).
+        let fade = crate::design::motion::fade_on_change(ui.ctx(), egui::Id::unique("media-tab"), tab as u64);
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("media-tab-fade"), fade));
         if tab == MediaTab::Media {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let import = || tip(&app.keymap, "Import media", Action::Import);
@@ -78,6 +81,10 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             });
         }
     });
+    let fade: f32 = ui.ctx().data(|d| d.get_temp(egui::Id::unique("media-tab-fade"))).unwrap_or(1.0);
+    if fade < 1.0 {
+        ui.multiply_opacity(fade);
+    }
     if app.panels.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
         crate::sounds_ui::show(app, ui);
         return;
@@ -98,121 +105,130 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     let mut select: Option<SourceId> = None;
     let panel = ui.max_rect();
     egui::ScrollArea::vertical().show(ui, |ui| {
+        // Imported media fades in; a removed item's gap closes smoothly.
+        let list = egui::Id::unique("media-list");
+        let continuing = crate::design::motion::list_begin(ui.ctx(), list);
+        let origin = ui.cursor().top();
         for s in &app.project.sources {
-            let id = ui.make_persistent_id(("media", s.id));
-            let background = ui.painter().add(egui::Shape::Noop);
-            let row = ui.horizontal(|ui| {
-                let trash_w = 22.0;
-                let resp = ui
-                    .dnd_drag_source(id, s.id, |ui| {
-                        ui.set_width(ui.available_width() - trash_w - ui.spacing().item_spacing.x);
-                        ui.horizontal(|ui| {
-                            media_thumb(ui, &app.theme, &app.jobs, s);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.add(egui::Label::new(RichText::new(&s.name).color(r.text)).truncate());
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(media_info(s)).size(crate::style::TEXT_MICRO).color(r.text_hint),
-                                    )
-                                    .truncate(),
-                                );
-                                if app.offline.contains(&s.id) {
-                                    crate::widgets::status_dot(
-                                        ui,
-                                        r.danger,
-                                        "offline: file missing (right-click to relink)",
+            crate::design::motion::list_item(ui, list.with(s.id), origin, continuing, |ui| {
+                let id = ui.make_persistent_id(("media", s.id));
+                let background = ui.painter().add(egui::Shape::Noop);
+                let row = ui.horizontal(|ui| {
+                    let trash_w = 22.0;
+                    let resp = ui
+                        .dnd_drag_source(id, s.id, |ui| {
+                            ui.set_width(ui.available_width() - trash_w - ui.spacing().item_spacing.x);
+                            ui.horizontal(|ui| {
+                                media_thumb(ui, &app.theme, &app.jobs, s);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.add(egui::Label::new(RichText::new(&s.name).color(r.text)).truncate());
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(media_info(s))
+                                                .size(crate::style::TEXT_MICRO)
+                                                .color(r.text_hint),
+                                        )
+                                        .truncate(),
                                     );
-                                } else if let Some(v) =
-                                    s.video.as_ref().filter(|v| v.kind == void_core::VideoKind::Video)
-                                {
-                                    proxy_line(
-                                        ui,
-                                        &r,
-                                        app.jobs.proxies.status(s.id),
-                                        void_engine::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()),
-                                    );
-                                }
+                                    if app.offline.contains(&s.id) {
+                                        crate::widgets::status_dot(
+                                            ui,
+                                            r.danger,
+                                            "offline: file missing (right-click to relink)",
+                                        );
+                                    } else if let Some(v) =
+                                        s.video.as_ref().filter(|v| v.kind == void_core::VideoKind::Video)
+                                    {
+                                        proxy_line(
+                                            ui,
+                                            &r,
+                                            app.jobs.proxies.status(s.id),
+                                            void_engine::playback_risk(&v.codec, v.bit_rate, v.frame_rate.as_f64()),
+                                        );
+                                    }
+                                });
                             });
-                        });
-                    })
-                    .response;
-                // The remove button shows while the row is hovered or selected (it is
-                // also in the row's menu); an invisible button takes no clicks.
-                let drawn = ui.min_rect();
-                let row = egui::Rect::from_min_max(drawn.min, egui::pos2(ui.max_rect().right(), drawn.bottom()));
-                let row_hot = ui.rect_contains_pointer(row.expand2(egui::vec2(crate::style::S4, crate::style::S2)))
-                    || app.panels.media_selected == Some(s.id);
-                if row_hot {
-                    let trash = crate::icons::button(
-                        ui,
-                        crate::icons::Icon::Trash,
-                        trash_w,
-                        r.text_hint,
-                        r.danger,
-                        "Remove from project",
+                        })
+                        .response;
+                    // The remove button shows while the row is hovered or selected (it is
+                    // also in the row's menu); an invisible button takes no clicks.
+                    let drawn = ui.min_rect();
+                    let row = egui::Rect::from_min_max(drawn.min, egui::pos2(ui.max_rect().right(), drawn.bottom()));
+                    let row_hot = ui.rect_contains_pointer(row.expand2(egui::vec2(crate::style::S4, crate::style::S2)))
+                        || app.panels.media_selected == Some(s.id);
+                    if row_hot {
+                        let trash = crate::icons::button(
+                            ui,
+                            crate::icons::Icon::Trash,
+                            trash_w,
+                            r.text_hint,
+                            r.danger,
+                            "Remove from project",
+                        );
+                        if trash.clicked() {
+                            remove = Some(s.id);
+                        }
+                    } else {
+                        ui.add_space(trash_w);
+                    }
+                    resp
+                });
+                let resp = row.inner;
+                let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
+                // Row background (behind the content drawn above): tinted with an
+                // accent bar while selected, lifted a little under the pointer.
+                let selected = app.panels.media_selected == Some(s.id);
+                let row_rect = resp.rect.expand2(egui::vec2(crate::style::S4, crate::style::S2));
+                if selected {
+                    let bar = egui::Rect::from_min_size(row_rect.min, egui::vec2(2.0, row_rect.height()));
+                    ui.painter().set(
+                        background,
+                        egui::Shape::Vec(vec![
+                            egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, theme.accent_fill()),
+                            egui::Shape::rect_filled(bar, 0.0, r.accent),
+                        ]),
                     );
-                    if trash.clicked() {
-                        remove = Some(s.id);
-                    }
                 } else {
-                    ui.add_space(trash_w);
+                    let hover = crate::widgets::row_hover(ui, &resp);
+                    if hover > 0.0 {
+                        let fill = r.widget.gamma_multiply(hover);
+                        ui.painter()
+                            .set(background, egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, fill));
+                    }
                 }
-                resp
-            });
-            let resp = row.inner;
-            let resp = ui.interact(resp.rect, id.with("click"), Sense::click());
-            // Row background (behind the content drawn above): tinted with an
-            // accent bar while selected, lifted a little under the pointer.
-            let selected = app.panels.media_selected == Some(s.id);
-            let row_rect = resp.rect.expand2(egui::vec2(crate::style::S4, crate::style::S2));
-            if selected {
-                let bar = egui::Rect::from_min_size(row_rect.min, egui::vec2(2.0, row_rect.height()));
-                ui.painter().set(
-                    background,
-                    egui::Shape::Vec(vec![
-                        egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, theme.accent_fill()),
-                        egui::Shape::rect_filled(bar, 0.0, r.accent),
-                    ]),
-                );
-            } else {
-                let hover = crate::widgets::row_hover(ui, &resp);
-                if hover > 0.0 {
-                    let fill = r.widget.gamma_multiply(hover);
-                    ui.painter().set(background, egui::Shape::rect_filled(row_rect, crate::style::RADIUS_SMALL, fill));
-                }
-            }
-            let offline = app.offline.contains(&s.id);
-            let has_proxy = s.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Video);
-            resp.context_menu(|ui| {
-                if offline && crate::widgets::button(ui, "Relink…").clicked() {
-                    relink = Some(s.id);
-                    ui.close();
-                }
-                if !offline && has_proxy {
-                    if crate::widgets::button(ui, "Rebuild proxy").clicked() {
-                        app.jobs.proxies.rebuild(s);
+                let offline = app.offline.contains(&s.id);
+                let has_proxy = s.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Video);
+                resp.context_menu(|ui| {
+                    if offline && crate::widgets::button(ui, "Relink…").clicked() {
+                        relink = Some(s.id);
                         ui.close();
                     }
-                    if crate::widgets::button(ui, "Delete proxy (play original)").clicked() {
-                        app.jobs.proxies.delete(s);
+                    if !offline && has_proxy {
+                        if crate::widgets::button(ui, "Rebuild proxy").clicked() {
+                            app.jobs.proxies.rebuild(s);
+                            ui.close();
+                        }
+                        if crate::widgets::button(ui, "Delete proxy (play original)").clicked() {
+                            app.jobs.proxies.delete(s);
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
+                    if crate::widgets::button(ui, RichText::new("Remove from project").color(r.danger)).clicked() {
+                        remove = Some(s.id);
                         ui.close();
                     }
-                    ui.separator();
+                });
+                if resp.clicked() || resp.secondary_clicked() {
+                    select = Some(s.id);
                 }
-                if crate::widgets::button(ui, RichText::new("Remove from project").color(r.danger)).clicked() {
-                    remove = Some(s.id);
-                    ui.close();
+                if resp.double_clicked() {
+                    append = Some(s.id);
                 }
+                resp.on_hover_text("Drag onto the timeline, or double-click to append");
+                ui.add_space(crate::style::S4);
             });
-            if resp.clicked() || resp.secondary_clicked() {
-                select = Some(s.id);
-            }
-            if resp.double_clicked() {
-                append = Some(s.id);
-            }
-            resp.on_hover_text("Drag onto the timeline, or double-click to append");
-            ui.add_space(crate::style::S4);
         }
     });
     if let Some(id) = append {
@@ -776,6 +792,15 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = &theme.roles;
     let mut run: Option<Action> = None;
     let bar = ui.max_rect();
+    // The custom title bar: the whole bar (its left margin included) moves
+    // the window; the controls below are added after it, so they take their
+    // own clicks.
+    let custom = app.view.chrome.custom();
+    if custom {
+        let full = bar.with_min_x(bar.min.x - crate::style::S8);
+        crate::titlebar::drag_area(&mut app.view.chrome, ui, full);
+    }
+    let focus = if custom { crate::titlebar::focus(ui, &app.view.chrome) } else { 1.0 };
     // One menu entry; `None` is a separator.
     let entries = |ui: &mut egui::Ui, app: &EditorApp, run: &mut Option<Action>, items: &[Option<(Action, &str)>]| {
         for item in items {
@@ -791,6 +816,13 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         }
     };
     ui.horizontal_centered(|ui| {
+        if custom {
+            crate::titlebar::mark(ui, &theme, focus);
+        }
+        if focus < 1.0 {
+            // An unfocused window's menu titles step back with its name.
+            ui.visuals_mut().override_text_color = Some(crate::theme::mix(r.text_hint, r.text, focus));
+        }
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 entries(
@@ -937,6 +969,10 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             });
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if custom {
+                ui.scope(|ui| crate::titlebar::window_buttons(&app.view.chrome, ui, &theme, focus));
+                ui.add_space(crate::style::S8);
+            }
             let exporting = app.export.dialog.busy();
             let text = if exporting { "Exporting…" } else { "Export" };
             let export = crate::widgets::primary_button(ui, &theme, text);
@@ -950,14 +986,26 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         });
     });
     // The project's name, centred in the bar; a dot while it has unsaved changes.
+    // An unfocused window's name and dot step back (custom title bar).
     let name = app.session.name();
     let painter = ui.painter_at(bar);
-    let galley = painter.layout_no_wrap(name, egui::FontId::proportional(crate::style::TEXT_BODY), r.text_secondary);
+    let ink = crate::theme::mix(r.text_hint, r.text_secondary, focus);
+    let galley = painter.layout_no_wrap(name, egui::FontId::proportional(crate::style::TEXT_BODY), ink);
+    let ppp = ui.ctx().pixels_per_point();
     let at = bar.center() - galley.size() / 2.0;
+    let at = egui::pos2(crate::pixels::round(at.x, ppp), crate::pixels::round(at.y, ppp));
     let dot = egui::pos2(at.x + galley.size().x + 7.0, bar.center().y);
-    painter.galley(at, galley, r.text_secondary);
-    if app.session.dirty() {
-        painter.circle_filled(dot, 2.5, r.accent);
+    painter.galley(at, galley, ink);
+    // The unsaved-changes dot fades in and out rather than blinking.
+    let dirty = crate::design::motion::ease(
+        ui.ctx(),
+        egui::Id::unique("void-title-dirty"),
+        app.session.dirty() as u8 as f32,
+        crate::design::tokens::dur::HOVER,
+        crate::design::tokens::Easing::STANDARD,
+    );
+    if dirty > 0.0 {
+        painter.circle_filled(dot, 2.5, crate::theme::mix(r.text_hint, r.accent, focus).gamma_multiply(dirty));
     }
     if let Some(action) = run {
         app.run(action, &ctx);
@@ -1169,9 +1217,17 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
-            // The status message fills what is left.
+            // The status message fills what is left; a new message fades in.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some(status) = &app.status {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    status.hash(&mut h);
+                    let id = egui::Id::unique("status-message");
+                    let fade = crate::design::motion::fade_on_change(ui.ctx(), id, h.finish());
+                    if fade < 1.0 {
+                        ui.multiply_opacity(fade);
+                    }
                     let line = status.lines().next().unwrap_or_default().to_string();
                     ui.add(egui::Label::new(small(line, r.text_hint)).truncate()).on_hover_text(status);
                 }

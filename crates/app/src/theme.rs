@@ -97,6 +97,9 @@ pub struct Theme {
     primary: Color32,
     /// [`Theme::primary`] while hovered: a little lighter, still 4.5:1.
     primary_hover: Color32,
+    /// The title bar's close button under the pointer: the danger colour's
+    /// hue at a depth where light `text` reads at 5:1 (a restrained red).
+    danger_fill: Color32,
     /// The label band of each [`ClipKind`] on the timeline: the kind's hue,
     /// deep enough for light `text` to read at 4.5:1 (see [`Theme::clip_band`]).
     clip_bands: [Color32; ClipKind::ALL.len()],
@@ -231,11 +234,13 @@ impl Theme {
         let roles = Roles::resolve(lookup)?;
         let (primary, primary_hover) = deep_fills(roles.accent, roles.text);
         let clip_bands = ClipKind::ALL.map(|k| clip_band(kind_color(&roles, k), roles.text));
+        let danger_fill = deep_fills(roles.danger, roles.text).0;
         Ok(Self {
             name: file.name.clone().unwrap_or_default(),
             roles,
             primary,
             primary_hover,
+            danger_fill,
             clip_bands,
             palette: file.palette.iter().filter_map(|(k, v)| Some((k.clone(), parse_hex(v)?))).collect(),
             clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.6),
@@ -312,6 +317,18 @@ impl Theme {
     /// [`Theme::primary`] while pressed.
     pub fn primary_pressed(&self) -> Color32 {
         mix(self.primary, self.roles.letterbox, 0.18)
+    }
+
+    /// A deep fill in the danger colour's hue that light `text` reads on at
+    /// 5:1: the title bar's close button under the pointer (a restrained red
+    /// rather than the bright `danger` ink).
+    pub fn danger_fill(&self) -> Color32 {
+        self.danger_fill
+    }
+
+    /// [`Theme::danger_fill`] while pressed.
+    pub fn danger_pressed(&self) -> Color32 {
+        mix(self.danger_fill, self.roles.letterbox, 0.18)
     }
 
     /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
@@ -576,6 +593,18 @@ mod tests {
                 assert!((hsl(p).0 - hsl(a).0).abs() < 0.02, "{a:?} keeps its hue");
             }
         }
+    }
+
+    #[test]
+    fn close_button_fill_is_a_deep_red_light_text_reads_on() {
+        let t = Theme::load_default();
+        let f = t.danger_fill();
+        assert!(contrast(t.roles.text, f) >= 5.0, "{:.2}", contrast(t.roles.text, f));
+        assert!(contrast(t.roles.text, t.danger_pressed()) >= 5.0);
+        assert!((hsl(f).0 - hsl(t.roles.danger).0).abs() < 0.02, "keeps the danger hue");
+        // Distinct from the panel it sits on (3:1 for a control boundary is not needed:
+        // the icon carries the state), but clearly a different colour.
+        assert!(contrast(f, t.roles.panel) > 1.3);
     }
 
     #[test]

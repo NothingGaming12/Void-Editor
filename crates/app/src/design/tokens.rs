@@ -58,8 +58,11 @@ pub mod height {
     pub const CONTROL: f32 = 22.0;
     /// Dialog controls.
     pub const DIALOG: f32 = 26.0;
-    /// The title / menu bar.
+    /// The menu bar under the system's title bar (Title bar: System).
     pub const TITLE_BAR: f32 = 28.0;
+    /// The custom title bar (Title bar: Custom): the menus, the project's
+    /// name and the window buttons in one bar.
+    pub const WINDOW_BAR: f32 = 32.0;
     /// The docked transport / tool bar above the timeline.
     pub const TOOL_BAR: f32 = 32.0;
     /// The status line.
@@ -135,6 +138,14 @@ pub struct Effects {
 }
 
 impl Effects {
+    /// Whether decorative motion runs: page cross-fades, list rows fading in
+    /// and sliding, the start screen fading, the drop highlight. Off with
+    /// Reduce animations and at Low quality (state feedback such as hover
+    /// fades follows Reduce animations only).
+    pub fn decorative_motion(&self) -> bool {
+        !self.reduce_motion && self.quality != Quality::Low
+    }
+
     /// Shadow of `elevation` at this quality, if any.
     pub fn shadow(&self, elevation: Elevation) -> Option<ShadowSpec> {
         elevation.shadow(self.quality)

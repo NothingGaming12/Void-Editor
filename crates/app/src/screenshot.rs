@@ -152,6 +152,20 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                     app.windows.prefs.section = s;
                 }
             }
+            // The title bar: `titlebar` (as is), `-max` (drawn as maximised), `-unfocused`,
+            // `-system` (Title bar: System), `-hover-close` / `-hover-max` (the pointer on a button).
+            t if t.starts_with("titlebar") => {
+                use crate::titlebar::{Mode, WindowState};
+                let normal = WindowState::default();
+                app.view.chrome.shot_state = match t {
+                    "titlebar-max" => Some(WindowState { maximized: true, ..normal }),
+                    "titlebar-unfocused" => Some(WindowState { focused: false, ..normal }),
+                    _ => Some(normal),
+                };
+                if t == "titlebar-system" {
+                    app.view.chrome.shot_mode = Some(Mode::System);
+                }
+            }
             "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
             "bleep" => app.windows.bleep.open(),
             "onboarding" | "onboarding-media" | "onboarding-timeline" | "onboarding-last" => {
@@ -330,10 +344,19 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
     let frame = shot.frame + 1; // the frame `raw` is for
     let rects = &app.windows.onboarding.rects;
     let point = match shot.ui.as_str() {
-        "menu-file" => Some((egui::pos2(20.0, 14.0), egui::PointerButton::Primary)),
+        // File, after the app's mark in the custom title bar.
+        "menu-file" => {
+            Some((egui::pos2(if app.view.chrome.custom() { 44.0 } else { 20.0 }, 14.0), egui::PointerButton::Primary))
+        }
         "media-menu" => rects.media.map(|r| (r.left_top() + egui::vec2(60.0, 60.0), egui::PointerButton::Secondary)),
         "track-menu" => {
             rects.timeline.map(|r| (egui::pos2(r.left() + 40.0, r.top() + 110.0), egui::PointerButton::Secondary))
+        }
+        "titlebar-hover-close" | "titlebar-hover-max" => {
+            let n = if shot.ui == "titlebar-hover-close" { 0.5 } else { 1.5 };
+            rects
+                .timeline
+                .map(|r| (egui::pos2(r.right() - n * crate::titlebar::BUTTON_W, 16.0), egui::PointerButton::Middle))
         }
         "hover-toolbar" => {
             rects.timeline.map(|r| (r.left_top() + egui::vec2(43.0, -16.0), egui::PointerButton::Middle))

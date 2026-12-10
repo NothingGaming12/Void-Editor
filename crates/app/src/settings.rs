@@ -151,6 +151,12 @@ pub struct Settings {
     pub effects_quality: String,
     /// Reduce animations: hover fades, slides and openings jump to their end.
     pub reduce_animations: bool,
+    /// Who draws the title bar: "custom" (the app's bar with the menus and
+    /// window buttons) or "system" (the window manager's decorations, with
+    /// the menu bar beneath; best on tiling window managers). Applies live.
+    pub title_bar: String,
+    /// The window's size, position and maximised state at the last exit.
+    pub window: crate::titlebar::WindowMemory,
 
     /// Keys this build doesn't know, kept as they were.
     #[serde(flatten)]
@@ -217,6 +223,8 @@ impl Default for Settings {
             compact: false,
             effects_quality: crate::design::Quality::default().key().into(),
             reduce_animations: false,
+            title_bar: crate::titlebar::Mode::default().key().into(),
+            window: Default::default(),
             extra: Default::default(),
         }
     }
@@ -282,6 +290,10 @@ impl Settings {
         if crate::design::Quality::parse(&self.effects_quality).is_none() {
             self.effects_quality = d.effects_quality;
         }
+        if crate::titlebar::Mode::parse(&self.title_bar).is_none() {
+            self.title_bar = d.title_bar;
+        }
+        self.window = self.window.sanitized();
         self
     }
 
@@ -315,6 +327,11 @@ impl Settings {
             quality: crate::design::Quality::parse(&self.effects_quality).unwrap_or_default(),
             reduce_motion: self.reduce_animations,
         }
+    }
+
+    /// Who draws the title bar (Preferences > Appearance).
+    pub fn title_bar(&self) -> crate::titlebar::Mode {
+        crate::titlebar::Mode::parse(&self.title_bar).unwrap_or_default()
     }
 
     /// The autosave interval (Preferences > General), at least 5 s.
@@ -471,6 +488,31 @@ mod tests {
             let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
             assert_eq!(back.camera_countdown, seconds);
         }
+    }
+
+    #[test]
+    fn title_bar_and_window_memory_persist_with_safe_defaults() {
+        use crate::titlebar::{Mode, WindowMemory};
+        let d = Settings::default();
+        assert_eq!(d.title_bar(), Mode::Custom, "custom everywhere by default");
+        assert_eq!(d.window, WindowMemory::default());
+        // An older file (no keys) loads with the defaults.
+        assert_eq!(Settings::from_toml("").unwrap().title_bar(), Mode::Custom);
+        let s = Settings {
+            title_bar: Mode::System.key().into(),
+            window: WindowMemory { width: 1280.0, height: 720.0, x: Some(40.0), y: Some(30.0), maximized: true },
+            ..Default::default()
+        };
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert_eq!(back.title_bar(), Mode::System);
+        assert_eq!(back.window, s.window);
+        // Junk falls back: an unknown mode, sizes out of range, positions far off.
+        let junk = "title_bar = \"fancy\"\n[window]\nwidth = 5.0\nheight = nan\nx = 1e9\ny = 10.0\n";
+        let j = Settings::from_toml(junk).unwrap();
+        assert_eq!(j.title_bar(), Mode::Custom);
+        assert_eq!(j.window.width, crate::titlebar::MIN_SIZE[0]);
+        assert_eq!(j.window.height, crate::titlebar::DEFAULT_SIZE[1]);
+        assert_eq!((j.window.x, j.window.y), (None, Some(10.0)));
     }
 
     #[test]

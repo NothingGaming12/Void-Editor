@@ -191,6 +191,7 @@ impl EditorApp {
             timeline: TimelineView::default(),
             snapping: settings.snapping,
             fit_pending: false,
+            chrome: crate::titlebar::Chrome::new(settings.title_bar(), settings.window),
         };
         let launch = crate::state::Launch {
             bench: bench.map(|(k, o)| Bench::new(k, o)),
@@ -399,7 +400,8 @@ impl EditorApp {
 }
 
 impl eframe::App for EditorApp {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.view.chrome.raw_input(ctx, raw_input);
         crate::screenshot::input(self, raw_input);
     }
 
@@ -408,6 +410,11 @@ impl eframe::App for EditorApp {
         // autosave isn't needed for recovery.
         self.session.shutdown();
         self.remember_export_settings();
+        // The window's size, position and maximised state, for the next start.
+        if self.remembers_window() && self.settings.window != self.view.chrome.memory {
+            self.settings.window = self.view.chrome.memory;
+            self.settings.save();
+        }
         // A running queued export stops (partial file removed) and stays queued.
         self.export.queue.shutdown(std::time::Duration::from_secs(5));
         // Never leave a partial export behind (cleanup_stale is the backstop).
@@ -422,6 +429,9 @@ impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
+        // The window's state, the Title bar setting and an edge resize.
+        let remember = self.remembers_window();
+        self.view.chrome.begin_frame(&ctx, self.settings.title_bar(), remember);
         // A window dragged by its title row moves before any window is laid out.
         crate::widgets::title_drags(&ctx);
         // The design effects in force this frame (settings, then command-line overrides).
@@ -577,10 +587,16 @@ impl eframe::App for EditorApp {
         // Bars and the timeline span the window; the side panels flank the preview.
         let bar = |fill| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(crate::style::S8 as i8, 0));
         let panel_fill = self.theme.roles.panel;
-        egui::Panel::top("menu")
-            .exact_size(crate::style::TOP_BAR_H)
-            .frame(bar(panel_fill))
-            .show(ui, |ui| panels::menu_bar(self, ui));
+        // The custom title bar holds the menus and ends in the window
+        // buttons, flush with the window's right edge; the system mode keeps
+        // the plain menu bar under the system's title bar.
+        let (top_h, top_frame) = if self.view.chrome.custom() {
+            let m = egui::Margin { left: crate::style::S8 as i8, right: 0, top: 0, bottom: 0 };
+            (crate::titlebar::HEIGHT, egui::Frame::NONE.fill(panel_fill).inner_margin(m))
+        } else {
+            (crate::style::TOP_BAR_H, bar(panel_fill))
+        };
+        egui::Panel::top("menu").exact_size(top_h).frame(top_frame).show(ui, |ui| panels::menu_bar(self, ui));
         egui::Panel::bottom("status")
             .exact_size(crate::style::STATUS_BAR_H)
             .frame(bar(panel_fill))
@@ -686,7 +702,9 @@ impl eframe::App for EditorApp {
         self.windows.onboarding.rects.preview = Some(preview.response.rect);
 
         crate::widgets::focus_ring(&ctx, &self.theme);
+        crate::widgets::file_drop_highlight(&ctx, &self.theme);
         crate::widgets::pop_in_layers(&ctx);
+        self.view.chrome.end_frame(&ctx, &self.theme);
 
         let continuous = self.player.is_playing() || self.launch.bench.is_some();
         self.preview.ui_frames.end_frame(frame_start, continuous);
@@ -703,6 +721,12 @@ fn bench_queue() -> bool {
 }
 
 impl EditorApp {
+    /// Whether this run remembers the window's size for the next start
+    /// (bench and screenshot runs leave it alone).
+    pub(crate) fn remembers_window(&self) -> bool {
+        self.launch.bench.is_none() && self.launch.screenshot.is_none()
+    }
+
     /// Size of new untitled projects (Preferences > General).
     pub fn default_size(&self) -> (u32, u32) {
         (
