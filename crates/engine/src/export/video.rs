@@ -193,7 +193,9 @@ fn composite_frame(
             // The animation presets and the word highlight at this frame
             // (the same `text_at` as the preview).
             let (text, transform) = clip.text_at(t).unwrap_or((std::borrow::Cow::Borrowed(text), clip.transform));
-            if let Some(p) = texts.get(&text, canvas, text_scale) {
+            // Scaled-up text is drawn finer (the clip's own scale, as the preview does).
+            let scale = text_scale * void_core::text_detail(clip.transform.scale);
+            if let Some(p) = texts.get(&text, canvas, scale) {
                 let opacity = transform.opacity * clip.fade_opacity(t);
                 shown.push((
                     crate::text_layers::TEXT_SLOT_BASE + track.id as u64,

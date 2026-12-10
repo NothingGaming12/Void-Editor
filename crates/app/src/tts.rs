@@ -297,7 +297,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(RichText::new("espeak-ng isn't installed.").color(r.warning));
             ui.label(RichText::new(INSTALL_HINT).color(r.text_hint));
             ui.add_space(8.0);
-            cancel = ui.button("Close").clicked();
+            cancel = crate::widgets::button(ui, "Close").clicked();
             return;
         }
         ui.add(
@@ -317,10 +317,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             });
             ui.end_row();
             ui.label(RichText::new("Speed").color(r.text_hint));
-            ui.add(egui::Slider::new(&mut d.speed, SPEED_RANGE).suffix(" wpm"));
+            crate::widgets::slider(ui, &theme.roles, &mut d.speed, SPEED_RANGE, " wpm", false);
             ui.end_row();
             ui.label(RichText::new("Pitch").color(r.text_hint));
-            ui.add(egui::Slider::new(&mut d.pitch, PITCH_RANGE));
+            crate::widgets::slider(ui, &theme.roles, &mut d.pitch, PITCH_RANGE, "", false);
             ui.end_row();
         });
         let problem = d.problem();
@@ -337,11 +337,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 .inner
                 .on_hover_text("Render to the project's media folder and place it at the playhead")
                 .clicked();
-            cancel = ui.button("Close").clicked();
+            cancel = crate::widgets::button(ui, "Close").clicked();
             if previewing {
-                stop = ui.button("Stop").clicked();
+                stop = crate::widgets::button(ui, "Stop").clicked();
             } else {
-                do_preview = ui.add_enabled(ok, egui::Button::new("Preview")).clicked();
+                do_preview = crate::widgets::add_button_enabled(ui, ok, egui::Button::new("Preview")).clicked();
             }
             if busy {
                 ui.spinner();

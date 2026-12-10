@@ -862,33 +862,40 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     let mut open = true;
+    // One size for every page, centred once when the window opens: the body
+    // is laid out in an exact rectangle that no page can grow (long pages
+    // scroll inside it), so switching pages never moves or resizes it.
+    let outer = PREFS_SIZE + Vec2::new(0.0, crate::widgets::WINDOW_TITLE_H);
     egui::Window::new("Preferences")
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .default_pos(ctx.content_rect().center() - outer / 2.0)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(PREFS_SIZE + Vec2::new(0.0, crate::widgets::WINDOW_TITLE_H))
+        .fixed_size(outer)
         .show(ctx, |ui| {
             crate::widgets::window_title(ui, "Preferences", &mut open);
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(Vec2::new(NAV_W, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(NAV_W);
-                    nav(app, ui, &theme);
-                });
-                ui.separator();
-                let body_w = ui.available_width().min(PREFS_SIZE.x - NAV_W - 2.0 * crate::style::S16);
-                ui.allocate_ui_with_layout(Vec2::new(body_w, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(body_w);
-                    // The keyboard list scrolls by itself (its search box stays put).
-                    if shown.len() == 1 && shown[0].key == "keyboard" {
+            let area = Vec2::new(ui.available_width(), PREFS_SIZE.y);
+            let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Min)));
+            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            let ui = &mut ui;
+            ui.allocate_ui_with_layout(Vec2::new(NAV_W, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(NAV_W);
+                nav(app, ui, &theme);
+            });
+            ui.separator();
+            let body_w = ui.available_width().min(PREFS_SIZE.x - NAV_W - 2.0 * crate::style::S16);
+            ui.allocate_ui_with_layout(Vec2::new(body_w, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(body_w);
+                ui.set_max_height(PREFS_SIZE.y);
+                // The keyboard list scrolls by itself (its search box stays put).
+                if shown.len() == 1 && shown[0].key == "keyboard" {
+                    body(app, ui, &theme, &shown);
+                } else {
+                    egui::ScrollArea::vertical().id_salt("prefs-body").auto_shrink([false, false]).show(ui, |ui| {
                         body(app, ui, &theme, &shown);
-                    } else {
-                        egui::ScrollArea::vertical().id_salt("prefs-body").auto_shrink([false, false]).show(ui, |ui| {
-                            body(app, ui, &theme, &shown);
-                        });
-                    }
-                });
+                    });
+                }
             });
         });
     if !open {
@@ -908,6 +915,12 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     }
     ui.add_space(crate::style::S8);
     let searching = !app.windows.prefs.query.trim().is_empty();
+    // The current section's highlight slides to the row picked (painted
+    // behind the rows, at a spring-driven offset from the list's top).
+    let highlight = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().top();
+    let row_h = crate::style::CONTROL_H + 2.0;
+    let mut current_at = None;
     for (section, hits) in app.windows.prefs.visible_sections() {
         let current = !searching && app.windows.prefs.section == section;
         let ink = if current {
@@ -919,16 +932,32 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         };
         let text =
             if searching && hits > 0 { format!("{}  ({hits})", section.title()) } else { section.title().to_string() };
-        let row = egui::Button::new(RichText::new(text).color(ink))
-            .fill(if current { theme.accent_fill() } else { egui::Color32::TRANSPARENT })
-            .frame_when_inactive(current)
-            .min_size(Vec2::new(NAV_W, crate::style::CONTROL_H + 2.0));
-        if ui.add(row).clicked() {
+        let (rect, row) = ui.allocate_exact_size(Vec2::new(NAV_W, row_h), egui::Sense::click());
+        row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, &text));
+        if current {
+            current_at = Some(rect.top() - top);
+        }
+        if ui.is_rect_visible(rect) {
+            let hover = crate::widgets::row_hover(ui, &row);
+            if hover > 0.0 && !current {
+                ui.painter().rect_filled(rect, crate::style::RADIUS, r.widget.gamma_multiply(hover));
+            }
+            let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(crate::style::TEXT_BODY), ink);
+            let at = egui::pos2(rect.left() + crate::style::S8, rect.center().y - galley.size().y / 2.0);
+            ui.painter().galley(at, galley, ink);
+        }
+        if row.clicked() {
             app.windows.prefs.section = section;
             app.windows.prefs.query.clear();
             app.windows.prefs.sizes_stale = true;
             app.windows.shortcuts.cancel();
         }
+    }
+    if let Some(y) = current_at {
+        let id = egui::Id::unique("prefs-nav-highlight");
+        let y = crate::design::motion::spring(ui.ctx(), id, y, crate::design::tokens::Spring::SNAPPY);
+        let rect = egui::Rect::from_min_size(egui::pos2(ui.min_rect().left(), top + y), Vec2::new(NAV_W, row_h));
+        ui.painter().set(highlight, egui::Shape::rect_filled(rect, crate::style::RADIUS, theme.accent_fill()));
     }
     ui.add_space(crate::style::S16);
     if app.windows.prefs.confirm_reset_all {
@@ -942,11 +971,11 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
                 reset_all_settings(app, ui.ctx());
                 app.windows.prefs.confirm_reset_all = false;
             }
-            if ui.button("Cancel").clicked() {
+            if crate::widgets::button(ui, "Cancel").clicked() {
                 app.windows.prefs.confirm_reset_all = false;
             }
         });
-    } else if ui.button("Reset all settings…").clicked() {
+    } else if crate::widgets::button(ui, "Reset all settings…").clicked() {
         app.windows.prefs.confirm_reset_all = true;
     }
     if let Some(m) = &app.windows.prefs.message {
@@ -1171,8 +1200,9 @@ fn folder_row(ui: &mut egui::Ui, theme: &Theme, path: Option<&Path>, empty: &str
         let label = RichText::new(&text).font(crate::style::mono(crate::style::TEXT_SMALL)).color(theme.roles.text);
         ui.add(egui::Label::new(label).truncate()).on_hover_text(&text);
     });
-    let choose = ui.button("Choose…").clicked();
-    let open = ui.add_enabled(path.is_some_and(|p| p.is_dir()), egui::Button::new("Open")).clicked();
+    let choose = crate::widgets::button(ui, "Choose…").clicked();
+    let open =
+        crate::widgets::add_button_enabled(ui, path.is_some_and(|p| p.is_dir()), egui::Button::new("Open")).clicked();
     (choose, open)
 }
 
@@ -1457,7 +1487,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             if open && let Some(p) = &s.sounds_folder {
                 app.opener.open_folder(p);
             }
-            if s.sounds_folder.is_some() && ui.button("Rescan").clicked() {
+            if s.sounds_folder.is_some() && crate::widgets::button(ui, "Rescan").clicked() {
                 app.panels.sounds.set_folder(s.sounds_folder.as_deref());
             }
         }
@@ -1542,7 +1572,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                 } else {
                     "Open keyboard shortcuts".to_string()
                 };
-                if ui.button(text).clicked() {
+                if crate::widgets::button(ui, text).clicked() {
                     app.windows.shortcuts.query = if hits > 0 { query.clone() } else { String::new() };
                     app.windows.prefs.open_at(Section::Keyboard);
                 }
@@ -1554,7 +1584,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                     .font(crate::style::semibold(crate::style::TEXT_TITLE))
                     .color(theme.roles.text),
             );
-            let size = Vec2::new(ui.available_width(), (ui.available_height() - 110.0).clamp(160.0, PREFS_SIZE.y));
+            let size = Vec2::new(ui.available_width(), PREFS_SIZE.y);
             app.windows.shortcuts.editor(ui, &mut app.keymap, theme, size);
         }
         "caption_models" => models(&mut app.windows.captions, ui, theme),
@@ -1651,8 +1681,7 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     }
     ui.horizontal(|ui| {
         let busy = hw::detecting();
-        if ui
-            .add_enabled(!busy, egui::Button::new("Re-detect"))
+        if crate::widgets::add_button_enabled(ui, !busy, egui::Button::new("Re-detect"))
             .on_hover_text("Probe every backend again (a tiny decode and encode each), ignoring the cached result")
             .clicked()
         {
@@ -1721,10 +1750,13 @@ fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, 
                     if ui.small_button("Not now").clicked() {
                         captions.confirm = None;
                     }
-                } else if ui
-                    .add_enabled(d.download.is_none(), egui::Button::new("Download…").small())
-                    .on_hover_text(format!("{} from huggingface.co (asks first)", m.file_name()))
-                    .clicked()
+                } else if crate::widgets::add_button_enabled(
+                    ui,
+                    d.download.is_none(),
+                    egui::Button::new("Download…").small(),
+                )
+                .on_hover_text(format!("{} from huggingface.co (asks first)", m.file_name()))
+                .clicked()
                 {
                     confirm = Some(m);
                 }
@@ -1816,15 +1848,14 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
             egui::Label::new(RichText::new(size).font(crate::style::mono(crate::style::TEXT_SMALL)).color(r.text)),
         );
         let busy = key == "cache_queue" && app.export.queue.running();
-        if ui
-            .add_enabled(!busy, egui::Button::new("Clear"))
+        if crate::widgets::add_button_enabled(ui, !busy, egui::Button::new("Clear"))
             .on_disabled_hover_text("An export from the queue is running")
             .clicked()
         {
             clear_cache(app, key);
         }
         if let Some(dir) = &path
-            && ui.add_enabled(dir.is_dir(), egui::Button::new("Open folder")).clicked()
+            && crate::widgets::add_button_enabled(ui, dir.is_dir(), egui::Button::new("Open folder")).clicked()
         {
             app.opener.open_folder(dir);
         }
@@ -1938,7 +1969,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let now = crate::update::unix_now();
     ui.horizontal(|ui| {
         let checking = app.jobs.updates.checking();
-        if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+        if crate::widgets::add_button_enabled(ui, !checking, egui::Button::new("Check now")).clicked() {
             app.jobs.update_status = None;
             let ctx = ui.ctx().clone();
             app.jobs.updates.check_now(&ctx);
@@ -1955,7 +1986,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     if let Some(release) = crate::update::notice(&app.settings) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Version {} is available.", release.tag)).color(r.accent));
-            if ui.button("Open release page").on_hover_text(release.url.as_str()).clicked() {
+            if crate::widgets::button(ui, "Open release page").on_hover_text(release.url.as_str()).clicked() {
                 app.opener.open_url(&release.url);
             }
         });
@@ -1970,11 +2001,15 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
          offered at the next start. Your home folder and user name are replaced in the text by default.",
     );
     ui.horizontal(|ui| {
-        if ui.button("Report a bug…").clicked() {
+        if crate::widgets::button(ui, "Report a bug…").clicked() {
             app.windows.report.open_bug();
         }
         let dir = crate::crash::dir();
-        let open = ui.add_enabled(dir.as_ref().is_some_and(|d| d.is_dir()), egui::Button::new("Open crash folder"));
+        let open = crate::widgets::add_button_enabled(
+            ui,
+            dir.as_ref().is_some_and(|d| d.is_dir()),
+            egui::Button::new("Open crash folder"),
+        );
         if open.clicked()
             && let Some(d) = dir
         {
@@ -2047,7 +2082,7 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
                 )
                 .truncate(),
             );
-            if ui.add_enabled(dir.is_dir(), egui::Button::new("Open").small()).clicked() {
+            if crate::widgets::add_button_enabled(ui, dir.is_dir(), egui::Button::new("Open").small()).clicked() {
                 app.opener.open_folder(&dir);
             }
         });

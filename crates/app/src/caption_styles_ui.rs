@@ -144,7 +144,7 @@ pub fn gallery(
             }
             if e.custom {
                 resp.context_menu(|ui| {
-                    if ui.button("Delete style").clicked() {
+                    if crate::widgets::button(ui, "Delete style").clicked() {
                         pick = Some(Pick::Delete(e.style.name.clone()));
                         ui.close();
                     }

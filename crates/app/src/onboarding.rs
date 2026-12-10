@@ -273,10 +273,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             if go.clicked() || (ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 outcome = if last { Outcome::Done } else { Outcome::Next };
             }
-            if app.windows.onboarding.step > 0 && ui.button("Back").clicked() {
+            if app.windows.onboarding.step > 0 && crate::widgets::button(ui, "Back").clicked() {
                 outcome = Outcome::Back;
             }
-            if !last && ui.button("Skip").clicked() {
+            if !last && crate::widgets::button(ui, "Skip").clicked() {
                 outcome = Outcome::Skip;
             }
             ui.label(small(&format!("{} / {}", app.windows.onboarding.step + 1, STEPS.len())));

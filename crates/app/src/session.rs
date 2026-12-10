@@ -781,11 +781,11 @@ fn prompt(app: &mut EditorApp, ctx: &egui::Context) {
                 if crate::widgets::danger_button(ui, &theme, "Don't save").clicked() {
                     choice = Some(2);
                 }
-                if ui.button("Cancel").clicked() {
+                if crate::widgets::button(ui, "Cancel").clicked() {
                     choice = Some(0);
                 }
             } else {
-                let keep = ui.button("Keep exporting");
+                let keep = crate::widgets::button(ui, "Keep exporting");
                 focus_default(ui, &keep);
                 if keep.clicked() {
                     choice = Some(0);
@@ -840,7 +840,7 @@ fn recovery_dialog(app: &mut EditorApp, ctx: &egui::Context) {
                         .color(r.text_hint),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Discard").clicked() {
+                    if crate::widgets::button(ui, "Discard").clicked() {
                         action = Some((i, false));
                     }
                     let restore = crate::widgets::primary_button(ui, &theme, "Restore");
@@ -894,7 +894,7 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
                         ui.add(egui::Label::new(RichText::new(format!("{why} {path}")).size(crate::style::TEXT_SMALL).color(r.text_hint)).truncate())
                             .on_hover_text(path);
                     });
-                    let button = ui.button("Locate…");
+                    let button = crate::widgets::button(ui, "Locate…");
                     if n == 0 && focus_first {
                         button.request_focus();
                     }
@@ -917,7 +917,7 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
                 }
             }
             ui.add_space(6.0);
-            if ui.button("Close (keep clips offline)").clicked() {
+            if crate::widgets::button(ui, "Close (keep clips offline)").clicked() {
                 close = true;
             }
         },
@@ -954,6 +954,110 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
     app.finish_relink_if_done();
 }
 
+/// What a click on a recent project's row did.
+enum RecentClick {
+    Open,
+    Forget,
+}
+
+/// `text` shortened to fit `max_width` by replacing its middle with an
+/// ellipsis, measuring each character with `width`. Returns `text` itself
+/// when it fits.
+fn elide_middle(text: &str, max_width: f32, mut width: impl FnMut(char) -> f32) -> String {
+    let widths: Vec<f32> = text.chars().map(&mut width).collect();
+    if widths.iter().sum::<f32>() <= max_width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut room = max_width - width('…');
+    let (mut head, mut tail) = (0, chars.len());
+    // Take characters alternately from the start and the end while they fit.
+    while head < tail {
+        let take_head = head <= chars.len() - tail;
+        let next = if take_head { widths[head] } else { widths[tail - 1] };
+        if next > room {
+            break;
+        }
+        room -= next;
+        if take_head {
+            head += 1;
+        } else {
+            tail -= 1;
+        }
+    }
+    chars[..head].iter().chain(std::iter::once(&'…')).chain(chars[tail..].iter()).collect()
+}
+
+/// One recent project: the name, its folder (dimmed, shortened in the
+/// middle if long), and a remove button that shows while the row is hovered.
+/// A missing project is dimmed and can only be removed.
+fn recent_row(ui: &mut egui::Ui, theme: &crate::theme::Theme, path: &std::path::Path) -> Option<RecentClick> {
+    use crate::icons::{self, Icon};
+    let r = &theme.roles;
+    let exists = path.exists();
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let h = crate::style::DIALOG_CONTROL_H;
+    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, exists, &name));
+    let close = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - h / 2.0, rect.center().y),
+        egui::Vec2::splat(crate::style::ICON_BUTTON),
+    );
+    let forget = ui.interact(close, row.id.with("forget"), egui::Sense::click());
+    forget.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Remove from list"));
+    let hot = row.hovered() || forget.hovered() || row.has_focus() || forget.has_focus();
+    if ui.is_rect_visible(rect) {
+        let i = crate::design::motion::interact(ui.ctx(), &row);
+        let p = ui.painter();
+        // The remove button's own hover keeps the row lit.
+        let lit = i.hover.max(i.focus).max(crate::widgets::row_hover(ui, &forget));
+        if lit > 0.0 {
+            let fill = if exists { r.widget } else { r.panel };
+            p.rect_filled(rect, crate::style::RADIUS, fill.gamma_multiply(lit));
+        }
+        let pad = crate::style::S8;
+        let name_ink = if exists { r.text } else { r.text_disabled };
+        let name_galley = p.layout_no_wrap(name, egui::FontId::proportional(crate::style::TEXT_BODY), name_ink);
+        let name_at = egui::pos2(rect.left() + pad, rect.center().y - name_galley.size().y / 2.0);
+        let name_w = name_galley.size().x;
+        p.galley(name_at, name_galley, name_ink);
+        // The folder fills the space between the name and the remove button.
+        let dir = if exists { dir } else { format!("{dir} (missing)") };
+        let room =
+            ((close.left() - crate::style::S4) - (name_at.x + name_w + crate::style::S12)).min(rect.width() * 0.6);
+        if room > 24.0 {
+            // Shortened in the middle: the start of a path says where it
+            // lives and the end which folder it is; both matter more than
+            // the middle.
+            let font = egui::FontId::proportional(crate::style::TEXT_SMALL);
+            let dir = ui.ctx().fonts_mut(|f| elide_middle(&dir, room, |c| f.glyph_width(&font, c)));
+            let g = p.layout_no_wrap(dir, font, r.text_hint);
+            let at = egui::pos2(close.left() - crate::style::S4 - g.size().x, rect.center().y - g.size().y / 2.0);
+            p.galley(at, g, r.text_hint);
+        }
+        // The remove button fades in with the row (and stays while focused).
+        let shown = if hot { lit.max(i.focus) } else { lit };
+        if shown > 0.0 {
+            let ink = if forget.hovered() { r.text } else { r.text_hint };
+            icons::paint_sized(
+                p,
+                close.center(),
+                crate::design::tokens::icon::SM,
+                Icon::Close,
+                ink.gamma_multiply(shown),
+            );
+        }
+    }
+    if forget.on_hover_text("Remove from list").clicked() {
+        Some(RecentClick::Forget)
+    } else if exists && row.on_hover_text(path.display().to_string()).clicked() {
+        Some(RecentClick::Open)
+    } else {
+        None
+    }
+}
+
 /// Start screen (empty untitled project): new / open / import and recent projects.
 pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
@@ -961,62 +1065,55 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let mut import = false;
     let mut new = false;
     let mut forget = None;
-    ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.18).max(16.0));
+    let theme = app.theme.clone();
+    // One centred column: title and subtitle, the three ways in (New is
+    // the primary action) as one centred row of equal buttons, then the
+    // recent projects as rows the width of the column.
+    let column = 520.0_f32.min(ui.available_width() - 2.0 * crate::style::S16).max(0.0);
+    let left = ui.max_rect().center().x - column / 2.0;
+    let top = ui.max_rect().top() + (ui.available_height() * 0.18).max(crate::style::S16);
+    let area = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(column, ui.max_rect().bottom() - top));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
         ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
+        ui.add_space(crate::style::S2);
         ui.label(RichText::new("Start a project, or drop media files on the window").color(r.text_hint));
-        ui.add_space(14.0);
+        ui.add_space(crate::style::S16);
         ui.horizontal(|ui| {
-            let w = 3.0 * 130.0 + 2.0 * ui.spacing().item_spacing.x;
-            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-            if ui.add_sized([130.0, 30.0], egui::Button::new("New project…")).clicked() {
+            crate::widgets::dialog_spacing(ui);
+            const LABELS: [&str; 3] = ["New project…", "Open project…", "Import media…"];
+            let w = crate::widgets::button_width(ui, &LABELS);
+            let gap = ui.spacing().item_spacing.x;
+            ui.add_space(((ui.available_width() - 3.0 * w - 2.0 * gap) / 2.0).max(0.0));
+            if crate::widgets::primary_button_sized(ui, &theme, LABELS[0], w).clicked() {
                 new = true;
             }
-            if ui.add_sized([130.0, 30.0], egui::Button::new("Open project…")).clicked() {
+            if crate::widgets::add_button(ui, egui::Button::new(LABELS[1]).min_size(egui::vec2(w, 0.0))).clicked() {
                 action = Some(Pending::Open(None));
             }
-            if ui.add_sized([130.0, 30.0], egui::Button::new("Import media…")).clicked() {
+            if crate::widgets::add_button(ui, egui::Button::new(LABELS[2]).min_size(egui::vec2(w, 0.0))).clicked() {
                 import = true;
             }
         });
         if !app.session.recent.is_empty() && app.session.recent_max > 0 {
-            ui.add_space(22.0);
-            ui.label(
-                RichText::new("Recent projects")
-                    .font(crate::style::semibold(crate::style::TEXT_SMALL))
-                    .color(r.text_secondary),
-            );
-            ui.add_space(4.0);
-            for p in app.session.recent.iter().take(app.session.recent_max).cloned().collect::<Vec<_>>() {
-                let exists = p.exists();
-                let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - 440.0) / 2.0).max(0.0));
-                    let text = RichText::new(&name).color(if exists { r.text } else { r.text_disabled });
-                    let resp = ui.add_enabled(exists, egui::Button::new(text).frame(false));
-                    if resp.clicked() {
-                        action = Some(Pending::Open(Some(p.clone())));
+            ui.add_space(crate::style::XXL_GAP);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.label(
+                    RichText::new("Recent projects")
+                        .font(crate::style::semibold(crate::style::TEXT_BODY))
+                        .color(r.text_secondary),
+                );
+                ui.add_space(crate::style::S2);
+                crate::widgets::rule(ui, &theme);
+                ui.add_space(crate::style::S2);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for p in app.session.recent.iter().take(app.session.recent_max).cloned().collect::<Vec<_>>() {
+                    match recent_row(ui, &theme, &p) {
+                        Some(RecentClick::Open) => action = Some(Pending::Open(Some(p.clone()))),
+                        Some(RecentClick::Forget) => forget = Some(p.clone()),
+                        None => {}
                     }
-                    let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                    ui.label(
-                        RichText::new(if exists { dir } else { format!("{dir} (missing)") })
-                            .size(crate::style::TEXT_SMALL)
-                            .color(r.text_hint),
-                    );
-                    if crate::icons::button(
-                        ui,
-                        crate::icons::Icon::Close,
-                        16.0,
-                        r.text_disabled,
-                        r.text,
-                        "Remove from list",
-                    )
-                    .clicked()
-                    {
-                        forget = Some(p.clone());
-                    }
-                });
-            }
+                }
+            });
         }
     });
     if let Some(p) = forget {
@@ -1031,5 +1128,21 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     if let Some(a) = action {
         let ctx = ui.ctx().clone();
         app.request(a, &ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::elide_middle;
+
+    #[test]
+    fn long_paths_lose_their_middle_and_keep_both_ends() {
+        let w = |_: char| 1.0;
+        assert_eq!(elide_middle("/home/me", 20.0, w), "/home/me");
+        let short = elide_middle("/home/me/videos/projects/shorts", 11.0, w);
+        assert_eq!(short.chars().count(), 11);
+        assert!(short.starts_with("/home") && short.ends_with("shorts") || short.ends_with("horts"), "{short}");
+        assert!(short.contains('…'));
+        assert_eq!(elide_middle("abcdef", 0.5, w), "…");
     }
 }

@@ -19,6 +19,23 @@ pub type Rgba = [u8; 4];
 /// Font used for new text.
 pub const DEFAULT_FONT: &str = "JetBrains Mono";
 
+/// Finest a text picture is drawn, in picture pixels per canvas pixel times
+/// the output scale (see [`text_detail`]).
+pub const MAX_TEXT_DETAIL: f32 = 8.0;
+
+/// How many times finer than the canvas a text clip shown at transform
+/// `scale` is rasterized, so scaled-up text stays sharp instead of a small
+/// picture stretched by the compositor: 1 up to 100 %, else the scale rounded
+/// up to a quarter (a live drag of the Scale field reuses pictures instead of
+/// drawing one per value), at most [`MAX_TEXT_DETAIL`]. Taken from the clip's
+/// own transform, not an animated one, so an animation reuses one picture.
+pub fn text_detail(scale: f32) -> f32 {
+    if !scale.is_finite() || scale <= 1.0 {
+        return 1.0;
+    }
+    ((scale * 4.0).ceil() / 4.0).min(MAX_TEXT_DETAIL)
+}
+
 /// Length of a new text clip.
 pub const DEFAULT_TEXT_SECONDS: f64 = 4.0;
 
@@ -45,7 +62,7 @@ pub struct TextStyle {
     /// Outline thickness in pixels (0 = none), drawn outside the letters.
     pub outline_width: f32,
     pub outline_color: Rgba,
-    /// Drop shadow distance in pixels (0 = none), towards the bottom right.
+    /// Drop shadow distance in pixels (0 = none, whatever the blur), towards the bottom right.
     pub shadow_distance: f32,
     pub shadow_blur: f32,
     pub shadow_color: Rgba,
@@ -78,6 +95,24 @@ impl TextStyle {
     pub const MIN_SIZE: f32 = 4.0;
     pub const MAX_SIZE: f32 = 1200.0;
     pub const MAX_LENGTH: f32 = 400.0;
+
+    /// Whether the outline is drawn (the Outline tick): a width and a visible colour.
+    pub fn outline_on(&self) -> bool {
+        self.outline_width > 0.0 && self.outline_color[3] > 0
+    }
+
+    /// Whether the drop shadow is drawn (the Shadow tick): a distance and a
+    /// visible colour. The blur alone does not switch it on: every new text
+    /// keeps a default blur (6) for when the shadow is ticked, and drawing
+    /// it at distance 0 showed a dark halo with the tick off.
+    pub fn shadow_on(&self) -> bool {
+        self.shadow_distance > 0.0 && self.shadow_color[3] > 0
+    }
+
+    /// Whether the background box is drawn (the Box tick): a visible colour.
+    pub fn box_on(&self) -> bool {
+        self.box_color[3] > 0
+    }
 
     /// Values within the ranges the rasterizer supports (hand-edited files).
     pub fn clamped(mut self) -> Self {
@@ -489,6 +524,21 @@ impl Default for TextClip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_detail_follows_scale_up_in_quarters_and_is_capped() {
+        assert_eq!(text_detail(0.5), 1.0, "shrunk text: drawn at canvas size");
+        assert_eq!(text_detail(1.0), 1.0);
+        assert_eq!(text_detail(1.1), 1.25);
+        assert_eq!(text_detail(2.0), 2.0);
+        assert_eq!(text_detail(3.6), 3.75);
+        assert_eq!(text_detail(10.0), MAX_TEXT_DETAIL);
+        assert_eq!(text_detail(f32::NAN), 1.0);
+        // Never coarser than the scale it is shown at (up to the cap).
+        for s in (100..=800).map(|i| i as f32 / 100.0) {
+            assert!(text_detail(s) >= s && text_detail(s) - s < 0.25, "{s}");
+        }
+    }
 
     #[test]
     fn picture_key_follows_content_and_style() {

@@ -420,13 +420,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         ui.add_space(8.0);
         egui::Grid::new("bleep-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             ui.label(RichText::new("Length").color(r.text_hint));
-            ui.add(egui::Slider::new(&mut d.seconds, SECONDS_RANGE).suffix(" s").logarithmic(true));
+            crate::widgets::slider(ui, &theme.roles, &mut d.seconds, SECONDS_RANGE, " s", true);
             ui.end_row();
             ui.label(RichText::new("Frequency").color(r.text_hint));
-            ui.add(egui::Slider::new(&mut d.frequency, FREQUENCY_RANGE).suffix(" Hz").logarithmic(true));
+            crate::widgets::slider(ui, &theme.roles, &mut d.frequency, FREQUENCY_RANGE, " Hz", true);
             ui.end_row();
             ui.label(RichText::new("Volume").color(r.text_hint));
-            ui.add(egui::Slider::new(&mut d.db, DB_RANGE).suffix(" dB"));
+            crate::widgets::slider(ui, &theme.roles, &mut d.db, DB_RANGE, " dB", false);
             ui.end_row();
         });
         ui.label(
@@ -440,8 +440,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             add = crate::widgets::primary_button(ui, &theme, "Add")
                 .on_hover_text("Place the tone at the playhead")
                 .clicked();
-            close = ui.button("Close").clicked();
-            preview = ui.button("Preview").on_hover_text("Hear the tone at this length, pitch and volume").clicked();
+            close = crate::widgets::button(ui, "Close").clicked();
+            preview = crate::widgets::button(ui, "Preview")
+                .on_hover_text("Hear the tone at this length, pitch and volume")
+                .clicked();
         });
     });
     if modal.should_close() {

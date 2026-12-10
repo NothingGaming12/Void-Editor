@@ -209,13 +209,27 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.add_space(4.0);
             ui.spacing_mut().slider_width = 170.0;
             crate::widgets::prop_row(ui, &theme, "Threshold", |ui| {
-                ui.add(egui::Slider::new(&mut settings.threshold_db, Settings::THRESHOLD_RANGE).suffix(" dB"));
+                crate::widgets::slider(
+                    ui,
+                    &theme.roles,
+                    &mut settings.threshold_db,
+                    Settings::THRESHOLD_RANGE,
+                    " dB",
+                    false,
+                );
             });
             crate::widgets::prop_row(ui, &theme, "Min length", |ui| {
-                ui.add(egui::Slider::new(&mut settings.min_seconds, Settings::MIN_RANGE).suffix(" s"));
+                crate::widgets::slider(ui, &theme.roles, &mut settings.min_seconds, Settings::MIN_RANGE, " s", false);
             });
             crate::widgets::prop_row(ui, &theme, "Padding", |ui| {
-                ui.add(egui::Slider::new(&mut settings.padding_seconds, Settings::PADDING_RANGE).suffix(" s"));
+                crate::widgets::slider(
+                    ui,
+                    &theme.roles,
+                    &mut settings.padding_seconds,
+                    Settings::PADDING_RANGE,
+                    " s",
+                    false,
+                );
             });
             ui.add_space(4.0);
             if let Some(e) = &error {
@@ -242,11 +256,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     apply = crate::widgets::primary_button(ui, &theme, "Remove").clicked();
                 });
                 if running {
-                    cancel = ui.button("Cancel analysis").clicked();
+                    cancel = crate::widgets::button(ui, "Cancel analysis").clicked();
                 } else {
-                    close = ui.button("Close").clicked();
+                    close = crate::widgets::button(ui, "Close").clicked();
                     if error.is_some() && !what.is_empty() {
-                        again = ui.button("Analyse again").clicked();
+                        again = crate::widgets::button(ui, "Analyse again").clicked();
                     }
                 }
             });

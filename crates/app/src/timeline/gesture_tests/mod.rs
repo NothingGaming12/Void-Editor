@@ -178,4 +178,5 @@ mod clamp;
 mod clips;
 mod history;
 mod input;
+mod release;
 mod tracks;

@@ -207,7 +207,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
         app.apply_live(LABEL, p, done);
     }
     ui.add_space(8.0);
-    if ui.button("Remove").on_hover_text("Back to a plain cut (Delete)").clicked() {
+    if crate::widgets::button(ui, "Remove").on_hover_text("Back to a plain cut (Delete)").clicked() {
         app.edit("Remove transition", |p| p.remove_transitions(&ids));
     }
     ui.add_space(6.0);

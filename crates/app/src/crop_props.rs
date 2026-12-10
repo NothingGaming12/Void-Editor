@@ -15,7 +15,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let r = app.theme.roles.clone();
     let theme = app.theme.clone();
     crate::widgets::section_with(ui, &theme, "Crop", "Drag the edge handles on the preview to crop.", |ui| {
-        let reset = ui.add_enabled(!clip.crop.is_none(), egui::Button::new("Reset").small());
+        let reset = crate::widgets::add_button_enabled(ui, !clip.crop.is_none(), egui::Button::new("Reset").small());
         if reset.on_hover_text("Show the whole frame").clicked() {
             let id = clip.id;
             app.edit("Reset crop", |p| p.set_crop(&[id], Crop::NONE));

@@ -161,7 +161,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             let ctx = ui.ctx().clone();
             copy_chapters(&app.project, &mut app.status, &ctx);
         }
-        if ui.button("Save .txt…").clicked() {
+        if crate::widgets::button(ui, "Save .txt…").clicked() {
             save_chapters(app);
         }
     });

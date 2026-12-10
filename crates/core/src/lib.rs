@@ -52,8 +52,8 @@ pub use shake::{
 pub use shape::{DEFAULT_SHAPE_SECONDS, ShapeClip, ShapeDraw, ShapeKind, ShapeShadow, ShapeStyle, ShapeStylePreset};
 pub use shared::Shared;
 pub use text::{
-    AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, Rgba, TextAlign, TextAnim, TextClip, TextFx,
-    TextStyle,
+    AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, MAX_TEXT_DETAIL, Rgba, TextAlign, TextAnim,
+    TextClip, TextFx, TextStyle, text_detail,
 };
 pub use time::{Rational, STANDARD_FRAME_RATES, Time};
 pub use transition::{

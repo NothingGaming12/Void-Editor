@@ -31,7 +31,6 @@ struct SpringState {
     time: f64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 struct TweenState {
     from: f32,
@@ -76,11 +75,13 @@ pub fn spring(ctx: &Context, id: Id, target: f32, spring: Spring) -> f32 {
 pub fn spring_from(ctx: &Context, id: Id, initial: f32, target: f32, spring: Spring) -> f32 {
     let t = now(ctx);
     let reduce = reduced(ctx);
-    let mut s =
-        ctx.data(|d| d.get_temp::<SpringState>(id)).unwrap_or(SpringState { value: initial, velocity: 0.0, time: t });
-    if reduce {
-        s = SpringState { value: target, velocity: 0.0, time: t };
-    } else {
+    // Updated in place: reading a value allocates nothing once it exists.
+    let (value, moving) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || SpringState { value: initial, velocity: 0.0, time: t });
+        if reduce {
+            *s = SpringState { value: target, velocity: 0.0, time: t };
+            return (target, false);
+        }
         let dt = ((t - s.time) as f32).clamp(0.0, MAX_FRAME);
         s.time = t;
         if !settled(s.value, s.velocity, target) {
@@ -89,12 +90,15 @@ pub fn spring_from(ctx: &Context, id: Id, initial: f32, target: f32, spring: Spr
         if settled(s.value, s.velocity, target) {
             s.value = target;
             s.velocity = 0.0;
+            (target, false)
         } else {
-            ctx.request_repaint();
+            (s.value, true)
         }
+    });
+    if moving {
+        ctx.request_repaint();
     }
-    ctx.data_mut(|d| d.insert_temp(id, s));
-    s.value
+    value
 }
 
 /// Forget the value under `id`: the next read starts fresh (a dialog that
@@ -109,32 +113,31 @@ pub fn reset(ctx: &Context, id: Id) {
 
 /// The value under `id`, easing to `target` over `duration` seconds on
 /// `easing`; a new target restarts the ease from where the value is.
-#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn ease(ctx: &Context, id: Id, target: f32, duration: f32, easing: Easing) -> f32 {
     let t = now(ctx);
     let reduce = reduced(ctx) || duration <= 0.0;
-    let mut s = ctx.data(|d| d.get_temp::<TweenState>(id)).unwrap_or(TweenState {
-        from: target,
-        to: target,
-        start: t,
-        value: target,
-    });
-    if reduce {
-        s = TweenState { from: target, to: target, start: t, value: target };
-    } else {
+    let (value, moving) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || TweenState { from: target, to: target, start: t, value: target });
+        if reduce {
+            *s = TweenState { from: target, to: target, start: t, value: target };
+            return (target, false);
+        }
         if s.to != target {
-            s = TweenState { from: s.value, to: target, start: t, value: s.value };
+            *s = TweenState { from: s.value, to: target, start: t, value: s.value };
         }
         let f = ((t - s.start) as f32 / duration).clamp(0.0, 1.0);
         s.value = s.from + (s.to - s.from) * easing.at(f);
         if f < 1.0 {
-            ctx.request_repaint();
+            (s.value, true)
         } else {
             s.value = s.to;
+            (s.value, false)
         }
+    });
+    if moving {
+        ctx.request_repaint();
     }
-    ctx.data_mut(|d| d.insert_temp(id, s));
-    s.value
+    value
 }
 
 /// Animated interaction state of a widget (0 = off, 1 = fully on).
@@ -194,7 +197,6 @@ pub fn idle(ctx: &Context, id: Id, busy: bool, after: f64) -> bool {
 /// [`start_pop`] ran for `id` (dialogs, menus): a short eased fade and a
 /// slight scale-up, no overshoot ([`super::tokens::dur::OPEN`]). With
 /// reduced motion both are 1 at once.
-#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn pop_in(ctx: &Context, id: Id) -> (f32, f32) {
     use super::tokens::dur::OPEN;
     let scale = ease(ctx, id.with("pop-scale"), 1.0, OPEN, Easing::DECELERATE);
@@ -204,7 +206,6 @@ pub fn pop_in(ctx: &Context, id: Id) -> (f32, f32) {
 
 /// Start an opening under `id` (call when the thing opens): the next
 /// [`pop_in`] reads start from [`super::tokens::OPEN_FROM_SCALE`] and transparent.
-#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn start_pop(ctx: &Context, id: Id) {
     let t = now(ctx);
     let from = super::tokens::OPEN_FROM_SCALE;
@@ -216,7 +217,6 @@ pub fn start_pop(ctx: &Context, id: Id) {
 
 /// The transform that scales a layer by `scale` about `center` (pop-ins
 /// of whole windows: `Context::set_transform_layer`).
-#[cfg_attr(not(test), allow(dead_code))] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn scale_about(center: egui::Pos2, scale: f32) -> egui::emath::TSTransform {
     egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale)
 }

@@ -125,7 +125,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         "Color",
         "Per-clip colour correction. Copy / paste it from the Edit menu.",
         |ui| {
-            let reset = ui.add_enabled(clip.color.is_some(), egui::Button::new("Reset").small());
+            let reset =
+                crate::widgets::add_button_enabled(ui, clip.color.is_some(), egui::Button::new("Reset").small());
             if reset.on_hover_text("Remove the colour correction (and LUT)").clicked() {
                 let ids = ids.clone();
                 app.edit("Reset color", |p| p.set_color(&ids, None));

@@ -641,7 +641,13 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
 
     ui.horizontal(|ui| match &block.motion {
         None => {
-            if ui.add_enabled(block.focus != [0.5, 0.5], egui::Button::new("Centre focus").small()).clicked() {
+            if crate::widgets::add_button_enabled(
+                ui,
+                block.focus != [0.5, 0.5],
+                egui::Button::new("Centre focus").small(),
+            )
+            .clicked()
+            {
                 let id = block.id;
                 let mut params = block.clone();
                 params.focus = [0.5, 0.5];
@@ -649,16 +655,19 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
             }
         }
         Some(FocusMotion::Glide { from, to }) => {
-            if ui.button("Swap start and end").clicked() {
+            if crate::widgets::button(ui, "Swap start and end").clicked() {
                 let id = block.id;
                 let params = ZoomBlock { motion: Some(FocusMotion::Glide { from: *to, to: *from }), ..block.clone() };
                 app.edit("Swap camera start and end", |p| p.set_zoom(id, &params));
             }
         }
         Some(FocusMotion::Path(path)) => {
-            if ui
-                .add_enabled(path.offset != [0.0, 0.0] || path.scale != 1.0, egui::Button::new("Reset nudge").small())
-                .clicked()
+            if crate::widgets::add_button_enabled(
+                ui,
+                path.offset != [0.0, 0.0] || path.scale != 1.0,
+                egui::Button::new("Reset nudge").small(),
+            )
+            .clicked()
             {
                 let id = block.id;
                 let mut path = path.clone();

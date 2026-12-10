@@ -4,42 +4,56 @@
 
 #![allow(dead_code)] // a scale: not every step is used everywhere
 
+use crate::design::tokens::{self, Elevation, Quality};
 use crate::theme::{Theme, with_alpha};
-use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Vec2};
+use egui::{FontFamily, FontId, Margin, Stroke, TextStyle, Vec2};
 use std::sync::Arc;
 
-/// Spacing scale (px): gaps and paddings are picked from these.
-pub const S2: f32 = 2.0;
-pub const S4: f32 = 4.0;
-pub const S6: f32 = 6.0;
-pub const S8: f32 = 8.0;
-pub const S12: f32 = 12.0;
-pub const S16: f32 = 16.0;
+/// Spacing scale (px): gaps and paddings are picked from these (mirrors
+/// `design::tokens::space`: `S2` = XXS … `S16` = XL).
+pub const S2: f32 = tokens::space::XXS;
+pub const S4: f32 = tokens::space::XS;
+pub const S6: f32 = tokens::space::SM;
+pub const S8: f32 = tokens::space::MD;
+pub const S12: f32 = tokens::space::LG;
+pub const S16: f32 = tokens::space::XL;
+/// Empty states and the start screen (`tokens::space::XXL`).
+pub const XXL_GAP: f32 = tokens::space::XXL;
 
 /// Height of a control in panels and bars.
-pub const CONTROL_H: f32 = 22.0;
+pub const CONTROL_H: f32 = tokens::height::CONTROL;
 /// Height of a control in dialogs.
-pub const DIALOG_CONTROL_H: f32 = 26.0;
+pub const DIALOG_CONTROL_H: f32 = tokens::height::DIALOG;
 /// Square icon button size and the icon inside it.
-pub const ICON_BUTTON: f32 = 22.0;
-pub const ICON: f32 = 14.0;
-/// Corner radii: clips and small toggles, controls, dialogs and menus.
-pub const RADIUS_SMALL: f32 = 3.0;
-pub const RADIUS: f32 = 4.0;
-pub const RADIUS_WINDOW: u8 = 8;
+pub const ICON_BUTTON: f32 = tokens::height::CONTROL;
+pub const ICON: f32 = tokens::icon::SM;
+/// Corner radii (`design::tokens::radius`): list rows and tags, controls,
+/// menus and popovers, dialogs and windows.
+pub const RADIUS_SMALL: f32 = tokens::radius::SM;
+pub const RADIUS: f32 = tokens::radius::SM;
+pub const RADIUS_MENU: f32 = tokens::radius::MD;
+pub const RADIUS_WINDOW: f32 = tokens::radius::LG;
 /// Bars of the main window.
-pub const TOP_BAR_H: f32 = 28.0;
-pub const TOOL_BAR_H: f32 = 32.0;
-pub const STATUS_BAR_H: f32 = 20.0;
+pub const TOP_BAR_H: f32 = tokens::height::TITLE_BAR;
+pub const TOOL_BAR_H: f32 = tokens::height::TOOL_BAR;
+pub const STATUS_BAR_H: f32 = tokens::height::STATUS_BAR;
 /// Width of the label column in the properties panel and dialogs.
 pub const LABEL_W: f32 = 84.0;
+/// Narrowest the properties panel can be dragged: every property row fits
+/// (the text Effects grid needs about 150 next to a shortened label).
+pub const PROPS_MIN_W: f32 = 220.0;
+/// Columns of a property row with a colour and amounts (text Effects): the
+/// swatch and each number field, fixed so every row lines up and nothing overlaps.
+pub const SWATCH_W: f32 = 24.0;
+pub const PROP_FIELD_W: f32 = 58.0;
 
-/// Type scale (px).
-pub const TEXT_MICRO: f32 = 10.5;
-pub const TEXT_SMALL: f32 = 11.5;
-pub const TEXT_BODY: f32 = 12.5;
-pub const TEXT_TITLE: f32 = 14.0;
-pub const TEXT_DISPLAY: f32 = 20.0;
+/// Type scale (px; mirrors `design::tokens::text`).
+pub const TEXT_MICRO: f32 = tokens::text::MICRO;
+pub const TEXT_SMALL: f32 = tokens::text::SMALL;
+pub const TEXT_BODY: f32 = tokens::text::BODY;
+pub const TEXT_TITLE: f32 = tokens::text::TITLE;
+pub const TEXT_HEADING: f32 = tokens::text::HEADING;
+pub const TEXT_DISPLAY: f32 = tokens::text::DISPLAY;
 
 /// Grid-fit glyph stems horizontally as well as vertically. egui's default
 /// keeps the unhinted advance widths and only snaps vertically, which leaves
@@ -127,18 +141,23 @@ pub fn scroll_style() -> egui::style::ScrollStyle {
     }
 }
 
-/// Appearance preferences that change sizes: text scale and compact spacing.
+/// Appearance preferences that change the style: text scale, compact
+/// spacing and the effects quality (shadows of menus and dialogs).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Look {
     /// Multiplies the base text styles (body, buttons, numbers, headings).
     pub font_scale: f32,
     /// Tighter item spacing and button padding.
     pub compact: bool,
+    /// Effects quality: how strong the shadows of floating surfaces are.
+    pub quality: Quality,
+    /// Reduce animations: egui's own fades and openings take no time.
+    pub reduce_motion: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { font_scale: 1.0, compact: false }
+        Self { font_scale: 1.0, compact: false, quality: Quality::default(), reduce_motion: false }
     }
 }
 
@@ -158,7 +177,7 @@ pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     style.visuals = theme.visuals();
     style.visuals.text_options = text_options(style.visuals.text_options);
     style.text_styles = [
-        (TextStyle::Small, FontId::proportional(TEXT_MICRO * f)),
+        (TextStyle::Small, FontId::proportional(TEXT_SMALL * f)),
         (TextStyle::Body, FontId::proportional(TEXT_BODY * f)),
         (TextStyle::Button, FontId::proportional(TEXT_BODY * f)),
         (TextStyle::Monospace, mono((TEXT_BODY - 0.5) * f)),
@@ -166,9 +185,13 @@ pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     ]
     .into();
     style.drag_value_text_style = TextStyle::Monospace;
-    // Short hover fades only: nothing keeps the UI repainting.
-    style.animation_time = 0.08;
+    // egui's own animations (menus, popups, tooltips and windows fading in,
+    // collapsing sections opening) take the opening time; none with Reduce
+    // animations. They repaint only while they run.
+    style.animation_time = if look.reduce_motion { 0.0 } else { tokens::dur::OPEN };
 
+    // The compact density scale (docs/design-system.md, section 4): 22 px
+    // controls, 4 px between rows and related controls, 8 px inside buttons.
     let s = &mut style.spacing;
     s.item_spacing = Vec2::new(S6, S4);
     s.button_padding = Vec2::new(S8, 3.0);
@@ -191,7 +214,7 @@ pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     }
 
     let v = &mut style.visuals;
-    let radius = CornerRadius::same(RADIUS as u8);
+    let radius = tokens::radius::corners(RADIUS);
     for w in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -202,11 +225,21 @@ pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
         w.corner_radius = radius;
         w.expansion = 0.0;
     }
-    v.window_corner_radius = CornerRadius::same(RADIUS_WINDOW);
-    v.menu_corner_radius = CornerRadius::same(6);
-    let shadow = |blur, y| egui::Shadow { offset: [0, y], blur, spread: 0, color: with_alpha(r.letterbox, 0.6) };
-    v.window_shadow = shadow(24, 8);
-    v.popup_shadow = shadow(12, 4);
+    v.window_corner_radius = tokens::radius::corners(RADIUS_WINDOW);
+    v.menu_corner_radius = tokens::radius::corners(RADIUS_MENU);
+    // Flat surfaces; only what floats casts a small, soft shadow (section 7),
+    // none at Low quality (the 1 px border carries the edge).
+    let shadow = |e: Elevation| match e.shadow(look.quality) {
+        Some(sh) => egui::Shadow {
+            offset: [0, sh.offset_y.round() as i8],
+            blur: sh.blur.round() as u8,
+            spread: 0,
+            color: with_alpha(r.shadow, sh.alpha),
+        },
+        None => egui::Shadow::NONE,
+    };
+    v.window_shadow = shadow(Elevation::Dialog);
+    v.popup_shadow = shadow(Elevation::Popover);
     v.window_stroke = Stroke::new(1.0, r.border);
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
@@ -214,6 +247,20 @@ pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     v.indent_has_left_vline = false;
     v.collapsing_header_frame = false;
     ctx.set_global_style(style);
+    ctx.data_mut(|d| d.insert_temp(applied_id(), look));
+}
+
+fn applied_id() -> egui::Id {
+    egui::Id::unique("style-look")
+}
+
+/// Re-apply the style when `look` differs from the one applied last (the
+/// effects quality can change at run time). Called once per frame: a read
+/// and a compare, nothing else, while nothing changed.
+pub fn ensure_look(ctx: &egui::Context, theme: &Theme, look: Look) {
+    if ctx.data(|d| d.get_temp::<Look>(applied_id())) != Some(look) {
+        apply_look(ctx, theme, look);
+    }
 }
 
 #[cfg(test)]
@@ -229,10 +276,32 @@ mod tests {
         let plain = ctx.global_style();
         apply_look(&ctx, &theme, Look::default());
         assert_eq!(ctx.global_style().text_styles, plain.text_styles);
-        apply_look(&ctx, &theme, Look { font_scale: 1.2, compact: true });
+        apply_look(&ctx, &theme, Look { font_scale: 1.2, compact: true, ..Look::default() });
         let big = ctx.global_style();
         assert!((big.text_styles[&TextStyle::Body].size - TEXT_BODY * 1.2).abs() < 1e-4);
         assert!(big.spacing.item_spacing.y < plain.spacing.item_spacing.y);
+    }
+
+    /// Shadows follow the effects quality; `ensure_look` re-applies only on a change.
+    #[test]
+    fn shadows_follow_the_effects_quality() {
+        let theme = Theme::load_default();
+        let ctx = egui::Context::default();
+        apply_look(&ctx, &theme, Look { quality: Quality::Low, ..Look::default() });
+        assert_eq!(ctx.global_style().visuals.window_shadow, egui::Shadow::NONE);
+        ensure_look(&ctx, &theme, Look { quality: Quality::High, ..Look::default() });
+        let high = ctx.global_style().visuals.window_shadow;
+        assert_eq!(high.blur, 16);
+        assert_eq!(ctx.global_style().visuals.popup_shadow.blur, 8);
+        // Unchanged: nothing is re-applied (the style object stays the same).
+        let before = ctx.global_style();
+        ensure_look(&ctx, &theme, Look { quality: Quality::High, ..Look::default() });
+        assert!(std::sync::Arc::ptr_eq(&before, &ctx.global_style()));
+        // Token radii: controls SM, menus MD, windows LG.
+        let v = &ctx.global_style().visuals;
+        assert_eq!(v.widgets.inactive.corner_radius, tokens::radius::corners(tokens::radius::SM));
+        assert_eq!(v.menu_corner_radius, tokens::radius::corners(tokens::radius::MD));
+        assert_eq!(v.window_corner_radius, tokens::radius::corners(tokens::radius::LG));
     }
 
     /// Scroll bars take their own gutter: content never extends under them.
@@ -245,9 +314,12 @@ mod tests {
         install_fonts(&ctx);
         apply(&ctx, &Theme::load_default());
         let mut widths = None;
-        // The second frame knows the content overflows and shows the bar.
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(Default::default(), |ui| {
+        // The second frame knows the content overflows and shows the bar;
+        // its gutter then eases in over egui's animation time (the opening
+        // time, `dur::OPEN`), so look once that has passed.
+        for frame in 0..20 {
+            let input = egui::RawInput { time: Some(frame as f64 / 30.0), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
                 let outer = ui.available_width();
                 egui::ScrollArea::vertical().max_height(100.0).auto_shrink([false, false]).show(ui, |ui| {
                     widths = Some((outer, ui.available_width()));

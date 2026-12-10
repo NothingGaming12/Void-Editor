@@ -64,13 +64,12 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
     }
 
     // Margins: room for the outline, shadow and box around the block.
-    let outline = st.outline_width * k;
-    let box_on = st.box_color[3] > 0;
+    let outline = if st.outline_on() { st.outline_width * k } else { 0.0 };
+    // The same on/off rules as the Effects ticks (`TextStyle::*_on`).
+    let box_on = st.box_on();
     let box_pad = if box_on { st.box_padding * k } else { 0.0 };
     let blur_r = (st.shadow_blur * k / 2.0).round() as usize;
-    let shadow_on = st.shadow_distance > 0.0 || st.shadow_blur > 0.0;
-    let shadow_reach =
-        if shadow_on && st.shadow_color[3] > 0 { outline + st.shadow_distance * k + 3.0 * blur_r as f32 } else { 0.0 };
+    let shadow_reach = if st.shadow_on() { outline + st.shadow_distance * k + 3.0 * blur_r as f32 } else { 0.0 };
     // A blurred look (blur-in animation) spreads the whole picture.
     let blur_px = if clip.fx.blur > 0 { (clip.fx.blur as f32 * 0.05 * size).round().max(1.0) as usize } else { 0 };
     let margin = box_pad.max(outline).max(shadow_reach).max(3.0 * blur_px as f32).ceil() as usize + 2;
@@ -166,7 +165,7 @@ pub fn rasterize(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Raster
         ];
         over_mask(&mut out, &effects::rounded_rect(w, h, r, st.box_radius * k), st.box_color);
     }
-    let stroke = (outline > 0.0 && st.outline_color[3] > 0).then(|| effects::outline(&ink, w, h, outline));
+    let stroke = st.outline_on().then(|| effects::outline(&ink, w, h, outline));
     if shadow_reach > 0.0 {
         let mut s = match &stroke {
             Some(o) => o.iter().zip(&ink).map(|(&a, &b)| a.max(b)).collect(),

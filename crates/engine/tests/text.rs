@@ -34,12 +34,19 @@ fn project(t: Transform) -> (Project, void_core::ClipId) {
 
 /// The preview's picture of a project at `t`: text pictures composited over black.
 fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+    preview_rgb_at(p, t, device, queue, None)
+}
+
+/// [`preview_rgb`], drawing text pictures `detail` times finer than the canvas
+/// (`None`: what the player does, [`void_core::text_detail`] of the clip's scale).
+fn preview_rgb_at(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue, detail: Option<f32>) -> Vec<u8> {
     let canvas = [p.width, p.height];
     let track = p.tracks_of(void_core::TrackKind::Video).next().unwrap();
     let mut comp = Compositor::new();
     let mut shown = vec![];
     if let Some(clip) = track.clip_at(t) {
-        let pic = render_picture(clip.text.as_ref().unwrap(), canvas, 1.0).unwrap();
+        let detail = detail.unwrap_or(void_core::text_detail(clip.transform.scale));
+        let pic = render_picture(clip.text.as_ref().unwrap(), canvas, detail).unwrap();
         shown.push((pic, clip.transform, clip.transform.opacity * clip.fade_opacity(t)));
     }
     let layers: Vec<Layer> = shown
@@ -143,8 +150,15 @@ fn export_matches_the_preview() {
         eprintln!("SKIPPED: no ffmpeg");
         return;
     }
-    let (p, _) = project(Transform { x: -0.15, y: 0.25, scale: 1.0, opacity: 0.9 });
-    let out = std::env::temp_dir().join(format!("void-text-export-{}.mp4", std::process::id()));
+    // At its fitted size, and scaled up (drawn finer, the same in both).
+    for scale in [1.0, 2.0] {
+        export_matches_the_preview_at(Transform { x: -0.15, y: 0.25, scale, opacity: 0.9 }, &device, &queue);
+    }
+}
+
+fn export_matches_the_preview_at(transform: Transform, device: &wgpu::Device, queue: &wgpu::Queue) {
+    let (p, _) = project(transform);
+    let out = std::env::temp_dir().join(format!("void-text-export-{}-{}.mp4", std::process::id(), transform.scale));
     let _ = std::fs::remove_file(&out);
     let preset = Preset::matching(W, H, 30);
     let settings = ExportSettings {
@@ -167,13 +181,17 @@ fn export_matches_the_preview() {
     assert_eq!(phase, Phase::Done, "export failed");
     for at in [1.0, 1.5] {
         let t = Time::from_seconds(at);
-        let want = preview_rgb(&p, t, &device, &queue);
+        let want = preview_rgb(&p, t, device, queue);
         let got = decode_frame(&out, at).expect("decoded frame");
         let mean = want.iter().zip(&got).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / want.len() as f64;
         // H.264 at 8 Mbit/s plus 4:2:0 chroma: small error, nothing like a
         // misplaced or missing caption (which would be ~5+ on this frame).
-        eprintln!("export vs preview at {at}s: mean abs error {mean:.3}");
-        assert!(mean < 1.5, "export vs preview at {at}s: mean abs error {mean:.2}");
+        eprintln!("export vs preview at {at}s, scale {}: mean abs error {mean:.3}", transform.scale);
+        // The 2x caption covers four times the area, and its sharp edges cost
+        // H.264 more: measured 2.04 (the stretched picture before: 1.78; the
+        // 2 px shift below: 3.27), against 1.30 at 1x.
+        let limit = if transform.scale > 1.0 { 2.5 } else { 1.5 };
+        assert!(mean < limit, "export vs preview at {at}s: mean abs error {mean:.2}");
         // The comparison can tell a placement error: the same preview moved by
         // two pixels is clearly further from the export.
         let shifted: Vec<u8> = (0..want.len()).map(|i| want[i.saturating_sub(6)]).collect();
@@ -184,4 +202,63 @@ fn export_matches_the_preview() {
         assert!(lit > 2000, "the caption is visible in the export ({lit} bright samples)");
     }
     let _ = std::fs::remove_file(&out);
+}
+
+/// A text clip scaled up is drawn from a picture rasterized at the size it is
+/// shown, so it is as sharp as text set that large: the composite matches a
+/// bitmap drawn directly at that size. A canvas-size picture stretched by the
+/// compositor (what both preview and export drew before) is blocky and far off.
+#[test]
+fn scaled_up_text_is_drawn_at_its_shown_size() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let scale = 3.0;
+    let mut p = Project::new(Rational::new(30, 1), W, H);
+    let mut text = caption("Ag");
+    text.style.size = 30.0;
+    text.style.shadow_distance = 0.0;
+    let id = p.add_text(text, Time::ZERO, Time::from_seconds(2.0), 0);
+    p.set_transform(id, Transform { x: 0.0, y: 0.0, scale, opacity: 1.0 });
+    let at = Time::from_seconds(1.0);
+    let clip = p.clip(id).unwrap().1;
+    // The reference: the picture rasterized at the shown size, one picture
+    // pixel per output pixel, centred like the compositor centres it.
+    let pic = render_picture(clip.text.as_ref().unwrap(), [W, H], scale).unwrap();
+    let (pw, ph) = (pic.frame.width as i32, pic.frame.height as i32);
+    let (left, top) =
+        ((W as f32 / 2.0 - pw as f32 / 2.0).round() as i32, (H as f32 / 2.0 - ph as f32 / 2.0).round() as i32);
+    let (data, stride) = &pic.frame.planes[0];
+    let error = |shown: &[u8]| {
+        let (mut worst, mut sum, mut n) = (0u8, 0f64, 0f64);
+        for y in 0..ph {
+            for x in 0..pw {
+                let (sx, sy) = (left + x, top + y);
+                if sx < 0 || sy < 0 || sx >= W as i32 || sy >= H as i32 {
+                    continue;
+                }
+                let px = &data[y as usize * stride + x as usize * 4..][..4];
+                let got = &shown[((sy as u32 * W + sx as u32) * 3) as usize..][..3];
+                for c in 0..3 {
+                    worst = worst.max(got[c].abs_diff(px[c]));
+                    sum += got[c].abs_diff(px[c]) as f64;
+                    n += 1.0;
+                }
+            }
+        }
+        (worst, sum / n)
+    };
+    let sharp = error(&preview_rgb(&p, at, &device, &queue));
+    let stretched = error(&preview_rgb_at(&p, at, &device, &queue, Some(1.0)));
+    eprintln!("vs text set at the shown size: drawn finer {sharp:?}, stretched {stretched:?}");
+    assert!(sharp.0 <= 2, "scaled-up text differs from text drawn at that size by {} levels", sharp.0);
+    assert!(
+        stretched.0 > 60 && stretched.1 > 4.0 * sharp.1.max(0.1),
+        "the stretched picture is clearly worse: {stretched:?}"
+    );
 }

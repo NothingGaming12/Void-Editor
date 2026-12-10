@@ -6,49 +6,116 @@ use crate::style;
 use crate::theme::Theme;
 use egui::{Align, Color32, Layout, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
 
-/// A text button painted with explicit colours (primary / danger buttons).
-fn filled_button(ui: &mut Ui, text: &str, fill: Color32, hover: Color32, ink: Color32, focus: Color32) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), style::semibold(style::TEXT_BODY), ink);
-    let size = Vec2::new(galley.size().x + 2.0 * style::S12, ui.spacing().interact_size.y);
+/// A text button painted with explicit colours (primary / danger buttons):
+/// `rest` fades to `hover` under the pointer and shows `pressed` while held.
+/// Keyboard focus is drawn by [`focus_ring`], like every other control.
+/// Side padding of a filled button: roomier in dialog rows.
+fn button_pad(ui: &Ui) -> f32 {
+    if ui.spacing().interact_size.y > style::CONTROL_H { style::S12 } else { style::S8 + style::S2 }
+}
+
+/// The width that fits every label in `labels` as a button in this row
+/// (semibold, the widest case), for a row of equal buttons.
+pub fn button_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let font = style::semibold(style::TEXT_BODY);
+    let widest = labels
+        .iter()
+        .map(|t| ui.painter().layout_no_wrap((*t).to_owned(), font.clone(), Color32::PLACEHOLDER).size().x)
+        .fold(0.0, f32::max);
+    widest + 2.0 * button_pad(ui)
+}
+
+fn filled_button(
+    ui: &mut Ui,
+    text: &str,
+    colors: [Color32; 4],
+    ink_hover: Color32,
+    bold: bool,
+    min_width: f32,
+) -> Response {
+    let [rest, hover, pressed, ink] = colors;
+    let font = if bold { style::semibold(style::TEXT_BODY) } else { egui::FontId::proportional(style::TEXT_BODY) };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let size = Vec2::new((galley.size().x + 2.0 * button_pad(ui)).max(min_width), ui.spacing().interact_size.y);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let bg = if resp.is_pointer_button_down_on() || resp.hovered() { hover } else { fill };
-        let bg = if ui.is_enabled() { bg } else { bg.gamma_multiply(ui.visuals().disabled_alpha) };
-        p.rect_filled(rect, style::RADIUS, bg);
-        if resp.has_focus() {
-            p.rect_stroke(rect.expand(2.0), style::RADIUS + 2.0, Stroke::new(1.0, focus), StrokeKind::Inside);
+        let i = crate::design::motion::interact(ui.ctx(), &resp);
+        let mut bg = crate::theme::mix(crate::theme::mix(rest, hover, i.hover), pressed, i.press);
+        let mut ink = crate::theme::mix(ink, ink_hover, i.hover);
+        if !ui.is_enabled() {
+            let a = ui.visuals().disabled_alpha;
+            (bg, ink) = (bg.gamma_multiply(a), ink.gamma_multiply(a));
         }
-        p.galley(rect.center() - galley.size() / 2.0, galley, ink);
+        let p = ui.painter();
+        p.rect_filled(rect, style::RADIUS, bg);
+        p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, ink);
     }
     resp
 }
 
-/// The one accent-filled button of a dialog or bar (Export, Create, Add).
+/// A standard button (egui's, same size and layout) whose fill fades
+/// between idle, hover and pressed through [`crate::design::motion`]
+/// instead of switching. Use it in place of `ui.button`.
+pub fn button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    add_button(ui, egui::Button::new(text))
+}
+
+/// Add `button` with its fill and edge faded like [`button`] (for buttons
+/// built with `egui::Button::new`: sizes, shortcuts, small). Not for buttons
+/// that set their own fill or frame, or selected buttons.
+pub fn add_button(ui: &mut Ui, button: egui::Button<'_>) -> Response {
+    let id = ui.next_auto_id();
+    let ctx = ui.ctx().clone();
+    let w = &ui.visuals().widgets;
+    // The state egui styles this frame by (the response of the last one),
+    // and its edge width, so the frame keeps its layout.
+    let (hovered, pressed, width) = match ctx.read_response(id) {
+        Some(r) => (
+            r.enabled() && (r.hovered() || r.is_pointer_button_down_on()),
+            r.enabled() && r.is_pointer_button_down_on(),
+            ui.style().interact(&r).bg_stroke.width,
+        ),
+        None => (false, false, w.inactive.bg_stroke.width),
+    };
+    let snappy = crate::design::tokens::Spring::SNAPPY;
+    let hover = crate::design::motion::spring(&ctx, id.with("motion-hover"), hovered as u8 as f32, snappy);
+    let press = crate::design::motion::spring(&ctx, id.with("motion-press"), pressed as u8 as f32, snappy);
+    let blend = |a: Color32, b: Color32, c: Color32| a.lerp_to_gamma(b, hover).lerp_to_gamma(c, press);
+    let fill = blend(w.inactive.weak_bg_fill, w.hovered.weak_bg_fill, w.active.weak_bg_fill);
+    let edge = blend(w.inactive.bg_stroke.color, w.hovered.bg_stroke.color, w.active.bg_stroke.color);
+    ui.add(button.fill(fill).stroke(Stroke::new(width, edge)))
+}
+
+/// [`add_button`], enabled only when `enabled` (`ui.add_enabled` for a button).
+pub fn add_button_enabled(ui: &mut Ui, enabled: bool, button: egui::Button<'_>) -> Response {
+    ui.add_enabled_ui(enabled, |ui| add_button(ui, button)).inner
+}
+
+/// Eased hover (0 to 1) of a list row's `response`, for fading its hover
+/// fill in and out (media, history and recent-project rows).
+pub fn row_hover(ui: &Ui, response: &Response) -> f32 {
+    crate::design::motion::interact(ui.ctx(), response).hover
+}
+
+/// The one accent-filled button of a dialog or bar (Export, Create, Add):
+/// light text on the accent's deep fill ([`Theme::primary`]).
 pub fn primary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
+    primary_button_sized(ui, theme, text, 0.0)
+}
+
+/// [`primary_button`] at least `min_width` wide (a row of equal buttons).
+pub fn primary_button_sized(ui: &mut Ui, theme: &Theme, text: &str, min_width: f32) -> Response {
     let r = &theme.roles;
-    filled_button(ui, text, r.accent, r.accent_hover, r.on_accent, r.accent_hover)
+    let fills = [theme.primary(), theme.primary_hover(), theme.primary_pressed(), r.text];
+    filled_button(ui, text, fills, r.text, true, min_width)
 }
 
 /// A destructive action: quiet until hovered, then filled in the danger colour.
 pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     let r = &theme.roles;
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(style::TEXT_BODY), r.danger);
-    let size = Vec2::new(galley.size().x + 2.0 * style::S8, ui.spacing().interact_size.y);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
-    if ui.is_rect_visible(rect) {
-        let hot = resp.hovered() || resp.has_focus();
-        let p = ui.painter();
-        p.rect_filled(rect, style::RADIUS, if hot { r.danger } else { r.widget });
-        p.galley_with_override_text_color(
-            rect.center() - galley.size() / 2.0,
-            galley,
-            if hot { r.on_accent } else { r.danger },
-        );
-    }
-    resp
+    let pressed = crate::theme::mix(r.danger, r.letterbox, 0.18);
+    filled_button(ui, text, [r.widget, r.danger, pressed, r.danger], r.on_accent, false, 0.0)
 }
 
 /// The glyph size of `icon` in a bar button: play / pause are the large
@@ -88,20 +155,26 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: im
     resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip()));
     if ui.is_rect_visible(rect) {
         let i = crate::design::motion::interact(ui.ctx(), &resp);
-        let fill = if on {
-            Some(crate::theme::mix(theme.accent_fill(), theme.accent_pressed(), i.press * 0.5))
-        } else if i.hover > 0.0 {
-            Some(crate::theme::mix(r.widget_hover, r.widget_active, i.press).gamma_multiply(i.hover))
-        } else {
-            None
-        };
-        if let Some(fill) = fill {
+        // Switching on or off cross-fades the fill and the ink.
+        let lit = crate::design::motion::spring(
+            ui.ctx(),
+            resp.id.with("motion-on"),
+            on as u8 as f32,
+            crate::design::tokens::Spring::SNAPPY,
+        )
+        .clamp(0.0, 1.0);
+        let off_fill = crate::theme::mix(r.widget_hover, r.widget_active, i.press).gamma_multiply(i.hover);
+        let on_fill = crate::theme::mix(theme.accent_fill(), theme.accent_pressed(), i.press * 0.5);
+        let fill = off_fill.lerp_to_gamma(on_fill, lit);
+        if fill.a() > 0 {
             ui.painter().rect_filled(rect, style::RADIUS, fill);
         }
-        let ink = match (ui.is_enabled(), on) {
-            (false, _) => r.text_disabled,
-            (true, true) => crate::theme::mix(r.accent, r.accent_hover, i.hover),
-            (true, false) => crate::theme::mix(r.text_hint, r.text, i.hover),
+        let ink = if ui.is_enabled() {
+            let off = crate::theme::mix(r.text_secondary, r.text, i.hover);
+            let on = crate::theme::mix(r.accent, r.accent_hover, i.hover);
+            crate::theme::mix(off, on, lit)
+        } else {
+            r.text_disabled
         };
         icons::paint_sized(ui.painter(), rect.center(), bar_icon_size(icon), icon, ink);
     }
@@ -152,50 +225,97 @@ fn icon_text(
     })
 }
 
-/// Panel title: the semibold line at the top of a panel.
+/// The header row of a side panel: one control-high row (a title, tabs, a
+/// button at the right), then a rule. Every panel's first row has the same
+/// height and the same rule under it, so the panels line up across the window.
+pub fn panel_header<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let row = Vec2::new(ui.available_width(), style::CONTROL_H);
+    let inner = ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), add).inner;
+    ui.add_space(style::S6 - ui.spacing().item_spacing.y);
+    rule(ui, theme);
+    ui.add_space(style::S6 - ui.spacing().item_spacing.y);
+    inner
+}
+
+/// Panel title: the semibold name of a panel in its header row, in the
+/// secondary ink (the content's own heading below it is the strong line).
 pub fn panel_title(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     ui.label(RichText::new(text).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text_secondary))
 }
 
-/// Section header inside a panel: a hairline, then a semibold caption.
-pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
-    ui.add_space(style::S6);
+/// A 1 px rule across the available width (`border_subtle`).
+pub fn rule(ui: &mut Ui, theme: &Theme) {
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
-    ui.add_space(style::S2);
-    ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary))
+    let y = ui.painter().round_to_pixel_center(line.center().y);
+    ui.painter().hline(line.x_range(), y, Stroke::new(1.0, theme.roles.border_subtle));
+}
+
+/// The space and rule that open a section: 12 px between sections, 8 px
+/// from the rule to the title (`item_spacing` included).
+fn section_rule(ui: &mut Ui, theme: &Theme) {
+    let gap = ui.spacing().item_spacing.y;
+    ui.add_space((style::S12 - gap).max(0.0));
+    rule(ui, theme);
+    ui.add_space((style::S8 - gap).max(0.0));
+}
+
+fn section_text(title: &str, theme: &Theme) -> RichText {
+    RichText::new(title).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text)
+}
+
+/// Section header inside a panel: a hairline, then a semibold title.
+pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
+    section_rule(ui, theme);
+    ui.label(section_text(title, theme))
 }
 
 /// Section header with a control at the right (a Reset button); `tip` shows
 /// when hovering the title.
 pub fn section_with<R>(ui: &mut Ui, theme: &Theme, title: &str, tip: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(style::S6);
-    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
-    ui.add_space(style::S2);
-    ui.horizontal(|ui| {
-        let title =
-            ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary));
+    section_rule(ui, theme);
+    // The title row is as high as the text, so the section reads the same with or without a control.
+    let h = ui.text_style_height(&egui::TextStyle::Body);
+    let row = Vec2::new(ui.available_width(), h);
+    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+        let title = ui.label(section_text(title, theme));
         if !tip.is_empty() {
             title.on_hover_text(tip);
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), right).inner
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().interact_size.y = h;
+            ui.spacing_mut().button_padding.y = 0.0;
+            right(ui)
+        })
+        .inner
     })
     .inner
 }
 
 /// A number field (or any widget drawn with button visuals) as a sunken well
-/// with a hairline border, so values read as fields and not as buttons.
+/// with a hairline border, so values read as fields and not as buttons: the
+/// border brightens on hover and turns accent while dragged.
 pub fn field(ui: &mut Ui, widget: impl egui::Widget) -> Response {
-    let saved = (ui.visuals().widgets.inactive, ui.spacing().interact_size.x);
-    let (well, edge) = (ui.visuals().extreme_bg_color, ui.visuals().widgets.noninteractive.bg_stroke);
-    let inactive = &mut ui.visuals_mut().widgets.inactive;
-    inactive.weak_bg_fill = well;
-    inactive.bg_fill = well;
-    inactive.bg_stroke = edge;
-    ui.spacing_mut().interact_size.x = 60.0;
+    field_min(ui, widget, 60.0)
+}
+
+/// [`field`] at least `min_width` wide (a column of fields with one edge).
+pub fn field_min(ui: &mut Ui, widget: impl egui::Widget, min_width: f32) -> Response {
+    let w = &ui.visuals().widgets;
+    let saved = ([w.inactive, w.hovered, w.active], ui.spacing().interact_size.x);
+    let (subtle, edge) = (w.noninteractive.bg_stroke.color, w.hovered.bg_stroke.color);
+    let v = ui.visuals_mut();
+    let (well, accent) = (v.extreme_bg_color, v.selection.stroke.color);
+    for (w, edge) in
+        [(&mut v.widgets.inactive, subtle), (&mut v.widgets.hovered, edge), (&mut v.widgets.active, accent)]
+    {
+        w.weak_bg_fill = well;
+        w.bg_fill = well;
+        w.bg_stroke = Stroke::new(1.0, edge);
+    }
+    ui.spacing_mut().interact_size.x = min_width;
     let resp = ui.add(widget);
-    ui.visuals_mut().widgets.inactive = saved.0;
+    let w = &mut ui.visuals_mut().widgets;
+    [w.inactive, w.hovered, w.active] = saved.0;
     ui.spacing_mut().interact_size.x = saved.1;
     resp
 }
@@ -251,49 +371,144 @@ pub fn status_dot(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Respo
     .inner
 }
 
-/// One choice out of a few, as joined segments. Returns true when it changed.
-pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
-    let r = &theme.roles;
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        let n = options.len();
-        for (i, &(option, text)) in options.iter().enumerate() {
-            let on = *value == option;
-            let ink = if on { r.accent } else { r.text_secondary };
-            let galley =
-                ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(style::TEXT_BODY), ink);
-            let size = Vec2::new(galley.size().x + 2.0 * style::S8, ui.spacing().interact_size.y);
-            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, text));
-            if ui.is_rect_visible(rect) {
-                let rad = style::RADIUS as u8;
-                let radius = egui::CornerRadius {
-                    nw: if i == 0 { rad } else { 0 },
-                    sw: if i == 0 { rad } else { 0 },
-                    ne: if i + 1 == n { rad } else { 0 },
-                    se: if i + 1 == n { rad } else { 0 },
-                };
-                let fill = if on {
-                    theme.accent_fill()
-                } else if resp.hovered() {
-                    r.widget_hover
-                } else {
-                    r.widget
-                };
-                let p = ui.painter();
-                p.rect_filled(rect, radius, fill);
-                if resp.has_focus() {
-                    p.rect_stroke(rect, radius, Stroke::new(1.0, r.accent), StrokeKind::Inside);
-                }
-                p.galley(rect.center() - galley.size() / 2.0, galley, ink);
-            }
-            if resp.clicked() && !on {
-                *value = option;
-                changed = true;
-            }
+/// A slider: a slim rail with a small knob, then the value in a number
+/// field like every other field. egui sizes a slider's knob from the row
+/// height (a 21 px ring in a dialog row) and draws its value box as a
+/// button; this keeps the rail 14 px high and the value a real field.
+pub fn slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    r: &crate::theme::Roles,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    suffix: &str,
+    logarithmic: bool,
+) -> Response {
+    // The value field sits at the outer edge: after the rail in a left-to-right
+    // row, first (rightmost) in a right-aligned property row, so fields line up.
+    let rtl = ui.layout().prefer_right_to_left();
+    let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+    let number = |ui: &mut Ui, value: &mut N| {
+        let mut drag = egui::DragValue::new(value).range(range.clone()).suffix(suffix);
+        if !N::INTEGRAL {
+            drag = drag.speed((hi - lo) / 300.0).max_decimals(2);
         }
-    });
+        field_min(ui, drag, 80.0)
+    };
+    let rail = |ui: &mut Ui, value: &mut N| {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 14.0;
+            let v = ui.visuals_mut();
+            // The rail and the resting knob share `inactive.bg_fill` in egui.
+            v.widgets.inactive.bg_fill = r.border;
+            v.widgets.inactive.fg_stroke = Stroke::new(1.0, r.text_secondary);
+            v.widgets.hovered.bg_fill = r.widget_active;
+            v.widgets.active.bg_fill = r.widget_active;
+            v.widgets.active.fg_stroke = Stroke::new(1.0, r.accent);
+            v.selection.bg_fill = crate::theme::mix(r.panel, r.accent, 0.55);
+            ui.add(egui::Slider::new(value, range.clone()).show_value(false).logarithmic(logarithmic))
+        })
+        .inner
+    };
+    ui.horizontal(|ui| {
+        if rtl {
+            let f = number(ui, value);
+            f | rail(ui, value)
+        } else {
+            let s = rail(ui, value);
+            s | number(ui, value)
+        }
+    })
+    .inner
+}
+
+/// One choice out of a few, as segments in a sunken track (tabs, Simple /
+/// Advanced, proxy quality). The chosen segment is a raised neutral chip that
+/// slides to the new choice; the accent stays for states that need it.
+/// Returns true when it changed.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
+    segmented_impl(ui, theme, value, options, |_| None)
+}
+
+/// [`segmented`] with a tooltip per option (`tips[i]` for `options[i]`; empty = none).
+pub fn segmented_tips<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    theme: &Theme,
+    value: &mut T,
+    options: &[(T, &str)],
+    tips: &[&str],
+) -> bool {
+    segmented_impl(ui, theme, value, options, |i| tips.get(i).copied().filter(|t| !t.is_empty()))
+}
+
+fn segmented_impl<'t, T: PartialEq + Copy>(
+    ui: &mut Ui,
+    theme: &Theme,
+    value: &mut T,
+    options: &[(T, &str)],
+    tip: impl Fn(usize) -> Option<&'t str>,
+) -> bool {
+    let r = &theme.roles;
+    let font = egui::FontId::proportional(style::TEXT_BODY);
+    let inset = style::S2;
+    let h = ui.spacing().interact_size.y;
+    let galleys: Vec<_> =
+        options.iter().map(|(_, text)| ui.painter().layout_no_wrap((*text).to_owned(), font.clone(), r.text)).collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * style::S8).collect();
+    // Stable from frame to frame (the place in the layout), not from the position on screen.
+    let id = ui.next_auto_id().with("segmented");
+    let (track, _) = ui.allocate_exact_size(Vec2::new(widths.iter().sum::<f32>() + 2.0 * inset, h), Sense::hover());
+    let mut changed = false;
+    let mut x = track.left() + inset;
+    let mut chosen = None;
+    let mut segments = Vec::with_capacity(options.len());
+    for (i, &(option, text)) in options.iter().enumerate() {
+        let rect = egui::Rect::from_min_size(egui::pos2(x, track.top() + inset), Vec2::new(widths[i], h - 2.0 * inset));
+        x += widths[i];
+        let mut resp = ui.interact(rect, id.with(i), Sense::click());
+        if let Some(t) = tip(i) {
+            resp = resp.on_hover_text(t);
+        }
+        let on = *value == option;
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, text));
+        if resp.clicked() && !on {
+            *value = option;
+            changed = true;
+        }
+        if *value == option {
+            chosen = Some(rect.left());
+        }
+        segments.push((rect, resp));
+    }
+    if ui.is_rect_visible(track) {
+        let p = ui.painter();
+        let outer = style::RADIUS;
+        p.rect(track, outer, r.field, Stroke::new(1.0, r.border_subtle), StrokeKind::Inside);
+        // The chip slides between segments (no animation the first time it is drawn).
+        let inner = crate::design::tokens::radius::nested(outer, inset - 1.0);
+        if let Some(target) = chosen {
+            use crate::design::{motion::spring, tokens::Spring};
+            // Relative to the track, so scrolling the panel never makes the chip lag behind.
+            let w = segments.iter().find(|(rect, _)| rect.left() == target).map_or(0.0, |(rect, _)| rect.width());
+            let left = track.left() + spring(ui.ctx(), id, target - track.left(), Spring::SNAPPY);
+            let w = spring(ui.ctx(), id.with("w"), w, Spring::SNAPPY);
+            let chip = egui::Rect::from_min_size(egui::pos2(left, track.top() + inset), Vec2::new(w, h - 2.0 * inset));
+            p.rect_filled(chip, inner, r.widget_hover);
+        }
+        let enabled = ui.is_enabled();
+        for (((rect, resp), galley), &(option, _)) in segments.iter().zip(galleys).zip(options) {
+            let on = *value == option;
+            let i = crate::design::motion::interact(ui.ctx(), resp);
+            if !on && i.hover > 0.0 {
+                p.rect_filled(*rect, inner, r.widget.gamma_multiply(i.hover));
+            }
+            let ink = match (enabled, on) {
+                (false, _) => r.text_disabled,
+                (true, true) => r.text,
+                (true, false) => crate::theme::mix(r.text_secondary, r.text, i.hover),
+            };
+            p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, ink);
+        }
+    }
     changed
 }
 
@@ -305,8 +520,86 @@ pub fn dialog_window(title: &str, width: f32) -> egui::Window<'_> {
 }
 
 /// A modal dialog with the window frame (raised fill, outline, shadow, 12 px padding).
+///
+/// The dim behind it is painted here, on its own layer under the dialog,
+/// instead of by egui inside the dialog's layer, so the dialog can pop in
+/// (fade and a slight scale, [`pop_in_layers`]) while the dim only fades.
 pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
-    egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style()))
+    use crate::design::motion;
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        motion::start_pop(ctx, id);
+    }
+    let (_, opacity) = motion::pop_in(ctx, id);
+    let dim = crate::theme::with_alpha(ctx.global_style().visuals.extreme_bg_color, 0.45 * opacity);
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, id.with("modal-dim"))).rect_filled(
+        ctx.content_rect(),
+        0.0,
+        dim,
+    );
+    egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style())).backdrop_color(Color32::TRANSPARENT)
+}
+
+/// Pop-in for everything that floats (call once per frame, after the UI):
+/// a window, dialog, menu, popup or tooltip that appeared this frame scales
+/// from [`crate::design::tokens::OPEN_FROM_SCALE`] to 1 over
+/// [`crate::design::tokens::dur::OPEN`] while egui fades it in over the same
+/// time (`Style::animation_time`). Windows and dialogs grow from their
+/// centre, menus and popups from their top edge. Closing is instant. With
+/// Reduce animations nothing scales. No allocation once the layer list has
+/// grown to its size; nothing is requested once every pop has settled.
+pub fn pop_in_layers(ctx: &egui::Context) {
+    use crate::design::motion;
+    use egui::Order;
+    #[derive(Clone, Default)]
+    struct Pops {
+        /// Layers that are scaled right now (their transform must be cleared when done).
+        scaled: Vec<egui::LayerId>,
+        /// This frame's floating layers: id, new this frame, rect.
+        seen: Vec<(egui::LayerId, bool, egui::Rect)>,
+    }
+    let key = egui::Id::unique("void-pop-in-layers");
+    let mut pops = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Pops>(key)));
+    pops.seen.clear();
+    let screen = ctx.content_rect();
+    ctx.memory(|m| {
+        for layer in m.layer_ids() {
+            if matches!(layer.order, Order::Middle | Order::Foreground | Order::Tooltip) && m.areas().is_visible(&layer)
+            {
+                let new = !m.areas().visible_last_frame(&layer);
+                pops.seen.push((layer, new, m.area_rect(layer.id).unwrap_or(screen)));
+            }
+        }
+    });
+    for i in 0..pops.seen.len() {
+        let (layer, new, rect) = pops.seen[i];
+        if new {
+            motion::start_pop(ctx, layer.id);
+        }
+        let (scale, _) = motion::pop_in(ctx, layer.id);
+        let was_scaled = pops.scaled.contains(&layer);
+        if scale < 1.0 {
+            let whole_screen = rect.width() >= screen.width() * 0.9 && rect.height() >= screen.height() * 0.9;
+            let origin = if layer.order == Order::Middle || whole_screen { rect.center() } else { rect.center_top() };
+            ctx.set_transform_layer(layer, motion::scale_about(origin, scale));
+            if !was_scaled {
+                pops.scaled.push(layer);
+            }
+        } else if was_scaled {
+            ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
+            pops.scaled.retain(|l| *l != layer);
+        }
+    }
+    // A layer that closed while still scaling keeps no transform.
+    let seen = &pops.seen;
+    pops.scaled.retain(|l| {
+        let open = seen.iter().any(|(s, _, _)| s == l);
+        if !open {
+            ctx.set_transform_layer(*l, egui::emath::TSTransform::IDENTITY);
+        }
+        open
+    });
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<Pops>(key) = pops);
 }
 
 /// Title line of a modal dialog (windows have their own title bar).
@@ -404,17 +697,39 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, &label));
     if ui.is_rect_visible(rect) {
         let visuals = *ui.style().interact(&resp);
-        // egui's own checkbox frame (fill, stroke, radius per state), so only the tick changes.
+        // egui's own checkbox frame (radius, margin, tick colour); the fill and
+        // edge fade between idle and hover, and the tick fades in and out.
         let cs: egui::widget_style::CheckboxStyle = ui.widget_style(resp.id, &egui::class::Classes::default());
         let size = cs.checkbox_size;
         let center = egui::pos2(rect.left() + size / 2.0, rect.center().y);
         let frame = egui::Rect::from_center_size(center, Vec2::splat(size));
         let f = &cs.checkbox_frame;
+        let i = crate::design::motion::interact(ui.ctx(), &resp);
+        let w = &ui.visuals().widgets;
+        let (fill, edge) = if ui.is_enabled() {
+            let fill =
+                w.inactive.bg_fill.lerp_to_gamma(w.hovered.bg_fill, i.hover).lerp_to_gamma(w.active.bg_fill, i.press);
+            let edge = w.inactive.bg_stroke.color.lerp_to_gamma(w.hovered.bg_stroke.color, i.hover);
+            (fill, Stroke::new(f.stroke.width, edge))
+        } else {
+            (f.fill, f.stroke)
+        };
         let p = ui.painter();
-        p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, f.fill, f.stroke, StrokeKind::Inside);
-        if *checked {
-            // The tick's drawing spans about 70 % of its square, which leaves a margin inside the frame.
-            icons::paint_sized(p, center, size.round(), Icon::Check, cs.check_stroke.color);
+        p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, fill, edge, StrokeKind::Inside);
+        let tick = crate::design::motion::spring(
+            ui.ctx(),
+            resp.id.with("motion-tick"),
+            *checked as u8 as f32,
+            crate::design::tokens::Spring::SNAPPY,
+        )
+        .clamp(0.0, 1.0);
+        if tick > 0.0 {
+            // The tick's drawing spans about 70 % of its square, which leaves a
+            // margin inside the frame. It fades rather than grows: icons are
+            // rasterized per pixel size, so a growing tick would rasterize
+            // one icon per frame of the animation.
+            let ink = cs.check_stroke.color.gamma_multiply(tick);
+            icons::paint_sized(p, center, size.round(), Icon::Check, ink);
         }
         if let Some(g) = galley {
             let pos = egui::pos2(rect.min.x + icon_w + gap, rect.center().y - g.size().y / 2.0);
@@ -446,6 +761,52 @@ pub fn window_title(ui: &mut Ui, title: &str, open: &mut bool) {
     ui.painter().hline(line.x_range(), line.center().y, ui.visuals().widgets.noninteractive.bg_stroke);
     let used = ui.cursor().top() - top;
     ui.add_space((WINDOW_TITLE_H - used).max(0.0));
+}
+
+/// Whether the keyboard is driving focus: set by Tab and the arrow keys,
+/// cleared by any pointer press (pointer clicks never show a focus ring).
+/// Writes only when it changes (no per-frame allocation).
+fn keyboard_navigation(ctx: &egui::Context) -> bool {
+    use egui::{Event, Key};
+    let id = egui::Id::unique("void-keyboard-navigation");
+    let (keys, pointer) = ctx.input(|i| {
+        let keys = i.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key {
+                    key: Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        (keys, i.pointer.any_pressed())
+    });
+    let was = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let now = !pointer && (keys || was);
+    if now != was {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    }
+    now
+}
+
+/// The keyboard focus ring (docs/design-system.md, sections 2.2 and 11): a
+/// 1.5 px accent ring 1 px outside whichever control has keyboard focus,
+/// standard egui widgets and our own alike. Drawn once at the end of the
+/// frame, on the focused control's layer, only while the keyboard drives
+/// focus.
+pub fn focus_ring(ctx: &egui::Context, theme: &Theme) {
+    if !keyboard_navigation(ctx) {
+        return;
+    }
+    let Some(resp) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else { return };
+    let rect = resp.interact_rect;
+    if !rect.is_positive() {
+        return;
+    }
+    let ring = Stroke::new(1.5, theme.roles.accent);
+    let radius = style::RADIUS + 1.0;
+    ctx.layer_painter(resp.layer_id).rect_stroke(rect.expand(1.0), radius, ring, StrokeKind::Outside);
 }
 
 #[cfg(test)]
@@ -543,5 +904,128 @@ mod tests {
         let simple_again = height(5);
         assert!(advanced > simple + 100.0, "{simple} {advanced}");
         assert!((simple_again - simple).abs() < 1.0, "kept the advanced size: {simple} -> {simple_again}");
+    }
+
+    fn key(ctx: &egui::Context, key: egui::Key) {
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            let mut out = ctx.run_ui(input, |ui| {
+                keyboard_navigation(ui.ctx());
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    /// The focus ring follows the keyboard: Tab turns it on, a pointer press turns it off.
+    #[test]
+    fn keyboard_navigation_is_on_after_tab_and_off_after_a_click() {
+        let (ctx, _) = context();
+        assert!(!keyboard_navigation(&ctx));
+        key(&ctx, egui::Key::Tab);
+        assert!(ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("void-keyboard-navigation"))).unwrap_or(false));
+        click(&ctx, egui::pos2(5.0, 5.0), |ui| {
+            keyboard_navigation(ui.ctx());
+        });
+        assert!(!ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("void-keyboard-navigation"))).unwrap_or(true));
+    }
+
+    /// A slider is a slim rail plus a real number field; dragging the rail changes the value.
+    #[test]
+    fn sliders_are_slim_and_keep_a_value_field() {
+        let (ctx, theme) = context();
+        let mut v = 0.0f32;
+        let origin = std::cell::Cell::new(egui::Pos2::ZERO);
+        let height = std::cell::Cell::new(0.0);
+        let mut show = |ui: &mut Ui| {
+            crate::widgets::dialog_spacing(ui);
+            origin.set(ui.cursor().min);
+            let r = slider(ui, &theme.roles, &mut v, 0.0..=1.0, " s", false);
+            height.set(r.rect.height());
+        };
+        let mut out = ctx.run_ui(Default::default(), &mut show);
+        out.textures_delta.clear();
+        // The row is as high as the field (a dialog control), the rail inside it.
+        assert!((height.get() - style::DIALOG_CONTROL_H).abs() < 0.5, "{}", height.get());
+        click(&ctx, origin.get() + Vec2::new(90.0, height.get() / 2.0), &mut show);
+        assert!(v > 0.5, "clicking right of centre on the rail moves the value: {v}");
+    }
+
+    /// Run `frames` frames 1/60 s apart starting at `t0` with the pointer
+    /// moved to `at`; returns whether the last frame asked for a repaint.
+    fn frames(ctx: &egui::Context, t0: f64, frames: usize, at: egui::Pos2, mut f: impl FnMut(&mut Ui)) -> bool {
+        let mut repaint = false;
+        for i in 0..frames {
+            let mut input = egui::RawInput { time: Some(t0 + i as f64 / 60.0), ..Default::default() };
+            if i == 0 {
+                // Moved once: the pointer stays there (an input event repaints by itself).
+                input.events.push(egui::Event::PointerMoved(at));
+            }
+            let mut out = ctx.run_ui(input, |ui| f(ui));
+            out.textures_delta.clear();
+            repaint = out.viewport_output.values().any(|v| v.repaint_delay.is_zero());
+        }
+        repaint
+    }
+
+    /// Plain buttons fade their fill on hover (repainting while it moves),
+    /// then settle and stop repainting.
+    #[test]
+    fn buttons_fade_on_hover_and_settle() {
+        let (ctx, _) = context();
+        crate::design::set_effects(&ctx, crate::design::Effects::default());
+        let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+        let mut show = |ui: &mut Ui| rect.set(button(ui, "Open project…").rect);
+        frames(&ctx, 0.0, 3, egui::pos2(-50.0, -50.0), &mut show);
+        let at = rect.get().center();
+        assert!(frames(&ctx, 1.0, 3, at, &mut show), "fading in");
+        assert!(!frames(&ctx, 1.05, 40, at, &mut show), "a settled hover asks for no repaint");
+    }
+
+    /// A popup that opens is scaled up from 0.98 for the opening time, then
+    /// left untransformed; with Reduce animations it is never scaled.
+    #[test]
+    fn popups_pop_in_and_reduce_animations_skips_it() {
+        for reduce in [false, true] {
+            let (ctx, _) = context();
+            crate::design::set_effects(&ctx, crate::design::Effects { reduce_motion: reduce, ..Default::default() });
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("test-popup"));
+            let mut scaled = vec![];
+            for frame in 0..30 {
+                let input = egui::RawInput { time: Some(frame as f64 / 60.0), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    if frame >= 2 {
+                        egui::Area::new(layer.id).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+                            ui.label("menu");
+                        });
+                    }
+                    pop_in_layers(ui.ctx());
+                });
+                out.textures_delta.clear();
+                scaled.push(ctx.memory(|m| m.to_global.contains_key(&layer)));
+            }
+            if reduce {
+                assert!(scaled.iter().all(|s| !s), "no scaling with Reduce animations");
+            } else {
+                assert!(scaled[2], "scaled on the frame it opens");
+                assert!(!scaled[29], "untransformed once the opening is over");
+            }
+        }
+    }
+
+    /// Reduce animations also takes egui's own fades and openings to zero.
+    #[test]
+    fn reduce_animations_stops_egui_animations() {
+        let (ctx, theme) = context();
+        style::apply_look(&ctx, &theme, style::Look { reduce_motion: true, ..Default::default() });
+        assert_eq!(ctx.global_style().animation_time, 0.0);
+        style::apply_look(&ctx, &theme, style::Look::default());
+        assert_eq!(ctx.global_style().animation_time, crate::design::tokens::dur::OPEN);
     }
 }

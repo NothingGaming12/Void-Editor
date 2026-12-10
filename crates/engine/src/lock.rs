@@ -61,6 +61,19 @@ fn flock(_file: &File, _wait: bool) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Tests only: serialises the tests that fork child processes with the tests
+/// that check who holds a lock. A forked child gets a copy of every open
+/// descriptor and keeps it until its `exec` (they are close-on-exec, but the
+/// copy lives until then), and a copy shares the `flock`. So a lock released
+/// while another test is spawning a child can still look held for a moment.
+/// The editor is unaffected: one window never asks for its own lock again,
+/// and other windows are other processes.
+#[cfg(test)]
+pub(crate) fn fork_guard() -> std::sync::MutexGuard<'static, ()> {
+    static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    GUARD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +82,7 @@ mod tests {
     /// belong to the open file, not the process.
     #[test]
     fn one_holder_at_a_time_and_released_on_drop() {
+        let _forks = fork_guard();
         let p = std::env::temp_dir().join(format!("void-lock-{}/x.lock", std::process::id()));
         let a = try_lock(&p).unwrap().expect("free");
         assert!(try_lock(&p).unwrap().is_none(), "held by the first");

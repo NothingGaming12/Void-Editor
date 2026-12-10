@@ -257,6 +257,7 @@ pub fn paint(
     }
     let painter = ui.painter_at(screen);
     let roles = &theme.roles;
+    let primary = theme.primary();
     let ppp = ui.ctx().pixels_per_point();
     let stroke = Stroke::new(1.0 / ppp, roles.accent);
     let font = egui::FontId::proportional(crate::style::TEXT_MICRO);
@@ -276,10 +277,10 @@ pub fn paint(
         }
         painter.line_segment([a, b], stroke);
         if let Some(text) = label(l, canvas_px) {
-            let galley = painter.layout_no_wrap(text, font.clone(), roles.on_accent);
+            let galley = painter.layout_no_wrap(text, font.clone(), roles.text);
             let r = Rect::from_min_size(anchor, galley.size()).expand2(Vec2::new(3.0, 1.0));
-            painter.rect_filled(r, 2.0, roles.accent);
-            painter.galley(anchor, galley, roles.on_accent);
+            painter.rect_filled(r, 2.0, primary);
+            painter.galley(anchor, galley, roles.text);
         }
     }
 }

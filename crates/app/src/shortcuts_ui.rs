@@ -284,7 +284,8 @@ impl ShortcutsUi {
             }
             if editable {
                 ui.add_enabled_ui(!km.all_default(), |ui| {
-                    if ui.button("Reset all").on_hover_text("Restore every default shortcut").clicked() {
+                    if crate::widgets::button(ui, "Reset all").on_hover_text("Restore every default shortcut").clicked()
+                    {
                         self.reset_all(km);
                     }
                 });
@@ -309,7 +310,11 @@ impl ShortcutsUi {
         }
         ui.add_space(crate::style::S4);
         let query = self.query.trim().to_lowercase();
-        egui::ScrollArea::vertical().id_salt(editable).auto_shrink([false, false]).max_height(size.y).show(ui, |ui| {
+        // Never taller than the room left under the header rows (a conflict
+        // box or a message above takes some), so the window around it keeps
+        // its size.
+        let list_h = size.y.min(ui.available_height()).max(0.0);
+        egui::ScrollArea::vertical().id_salt(editable).auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
             let mut shown = 0;
             let mut group = "";
             egui::Grid::new("keys").num_columns(3).spacing([16.0, 4.0]).striped(false).show(ui, |ui| {
@@ -319,12 +324,8 @@ impl ShortcutsUi {
                     }
                     shown += 1;
                     if a.group() != group {
+                        group_title(ui, r, a.group(), group.is_empty());
                         group = a.group();
-                        ui.label(
-                            egui::RichText::new(group)
-                                .font(crate::style::semibold(crate::style::TEXT_BODY))
-                                .color(r.accent),
-                        );
                         ui.end_row();
                     }
                     self.row(ui, km, theme, a, editable, label_w);
@@ -333,17 +334,10 @@ impl ShortcutsUi {
                 let mouse: Vec<_> = MOUSE.iter().filter(|(g, w)| mouse_matches(&query, g, w)).collect();
                 if !mouse.is_empty() {
                     shown += mouse.len();
-                    ui.label(
-                        egui::RichText::new("Mouse (fixed)")
-                            .font(crate::style::semibold(crate::style::TEXT_BODY))
-                            .color(r.accent),
-                    );
+                    group_title(ui, r, "Mouse (fixed)", shown == mouse.len());
                     ui.end_row();
                     for (gesture, what) in mouse {
-                        ui.allocate_ui(Vec2::new(label_w, 0.0), |ui| {
-                            ui.set_width(label_w);
-                            ui.add(egui::Label::new(egui::RichText::new(*what).color(r.text)).wrap());
-                        });
+                        row_label(ui, r, what, label_w);
                         ui.label(
                             egui::RichText::new(*gesture)
                                 .font(crate::style::mono(crate::style::TEXT_SMALL))
@@ -388,13 +382,13 @@ impl ShortcutsUi {
                     .color(r.warning),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Keep mine on top").clicked() {
+                    if crate::widgets::button(ui, "Keep mine on top").clicked() {
                         self.finish_switch(km, Some(true));
                     }
-                    if ui.button("Use the preset only").clicked() {
+                    if crate::widgets::button(ui, "Use the preset only").clicked() {
                         self.finish_switch(km, Some(false));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::widgets::button(ui, "Cancel").clicked() {
                         self.finish_switch(km, None);
                     }
                 });
@@ -425,13 +419,13 @@ impl ShortcutsUi {
                         .color(r.text_hint),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Swap").clicked() {
+                    if crate::widgets::button(ui, "Swap").clicked() {
                         self.resolve(km, Some(Resolve::Swap));
                     }
-                    if ui.button("Replace").clicked() {
+                    if crate::widgets::button(ui, "Replace").clicked() {
                         self.resolve(km, Some(Resolve::Replace));
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::widgets::button(ui, "Cancel").clicked() {
                         self.resolve(km, None);
                     }
                 });
@@ -440,10 +434,7 @@ impl ShortcutsUi {
 
     fn row(&mut self, ui: &mut egui::Ui, km: &mut Keymap, theme: &Theme, a: Action, editable: bool, label_w: f32) {
         let r = &theme.roles;
-        ui.allocate_ui(Vec2::new(label_w, 0.0), |ui| {
-            ui.set_width(label_w);
-            ui.add(egui::Label::new(egui::RichText::new(a.label()).color(r.text)).wrap());
-        });
+        row_label(ui, r, a.label(), label_w);
         if !editable {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = crate::style::S4;
@@ -519,6 +510,26 @@ pub fn matches(query: &str, a: Action, km: &Keymap) -> bool {
 fn mouse_matches(query: &str, gesture: &str, what: &str) -> bool {
     let hay = format!("{gesture} {what} mouse").to_lowercase();
     query.split_whitespace().all(|w| hay.contains(w))
+}
+
+/// The action column of a row: one control high with the text centred, so
+/// it lines up with the key caps beside it (longer labels wrap).
+fn row_label(ui: &mut egui::Ui, r: &crate::theme::Roles, text: &str, label_w: f32) {
+    let h = ui.spacing().interact_size.y;
+    ui.allocate_ui_with_layout(Vec2::new(label_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(Vec2::new(label_w, h));
+        ui.add(egui::Label::new(egui::RichText::new(text).color(r.text)).wrap());
+    });
+}
+
+/// A group title in the key list: semibold, with room above it (none above
+/// the first), sitting on the rows it names.
+fn group_title(ui: &mut egui::Ui, r: &crate::theme::Roles, text: &str, first: bool) {
+    let h = if first { crate::style::CONTROL_H } else { crate::style::CONTROL_H + crate::style::S12 };
+    ui.allocate_ui_with_layout(Vec2::new(0.0, h), egui::Layout::left_to_right(egui::Align::Max), |ui| {
+        ui.set_min_height(h);
+        ui.label(egui::RichText::new(text).font(crate::style::semibold(crate::style::TEXT_BODY)).color(r.text));
+    });
 }
 
 /// A key cap that can be clicked; `active` while it waits for a key press.

@@ -41,9 +41,24 @@ fn key(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Key {
     (clip.picture_key(), canvas, scale.to_bits())
 }
 
-/// Rasterize a text clip (`None` for blank text).
+/// Rasterize a text clip (`None` for blank text). `scale` is picture pixels
+/// per canvas pixel: the output scale times [`void_core::text_detail`] for a
+/// scaled-up clip. A picture too large to draw at that detail is drawn
+/// coarser (halving) rather than not at all.
 pub fn render_picture(clip: &TextClip, canvas: [u32; 2], scale: f32) -> Option<Arc<TextPicture>> {
-    let r = void_text::rasterize(clip, canvas, scale)?;
+    if clip.text.trim().is_empty() {
+        return None;
+    }
+    let mut at = scale;
+    let r = loop {
+        match void_text::rasterize(clip, canvas, at) {
+            Some(r) => break r,
+            // Too large a bitmap (or nothing laid out): try coarser, down to a
+            // tenth of a canvas pixel per picture pixel.
+            None if at > 0.1 => at /= 2.0,
+            None => return None,
+        }
+    };
     Some(Arc::new(TextPicture {
         frame: Arc::new(VideoFrame::from_premultiplied_rgba(r.width, r.height, r.rgba)),
         size: r.size,
@@ -72,6 +87,7 @@ struct Job {
     key: Key,
     clip: TextClip,
     canvas: [u32; 2],
+    detail: f32,
 }
 
 struct Shared {
@@ -107,27 +123,31 @@ impl TextPictures {
         Self { shared, jobs }
     }
 
-    /// Make sure the picture for `clip` is drawn or being drawn.
-    pub fn request(&self, clip: &TextClip, canvas: [u32; 2]) {
-        let k = key(clip, canvas, 1.0);
+    /// Make sure the picture for `clip` is drawn or being drawn, `detail`
+    /// times finer than the canvas ([`void_core::text_detail`] of the clip's scale).
+    pub fn request(&self, clip: &TextClip, canvas: [u32; 2], detail: f32) {
+        let k = key(clip, canvas, detail);
         if self.shared.pictures.lock().contains(&k) {
             return;
         }
         if self.shared.pending.lock().insert(k) {
-            let _ = self.jobs.send(Job { key: k, clip: clip.clone(), canvas });
+            let _ = self.jobs.send(Job { key: k, clip: clip.clone(), canvas, detail });
         }
     }
 
     /// Draw every picture an animated or word-highlighted clip can ask for
     /// (one per letter, word or blur level), once per clip and look, so the
     /// frame that needs one finds it ready.
-    pub fn request_variants(&self, id: ClipId, clip: &TextClip, canvas: [u32; 2]) {
+    pub fn request_variants(&self, id: ClipId, clip: &TextClip, canvas: [u32; 2], detail: f32) {
         let animated = !clip.anim_in.is_none() || !clip.anim_out.is_none();
         if !animated && clip.style.highlight == void_core::Highlight::Off {
             return;
         }
-        let tag =
-            (id, clip.picture_key(), clip.words.len() + clip.anim_in.kind as usize * 64 + clip.anim_out.kind as usize);
+        let tag = (
+            id,
+            clip.picture_key() ^ detail.to_bits() as u64,
+            clip.words.len() + clip.anim_in.kind as usize * 64 + clip.anim_out.kind as usize,
+        );
         {
             let mut seen = self.shared.variants_requested.lock();
             if seen.len() > 512 {
@@ -138,15 +158,15 @@ impl TextPictures {
             }
         }
         for v in clip.variants() {
-            self.request(&v, canvas);
+            self.request(&v, canvas, detail);
         }
     }
 
     /// The picture of `clip` (a text clip with id `id`) if it's ready;
     /// otherwise the one last shown for it (the style is being edited), and
     /// the new one is requested. `None` = nothing to show (blank, or never drawn yet).
-    pub fn get(&self, id: ClipId, clip: &TextClip, canvas: [u32; 2]) -> Option<Arc<TextPicture>> {
-        let k = key(clip, canvas, 1.0);
+    pub fn get(&self, id: ClipId, clip: &TextClip, canvas: [u32; 2], detail: f32) -> Option<Arc<TextPicture>> {
+        let k = key(clip, canvas, detail);
         let hit = self.shared.pictures.lock().get(&k).cloned();
         match hit {
             Some(Some(p)) => {
@@ -162,7 +182,7 @@ impl TextPictures {
                 None
             }
             None => {
-                self.request(clip, canvas);
+                self.request(clip, canvas, detail);
                 self.shared.last.lock().get(&id).cloned()
             }
         }
@@ -184,7 +204,8 @@ fn worker(shared: Arc<Shared>, jobs: Receiver<Job>, notify: impl Fn()) {
         let started = std::time::Instant::now();
         // A panic leaves the key pending, so this one text isn't retried
         // every frame; the others keep drawing (audit bug 3).
-        let Ok(picture) = void_media::guard::catch("a text picture", || render_picture(&job.clip, job.canvas, 1.0))
+        let Ok(picture) =
+            void_media::guard::catch("a text picture", || render_picture(&job.clip, job.canvas, job.detail))
         else {
             continue;
         };

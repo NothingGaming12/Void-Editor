@@ -54,6 +54,31 @@ pub fn process_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// Pause a background child (Linux: `SIGSTOP`) so it stops competing with
+/// playback for the CPU and the GPU's video engine. A paused child still dies
+/// with us ([`die_with_parent`] sends `SIGKILL`, which a stopped process
+/// takes). Failure (the child already exited) is harmless.
+pub fn suspend_process(pid: u32) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: kill only sends a signal; a stale pid is reported as an error.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGSTOP);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid; // Windows: NtSuspendProcess (Phase 9).
+}
+
+/// Resume a child paused by [`suspend_process`] (Linux: `SIGCONT`).
+pub fn resume_process(pid: u32) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: as in `suspend_process`.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGCONT);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid; // Windows: NtResumeProcess (Phase 9).
+}
+
 /// Background work: lower the calling thread's CPU priority (Linux:
 /// per-thread nice 10). Failure is harmless.
 pub fn lower_thread_priority() {
@@ -68,6 +93,30 @@ pub fn lower_thread_priority() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_suspended_child_stops_until_resumed() {
+        let state = |pid: u32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            // The state letter follows the parenthesised command name.
+            stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
+        };
+        let wait_for = |pid: u32, want: char| {
+            (0..200).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                state(pid) == Some(want)
+            })
+        };
+        let mut child = Command::new("sleep").arg("5").spawn().expect("spawn sleep");
+        let pid = child.id();
+        suspend_process(pid);
+        assert!(wait_for(pid, 'T'), "stopped");
+        resume_process(pid);
+        assert!(wait_for(pid, 'S'), "running (sleeping) again");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 
     #[test]
     fn own_process_is_alive() {

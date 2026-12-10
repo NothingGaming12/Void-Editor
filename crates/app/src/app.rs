@@ -203,6 +203,7 @@ impl EditorApp {
             gpu_info,
             effects_override: Default::default(),
             bench_ui: None,
+            props_width: None,
         };
         let mut app = Self {
             theme,
@@ -397,6 +398,10 @@ impl EditorApp {
 }
 
 impl eframe::App for EditorApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::screenshot::input(self, raw_input);
+    }
+
     fn on_exit(&mut self) {
         // Closing was confirmed (saved, discarded, or nothing to save): the
         // autosave isn't needed for recovery.
@@ -419,6 +424,13 @@ impl eframe::App for EditorApp {
         // The design effects in force this frame (settings, then command-line overrides).
         let effects = self.launch.effects_override.apply(self.settings.effects());
         crate::design::set_effects(&ctx, effects);
+        // Shadows follow the effects quality (`--effects` included); a compare while unchanged.
+        let look = crate::style::Look {
+            quality: effects.quality,
+            reduce_motion: effects.reduce_motion,
+            ..self.settings.look()
+        };
+        crate::style::ensure_look(&ctx, &self.theme, look);
         if let Some(b) = &mut self.launch.bench {
             b.effects = effects;
             b.icons = Some(crate::icons::cache::stats(&ctx));
@@ -467,6 +479,9 @@ impl eframe::App for EditorApp {
             None => {}
         }
         self.jobs.thumbs.ingest(&ctx, &self.jobs.thumb_worker);
+        // Proxy builds wait while playback runs (they share the GPU's video
+        // engine with the playback decoder).
+        self.jobs.proxies.set_playing(self.player.is_playing());
         // Hand newly ready proxies to the player.
         let changes = self.jobs.proxies.changes();
         if self.jobs.proxy_changes != Some(changes) {
@@ -653,11 +668,13 @@ impl eframe::App for EditorApp {
             .default_size(240.0)
             .frame(side)
             .show(ui, |ui| panels::media_list(self, ui));
-        let properties = egui::Panel::right("properties")
-            .resizable(true)
-            .default_size(250.0)
-            .frame(side)
-            .show(ui, |ui| panels::properties(self, ui));
+        let mut properties =
+            egui::Panel::right("properties").resizable(true).default_size(250.0).min_size(crate::style::PROPS_MIN_W);
+        if let Some(w) = self.launch.props_width {
+            // As if dragged to `w`: content that can't shrink still widens it.
+            properties = properties.default_size(w);
+        }
+        let properties = properties.frame(side).show(ui, |ui| panels::properties(self, ui));
         let preview = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
             .show(ui, |ui| self.preview(ui));
@@ -665,6 +682,9 @@ impl eframe::App for EditorApp {
         self.windows.onboarding.rects.media = Some(media.response.rect);
         self.windows.onboarding.rects.properties = Some(properties.response.rect);
         self.windows.onboarding.rects.preview = Some(preview.response.rect);
+
+        crate::widgets::focus_ring(&ctx, &self.theme);
+        crate::widgets::pop_in_layers(&ctx);
 
         let continuous = self.player.is_playing() || self.launch.bench.is_some();
         self.preview.ui_frames.end_frame(frame_start, continuous);

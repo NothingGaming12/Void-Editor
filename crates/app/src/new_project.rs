@@ -225,32 +225,30 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ui.label(RichText::new("Folder").color(r.text_hint));
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(220.0));
-                    browse = ui.button("Browse…").clicked();
+                    browse = crate::widgets::button(ui, "Browse…").clicked();
                 });
                 ui.end_row();
             }
             ui.label(RichText::new("Resolution").color(r.text_hint));
-            ui.vertical(|ui| {
+            // The size fields always sit on the same row (showing the preset's
+            // size until Custom is picked), so choosing Custom never makes the
+            // dialog taller.
+            ui.horizontal(|ui| {
                 let label = RESOLUTIONS.get(d.res).map_or("Custom", |r| r.0);
-                crate::widgets::combo("np-res").width(300.0).selected_text(label).show_ui(ui, |ui| {
+                crate::widgets::combo("np-res").width(150.0).selected_text(label).show_ui(ui, |ui| {
                     for (i, (name, _, _)) in RESOLUTIONS.iter().enumerate() {
                         ui.selectable_value(&mut d.res, i, *name);
                     }
                     ui.selectable_value(&mut d.res, RESOLUTIONS.len(), "Custom");
                 });
-                if d.res == RESOLUTIONS.len() {
-                    ui.horizontal(|ui| {
-                        crate::widgets::field(
-                            ui,
-                            egui::DragValue::new(&mut d.custom[0]).range(16..=8192).suffix(" px"),
-                        );
-                        ui.label("×");
-                        crate::widgets::field(
-                            ui,
-                            egui::DragValue::new(&mut d.custom[1]).range(16..=8192).suffix(" px"),
-                        );
-                    });
-                }
+                let custom = d.res == RESOLUTIONS.len();
+                let mut preset = RESOLUTIONS.get(d.res).map_or([0, 0], |r| [r.1, r.2]);
+                let size = if custom { &mut d.custom } else { &mut preset };
+                ui.add_enabled_ui(custom, |ui| {
+                    crate::widgets::field(ui, egui::DragValue::new(&mut size[0]).range(16..=8192).suffix(" px"));
+                    ui.label("×");
+                    crate::widgets::field(ui, egui::DragValue::new(&mut size[1]).range(16..=8192).suffix(" px"));
+                });
             });
             ui.end_row();
             ui.label(RichText::new("Frame rate").color(r.text_hint));
@@ -294,14 +292,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(RichText::new(e).color(r.danger));
         }
         if let Some(p) = d.exists.clone()
-            && ui.button("Open the existing project").clicked()
+            && crate::widgets::button(ui, "Open the existing project").clicked()
         {
             open_existing = Some(p);
         }
         crate::widgets::dialog_footer(ui, &theme, |ui| {
             let label = if d.mode == Mode::New { "Create" } else { "Apply" };
             create = crate::widgets::primary_button(ui, &theme, label).clicked();
-            cancel = ui.button("Cancel").clicked();
+            cancel = crate::widgets::button(ui, "Cancel").clicked();
         });
     });
     if modal.should_close() {

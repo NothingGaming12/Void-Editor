@@ -146,7 +146,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 button.request_focus();
             }
             go = button.clicked();
-            close = ui.button("Cancel").clicked();
+            close = crate::widgets::button(ui, "Cancel").clicked();
         });
     });
     if modal.should_close() {
