@@ -397,6 +397,10 @@ impl EditorApp {
 }
 
 impl eframe::App for EditorApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::screenshot::input(self, raw_input);
+    }
+
     fn on_exit(&mut self) {
         // Closing was confirmed (saved, discarded, or nothing to save): the
         // autosave isn't needed for recovery.

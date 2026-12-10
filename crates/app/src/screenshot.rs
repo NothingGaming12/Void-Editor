@@ -16,7 +16,10 @@ pub struct Shot {
     /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window),
-    /// `properties` (the first clip selected: the properties card).
+    /// `properties` (the first clip selected: the properties card),
+    /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
+    /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
+    /// keyboard focus rings), `hover-toolbar` (the pointer over a tool bar button).
     pub ui: String,
     frame: u32,
     requested: bool,
@@ -38,9 +41,9 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     if frame == 3 {
         match ui.as_str() {
             "new-project" => app.open_new_project_dialog(),
-            "export" | "export-advanced" | "export-back" => {
+            "export" | "export-advanced" | "export-back" | "export-focus" => {
                 app.export.dialog.open = true;
-                app.export.dialog.simple = ui == "export";
+                app.export.dialog.simple = matches!(ui.as_str(), "export" | "export-focus");
             }
             "export-dual" => {
                 app.export.dialog.open = true;
@@ -193,5 +196,49 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             done.send_viewport_cmd(egui::ViewportCommand::Close);
             done.request_repaint();
         })));
+    }
+}
+
+/// Synthetic input for the targets that show a menu, a hover or keyboard
+/// focus (`raw_input_hook`, before each frame of a screenshot run): a click or
+/// key presses at a fixed frame, at a place taken from the last frame's layout.
+pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
+    let Some(shot) = app.launch.screenshot.as_ref() else { return };
+    let frame = shot.frame + 1; // the frame `raw` is for
+    let rects = &app.windows.onboarding.rects;
+    let point = match shot.ui.as_str() {
+        "menu-file" => Some((egui::pos2(20.0, 14.0), egui::PointerButton::Primary)),
+        "media-menu" => rects.media.map(|r| (r.left_top() + egui::vec2(60.0, 60.0), egui::PointerButton::Secondary)),
+        "track-menu" => {
+            rects.timeline.map(|r| (egui::pos2(r.left() + 40.0, r.top() + 110.0), egui::PointerButton::Secondary))
+        }
+        "hover-toolbar" => {
+            rects.timeline.map(|r| (r.left_top() + egui::vec2(43.0, -16.0), egui::PointerButton::Middle))
+        }
+        _ => None,
+    };
+    if let Some((at, button)) = point {
+        if frame == SETTLE_FRAMES - 14 {
+            raw.events.push(egui::Event::PointerMoved(at));
+        }
+        // Press and release on separate frames, like a real click. A middle
+        // "click" only hovers (nothing in the bars reacts to it).
+        let step = frame.wrapping_sub(SETTLE_FRAMES - 12);
+        if step < 2 && button != egui::PointerButton::Middle {
+            let pressed = step == 0;
+            raw.events.push(egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() });
+        }
+    }
+    if shot.ui == "export-focus" && (SETTLE_FRAMES - 16..SETTLE_FRAMES - 10).contains(&frame) {
+        // Keyboard focus moves only in a focused window (the shot's window may not have it).
+        raw.focused = true;
+        let pressed = frame % 2 == 0;
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        });
     }
 }
