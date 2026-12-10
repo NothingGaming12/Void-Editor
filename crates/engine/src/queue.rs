@@ -669,6 +669,7 @@ mod tests {
     /// load, run or overwrite the first one's jobs, and says why.
     #[test]
     fn a_second_window_does_not_share_the_queue() {
+        let _forks = crate::lock::fork_guard();
         let dir = std::env::temp_dir().join(format!("void-queue-two-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut first = RenderQueue::open(&dir);

@@ -57,3 +57,6 @@ Phase 2 and 3 design plus the cut-heavy stutter fix. Moved verbatim out of CLAUD
 - Remaining decode max (~60–70 ms) is single heavy software frames on the 440 Mbit/s section. The queue absorbs them.
 - Every test clip alone (`--bench-play 15`): LATE 0, queue min 32–33, 0 underruns, decode max 8–29 ms, 0 decoder switches (they stay on hardware).
 - The bench's `decode max` in `--bench-log` runs covers only the last second (the per-second log resets it). Read the per-second column there.
+
+## Release frame flash (design-restyle-1 bug batch, PR #63)
+- On the frame a drag ends, `gesture::release` used to *take* `live.preview` before returning the `TimelineAction::Edit`. That frame then drew `base` (the project before the edit), and the app applied the edit only after `show` returned, so the item flashed at its old place for one frame. It was pre-existing on main. The release now clones the preview, which is cheap because the big lists are shared copy-on-write, and the preview keeps being drawn until the edit is applied. Test: `gesture_tests/release.rs` drives clip move, trim, zoom/blur move and shake resize through release frame by frame, app-style (draw, then apply), and asserts that no frame draws the old position. It uses a test-only `drawn` trace in `TimelineView`.

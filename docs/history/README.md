@@ -9,18 +9,18 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 | [architecture-and-keys.md](architecture-and-keys.md) | the original architecture table, full crate/module map, build commands, supported FFmpeg versions (the 9.1 move), every default key and timeline mouse gesture, the `EditorApp` field groups and action handlers (R9), the timeline module split (R7), moves that clamp instead of snapping back (fix-move-clamp) |
 | [benchmarks-early.md](benchmarks-early.md) | Phase 0-2 numbers, the VAAPI bitrate ceiling, the adaptive decoder policy, catch-up |
 | [color-pipeline.md](color-pipeline.md) | anything about YUV to RGB, tags, output formats ("too dark" bug) |
-| [timeline-and-playback.md](timeline-and-playback.md) | the video worker, scrub logic, frame cache, edit ops, links, ripple, undo, cut-heavy playback, pre-roll |
+| [timeline-and-playback.md](timeline-and-playback.md) | the video worker, scrub logic, frame cache, edit ops, links, ripple, undo, cut-heavy playback, pre-roll, the drag release-frame flash |
 | [proxies.md](proxies.md) | proxy format, generation, cache keys, playback source policy |
 | [audio.md](audio.md) | mixer, waveforms, meter, bleep, text to speech, sound browser, silence removal |
 | [export.md](export.md) | export pipeline, dialog, encoders, render queue, dual export, size limit fitting, the `export/` module split (R8) |
-| [projects-and-media.md](projects-and-media.md) | the `.void` format and migrations, autosave, relink, media types, stills, onboarding, update check, reports, load robustness, runtime safety (worker panics, cache limits and in-use files, locks between windows), undo snapshots sharing structure (R10) |
+| [projects-and-media.md](projects-and-media.md) | the `.void` format and migrations, autosave, relink, media types, stills, onboarding, update check, reports, load robustness, runtime safety (worker panics, cache limits and in-use files, locks between windows, the lock-test fork guard), undo snapshots sharing structure (R10) |
 | [layers-and-crop.md](layers-and-crop.md) | multi-track compositing, transforms, tracks, crop |
 | [speed-and-reverse.md](speed-and-reverse.md) | clip speed, speed ramps, reversed clips |
-| [text-and-captions.md](text-and-captions.md) | text clips, rasterizer, whisper captions, text animations, caption styles |
+| [text-and-captions.md](text-and-captions.md) | text clips, rasterizer, whisper captions, text animations, caption styles, the text raster-size rule and effect on/off rules |
 | [effects.md](effects.md) | zoom lane, camera follow, blur and black box, chroma key, vignette/glow/shake, colour grading and LUTs, blurred background fill, shapes, the shared block code (`Block` trait, R6) |
 | [transitions.md](transitions.md) | cut transitions, the A/B resolver, edge fades |
 | [small-tools.md](small-tools.md) | markers, freeze frame, frame to PNG, undo history window |
 | [hardware-backends.md](hardware-backends.md) | VAAPI / NVIDIA / software layer, detection, fallbacks |
-| [ui.md](ui.md) | theme, style, widgets, icons, shortcuts window, keyboard presets, guides, Preferences, UI fix rounds, design system foundation (tokens, motion, icon system; the dropped glass direction) |
+| [ui.md](ui.md) | theme, style, widgets, icons, shortcuts window, keyboard presets, guides, Preferences, UI fix rounds, design system foundation (tokens, motion, icon system; the dropped glass direction), the properties Effects grid and panel minimum |
 
 Related design docs: [../camera-follow-design.md](../camera-follow-design.md), [../keymap-presets.md](../keymap-presets.md). Audits: [../audit-bugs.md](../audit-bugs.md), [../audit-code.md](../audit-code.md).

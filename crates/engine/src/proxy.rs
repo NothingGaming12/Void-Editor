@@ -985,6 +985,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn held_children_pause_while_playing_and_resume_after() {
+        // It forks, so no lock test may run beside it (see `fork_guard`).
+        let _forks = crate::lock::fork_guard();
         let state = |pid: u32| {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
             stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
