@@ -13,6 +13,7 @@ pub mod guard;
 pub mod hwaccel;
 pub mod probe;
 pub mod process;
+pub mod tools;
 
 pub use audio::{AudioChunk, AudioDecoder};
 pub use decode::{DecodedFrame, VideoDecoder};

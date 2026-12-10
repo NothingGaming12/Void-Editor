@@ -425,7 +425,7 @@ pub(crate) fn adopt_cached(dir: &Path, name: &str, suffix: &str, legacy: Option<
 /// parameters). Shared by every derived-media cache (proxies, waveform
 /// peaks). Content-based, so moving or renaming a source keeps its caches.
 pub(crate) fn cache_key(source: &Path, extra: &[&[u8]]) -> Result<(String, u64)> {
-    let canonical = source.canonicalize().with_context(|| format!("{}", source.display()))?;
+    let canonical = void_core::file::canonical(source).with_context(|| format!("{}", source.display()))?;
     let fp = fingerprint(&canonical)?;
     let mut h = Fnv64::new();
     h.write(b"content");
@@ -718,7 +718,7 @@ fn build(job: &Job, cache_dir: &Path, hold: &Hold, stop: &dyn Fn() -> bool, prog
             .map(|s| format!("file '{}'\n", s.out.display().to_string().replace('\'', "'\\''")))
             .collect();
         std::fs::write(&list, body)?;
-        let status = Command::new("ffmpeg")
+        let status = void_media::process::command(void_media::tools::ffmpeg())
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
             .arg(&list)
             .args(["-c", "copy", "-movflags", "+faststart"])
@@ -791,7 +791,7 @@ fn segment_command(
     encode: Backend,
 ) -> Command {
     // Low CPU and idle I/O priority: playback always wins.
-    let mut cmd = background_command("ffmpeg");
+    let mut cmd = background_command(void_media::tools::ffmpeg());
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd.args(["-progress", "pipe:1", "-nostats"]);
     let dec = hw::backend(decode);
@@ -905,6 +905,7 @@ pub(crate) fn remove_build_leftovers(final_path: &Path) {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     fn tags() -> void_media::ColorTags {
         void_media::ColorTags {
             matrix: "bt709".into(),
@@ -918,6 +919,8 @@ mod tests {
     /// VAAPI and software segments are the commands the engine ran before
     /// the backend layer, written out from that code; NVIDIA decodes to
     /// system memory and encodes with NVENC.
+    /// Linux command lines (`nice`/`ionice`, VAAPI render node), pinned byte for byte.
+    #[cfg(target_os = "linux")]
     #[test]
     fn segment_commands_per_backend() {
         let seg =

@@ -32,6 +32,11 @@ pub struct VideoStreamInfo {
     pub bit_rate: u64,
     /// Colour tags as FFmpeg names them ("bt709", "tv", "left", ...; "unknown" if untagged).
     pub color: ColorTags,
+    /// Seconds from the container's start (its earliest stream) to this
+    /// stream's first frame; 0 when they start together or it can't be told.
+    /// The `ffmpeg` program seeks and times frames from the container's
+    /// start, the editor from the stream's own.
+    pub start_offset: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,6 +79,8 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
     let input = format::input(path).with_context(|| format!("opening {}", path.display()))?;
     let duration = Time::from_pts(input.duration().max(0), Rational::new(1, ffmpeg_next::ffi::AV_TIME_BASE as i64));
 
+    // SAFETY: a plain field of the open context.
+    let input_start = unsafe { (*input.as_ptr()).start_time };
     let mut streams = Vec::new();
     for stream in input.streams() {
         let params = stream.parameters();
@@ -106,6 +113,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     frame_count,
                     bit_rate: if raw.bit_rate > 0 { raw.bit_rate as u64 } else { input.bit_rate().max(0) as u64 },
                     color: color_tags(raw),
+                    start_offset: start_offset(stream.start_time(), stream.time_base(), input_start),
                 }));
             }
             media::Type::Audio => {
@@ -123,6 +131,17 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         }
     }
     Ok(MediaInfo { duration, streams })
+}
+
+/// A stream's start relative to the container's (`AV_TIME_BASE` units), in
+/// seconds; 0 when either is unknown.
+fn start_offset(stream_start: i64, tb: ffmpeg_next::Rational, input_start: i64) -> f64 {
+    let none = ffmpeg_next::ffi::AV_NOPTS_VALUE;
+    if stream_start == none || input_start == none || tb.denominator() == 0 {
+        return 0.0;
+    }
+    let s = stream_start as f64 * tb.numerator() as f64 / tb.denominator() as f64;
+    (s - input_start as f64 / ffmpeg_next::ffi::AV_TIME_BASE as f64).max(0.0)
 }
 
 fn color_tags(p: &ffmpeg_next::ffi::AVCodecParameters) -> ColorTags {

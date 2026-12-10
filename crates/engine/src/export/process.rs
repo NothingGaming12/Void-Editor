@@ -200,7 +200,7 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, b
     let be = hw::backend(backend);
     let (w, h, fps) = (s.preset.width, s.preset.height, s.preset.fps);
     let kbps = s.bitrate_kbps;
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = void_media::process::command(void_media::tools::ffmpeg());
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd.args(be.device_args());
     // Video from our pipe: NV12 already BT.709 limited range.

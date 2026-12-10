@@ -12,7 +12,7 @@ use crate::app::EditorApp;
 use egui::RichText;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 
 /// The executable name.
@@ -78,7 +78,7 @@ pub fn arguments(voice: &str, speed: u32, pitch: u32, wav: Option<&Path>) -> Vec
 
 /// Whether `espeak-ng` can be run.
 pub fn installed() -> bool {
-    Command::new(ESPEAK)
+    void_media::process::command(ESPEAK)
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -88,7 +88,7 @@ pub fn installed() -> bool {
 
 /// The installed voices (empty if the program can't be run).
 pub fn list_voices() -> Vec<Voice> {
-    match Command::new(ESPEAK).arg("--voices").output() {
+    match void_media::process::command(ESPEAK).arg("--voices").output() {
         Ok(o) if o.status.success() => parse_voices(&String::from_utf8_lossy(&o.stdout)),
         _ => vec![],
     }
@@ -96,7 +96,7 @@ pub fn list_voices() -> Vec<Voice> {
 
 /// Start espeak-ng with `text` on stdin. Playback (no `wav`) is the preview.
 fn spawn(text: &str, voice: &str, speed: u32, pitch: u32, wav: Option<&Path>) -> std::io::Result<Child> {
-    let mut child = Command::new(ESPEAK)
+    let mut child = void_media::process::command(ESPEAK)
         .args(arguments(voice, speed, pitch, wav))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

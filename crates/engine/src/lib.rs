@@ -169,7 +169,7 @@ pub fn probe_source_noted(path: &Path) -> Result<(Source, Option<String>)> {
         .collect();
     let name = path.file_name().context("no file name")?.to_string_lossy().into_owned();
     // Absolute, so the project can store it relative to its own file later.
-    let path = path.canonicalize().with_context(|| format!("{}", path.display()))?;
+    let path = void_core::file::canonical(path).with_context(|| format!("{}", path.display()))?;
     let fingerprint = Some(fingerprint(&path)?);
     Ok((Source { id: 0, path, name, duration, video, audio, fingerprint }, note))
 }

@@ -9,6 +9,10 @@
 //!   [--screenshot PATH.ppm [--screenshot-ui WHAT] [--screenshot-size WxH]] [--zoom F]  (see `screenshot`)
 //! Files given on the command line are imported and appended to the timeline.
 
+// Windows release builds open no console window; `main` attaches to the
+// parent terminal's console when there is one.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod actions;
 mod app;
 mod bench;
@@ -77,6 +81,7 @@ use std::path::PathBuf;
 use void_media::HwAccel;
 
 fn main() -> Result<()> {
+    void_media::process::attach_parent_console();
     // The logger also keeps the last lines for bug reports; the hook writes a crash report (never sent).
     report::init_logging();
     crash::install();

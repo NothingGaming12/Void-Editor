@@ -672,7 +672,7 @@ pub struct AboutInfo {
 }
 
 fn gather_about() -> AboutInfo {
-    let cli = std::process::Command::new("ffmpeg")
+    let cli = void_media::process::command(void_media::tools::ffmpeg())
         .args(["-hide_banner", "-version"])
         .output()
         .ok()

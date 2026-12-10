@@ -277,6 +277,7 @@ mod tests {
     /// The real hook, in a child process: it writes the file, then the
     /// process exits with the panic code and no abort or hang.
     #[test]
+    #[cfg_attr(windows, ignore = "redirects data with XDG_DATA_HOME, which Windows ignores (W4 adds VOID_DATA_DIR)")]
     fn the_panic_hook_writes_a_file_and_the_process_ends_normally() {
         if std::env::var("VOID_CRASH_CHILD").is_ok() {
             report::init_logging();

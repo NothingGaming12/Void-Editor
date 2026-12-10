@@ -1,7 +1,7 @@
 //! Advisory file locks between running copies of the editor (audit bug 9).
 //!
 //! The render queue folder and the export registry are shared by every
-//! window on the machine. A lock (`flock` on Unix) makes one window own the
+//! window on the machine. A lock (`flock` on Unix, `LockFileEx` on Windows) makes one window own the
 //! queue and serializes the registry's read-modify-write. The kernel drops
 //! a lock when its process ends, so a crash never leaves a stale one.
 
@@ -55,8 +55,24 @@ fn flock(file: &File, wait: bool) -> std::io::Result<bool> {
     }
 }
 
-/// Windows (later): `LockFileEx`. Until then every lock is granted.
-#[cfg(not(unix))]
+/// Exclusive lock through std (`LockFileEx` on Windows); `Ok(false)` if
+/// `wait` is off and someone holds it. Like `flock`, a lock belongs to the
+/// open handle and goes away when the handle closes or the process ends.
+#[cfg(windows)]
+fn flock(file: &File, wait: bool) -> std::io::Result<bool> {
+    if wait {
+        file.lock()?;
+        return Ok(true);
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Other systems: every lock is granted.
+#[cfg(not(any(unix, windows)))]
 fn flock(_file: &File, _wait: bool) -> std::io::Result<bool> {
     Ok(true)
 }

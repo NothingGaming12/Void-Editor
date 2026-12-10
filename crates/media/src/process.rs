@@ -6,21 +6,47 @@
 //! port adds its own `cfg` implementations here (job objects, priority
 //! classes, `OpenProcess`) and no call site changes.
 
+use std::ffi::OsStr;
 use std::process::Command;
+
+/// `CREATE_NO_WINDOW`: a console child of a GUI app opens no console window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A command for any child the editor runs. Linux: plain `Command::new`.
+/// Windows: no console window flashes up (the app is a GUI-subsystem exe).
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 /// A command for a low-priority background child (`program` runs with low CPU
 /// and idle I/O priority: playback always wins). The caller adds the
-/// arguments. Linux: `nice -n 15 ionice -c 3 <program>`.
-pub fn background_command(program: &str) -> Command {
+/// arguments. Linux: `nice -n 15 ionice -c 3 <program>`. Windows:
+/// `IDLE_PRIORITY_CLASS`, no console window.
+pub fn background_command(program: impl AsRef<OsStr>) -> Command {
     #[cfg(target_os = "linux")]
     {
         let mut cmd = Command::new("nice");
-        cmd.args(["-n", "15", "ionice", "-c", "3", program]);
+        cmd.args(["-n", "15", "ionice", "-c", "3"]).arg(program);
         cmd
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // Windows: start with BELOW_NORMAL / IDLE priority classes (Phase 9).
+        use std::os::windows::process::CommandExt;
+        const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
+        cmd
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
         Command::new(program)
     }
 }
@@ -42,16 +68,35 @@ pub fn die_with_parent(cmd: &mut Command) {
     }
 }
 
-/// Make a child process die with us (not implemented off Linux).
+/// Make a child process die with us (not implemented off Linux; Windows gets
+/// a Job Object in slice W3 of docs/windows-port.md).
 #[cfg(not(target_os = "linux"))]
-pub fn die_with_parent(_cmd: &mut Command) {
-    // Windows: use a job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (Phase 9).
-}
+pub fn die_with_parent(_cmd: &mut Command) {}
 
-/// Whether a process with this id exists. Linux: `/proc/<pid>`. Off Linux
-/// nothing can be told yet, so this says `false` (Windows: `OpenProcess`).
+/// Whether a process with this id exists. Linux: `/proc/<pid>`. Windows:
+/// `OpenProcess` + `GetExitCodeProcess` (a pid we may not open, such as
+/// another user's, counts as alive: the safe answer for every caller).
+#[cfg(not(windows))]
 pub fn process_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Whether a process with this id exists (see the non-Windows twin).
+#[cfg(windows)]
+pub fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain Win32 calls on a handle we own and close.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        !ok || code == STILL_ACTIVE as u32
+    }
 }
 
 /// Pause a background child (Linux: `SIGSTOP`) so it stops competing with
@@ -77,6 +122,24 @@ pub fn resume_process(pid: u32) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = pid; // Windows: NtResumeProcess (Phase 9).
+}
+
+/// Windows release builds are GUI-subsystem exes (no console window opens
+/// with the editor). When started from a terminal, borrow that terminal's
+/// console so `--help`, `--bench-play` and the log still print. Call first
+/// thing in `main`. Elsewhere this does nothing.
+pub fn attach_parent_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow};
+        // SAFETY: plain Win32 calls; failure (no parent console, or one
+        // already attached as in debug builds) is harmless.
+        unsafe {
+            if GetConsoleWindow().is_null() {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+    }
 }
 
 /// Background work: lower the calling thread's CPU priority (Linux:
@@ -121,6 +184,17 @@ mod tests {
     #[test]
     fn own_process_is_alive() {
         assert!(process_alive(std::process::id()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_exited_child_is_not_alive() {
+        let mut child = command("cmd").args(["/C", "exit 0"]).spawn().expect("spawn cmd");
+        let pid = child.id();
+        // While we hold the child's handle its pid can't be reused, and an
+        // exited process answers with its exit code, not STILL_ACTIVE.
+        child.wait().unwrap();
+        assert!(!process_alive(pid));
     }
 
     #[cfg(target_os = "linux")]

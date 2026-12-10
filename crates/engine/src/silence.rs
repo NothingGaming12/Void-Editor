@@ -18,7 +18,7 @@
 //!
 //! Applying the cuts is `Project::ripple_cut`.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -327,19 +327,31 @@ impl SilenceJob {
             "silence",
             "the silence analysis",
             move || {
+                log::info!("silence analysis: {} piece(s)", pieces.len());
+                let t0 = std::time::Instant::now();
                 let outcome = run(pieces, &p, &c);
                 let mut g = p.lock();
                 match outcome {
                     Ok(a) => {
+                        log::info!("silence analysis done in {:.2} s", t0.elapsed().as_secs_f64());
                         g.fraction = 1.0;
                         g.state = State::Done;
                         *r.lock() = Some(a);
                     }
-                    Err(e) if e.is::<CancelledError>() => g.state = State::Cancelled,
-                    Err(e) => g.state = State::Failed(format!("{e:#}")),
+                    Err(e) if e.is::<CancelledError>() => {
+                        log::info!("silence analysis cancelled");
+                        g.state = State::Cancelled;
+                    }
+                    Err(e) => {
+                        log::warn!("silence analysis failed: {e:#}");
+                        g.state = State::Failed(format!("{e:#}"));
+                    }
                 }
             },
-            move |e| p2.lock().state = State::Failed(e.to_string()),
+            move |e| {
+                log::error!("silence analysis panicked: {e}");
+                p2.lock().state = State::Failed(e.to_string());
+            },
         )
         .expect("spawn silence thread");
         SilenceJob { progress, cancel, result }
@@ -488,7 +500,8 @@ fn run(pieces: Vec<Piece>, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicB
         let (p, offset) = (progress.clone(), done);
         let env = decode_envelope(&span.path, span.stream, span.lo, span.hi, cancel, |at| {
             p.lock().fraction = (((offset + (at - span.lo).max(0.0)) / total) as f32).clamp(0.0, 0.999);
-        })?;
+        })
+        .with_context(|| format!("{} (audio stream {})", span.path.display(), span.stream))?;
         for &i in &span.pieces {
             envelopes[i] = env.slice(pieces[i].source_range.0, pieces[i].source_range.1);
         }

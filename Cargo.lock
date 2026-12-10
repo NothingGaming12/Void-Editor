@@ -3532,6 +3532,7 @@ dependencies = [
  "void-render",
  "void-text",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3546,6 +3547,7 @@ dependencies = [
  "ron",
  "serde",
  "void-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

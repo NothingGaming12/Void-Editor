@@ -92,7 +92,7 @@ impl Transcriber {
         if cancel.load(Ordering::SeqCst) {
             return Err(Cancelled.into());
         }
-        result.map_err(|e| anyhow!("whisper failed: {e}"))?;
+        result.map_err(|e| anyhow!("{}", failure(&e)))?;
         let mut words = vec![];
         for seg in state.as_iter() {
             let text = seg.to_str_lossy().map_err(|e| anyhow!("whisper: {e}"))?;
@@ -104,6 +104,20 @@ impl Transcriber {
             ));
         }
         Ok(words)
+    }
+}
+
+/// What to tell the user when `whisper_full` fails (its codes are bare numbers).
+fn failure(e: &whisper_rs::WhisperError) -> String {
+    use whisper_rs::WhisperError::{FailedToDecode, FailedToEncode, GenericError};
+    match e {
+        GenericError(-6) | FailedToEncode => "whisper's encoder failed on this audio (whisper error -6). Try again, \
+                             or try the processor or another model"
+            .into(),
+        GenericError(-7) | GenericError(-8) | FailedToDecode => {
+            format!("whisper's decoder failed on this audio ({e}). Try again, or try another model")
+        }
+        e => format!("whisper failed: {e}"),
     }
 }
 
@@ -134,6 +148,14 @@ pub fn split_segment(text: &str, start: f64, end: f64) -> Vec<Word> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_read_as_sentences() {
+        let t = failure(&whisper_rs::WhisperError::GenericError(-6));
+        assert!(t.contains("encoder failed") && t.contains("-6"), "{t}");
+        assert!(failure(&whisper_rs::WhisperError::FailedToEncode).contains("encoder failed"));
+        assert!(failure(&whisper_rs::WhisperError::NoSamples).starts_with("whisper failed"));
+    }
 
     #[test]
     fn segments_become_words() {

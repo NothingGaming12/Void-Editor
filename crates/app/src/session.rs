@@ -246,7 +246,7 @@ impl Session {
     }
 
     fn add_recent(&mut self, path: &Path) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = void_core::file::canonical(path).unwrap_or_else(|_| path.to_path_buf());
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path);
         // Keep the full list: lowering the setting only shows fewer.
@@ -621,7 +621,7 @@ impl EditorApp {
 
     /// Point a source at a new file (relink). An undoable edit.
     pub fn relink_source(&mut self, source: SourceId, path: &Path) -> Result<bool, String> {
-        let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = void_core::file::canonical(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let fp = void_engine::fingerprint(&path).map_err(|e| format!("{e:#}"))?;
         let expected: Option<Fingerprint> = self.project.source(source).and_then(|s| s.fingerprint);
         let same = expected.is_none_or(|e| e.same_content(&fp));

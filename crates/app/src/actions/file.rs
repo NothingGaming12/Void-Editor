@@ -105,8 +105,9 @@ impl EditorApp {
     /// audio track at or above the `audio_min`-th with room (a file already in
     /// the project is reused): one undo step, "Add sound".
     pub(crate) fn place_sound(&mut self, path: &Path, at: Time, audio_min: usize) {
-        let existing =
-            path.canonicalize().ok().and_then(|c| self.project.sources.iter().find(|s| s.path == c).map(|s| s.id));
+        let existing = void_core::file::canonical(path)
+            .ok()
+            .and_then(|c| self.project.sources.iter().find(|s| s.path == c).map(|s| s.id));
         let src = match existing {
             Some(_) => None,
             None => match void_engine::probe_source(path) {

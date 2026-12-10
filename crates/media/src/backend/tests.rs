@@ -1,3 +1,6 @@
+// Some helpers serve only the Linux-gated (VAAPI) tests below.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use super::detect::*;
 use super::*;
 use std::sync::atomic::AtomicUsize;
