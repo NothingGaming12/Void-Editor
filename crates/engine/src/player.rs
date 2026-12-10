@@ -69,6 +69,23 @@ pub struct PlayerStats {
     /// Worst time to mix one ~21 ms audio chunk (ms). The output queue holds
     /// ~150 ms, so spikes near that cause underruns.
     pub mixer_max_ms: f64,
+    /// The first [`LATE_LOG`] late frames since the stats were reset: when
+    /// and how late (to tell a start-up burst from a periodic hiccup).
+    pub late_frames: Vec<LateFrame>,
+}
+
+/// Late frames remembered in [`PlayerStats::late_frames`].
+pub const LATE_LOG: usize = 32;
+
+/// One frame shown late (see [`PlayerStats::late`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LateFrame {
+    /// Wall time since playback started (the first frame was due), ms.
+    pub after_start_ms: f64,
+    /// How far behind the clock the frame was when shown, ms.
+    pub behind_ms: f64,
+    /// Frames queued ahead (fewest over the layers) when it was shown.
+    pub queued: usize,
 }
 
 struct Audio {
@@ -853,6 +870,14 @@ impl Player {
             }
             if late {
                 self.stats.late += 1;
+                if self.stats.late_frames.len() < LATE_LOG {
+                    let queued = self.lanes.iter().map(|l| l.upcoming.len()).min().unwrap_or(0);
+                    self.stats.late_frames.push(LateFrame {
+                        after_start_ms: self.wall_start.elapsed().as_secs_f64() * 1000.0,
+                        behind_ms: -offset.unwrap_or(0.0),
+                        queued,
+                    });
+                }
             }
             self.fresh = true;
         }

@@ -478,6 +478,9 @@ impl eframe::App for EditorApp {
             None => {}
         }
         self.jobs.thumbs.ingest(&ctx, &self.jobs.thumb_worker);
+        // Proxy builds wait while playback runs (they share the GPU's video
+        // engine with the playback decoder).
+        self.jobs.proxies.set_playing(self.player.is_playing());
         // Hand newly ready proxies to the player.
         let changes = self.jobs.proxies.changes();
         if self.jobs.proxy_changes != Some(changes) {

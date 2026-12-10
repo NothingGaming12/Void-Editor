@@ -34,7 +34,7 @@ use std::time::Instant;
 use void_core::file::Fnv64;
 use void_core::{Fingerprint, Source, SourceId, Time};
 use void_media::backend::{self as hw, Backend};
-use void_media::process::{background_command, die_with_parent};
+use void_media::process::{background_command, die_with_parent, resume_process, suspend_process};
 
 /// Bump when the proxy format changes, so old proxies are regenerated.
 /// v2: resolution became a setting and part of the cache key.
@@ -114,6 +114,61 @@ struct Shared {
     sources: HashMap<SourceId, Source>,
 }
 
+/// Pauses background `ffmpeg` children while playback runs. Proxy builds
+/// decode and encode on the same GPU video engine (and CPU) that playback
+/// decodes on; on a 1080p120 source a build running alongside slowed hardware
+/// decode to the whole frame budget, so a clip's first play (right after
+/// import, while its proxy builds) showed late frames and switched to
+/// software decode mid-play. Playback always wins: builds wait while it runs.
+#[derive(Default)]
+pub(crate) struct Hold {
+    /// Children are paused (playback is running).
+    on: AtomicBool,
+    /// Process ids of the running children.
+    pids: Mutex<Vec<u32>>,
+}
+
+impl Hold {
+    /// Pause (`true`) or resume the children; nothing happens if unchanged.
+    pub(crate) fn set(&self, on: bool) {
+        let pids = self.pids.lock();
+        if self.on.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        for &pid in pids.iter() {
+            if on { suspend_process(pid) } else { resume_process(pid) }
+        }
+    }
+
+    /// Track a newly started child (paused at once if playback runs) until
+    /// the guard drops.
+    pub(crate) fn track(&self, pid: u32) -> Held<'_> {
+        let mut pids = self.pids.lock();
+        if self.on.load(Ordering::Relaxed) {
+            suspend_process(pid);
+        }
+        pids.push(pid);
+        Held { hold: self, pid }
+    }
+}
+
+/// A child tracked by a [`Hold`]; resumed (so a kill or wait can finish) and
+/// forgotten on drop.
+pub(crate) struct Held<'a> {
+    hold: &'a Hold,
+    pid: u32,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let mut pids = self.hold.pids.lock();
+        pids.retain(|&p| p != self.pid);
+        if self.hold.on.load(Ordering::Relaxed) {
+            resume_process(self.pid);
+        }
+    }
+}
+
 /// Owns the proxy worker thread.
 pub struct ProxyManager {
     shared: Arc<Mutex<Shared>>,
@@ -128,6 +183,8 @@ pub struct ProxyManager {
     abort_current: Arc<AtomicBool>,
     /// Size limit of the cache in bytes (Preferences > Storage).
     limit: Arc<AtomicU64>,
+    /// Pauses the running build while playback runs.
+    hold: Arc<Hold>,
 }
 
 impl ProxyManager {
@@ -144,12 +201,27 @@ impl ProxyManager {
         // No limit until the owner sets one (`set_cache_limit`): evicting with a
         // default before the user's larger limit arrives would lose proxies.
         let limit = Arc::new(AtomicU64::new(u64::MAX));
-        let (s, c, ch, dir, ab, l) =
-            (shared.clone(), cancel.clone(), changes.clone(), cache_dir.clone(), abort_current.clone(), limit.clone());
-        void_media::guard::spawn("proxies", "the proxy builder", move || worker(s, rx, c, ab, ch, dir, l, notify))
+        let hold = Arc::new(Hold::default());
+        let (s, c, ch, dir, ab, l, h) = (
+            shared.clone(),
+            cancel.clone(),
+            changes.clone(),
+            cache_dir.clone(),
+            abort_current.clone(),
+            limit.clone(),
+            hold.clone(),
+        );
+        void_media::guard::spawn("proxies", "the proxy builder", move || worker(s, rx, c, ab, ch, dir, l, h, notify))
             .expect("spawn proxy thread");
         let resolution = Arc::new(std::sync::atomic::AtomicU32::new(resolution.short_side()));
-        Self { shared, wake, cancel, changes, cache_dir, resolution, abort_current, limit }
+        Self { shared, wake, cancel, changes, cache_dir, resolution, abort_current, limit, hold }
+    }
+
+    /// Tell the builder whether playback is running: while it is, the running
+    /// build's `ffmpeg` processes are paused (see [`Hold`]). Cheap when
+    /// unchanged; call it every frame.
+    pub fn set_playing(&self, playing: bool) {
+        self.hold.set(playing);
     }
 
     /// Set the cache size limit (bytes): the least recently used proxies go
@@ -413,6 +485,7 @@ fn worker(
     changes: Arc<AtomicU64>,
     cache_dir: PathBuf,
     limit: Arc<AtomicU64>,
+    hold: Arc<Hold>,
     notify: impl Fn(),
 ) {
     let set = |id: SourceId, st: ProxyStatus| {
@@ -468,7 +541,7 @@ fn worker(
         let stop = || cancel.load(Ordering::Relaxed) || abort_current.load(Ordering::Relaxed);
         // A panic (audit bug 3) fails this proxy only; the worker goes on.
         let result = void_media::guard::catch("a proxy build", || {
-            build(&job, &cache_dir, &stop, &|p| {
+            build(&job, &cache_dir, &hold, &stop, &|p| {
                 // Only report while this job is still wanted (not deleted meanwhile).
                 let mut sh = shared.lock();
                 if let Some(st @ ProxyStatus::Building(_)) = sh.status.get_mut(&job.source) {
@@ -534,7 +607,7 @@ struct Segment {
     out: PathBuf,
 }
 
-fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn(f32)) -> Result<PathBuf> {
+fn build(job: &Job, cache_dir: &Path, hold: &Hold, stop: &dyn Fn() -> bool, progress: &dyn Fn(f32)) -> Result<PathBuf> {
     std::fs::create_dir_all(cache_dir)?;
     let final_path = proxy_path(cache_dir, &job.path, job.res)?;
     let partial = final_path.with_extension("partial.mp4");
@@ -588,14 +661,21 @@ fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn
     // Run all segments in parallel; retry a failed one once in software.
     let encode = hw::intra_encoder().unwrap_or(Backend::Software);
     let mut children: Vec<(Child, std::thread::JoinHandle<()>)> = vec![];
+    let mut held = vec![];
     for (seg, d) in segments.iter().zip(&done) {
-        children.push(spawn_segment(&job.path, seg, seg.decode, w, h, &tags, encode, d.clone())?);
+        let child = spawn_segment(&job.path, seg, seg.decode, w, h, &tags, encode, d.clone())?;
+        held.push(hold.track(child.0.id()));
+        children.push(child);
     }
     let mut ok = vec![false; segments.len()];
     loop {
         if stop() {
             for (c, _) in &mut children {
                 let _ = c.kill();
+            }
+            drop(held);
+            for (c, _) in &mut children {
+                let _ = c.wait();
             }
             bail!("cancelled");
         }
@@ -612,6 +692,7 @@ fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
+    drop(held);
     for (i, seg) in segments.iter().enumerate() {
         if !ok[i] {
             // Software decode too: the hardware decoder may be what failed.
@@ -622,6 +703,7 @@ fn build(job: &Job, cache_dir: &Path, stop: &dyn Fn() -> bool, progress: &dyn Fn
             );
             let (mut child, reader) =
                 spawn_segment(&job.path, seg, Backend::Software, w, h, &tags, Backend::Software, done[i].clone())?;
+            let _held = hold.track(child.id());
             if !child.wait()?.success() {
                 bail!("ffmpeg failed for {}", job.path.display());
             }
@@ -898,6 +980,43 @@ mod tests {
         assert!(heavy_hevc > 1.0, "{heavy_hevc}");
         assert!(heavy_h264 < 1.0, "software fallback handles it: {heavy_h264}");
         assert!(heavy_hevc > heavy_h264 && heavy_h264 > light);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn held_children_pause_while_playing_and_resume_after() {
+        let state = |pid: u32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
+        };
+        let becomes = |pid: u32, want: char| {
+            (0..200).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                state(pid) == Some(want)
+            })
+        };
+        let hold = Hold::default();
+        let mut a = Command::new("sleep").arg("5").spawn().unwrap();
+        let held_a = hold.track(a.id());
+        hold.set(true);
+        assert!(becomes(a.id(), 'T'), "a running child pauses when playback starts");
+        // A child started during playback is paused at once.
+        let mut b = Command::new("sleep").arg("5").spawn().unwrap();
+        let held_b = hold.track(b.id());
+        assert!(becomes(b.id(), 'T'));
+        hold.set(false);
+        assert!(becomes(a.id(), 'S') && becomes(b.id(), 'S'), "both resume when it stops");
+        hold.set(true);
+        assert!(becomes(b.id(), 'T'));
+        // Untracking resumes the child (so it can be waited for) and forgets it.
+        drop(held_b);
+        assert!(becomes(b.id(), 'S'));
+        assert_eq!(*hold.pids.lock(), vec![a.id()]);
+        drop(held_a);
+        for c in [&mut a, &mut b] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 
     #[test]

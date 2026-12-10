@@ -1,7 +1,7 @@
 //! Void Editor — a fast, native video editor.
 //!
 //! `void-editor [files...] [--fps N] [--sw] [--bench-play SECS | --bench-scrub SECS]
-//!   [--bench-start SECS] [--bench-log] [--max-audio-streams N] [--no-proxies]
+//!   [--bench-start SECS] [--bench-log] [--bench-twice] [--max-audio-streams N] [--no-proxies]
 //!   [--bench-export PATH]  (export the timeline while the bench runs)
 //!   [--bench-autosave]     (autosave every second while the bench runs)
 //! `void-editor project.void` opens a project.
@@ -106,6 +106,7 @@ fn main() -> Result<()> {
             "--proxy-res" => proxy_res = args.next().and_then(|s| void_engine::ProxyResolution::parse(&s)),
             "--bench-start" => bench_opts.start = args.next().and_then(|s| s.parse().ok()),
             "--bench-log" => bench_opts.log = true,
+            "--bench-twice" => bench_opts.twice = true,
             "--max-audio-streams" => max_audio_streams = args.next().and_then(|s| s.parse().ok()),
             "--fps" => fps = args.next().and_then(|s| s.parse::<i64>().ok()),
             "--bench-play" => bench = Some(bench::Kind::Play(secs(args.next()))),

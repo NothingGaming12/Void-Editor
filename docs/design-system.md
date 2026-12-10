@@ -54,15 +54,16 @@ Roles live in `[roles]` of the theme file (a palette name or `#rrggbb`); mixes a
 
 **Lines:** `border` (surface1: control and dialog outlines), `border_subtle` (surface0: panel separators, section rules), `clip_border` (surface2), `gridline` / `tick_minor` (overlay0), `tick_major` (overlay1).
 
-**Text:** `text` (primary), `text_secondary` (subtext1: labels, idle icons), `text_hint` (subtext0: hints, ruler), `text_disabled` (overlay1), `on_accent` (crust: ink on accent fills).
+**Text:** `text` (primary), `text_secondary` (subtext1: labels, idle icons), `text_hint` (subtext0: hints, ruler), `text_disabled` (overlay1), `on_accent` (crust: ink on accent fills without text, such as the timeline's selected clip labels until slice 2). Text on an accent-filled control (primary buttons, progress bars, guide labels) is light `text` on `Theme::primary`, a deep fill derived from the accent (section 14).
 
 **Accent and its states** (accent = mauve; the accent picker can change it, [2.3](#23-accent-picker)):
 
 | State | Derivation | Use |
 |---|---|---|
-| rest | role `accent` | playhead, primary button, active toggles' ink, focus |
-| hover | role `accent_hover` (lavender) | primary button hover |
-| pressed | `mix(accent, crust, 0.18)` | primary button pressed |
+| rest | role `accent` | playhead, active toggles' ink, focus, slider fill |
+| hover | role `accent_hover` (lavender) | active toggles' ink on hover |
+| pressed | `mix(accent, crust, 0.18)` | – |
+| primary fill | `Theme::primary()`: the accent's hue, saturation ≤ 0.55, the highest lightness where `text` reads at 5:1 (mauve: `#7c37be`); hover the same up to 0.04 lighter at 4.5:1; pressed `mix(primary, crust, 0.18)` | primary buttons, progress bars, guide labels (light `text` on it) |
 | subtle | `mix(panel, accent, accent_fill_mix 0.25)` | active toggle fill, selected row |
 | selection | accent at `selection_alpha` 0.20 | text selection, in/out range |
 | focus | accent, 1.5 px ring, 1 px outside the control | keyboard focus |
@@ -205,7 +206,7 @@ States change fill and ink with `motion::interact` (120 ms hover fade); press sh
 
 | Component | Rest | Hover | Pressed | Disabled | On / selected |
 |---|---|---|---|---|---|
-| **Primary button** (one per dialog) | `accent` fill, `on_accent` label, `SM` radius, 22/26 high | `accent_hover` | `accent.pressed` | 40 % opacity | – |
+| **Primary button** (one per dialog) | `Theme::primary` fill, `text` label (semibold), `SM` radius, 22/26 high | `primary_hover` | `primary_pressed` | 40 % opacity | – |
 | **Button** | `widget`, `text` | `widget_hover` | `widget_active` | 40 % | – |
 | **Icon button** (22 × 22, 16 px icon) | no fill, `text_secondary` ink | `widget_hover` fill fades in, ink `text` | `widget_active` | `text_disabled` ink | – |
 | **Icon toggle** | as icon button | as icon button | as icon button | as icon button | `accent.subtle` fill, `accent` ink |
@@ -292,7 +293,13 @@ What landed (everything except the timeline's own drawing and the custom title b
 - **Widgets** (`app::widgets`): primary and danger buttons fade with `motion::interact` and share one painter; icon toggles' idle ink matches icon buttons (`text_secondary`); `segmented` / `segmented_tips` are the one-of-few control everywhere (tabs, Simple / Advanced, proxy quality, export codec and rate mode, blur kind and shape, text alignment, camera follow); `field` / `field_min` give number fields their hover and drag edges; `slider` replaces `egui::Slider` (egui sizes the knob from the row height: a 21 px ring in a dialog row); `panel_header`, `rule`, `section` and `section_with` give every panel and section the same rhythm; `focus_ring` draws keyboard focus for egui's widgets and ours alike.
 - **Tool / transport bar**: already docked full width above the timeline; dividers are 16 px `border` lines on whole pixel columns, the clock sits in a sunken `field` well sized for `00:00:00.000` (mono `TITLE`), duration and frame number in mono `SMALL` `text_hint` (the frame number was `text_disabled`, under 4.5:1).
 - **Panels**: media list and properties share the header row; a media row's remove button shows while the row is hovered or selected (an invisible button takes no clicks; Remove is also in the row's menu). The master meter starts silent (it started at 0 dB and fell for three seconds after launch, repainting meanwhile).
-- **Start screen**: one left-aligned column: title, subtitle, New project as the primary button, Open and Import as secondary, then the recent projects as full-width rows (name, folder right-aligned and elided, a remove button on hover).
+- **Start screen**: one centred column (at most 520 wide): title and subtitle centred, then New project (primary), Open and Import as one centred row of equal-width buttons, then the recent projects as rows the width of the column (name on the left, the folder on the right shortened in the middle, a remove button that fades in on hover).
 - **Dialogs**: unchanged structure; the keyboard shortcuts list lines its labels up with the key caps and its group titles are `text` with 12 px above (they were accent).
 - **Light theme**: not in the repo yet (it arrives with `design-prefs`); every new colour here is a role, and the contrast test covers the new state pairs (text on a chosen segment, on buttons, in fields, on selected rows; the accent ring on panel and raised), so the light palette will be checked by the same test.
 - **Screenshot targets** added for reviewing states: `menu-file`, `media-menu`, `track-menu`, `export-focus` (three Tabs), `hover-toolbar` (synthetic input in `raw_input_hook`, screenshot runs only).
+
+### Follow-up (same branch)
+
+- **Text on accent fills.** Dark text on the bright mauve looked thinner and grainier than the light text everywhere else. Cause: egui rasterizes all text into one glyph atlas with one coverage-to-alpha curve (`TEXT_GAMMA` 0.75, tuned for light on dark) and blends in display space, and light-on-dark reads heavier to the eye (irradiation); positions were already whole pixels (`round_text_to_pixels`, no sub-pixel binning), so snapping was not it. Compared at 4x (scale 1.0 and 1.25): gamma 1.0 made both thinner, 0.6 thickened the light text everywhere, light hinting changed little, and a medium weight is not bundled (Regular and SemiBold only). Light `text` on a deep fill of the accent's own hue matched the rest exactly, so accent-filled controls that carry text use `Theme::primary` (derived from whichever accent is chosen; a test checks every accent in Preferences passes 5:1, hover 4.5:1). Crops: [design/restyle-1/text-on-accent-4x.png](design/restyle-1/text-on-accent-4x.png).
+- **Fixed-size dialogs.** Preferences lays its body out in an exact rectangle (900 × 560) that no page can grow, positioned once when it opens (the Keyboard page used to make it taller and move it). Export keeps one form height for Simple, Advanced and Audio only (the tallest, Advanced, 528); a second version's rows scroll inside it and are scrolled into view when ticked. Project settings keeps the Custom size fields on the resolution row (disabled, showing the preset's size, until Custom is picked), so picking Custom no longer adds a row. The welcome tour's card moves to point at each area by design (unchanged).
+- **Motion.** `widgets::button` / `add_button` replace `ui.button` and plain `egui::Button`s: egui's own button with its fill and edge faded between idle, hover and pressed (`interact` springs), inside menus too. Checkbox fill and edge fade on hover and the tick fades in and out (fades rather than grows: icons are rasterized per pixel size). Icon toggles cross-fade on and off. Media, history and recent-project rows fade their hover fill; the Preferences section highlight slides between rows. `widgets::pop_in_layers` (once per frame) scales every window, dialog, menu, popup and tooltip that appears from 0.98 to 1 over `OPEN` (windows from their centre, popups from their top edge) while egui fades it in; modals paint their dim on a layer of their own, so the dim fades without scaling. egui's `animation_time` is `OPEN` (collapsing sections, area fades, scroll bar gutters) and 0 with Reduce animations. `motion::spring` / `ease` now update their state in place (they boxed a new value on every read).

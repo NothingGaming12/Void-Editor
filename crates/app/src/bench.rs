@@ -26,6 +26,11 @@ pub struct Options {
     pub start: Option<f64>,
     /// Print one line of stats per second.
     pub log: bool,
+    /// Play twice from the same start in one process (`--bench-twice`):
+    /// the first play in a fresh process, then, after a pause, the same
+    /// stretch again. Both are counted from the moment play is pressed
+    /// (start-up included), to compare a cold first play with a warm one.
+    pub twice: bool,
 }
 
 /// Previous per-second snapshot.
@@ -71,6 +76,10 @@ pub struct Bench {
     /// Play: after pausing at the end, when, and whether a proxy frame ever appeared.
     paused: Option<(Instant, bool)>,
     played_stats: Option<(f64, String)>,
+    /// `--bench-twice`: the first play's report, and when the pause between
+    /// the plays began.
+    first_play: Option<String>,
+    between: Option<Instant>,
     done: bool,
     /// The effects in force (design system), printed with the UI numbers.
     pub effects: crate::design::Effects,
@@ -138,6 +147,8 @@ impl Bench {
             start_latency: None,
             paused: None,
             played_stats: None,
+            first_play: None,
+            between: None,
             done: false,
             effects: Default::default(),
             icons: None,
@@ -197,6 +208,29 @@ impl Bench {
             return false;
         };
         let elapsed = start.elapsed().as_secs_f64();
+        if let (Kind::Play(secs), true, None) = (self.kind, self.opts.twice, &self.first_play) {
+            // `--bench-twice`: end of the first play: keep its report, pause
+            // for a second (like a person would), then play the same stretch.
+            if elapsed >= secs {
+                let at = *self.between.get_or_insert_with(Instant::now);
+                if at.elapsed() < Duration::from_millis(5) {
+                    self.played_stats = Some((elapsed, self.play_report(p, elapsed)));
+                    p.pause();
+                    p.seek(Time::from_seconds(self.scrub_pos));
+                }
+                if at.elapsed() >= Duration::from_secs(1) {
+                    self.first_play = self.played_stats.take().map(|(_, r)| r);
+                    self.started = Some(Instant::now());
+                    self.play_pressed = Some(Instant::now());
+                    self.start_latency = None;
+                    p.play();
+                    p.reset_stats();
+                    self.ui_dt.clear();
+                    self.work.clear();
+                }
+                return false;
+            }
+        }
         match self.kind {
             // After playing, pause and watch 0.5 s: the frame on screen must stay
             // full quality (no flash back to the proxy).
@@ -226,6 +260,11 @@ impl Bench {
                 };
                 if at.elapsed() >= wait {
                     return self.finish(|b| {
+                        if let Some(first) = &b.first_play {
+                            println!("first play (fresh process):");
+                            print!("{first}");
+                            println!("second play (same process, same stretch):");
+                        }
                         if let Some((_, report)) = &b.played_stats {
                             print!("{report}");
                         }
@@ -260,8 +299,9 @@ impl Bench {
                     self.log_window(p);
                 }
                 // Measure steady-state playback: drop the first second (start-up
-                // seek, queue filling).
-                if !self.settled && elapsed >= 1.0 {
+                // seek, queue filling). `--bench-twice` keeps it: start-up is
+                // what it compares.
+                if !self.settled && elapsed >= 1.0 && !self.opts.twice {
                     p.reset_stats();
                     self.ui_dt.clear();
                     self.work.clear();
@@ -362,15 +402,19 @@ impl Bench {
         macro_rules! println {
             ($($t:tt)*) => {{ let _ = writeln!(out, $($t)*); }};
         }
-        let expected = elapsed * p.frame_rate().as_f64();
-        let expected = expected - p.frame_rate().as_f64();
-        println!(
-            "bench-play {:.1}s (stats over the last {:.1}s)  timeline {} fps",
-            elapsed,
-            elapsed - 1.0,
-            p.frame_rate()
-        );
+        // Stats cover the whole play with `--bench-twice`, else all but the first second.
+        let counted = if self.opts.twice { elapsed } else { elapsed - 1.0 };
+        let expected = counted * p.frame_rate().as_f64();
+        println!("bench-play {:.1}s (stats over the last {:.1}s)  timeline {} fps", elapsed, counted, p.frame_rate());
         println!("  frames due ~{expected:.0}, presented {}, skipped {}, LATE {}", s.presented, s.skipped, s.late);
+        if !s.late_frames.is_empty() {
+            let list: Vec<String> = s
+                .late_frames
+                .iter()
+                .map(|l| format!("{:.0} ms ({:.1} ms behind, {} queued)", l.after_start_ms, l.behind_ms, l.queued))
+                .collect();
+            println!("  late frames after start: {}", list.join(", "));
+        }
         println!(
             "  decode: slow {} (over one frame interval), max {:.1} ms, queue min {} frames, decoder switches {}, catch-ups {}",
             s.decode_slow, s.decode_max_ms, s.queue_min, s.decoder_switches, s.catchups
