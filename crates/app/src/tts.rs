@@ -344,7 +344,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 do_preview = crate::widgets::add_button_enabled(ui, ok, egui::Button::new("Preview")).clicked();
             }
             if busy {
-                ui.spinner();
+                crate::widgets::spinner(ui, &theme);
             }
         });
     });

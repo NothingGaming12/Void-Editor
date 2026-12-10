@@ -34,3 +34,5 @@ dirs.workspace = true
 crossbeam-channel.workspace = true
 parking_lot.workspace = true
 resvg.workspace = true
+# The pixel-art logo (assets/logo): decoded once, drawn with nearest filtering.
+png.workspace = true

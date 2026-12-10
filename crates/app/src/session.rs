@@ -1074,6 +1074,8 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let top = ui.max_rect().top() + (ui.available_height() * 0.18).max(crate::style::S16);
     let area = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(column, ui.max_rect().bottom() - top));
     ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        crate::logo::show(ui, crate::logo::START_SLOT, 1.0);
+        ui.add_space(crate::style::S4);
         ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
         ui.add_space(crate::style::S2);
         ui.label(RichText::new("Start a project, or drop media files on the window").color(r.text_hint));
@@ -1106,8 +1108,14 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
                 crate::widgets::rule(ui, &theme);
                 ui.add_space(crate::style::S2);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for p in app.session.recent.iter().take(app.session.recent_max).cloned().collect::<Vec<_>>() {
-                    match recent_row(ui, &theme, &p) {
+                // A forgotten project's row leaves, and the rows below slide up.
+                let list = egui::Id::unique("recent-list");
+                let continuing = crate::design::motion::list_begin(ui.ctx(), list);
+                let origin = ui.cursor().top();
+                for p in app.session.recent.iter().take(app.session.recent_max) {
+                    let row = list.with(p);
+                    match crate::design::motion::list_item(ui, row, origin, continuing, |ui| recent_row(ui, &theme, p))
+                    {
                         Some(RecentClick::Open) => action = Some(Pending::Open(Some(p.clone()))),
                         Some(RecentClick::Forget) => forget = Some(p.clone()),
                         None => {}

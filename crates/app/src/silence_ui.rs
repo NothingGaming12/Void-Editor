@@ -235,7 +235,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             if let Some(e) = &error {
                 ui.label(RichText::new(e).color(r.warning));
             } else if running {
-                ui.add(egui::ProgressBar::new(fraction).text(format!("Analysing audio… {:.0}%", fraction * 100.0)));
+                ui.add(
+                    crate::widgets::progress_bar(ui, &theme, fraction)
+                        .text(format!("Analysing audio… {:.0}%", fraction * 100.0)),
+                );
             } else if ready && n == 0 {
                 ui.label(RichText::new("No silence found with these settings.").color(r.text));
             } else if ready {

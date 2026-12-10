@@ -109,13 +109,33 @@ impl EditorApp {
 
 impl EditorApp {
     pub(crate) fn preview(&mut self, ui: &mut egui::Ui) {
-        if self.project.sources.is_empty() && self.session.path.is_none() && self.launch.bench.is_none() {
+        use crate::design::{motion, tokens};
+        let start = self.project.sources.is_empty() && self.session.path.is_none() && self.launch.bench.is_none();
+        // The start screen and the editor's picture cross-fade: the start
+        // screen fades in when a project closes; when one opens, the
+        // picture appears through a fading veil.
+        let ctx = ui.ctx().clone();
+        let duration = if motion::decorative(&ctx) { tokens::dur::MAX } else { 0.0 };
+        let shown = motion::ease(
+            &ctx,
+            egui::Id::unique("start-screen"),
+            start as u8 as f32,
+            duration,
+            tokens::Easing::STANDARD,
+        );
+        if start {
+            if shown < 1.0 {
+                ui.multiply_opacity(shown);
+            }
             crate::session::start_screen(self, ui);
             return;
         }
         let canvas = self.preview_picture(ui);
         if self.launch.bench.is_none() {
             crate::preview_handles::show(self, ui, canvas);
+        }
+        if shown > 0.0 {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, self.theme.roles.letterbox.gamma_multiply(shown));
         }
     }
 

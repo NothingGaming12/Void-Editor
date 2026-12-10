@@ -385,7 +385,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         } else if let Some(dl) = d.download.as_ref().filter(|dl| dl.model == model_id) {
             if let ModelState::Downloading { done, total } = dl.state() {
                 let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-                ui.add(egui::ProgressBar::new(frac).show_percentage().text(format!(
+                ui.add(crate::widgets::progress_bar(ui, &theme, frac).show_percentage().text(format!(
                     "Downloading {}: {} of {}",
                     model_id.label(),
                     bytes_label(done),
@@ -461,7 +461,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     p.captions
                 ),
             };
-            ui.add(egui::ProgressBar::new(p.fraction).show_percentage().text(text));
+            ui.add(crate::widgets::progress_bar(ui, &theme, p.fraction).show_percentage().text(text));
         }
         if let Some(e) = &d.error {
             ui.add_space(4.0);

@@ -79,15 +79,21 @@ pub fn show(
                 ui,
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
+                    // Added jobs fade in; removed ones close their gap smoothly.
+                    let list = egui::Id::unique("queue-list");
+                    let continuing = crate::design::motion::list_begin(ui.ctx(), list);
+                    let origin = ui.cursor().top();
                     for job in export.queue.jobs() {
-                        egui::Frame::new()
-                            .fill(r.field)
-                            .corner_radius(crate::style::RADIUS_SMALL)
-                            .inner_margin(egui::Margin::symmetric(8, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                row(ui, &theme, job, &mut acts);
-                            });
+                        crate::design::motion::list_item(ui, list.with(job.id), origin, continuing, |ui| {
+                            egui::Frame::new()
+                                .fill(r.field)
+                                .corner_radius(crate::style::RADIUS_SMALL)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    row(ui, &theme, job, &mut acts);
+                                });
+                        });
                     }
                 },
             );
@@ -189,7 +195,7 @@ fn row(ui: &mut egui::Ui, theme: &crate::theme::Theme, job: &void_engine::queue:
     }
     match &job.status {
         JobStatus::Running => {
-            ui.add(egui::ProgressBar::new(job.fraction()).show_percentage().fill(theme.primary()));
+            ui.add(crate::widgets::progress_bar(ui, theme, job.fraction()).show_percentage());
             if let Some(p) = &job.progress {
                 let p = p.lock();
                 let line = match p.phase {

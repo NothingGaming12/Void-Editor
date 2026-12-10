@@ -167,9 +167,10 @@ fn area_rect(rects: &TourRects, a: Area) -> Option<Rect> {
 
 /// Dim everything but `hole`, outline it in the accent colour. Painting only:
 /// the dim takes no input.
-fn highlight(ctx: &egui::Context, theme: &crate::theme::Theme, hole: Rect) {
+fn highlight(ctx: &egui::Context, theme: &crate::theme::Theme, hole: Rect, opacity: f32) {
     let screen = ctx.content_rect();
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("tour-dim")));
+    let mut p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("tour-dim")));
+    p.set_opacity(opacity);
     let dim = theme.roles.letterbox.gamma_multiply(0.62);
     let hole = hole.intersect(screen);
     for r in [
@@ -200,25 +201,70 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         Step::Tour(a) => area_rect(&app.windows.onboarding.rects, a),
         _ => None,
     };
+    // The card and the highlighted area glide from step to step
+    // (`Spring::GENTLE`); a tour that just opened starts in place.
+    use crate::design::motion;
+    use crate::design::tokens::{Easing, Spring};
+    let card_id = egui::Id::unique("tour-card");
+    let continuing = motion::list_begin(ctx, card_id.with("shown"));
+    let glide = |key: &str, v: f32| {
+        let id = card_id.with(key);
+        if !continuing {
+            motion::reset(ctx, id);
+        }
+        motion::spring(ctx, id, v, Spring::GENTLE)
+    };
     if let Some(rect) = rect {
-        highlight(ctx, &theme, rect);
+        let hole = Rect::from_min_max(
+            Pos2::new(glide("hole-l", rect.left()), glide("hole-t", rect.top())),
+            Pos2::new(glide("hole-r", rect.right()), glide("hole-b", rect.bottom())),
+        );
+        // The dim fades in when the tour first points somewhere.
+        let dim = motion::ease(ctx, card_id.with("dim"), 1.0, crate::design::tokens::dur::OPEN, Easing::DECELERATE);
+        highlight(ctx, &theme, hole, dim);
+    } else {
+        // Cleared at once, so the dim fades in again when it next points.
+        motion::ease(ctx, card_id.with("dim"), 0.0, 0.0, Easing::LINEAR);
     }
     let title = match step {
         Step::Keys => "Welcome to Void Editor".to_string(),
         Step::Tour(a) => a.title().to_string(),
         Step::Last => "You're all set".to_string(),
     };
-    let mut window = crate::widgets::dialog_window(&title, 440.0).order(egui::Order::Tooltip);
-    window = match (step, rect) {
-        (Step::Tour(a), Some(rect)) => {
+    // One window for every step (its own id), so it opens once and then moves.
+    let mut window = crate::widgets::dialog_window(&title, 440.0).id(card_id).order(egui::Order::Tooltip);
+    let size = egui::AreaState::load(ctx, card_id).and_then(|s| s.size);
+    let target = match (step, rect, size) {
+        (Step::Tour(a), Some(rect), Some(size)) => {
+            let (pos, pivot) = card_anchor(a, rect);
+            Some(pivot.anchor_size(pos, size).min)
+        }
+        (Step::Tour(_), Some(_), None) => None,
+        (_, _, Some(size)) => Some(ctx.content_rect().center() - size / 2.0),
+        _ => None,
+    };
+    window = match (target, step, rect) {
+        (Some(t), _, _) => {
+            let ppp = ctx.pixels_per_point();
+            let at = Pos2::new(glide("x", t.x), glide("y", t.y));
+            window
+                .pivot(Align2::LEFT_TOP)
+                .fixed_pos(Pos2::new(crate::pixels::round(at.x, ppp), crate::pixels::round(at.y, ppp)))
+        }
+        (None, Step::Tour(a), Some(rect)) => {
             let (pos, pivot) = card_anchor(a, rect);
             window.pivot(pivot).fixed_pos(pos)
         }
         _ => window.anchor(Align2::CENTER_CENTER, Vec2::ZERO),
     };
+    // Each step's text cross-fades in.
+    let fade = motion::fade_on_change(ctx, card_id.with("step"), app.windows.onboarding.step as u64);
     window.show(ctx, |ui| {
         crate::widgets::dialog_spacing(ui);
         ui.set_width(420.0);
+        if fade < 1.0 {
+            ui.multiply_opacity(fade);
+        }
         let small = |t: &str| egui::RichText::new(t.to_string()).size(crate::style::TEXT_SMALL).color(r.text_hint);
         match step {
             Step::Keys => {

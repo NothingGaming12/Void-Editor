@@ -103,7 +103,6 @@ pub fn spring_from(ctx: &Context, id: Id, initial: f32, target: f32, spring: Spr
 
 /// Forget the value under `id`: the next read starts fresh (a dialog that
 /// opens again pops in again).
-#[allow(dead_code)] // the restyle's motion pass uses it (docs/design-system.md, PR plan)
 pub fn reset(ctx: &Context, id: Id) {
     ctx.data_mut(|d| {
         d.remove::<SpringState>(id);
@@ -215,6 +214,216 @@ pub fn start_pop(ctx: &Context, id: Id) {
     });
 }
 
+/// Whether decorative motion runs this frame
+/// ([`crate::design::Effects::decorative_motion`]).
+pub fn decorative(ctx: &Context) -> bool {
+    crate::design::effects(ctx).decorative_motion()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ChangeState {
+    key: u64,
+    /// When `key` last changed (`None`: never, nothing to fade).
+    since: Option<f64>,
+}
+
+/// Opacity (0 to 1) of content that cross-fades in whenever `key` changes:
+/// a page of Preferences, a dialog's tab, a status message. The first read
+/// shows the content at once (an opening dialog has its own pop-in); later
+/// changes fade the new content in over [`super::tokens::dur::MOVE`],
+/// decelerating. Decorative: none with Reduce animations or at Low quality.
+pub fn fade_on_change(ctx: &Context, id: Id, key: u64) -> f32 {
+    use super::tokens::dur::MOVE;
+    let t = now(ctx);
+    let animate = decorative(ctx);
+    let since = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || ChangeState { key, since: None });
+        if s.key != key {
+            *s = ChangeState { key, since: animate.then_some(t) };
+        }
+        s.since
+    });
+    let Some(since) = since.filter(|_| animate) else { return 1.0 };
+    let f = ((t - since) as f32 / MOVE).clamp(0.0, 1.0);
+    if f < 1.0 {
+        ctx.request_repaint();
+    }
+    Easing::DECELERATE.at(f)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ListState {
+    /// The pass the list was last drawn in.
+    pass: u64,
+    /// Whether it was also drawn in the pass before that one (rows that
+    /// appear in a list on screen animate; a list that just appeared does not).
+    continuing: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RowState {
+    /// The row's top, relative to its list, when last drawn.
+    y: f32,
+    /// Painted offset from that top (springs back to 0 after the row moved).
+    offset: f32,
+    velocity: f32,
+    time: f64,
+    /// When the row appeared in a list on screen (`None`: it was there when
+    /// the list appeared).
+    born: Option<f64>,
+}
+
+/// How one list row is painted this frame ([`list_row`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowMotion {
+    /// Fades a new row in.
+    pub opacity: f32,
+    /// Vertical offset from the row's laid-out place: a row whose place
+    /// changed (a row above it was removed or added) slides there.
+    pub dy: f32,
+}
+
+impl RowMotion {
+    pub const STILL: RowMotion = RowMotion { opacity: 1.0, dy: 0.0 };
+}
+
+/// Start drawing the list `list` this frame; returns whether rows that
+/// appear or move should animate (the list was on screen last frame too).
+pub fn list_begin(ctx: &Context, list: Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_default::<ListState>(list);
+        if s.pass != pass {
+            s.continuing = s.pass + 1 == pass;
+            s.pass = pass;
+        }
+        s.continuing
+    })
+}
+
+/// The motion of row `row` laid out at `y` (relative to its list's top, so
+/// scrolling moves nothing) in a list that [`list_begin`] reported as
+/// `continuing`: a row new to a list on screen fades in over
+/// [`super::tokens::dur::MOVE`]; a row whose place changed slides there
+/// with [`Spring::SNAPPY`] (a removal closes its gap smoothly). Only the
+/// painting moves; the row's hit area is at its new place at once. With
+/// decorative motion off every row is [`RowMotion::STILL`].
+pub fn list_row(ctx: &Context, row: Id, y: f32, continuing: bool) -> RowMotion {
+    use super::tokens::dur::MOVE;
+    let t = now(ctx);
+    let animate = continuing && decorative(ctx);
+    let (motion, moving) = ctx.data_mut(|d| {
+        let mut fresh = false;
+        let s = d.get_temp_mut_or_insert_with(row, || {
+            fresh = true;
+            RowState { y, offset: 0.0, velocity: 0.0, time: t, born: None }
+        });
+        if fresh && animate {
+            s.born = Some(t);
+        }
+        if !animate {
+            *s = RowState { y, offset: 0.0, velocity: 0.0, time: t, born: None };
+            return (RowMotion::STILL, false);
+        }
+        // The frame a row's place changes it is painted exactly where it
+        // was; it slides from the next frame on.
+        let moved = (s.y - y).abs() > 0.5;
+        if moved {
+            s.offset += s.y - y;
+            s.y = y;
+        }
+        let dt = ((t - s.time) as f32).clamp(0.0, MAX_FRAME);
+        s.time = t;
+        if !moved && !settled(s.offset, s.velocity, 0.0) {
+            step(&mut s.offset, &mut s.velocity, 0.0, Spring::SNAPPY, dt);
+        }
+        let mut moving = false;
+        if !moved && (settled(s.offset, s.velocity, 0.0) || s.offset.abs() < 0.25 && s.velocity.abs() < 1.0) {
+            (s.offset, s.velocity) = (0.0, 0.0);
+        } else {
+            moving = true;
+        }
+        let opacity = match s.born {
+            Some(born) => {
+                let f = ((t - born) as f32 / MOVE).clamp(0.0, 1.0);
+                if f >= 1.0 {
+                    s.born = None;
+                } else {
+                    moving = true;
+                }
+                Easing::DECELERATE.at(f)
+            }
+            None => 1.0,
+        };
+        (RowMotion { opacity, dy: s.offset }, moving)
+    });
+    if moving {
+        ctx.request_repaint();
+    }
+    motion
+}
+
+/// Draw one row of an animated list: `add` lays the row out as usual, and
+/// its painting is faded and offset by [`list_row`] (`origin` = the list's
+/// top, `continuing` from [`list_begin`]).
+pub fn list_item<R>(
+    ui: &mut egui::Ui,
+    row: Id,
+    origin: f32,
+    continuing: bool,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let m = list_row(ui.ctx(), row, ui.cursor().top() - origin, continuing);
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics(|g| g.get(layer).map_or(egui::layers::ShapeIdx(0), |l| l.next_idx()));
+    // The row's own id (not its position), so its widgets keep their state
+    // when rows above it come and go.
+    let (r, end) = ui
+        .scope_builder(egui::UiBuilder::new().id_salt(row), |ui| {
+            if m.opacity < 1.0 {
+                ui.multiply_opacity(m.opacity);
+            }
+            let r = add(ui);
+            (r, ui.cursor().top())
+        })
+        .inner;
+    // The list continues where the row's own layout ended, as if there were
+    // no scope (a scope adds item spacing after a row that ends in space).
+    let gap = end - ui.cursor().top();
+    if gap != 0.0 {
+        ui.add_space(gap);
+    }
+    if m.dy != 0.0 {
+        let shift = egui::emath::TSTransform::from_translation(egui::vec2(0.0, m.dy));
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            let end = list.next_idx();
+            list.transform_range(start, end, shift);
+        });
+    }
+    r
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ShownState {
+    pass: u64,
+    since: f64,
+}
+
+/// How long (seconds) the thing under `id` has been drawn without a break:
+/// a spinner shown only after a short wait, so quick work never flashes one.
+pub fn shown_for(ctx: &Context, id: Id) -> f64 {
+    let (t, pass) = (now(ctx), ctx.cumulative_pass_nr());
+    ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || ShownState { pass, since: t });
+        if s.pass + 1 < pass {
+            s.since = t;
+        }
+        s.pass = pass;
+        t - s.since
+    })
+}
+
 /// The transform that scales a layer by `scale` about `center` (pop-ins
 /// of whole windows: `Context::set_transform_layer`).
 pub fn scale_about(center: egui::Pos2, scale: f32) -> egui::emath::TSTransform {
@@ -319,6 +528,120 @@ mod tests {
         assert!(turn > 0.3 && turn < 0.6, "{turn}");
         assert!((values[11] - turn).abs() < 0.1, "no jump when the target flips");
         assert_eq!(*values.last().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn changes_fade_in_once_and_first_reads_do_not() {
+        let ctx = ctx_with(false);
+        let id = Id::unique("page");
+        let mut values = vec![];
+        let mut key = 1;
+        let last_repaints = run(&ctx, 30, 1.0 / 60.0, |c| {
+            if values.len() == 5 {
+                key = 2;
+            }
+            values.push(fade_on_change(c, id, key));
+        });
+        assert!(values[..5].iter().all(|v| *v == 1.0), "the first page shows at once");
+        assert!(values[5] < 0.1, "a new page starts faint: {}", values[5]);
+        assert!(values[9] > 0.6, "and is mostly in after ~70 ms: {}", values[9]);
+        assert_eq!(*values.last().unwrap(), 1.0);
+        assert!(!last_repaints, "settled: no repaint");
+        // Low quality and Reduce animations: no fade.
+        for effects in [
+            Effects { quality: Quality::Low, reduce_motion: false },
+            Effects { quality: Quality::High, reduce_motion: true },
+        ] {
+            let ctx = Context::default();
+            crate::design::set_effects(&ctx, effects);
+            let mut v = vec![];
+            run(&ctx, 4, 1.0 / 60.0, |c| v.push(fade_on_change(c, id, v.len() as u64)));
+            assert!(v.iter().all(|v| *v == 1.0), "{effects:?}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn list_rows_fade_in_and_slide_into_gaps_only_in_a_list_on_screen() {
+        let ctx = ctx_with(false);
+        let list = Id::unique("list");
+        let (a, b, c) = (Id::unique("a"), Id::unique("b"), Id::unique("c"));
+        let mut frames: Vec<Vec<RowMotion>> = vec![];
+        let repaint = run(&ctx, 40, 1.0 / 60.0, |cx| {
+            let n = frames.len();
+            let on = list_begin(cx, list);
+            let mut rows = vec![];
+            // Frame 0: a, b (the list appears: still). Frame 5: c is added at
+            // the end. Frame 20: a is removed, so b and c move up 22 points.
+            if n < 20 {
+                rows.push(list_row(cx, a, 0.0, on));
+            }
+            let top = if n < 20 { 22.0 } else { 0.0 };
+            rows.push(list_row(cx, b, top, on));
+            if n >= 5 {
+                rows.push(list_row(cx, c, top + 22.0, on));
+            }
+            frames.push(rows);
+        });
+        assert!(frames[0].iter().all(|m| *m == RowMotion::STILL), "a list that appears doesn't animate");
+        assert!(frames[5][2].opacity < 0.1, "a new row starts faint");
+        assert_eq!(frames[16][2], RowMotion::STILL, "and is in within ~180 ms");
+        let slid = frames[20][0];
+        assert!(slid.dy == 22.0 && slid.opacity == 1.0, "b is painted where it was: {slid:?}");
+        assert!(frames[24][0].dy < slid.dy * 0.6, "then slides up: {:?}", frames[24][0]);
+        assert_eq!(frames[39][0], RowMotion::STILL);
+        assert!(!repaint, "settled: no repaint");
+    }
+
+    /// Wrapping rows in [`list_item`] keeps the list's layout exactly
+    /// (rows that end in `add_space`, and rows that don't).
+    #[test]
+    fn list_items_keep_the_list_layout() {
+        let ctx = ctx_with(false);
+        let row = |ui: &mut egui::Ui, trailing: bool| {
+            ui.label("name");
+            ui.label("detail");
+            if trailing {
+                ui.add_space(4.0);
+            }
+        };
+        for trailing in [true, false] {
+            let mut ends = [0.0; 2];
+            for (n, wrapped) in [false, true].into_iter().enumerate() {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let list = Id::unique("layout-list");
+                    let on = list_begin(ui.ctx(), list);
+                    let origin = ui.cursor().top();
+                    for i in 0..3 {
+                        if wrapped {
+                            list_item(ui, list.with(i), origin, on, |ui| row(ui, trailing));
+                        } else {
+                            row(ui, trailing);
+                        }
+                    }
+                    ends[n] = ui.cursor().top();
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!(ends[0], ends[1], "trailing space: {trailing}");
+        }
+    }
+
+    #[test]
+    fn shown_for_counts_from_the_start_of_an_unbroken_run() {
+        let ctx = ctx_with(false);
+        let id = Id::unique("spin");
+        let mut v = vec![];
+        run(&ctx, 12, 0.1, |c| {
+            // Drawn in frames 0-4 and 7-11 (a gap of two frames).
+            let n = v.len();
+            if !(5..7).contains(&n) {
+                v.push((n, shown_for(c, id)));
+            } else {
+                v.push((n, -1.0));
+            }
+        });
+        assert!((v[4].1 - 0.4).abs() < 1e-6, "{v:?}");
+        assert_eq!(v[7].1, 0.0, "restarts after a gap: {v:?}");
     }
 
     /// The design's repaint rule: nothing moving, nothing requested.

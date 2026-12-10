@@ -118,6 +118,13 @@ icon_set! {
     Image => "image",
     /// Fit the timeline: arrows out to two bars (custom).
     Fit => "custom-fit",
+    // Window controls (the custom title bar, `crate::titlebar`)
+    /// Minimise the window: a bar (custom).
+    WindowMinimize => "custom-window-minimize",
+    /// Maximise the window: a square (custom).
+    WindowMaximize => "custom-window-maximize",
+    /// Restore a maximised window: two overlapping squares (custom).
+    WindowRestore => "custom-window-restore",
 }
 
 impl Icon {
@@ -436,6 +443,8 @@ mod tests {
             Keyboard,
             Video,
             Fit,
+            WindowMinimize,
+            WindowMaximize,
         ];
         let top_bottom = [
             Play,
@@ -455,6 +464,8 @@ mod tests {
             ChevronRight,
             Video,
             Fit,
+            WindowMinimize,
+            WindowMaximize,
         ];
         for (icons, vertical) in [(&left_right[..], true), (&top_bottom[..], false)] {
             for &icon in icons {

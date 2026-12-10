@@ -36,6 +36,7 @@ mod icons;
 mod key_props;
 mod keymap;
 mod keymap_presets;
+mod logo;
 mod markers_ui;
 mod new_project;
 mod onboarding;
@@ -64,6 +65,7 @@ mod text_props;
 mod theme;
 mod thumbs;
 mod timeline;
+mod titlebar;
 mod transition_ui;
 mod tts;
 mod update;
@@ -143,15 +145,23 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Void Editor")
-            .with_app_id("void-editor")
-            .with_inner_size([1600.0, 950.0])
-            .with_drag_and_drop(true),
-        ..Default::default()
-    };
+    // The title bar mode and the window as it was at the last exit (bench
+    // and screenshot runs open at the default size, so runs compare).
+    let settings = settings::Settings::load();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Void Editor")
+        .with_app_id("void-editor")
+        .with_inner_size(titlebar::DEFAULT_SIZE)
+        .with_min_inner_size(titlebar::MIN_SIZE)
+        .with_decorations(settings.title_bar().decorations())
+        .with_drag_and_drop(true);
+    if let Some(icon) = logo::window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
+    if bench.is_none() && screenshot.is_none() {
+        viewport = settings.window.apply(viewport);
+    }
+    let options = eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, viewport, ..Default::default() };
     eframe::run_native(
         "void-editor",
         options,

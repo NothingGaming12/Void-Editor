@@ -665,6 +665,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         );
                     });
                     ui.end_row();
+                    // Simple, Advanced and Audio only: the rows below the
+                    // switch cross-fade in (the dialog keeps its size).
+                    let page = d.simple as u64 | (d.audio_only as u64) << 1;
+                    let fade = crate::design::motion::fade_on_change(ui.ctx(), egui::Id::unique("export-page"), page);
+                    if fade < 1.0 {
+                        ui.multiply_opacity(fade);
+                    }
 
                     if d.audio_only {
                         audio_only_rows(d, ui, &r);
@@ -781,7 +788,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                             p.encoder
                         ),
                     };
-                    ui.add(egui::ProgressBar::new(p.fraction()).show_percentage().fill(theme.primary()));
+                    ui.add(crate::widgets::progress_bar(ui, &theme, p.fraction()).show_percentage());
                     ui.label(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint));
                     if let Some(fit) = &p.fit {
                         ui.label(RichText::new(fit).size(crate::style::TEXT_SMALL).color(r.text_hint));

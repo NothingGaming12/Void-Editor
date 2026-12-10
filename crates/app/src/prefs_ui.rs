@@ -424,6 +424,27 @@ pub const ITEMS: &[Item] = &[
     row(S::Appearance, "ui_scale", "Interface scale", "Size of the whole interface", "ui scale zoom size dpi hidpi"),
     row(S::Appearance, "font_scale", "Text size", "Size of body text, buttons and numbers", "font text size"),
     row(S::Appearance, "compact", "Compact mode", "Tighter spacing in panels and lists", "compact dense spacing"),
+    row(
+        S::Appearance,
+        "title_bar",
+        "Title bar",
+        "Custom: a slim bar with the menus and window buttons. System: the window manager's frame (best on tiling ones such as Hyprland). Applies at once",
+        "title bar window frame decorations system custom native tiling hyprland sway csd ssd border minimise maximise close",
+    ),
+    row(
+        S::Appearance,
+        "effects_quality",
+        "Effects quality",
+        "Shadows of menus and dialogs, and the softer fades of lists and pages (Low: none)",
+        "effects quality shadows performance low medium high fades",
+    ),
+    row(
+        S::Appearance,
+        "reduce_animations",
+        "Reduce animations",
+        "Hover fades, slides, openings and cross-fades jump to their end",
+        "reduce motion animations accessibility fades slides transitions",
+    ),
     // Privacy
     row(
         S::Privacy,
@@ -527,6 +548,9 @@ plain_fields!(
     ui_scale,
     font_scale,
     compact,
+    title_bar,
+    effects_quality,
+    reduce_animations,
     update_check,
     crash_ask,
 );
@@ -885,9 +909,17 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             });
             ui.separator();
             let body_w = ui.available_width().min(PREFS_SIZE.x - NAV_W - 2.0 * crate::style::S16);
+            // A page switch cross-fades the new page in (typing a search
+            // does not: the matches update as you type).
+            let page =
+                if app.windows.prefs.query.trim().is_empty() { app.windows.prefs.section as u64 } else { u64::MAX };
+            let fade = crate::design::motion::fade_on_change(ui.ctx(), egui::Id::unique("prefs-page"), page);
             ui.allocate_ui_with_layout(Vec2::new(body_w, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(body_w);
                 ui.set_max_height(PREFS_SIZE.y);
+                if fade < 1.0 {
+                    ui.multiply_opacity(fade);
+                }
                 // The keyboard list scrolls by itself (its search box stays put).
                 if shown.len() == 1 && shown[0].key == "keyboard" {
                     body(app, ui, &theme, &shown);
@@ -1302,7 +1334,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             match &app.windows.prefs.devices {
                 Some(list) => options.extend(list.iter().map(|d| (d.clone(), d.clone()))),
                 None => {
-                    ui.spinner();
+                    crate::widgets::spinner(ui, theme);
                 }
             }
             if !s.audio_device.is_empty() && !options.iter().any(|(v, _)| *v == s.audio_device) {
@@ -1533,6 +1565,25 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "compact" => toggle(app, ui, &ctx, s.compact, "Compact spacing", |s, v| s.compact = v),
+        "title_bar" => {
+            use crate::titlebar::Mode;
+            let mut v = s.title_bar();
+            let options = Mode::ALL.map(|m| (m, m.label()));
+            if crate::widgets::segmented(ui, theme, &mut v, &options) {
+                change(app, &ctx, |s| s.title_bar = v.key().into());
+            }
+        }
+        "effects_quality" => {
+            use crate::design::Quality;
+            let mut v = s.effects().quality;
+            let options = Quality::ALL.map(|q| (q, q.label()));
+            if crate::widgets::segmented(ui, theme, &mut v, &options) {
+                change(app, &ctx, |s| s.effects_quality = v.key().into());
+            }
+        }
+        "reduce_animations" => {
+            toggle(app, ui, &ctx, s.reduce_animations, "Reduce animations", |s, v| s.reduce_animations = v)
+        }
         "update_check" => toggle(app, ui, &ctx, s.update_check, "Check once a day", |s, v| s.update_check = v),
         "crash_ask" => toggle(app, ui, &ctx, s.crash_ask, "Ask at the next start", |s, v| s.crash_ask = v),
         _ => {}
@@ -1694,7 +1745,7 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             });
         }
         if busy {
-            ui.spinner();
+            crate::widgets::spinner(ui, theme);
             ui.label(small("Checking encoders…".into(), r.text_hint));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -1734,7 +1785,7 @@ fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, 
                 if let Some(dl) = d.download.as_ref().filter(|dl| dl.model == m) {
                     if let ModelState::Downloading { done, total } = dl.state() {
                         let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-                        ui.add(egui::ProgressBar::new(frac).desired_width(120.0).show_percentage());
+                        ui.add(crate::widgets::progress_bar(ui, theme, frac).desired_width(120.0).show_percentage());
                         cancel = ui.small_button("Cancel").clicked();
                     }
                 } else if d.is_installed(m) {
@@ -1975,7 +2026,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             app.jobs.updates.check_now(&ctx);
         }
         if checking {
-            ui.spinner();
+            crate::widgets::spinner(ui, theme);
             ui.label(RichText::new("Asking GitHub…").color(r.text_hint));
         }
     });
@@ -2027,6 +2078,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
 /// About: version, licence, GPU / decoder / FFmpeg, links and folders.
 fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
+    crate::logo::show(ui, crate::logo::ABOUT_SLOT, 1.0);
     ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
     ui.label(
         RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
@@ -2054,7 +2106,7 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         }
         None => {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::widgets::spinner(ui, theme);
                 ui.label(RichText::new("Checking the decoder, encoders and FFmpeg…").color(r.text_hint));
             });
         }
@@ -2176,6 +2228,9 @@ mod tests {
         s.ui_scale = 1.5;
         s.font_scale = 1.2;
         s.compact = true;
+        s.title_bar = "system".into();
+        s.effects_quality = "low".into();
+        s.reduce_animations = true;
         s.update_check = false;
         s.crash_ask = false;
         s.proxy_cache_gb = 99;
