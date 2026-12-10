@@ -124,6 +124,9 @@ pub struct TimelineView {
     /// Tests: what each frame of a gesture produced.
     #[cfg(test)]
     trace: Vec<LiveTrace>,
+    /// Tests: the project each frame drew its rows from.
+    #[cfg(test)]
+    drawn: Vec<Project>,
 }
 
 /// What every step of one frame reads: the committed project and its
@@ -156,6 +159,8 @@ impl Default for TimelineView {
             wave_cache: Default::default(),
             #[cfg(test)]
             trace: vec![],
+            #[cfg(test)]
+            drawn: vec![],
         }
     }
 }
@@ -238,7 +243,12 @@ impl TimelineView {
         self.follow_playhead(player, &cx);
 
         // ---- Drawing (the preview while a gesture is live) ----------------------
+        // On the release frame `live.preview` still holds the result (the
+        // action carries a copy): drawing `base` here showed the item at its
+        // old place for a frame, until the edit landed.
         let project = live.preview.as_ref().unwrap_or(base);
+        #[cfg(test)]
+        self.drawn.push(project.clone());
         let layout = self.layout(project, area.body);
         if let Some(a) = self.paint_rows(ui, &cx, &painter, project, &layout, selection, thumbs, waveforms) {
             action = Some(a);

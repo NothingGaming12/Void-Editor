@@ -154,36 +154,62 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     row(ui, "Colour", hint, |ui| change.merge(color_button(ui, "fill", &mut st.color)));
 
     crate::widgets::section(ui, &theme, "Effects");
+    crate::screenshot::scroll_here(ui, "text-effects");
     // Effects: a tick turns each on; its colour and amounts follow.
-    let mut outline = st.outline_width > 0.0;
-    let mut shadow = st.shadow_distance > 0.0;
-    let mut boxed = st.box_color[3] > 0;
-    row_toggle(ui, "Outline", &mut outline, hint, |ui| {
-        change.merge(amount(ui, &mut st.outline_width, void_core::TextStyle::MAX_LENGTH, " px", "Outline thickness"));
-        change.merge(color_button(ui, "outline", &mut st.outline_color));
-    });
-    row_toggle(ui, "Shadow", &mut shadow, hint, |ui| {
-        change.merge(amount(ui, &mut st.shadow_blur, void_core::TextStyle::MAX_LENGTH, " blur", "Shadow softness"));
-        change.merge(amount(ui, &mut st.shadow_distance, void_core::TextStyle::MAX_LENGTH, " px", "Shadow distance"));
-        change.merge(color_button(ui, "shadow", &mut st.shadow_color));
-    });
-    row_toggle(ui, "Box", &mut boxed, hint, |ui| {
-        change.merge(amount(ui, &mut st.box_padding, void_core::TextStyle::MAX_LENGTH, " px", "Space around the text"));
-        change.merge(color_button(ui, "box", &mut st.box_color));
-    });
+    // The ticks read the same rules the rasterizer draws by.
+    let mut outline = st.outline_on();
+    let mut shadow = st.shadow_on();
+    let mut boxed = st.box_on();
+    // One grid for the three rows: tick and label | swatch | two amount
+    // columns, the px amount always in the right one.
+    let max = void_core::TextStyle::MAX_LENGTH;
+    let stacked = !effect_labels_fit(ui, &["Outline", "Shadow", "Box"]);
+    change.merge(effect_row(
+        ui,
+        "Outline",
+        &mut outline,
+        hint,
+        stacked,
+        |ui| color_button(ui, "outline", &mut st.outline_color),
+        None::<fn(&mut egui::Ui) -> Change>,
+        |ui| amount(ui, &mut st.outline_width, max, " px", "Outline thickness"),
+    ));
+    change.merge(effect_row(
+        ui,
+        "Shadow",
+        &mut shadow,
+        hint,
+        stacked,
+        |ui| color_button(ui, "shadow", &mut st.shadow_color),
+        Some(|ui: &mut egui::Ui| amount(ui, &mut st.shadow_blur, max, " blur", "Shadow softness")),
+        |ui| amount(ui, &mut st.shadow_distance, max, " px", "Shadow distance"),
+    ));
+    change.merge(effect_row(
+        ui,
+        "Box",
+        &mut boxed,
+        hint,
+        stacked,
+        |ui| color_button(ui, "box", &mut st.box_color),
+        None::<fn(&mut egui::Ui) -> Change>,
+        |ui| amount(ui, &mut st.box_padding, max, " px", "Space around the text"),
+    ));
     // Ticks: switching on picks a visible default; off sets the amount to 0.
-    if outline != (st.outline_width > 0.0) {
-        st.outline_width = if outline { 4.0 } else { 0.0 };
+    if outline != st.outline_on() {
+        st.outline_width = if outline { st.outline_width.max(4.0) } else { 0.0 };
+        if outline && st.outline_color[3] == 0 {
+            st.outline_color[3] = 255;
+        }
         change.merge(Change::Done);
     }
-    if shadow != (st.shadow_distance > 0.0) {
+    if shadow != st.shadow_on() {
         st.shadow_distance = if shadow { 6.0 } else { 0.0 };
         if shadow && st.shadow_color[3] == 0 {
             st.shadow_color[3] = 160;
         }
         change.merge(Change::Done);
     }
-    if boxed != (st.box_color[3] > 0) {
+    if boxed != st.box_on() {
         st.box_color[3] = if boxed { 190 } else { 0 };
         change.merge(Change::Done);
     }
@@ -313,19 +339,128 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
 }
 
 /// `label [tick]  <controls>`: the controls only respond while ticked.
-fn row_toggle(
+/// One row of the Effects grid, the same columns in every row so nothing
+/// overlaps at any panel width (down to [`crate::style::PROPS_MIN_W`]) or UI
+/// scale: the tick and its label, then the colour swatch, then two amount
+/// columns ([`crate::style::PROP_FIELD_W`] each; `a` may be empty). Each
+/// control is exactly its column's width (clipped). `stacked` (the labels
+/// don't fit beside the columns, see [`effect_labels_fit`]): the tick and label
+/// get a line of their own above the columns. The swatch and amounts are
+/// disabled while the tick is off.
+#[allow(clippy::too_many_arguments)]
+fn effect_row(
     ui: &mut egui::Ui,
     label: &str,
     on: &mut bool,
     hint: egui::Color32,
-    controls: impl FnOnce(&mut egui::Ui),
-) {
-    ui.horizontal(|ui| {
-        crate::widgets::checkbox(ui, on, RichText::new(label).color(hint));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_enabled_ui(*on, controls);
-        });
+    stacked: bool,
+    colour: impl FnOnce(&mut egui::Ui) -> Change,
+    a: Option<impl FnOnce(&mut egui::Ui) -> Change>,
+    b: impl FnOnce(&mut egui::Ui) -> Change,
+) -> Change {
+    use crate::style::{PROP_FIELD_W, SWATCH_W};
+    let h = ui.spacing().interact_size.y;
+    let line = |ui: &mut egui::Ui| ui.allocate_exact_size(egui::vec2(effect_width(ui), h), egui::Sense::hover()).0;
+    // A cell: a child Ui on exactly this rectangle (it takes no space in the
+    // parent), its widget stretched to the cell and clipped to it.
+    let cell = |ui: &mut egui::Ui, rect: egui::Rect, enabled: bool, add: &mut dyn FnMut(&mut egui::Ui) -> Change| {
+        let layout = egui::Layout::centered_and_justified(egui::Direction::LeftToRight);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+        child.set_clip_rect(rect.expand(1.0).intersect(ui.clip_rect()));
+        if !enabled {
+            child.disable();
+        }
+        add(&mut child)
+    };
+    let first = line(ui);
+    let grid = if stacked { line(ui) } else { first };
+    let cols = effect_columns(grid.left(), grid.width(), h).at(grid.top());
+    let label_rect = if stacked { first } else { cols.label };
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    label_ui.set_clip_rect(label_rect.intersect(ui.clip_rect()));
+    label_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    crate::widgets::checkbox(&mut label_ui, on, RichText::new(label).color(hint));
+
+    let enabled = *on;
+    let mut change = Change::None;
+    let mut colour = Some(colour);
+    change.merge(cell(ui, cols.swatch, enabled, &mut |ui| {
+        ui.spacing_mut().interact_size.x = SWATCH_W;
+        colour.take().map_or(Change::None, |f| f(ui))
+    }));
+    let mut fields = [a.map(|f| Box::new(f) as Box<dyn FnOnce(&mut egui::Ui) -> Change>), Some(Box::new(b))];
+    for (rect, f) in [cols.a, cols.b].into_iter().zip(&mut fields) {
+        if let Some(f) = f.take() {
+            let mut f = Some(f);
+            change.merge(cell(ui, rect, enabled, &mut |ui| {
+                // Tighter than other fields, so "12.5 blur" fits the column.
+                ui.spacing_mut().interact_size.x = PROP_FIELD_W;
+                ui.spacing_mut().button_padding.x = crate::style::S4;
+                f.take().map_or(Change::None, |f| f(ui))
+            }));
+        }
+    }
+    change
+}
+
+/// Width of an Effects row: the available width, but never past the visible
+/// (clipped) area, where a field's right edge would be cut off (a panel
+/// without a scroll bar clips a little inside its available width).
+fn effect_width(ui: &egui::Ui) -> f32 {
+    let avail = ui.available_rect_before_wrap();
+    (avail.right().min(ui.clip_rect().right() - 1.0) - avail.left()).max(0.0)
+}
+
+/// Whether every label (tick included) fits beside the Effects columns in
+/// this Ui's width; if not, the rows stack (all of them, so they stay alike).
+fn effect_labels_fit(ui: &egui::Ui, labels: &[&str]) -> bool {
+    let room = effect_columns(0.0, effect_width(ui), 0.0).label.width();
+    let s = ui.spacing();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widest = ui.fonts_mut(|f| {
+        labels
+            .iter()
+            .map(|l| f.layout_no_wrap((*l).to_owned(), font.clone(), egui::Color32::WHITE).size().x)
+            .fold(0.0, f32::max)
     });
+    s.icon_width + s.icon_spacing + widest <= room
+}
+
+/// The cells of an Effects row (see [`effect_row`]).
+#[derive(Clone, Copy, Debug)]
+struct EffectColumns {
+    label: egui::Rect,
+    swatch: egui::Rect,
+    a: egui::Rect,
+    b: egui::Rect,
+}
+
+/// Columns for a row starting at `left`, `width` wide, `height` high (at y 0;
+/// [`EffectColumns::at`] moves them): fixed swatch and amount columns from
+/// the right, the label column the rest (never negative).
+fn effect_columns(left: f32, width: f32, height: f32) -> EffectColumns {
+    use crate::style::{PROP_FIELD_W, S4, SWATCH_W};
+    let right = left + width;
+    let span = |x0: f32, x1: f32| egui::Rect::from_min_max(egui::pos2(x0, 0.0), egui::pos2(x1.max(x0), height));
+    let b = span(right - PROP_FIELD_W, right);
+    let a = span(b.left() - S4 - PROP_FIELD_W, b.left() - S4);
+    let swatch = span(a.left() - S4 - SWATCH_W, a.left() - S4);
+    let label = span(left, (swatch.left() - S4).max(left));
+    EffectColumns { label, swatch, a, b }
+}
+
+impl EffectColumns {
+    fn at(self, top: f32) -> Self {
+        let d = egui::vec2(0.0, top);
+        Self {
+            label: self.label.translate(d),
+            swatch: self.swatch.translate(d),
+            a: self.a.translate(d),
+            b: self.b.translate(d),
+        }
+    }
 }
 
 /// The "generated caption" block at the top of a caption's properties: its
@@ -398,6 +533,42 @@ fn caption_set_controls(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, set
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Effects grid: fixed swatch and amount columns, the same in every
+    /// row, never overlapping each other or the label, from the narrowest
+    /// panel to a wide one; at the default panel width the labels fit beside
+    /// them, at the narrowest they stack (no "O..." labels).
+    #[test]
+    fn effect_rows_share_one_grid_that_never_overlaps() {
+        use crate::style::{PROP_FIELD_W, PROPS_MIN_W, SWATCH_W};
+        // Inner width of the panel: its frame margins and the scroll bar off.
+        for panel in [PROPS_MIN_W, 250.0, 400.0] {
+            let inner = panel - 28.0;
+            let c = effect_columns(10.0, inner, 20.0);
+            assert_eq!((c.swatch.width(), c.a.width(), c.b.width()), (SWATCH_W, PROP_FIELD_W, PROP_FIELD_W));
+            assert!(c.label.right() < c.swatch.left() && c.swatch.right() < c.a.left() && c.a.right() < c.b.left());
+            assert!((c.b.right() - (10.0 + inner)).abs() < 1e-3, "right-aligned to the row");
+            assert!(c.label.width() >= 0.0);
+            // Moving to another row keeps the columns.
+            let d = c.at(40.0);
+            assert_eq!((d.swatch.left(), d.b.left(), d.swatch.top()), (c.swatch.left(), c.b.left(), 40.0));
+        }
+        let ctx = egui::Context::default();
+        crate::style::apply(&ctx, &crate::theme::Theme::load());
+        let fits = |panel: f32| {
+            let mut fit = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(panel - 28.0);
+                ui.allocate_ui(egui::vec2(panel - 28.0, 100.0), |ui| {
+                    fit = Some(effect_labels_fit(ui, &["Outline", "Shadow", "Box"]))
+                });
+            });
+            out.textures_delta.clear(); // no renderer here
+            fit.unwrap()
+        };
+        assert!(fits(250.0), "the default panel shows label and columns on one line");
+        assert!(!fits(PROPS_MIN_W), "the narrowest stacks them");
+    }
 
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>, family: &mut String) {
         let input = egui::RawInput {

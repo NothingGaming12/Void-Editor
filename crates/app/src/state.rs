@@ -195,6 +195,8 @@ pub struct Launch {
     /// `--bench-ui export`: show this dialog while the bench runs (a dialog
     /// over the playing picture).
     pub bench_ui: Option<String>,
+    /// Screenshots only: start the properties panel at this width (points).
+    pub props_width: Option<f32>,
 }
 
 /// Command-line overrides of the effects settings (see [`Launch::effects_override`]).

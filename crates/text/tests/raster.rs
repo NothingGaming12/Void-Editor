@@ -300,3 +300,49 @@ fn blur_softens_and_spreads_inside_a_bigger_bitmap() {
     let bounds = ink_bounds(&soft);
     assert!((bounds[0] as i64 - (soft.width - 1 - bounds[2]) as i64).abs() <= 3, "{bounds:?}");
 }
+
+/// The Effects ticks are the only switches: an effect that is ticked off
+/// draws nothing, whatever its other amounts (a new text keeps a shadow blur
+/// of 6 for when the shadow is ticked; it was drawn as a dark halo with the
+/// tick off). Preview and export share this rasterizer, so both follow.
+#[test]
+fn effects_ticked_off_draw_nothing_and_new_text_has_no_shadow_or_box() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let new = TextClip::default();
+    let st = &new.style;
+    assert!(!st.shadow_on() && !st.box_on(), "a new text starts without shadow and box");
+    assert!(st.outline_on(), "and with its outline (ticked in Effects)");
+    assert!(st.shadow_blur > 0.0, "the case that drew a halo: blur kept, distance 0");
+
+    let draw = |c: &TextClip| rasterize(c, CANVAS, 1.0).expect("drawn");
+    let same = |a: &Rasterized, b: &Rasterized| a.width == b.width && a.height == b.height && a.rgba == b.rgba;
+    // Shadow off (distance 0): the blur, colour and alpha change nothing.
+    let mut none = new.clone();
+    none.style.shadow_blur = 0.0;
+    none.style.shadow_color = [0, 0, 0, 0];
+    let base = draw(&none);
+    let mut c = new.clone();
+    c.style.shadow_blur = 40.0;
+    c.style.shadow_color = [255, 0, 0, 255];
+    assert!(same(&draw(&new), &base) && same(&draw(&c), &base), "shadow ticked off draws nothing");
+    // Ticked on, it draws.
+    c.style.shadow_distance = 6.0;
+    assert!(c.style.shadow_on() && !same(&draw(&c), &base), "shadow ticked on draws");
+    // Outline off: width 0, whatever its colour; box off: alpha 0, whatever its padding.
+    let mut a = new.clone();
+    a.style.outline_width = 0.0;
+    let mut b = a.clone();
+    b.style.outline_color = [255, 0, 0, 255];
+    b.style.box_padding = 80.0;
+    b.style.box_radius = 0.0;
+    b.style.box_color = [255, 255, 0, 0];
+    assert!(!b.style.outline_on() && !b.style.box_on());
+    assert!(same(&draw(&a), &draw(&b)), "outline and box ticked off draw nothing");
+    // An outline whose colour is transparent reads as off, and draws as off.
+    let mut t = new.clone();
+    t.style.outline_color[3] = 0;
+    assert!(!t.style.outline_on() && same(&draw(&t), &draw(&a)));
+}

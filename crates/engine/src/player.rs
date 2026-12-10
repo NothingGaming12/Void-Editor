@@ -923,10 +923,12 @@ impl Player {
                 && c.start < horizon
                 && let Some(t) = crate::text_of(c)
             {
-                self.texts.request(t, canvas);
+                // Scaled-up text is drawn finer, so it stays sharp (same detail as export).
+                let detail = void_core::text_detail(c.transform.scale);
+                self.texts.request(t, canvas, detail);
                 // A clip about to appear: also its typewriter / highlight / blur pictures.
                 if c.start < from + TEXT_VARIANT_HORIZON {
-                    self.texts.request_variants(c.id, t, canvas);
+                    self.texts.request_variants(c.id, t, canvas, detail);
                 }
             }
         }
@@ -952,7 +954,8 @@ impl Player {
                     // Animation presets and the word highlight at the timeline
                     // frame, as export evaluates them (`Clip::text_at`).
                     let (text, mut transform) = clip.text_at(frame_time)?;
-                    let picture = self.texts.get(clip.id, &text, canvas)?;
+                    let detail = void_core::text_detail(clip.transform.scale);
+                    let picture = self.texts.get(clip.id, &text, canvas, detail)?;
                     transform.opacity *= clip.fade_opacity(frame_time);
                     return Some(vec![ShownLayer {
                         track: track.id,

@@ -203,6 +203,7 @@ impl EditorApp {
             gpu_info,
             effects_override: Default::default(),
             bench_ui: None,
+            props_width: None,
         };
         let mut app = Self {
             theme,
@@ -667,11 +668,13 @@ impl eframe::App for EditorApp {
             .default_size(240.0)
             .frame(side)
             .show(ui, |ui| panels::media_list(self, ui));
-        let properties = egui::Panel::right("properties")
-            .resizable(true)
-            .default_size(250.0)
-            .frame(side)
-            .show(ui, |ui| panels::properties(self, ui));
+        let mut properties =
+            egui::Panel::right("properties").resizable(true).default_size(250.0).min_size(crate::style::PROPS_MIN_W);
+        if let Some(w) = self.launch.props_width {
+            // As if dragged to `w`: content that can't shrink still widens it.
+            properties = properties.default_size(w);
+        }
+        let properties = properties.frame(side).show(ui, |ui| panels::properties(self, ui));
         let preview = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
             .show(ui, |ui| self.preview(ui));

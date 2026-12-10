@@ -303,7 +303,10 @@ impl TimelineView {
             Drag::EdgeFade { .. } => Some("Fade length"),
             _ => None,
         };
-        if let (Some(label), Some(edited)) = (label, live.preview.take()) {
+        // Clone, not take: this frame still draws the preview (a cheap
+        // copy-on-write clone), so the item never shows at its old place
+        // between the release and the edit landing.
+        if let (Some(label), Some(edited)) = (label, live.preview.clone()) {
             action = Some(TimelineAction::Edit(label, edited));
         }
         self.drag = Drag::None;

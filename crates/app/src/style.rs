@@ -39,6 +39,13 @@ pub const TOOL_BAR_H: f32 = tokens::height::TOOL_BAR;
 pub const STATUS_BAR_H: f32 = tokens::height::STATUS_BAR;
 /// Width of the label column in the properties panel and dialogs.
 pub const LABEL_W: f32 = 84.0;
+/// Narrowest the properties panel can be dragged: every property row fits
+/// (the text Effects grid needs about 150 next to a shortened label).
+pub const PROPS_MIN_W: f32 = 220.0;
+/// Columns of a property row with a colour and amounts (text Effects): the
+/// swatch and each number field, fixed so every row lines up and nothing overlaps.
+pub const SWATCH_W: f32 = 24.0;
+pub const PROP_FIELD_W: f32 = 58.0;
 
 /// Type scale (px; mirrors `design::tokens::text`).
 pub const TEXT_MICRO: f32 = tokens::text::MICRO;

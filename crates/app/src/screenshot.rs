@@ -32,13 +32,38 @@ impl Shot {
 }
 
 /// Called at the start of every frame while a shot is pending.
+/// Screenshots only: a section asked for with [`scroll_to`] scrolls itself to
+/// the top of its panel (`tag` names it); nothing happens in a normal run.
+pub fn scroll_here(ui: &mut egui::Ui, tag: &str) {
+    let id = egui::Id::unique("screenshot-scroll");
+    if ui.ctx().data(|d| d.get_temp::<String>(id)).is_some_and(|t| t == tag) {
+        ui.scroll_to_cursor(Some(egui::Align::Min));
+    }
+}
+
+/// Ask the section `tag` to scroll into view (see [`scroll_here`]).
+fn scroll_to(ctx: &egui::Context, tag: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("screenshot-scroll"), tag.to_owned()));
+}
+
 pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     let Some(shot) = app.launch.screenshot.as_mut() else { return };
     shot.frame += 1;
     let frame = shot.frame;
-    let ui = shot.ui.clone();
+    // `<name>-narrow`: the same target with the properties panel at its
+    // narrowest; `<name>-w<N>`: at N points.
+    let (ui, props_width) = match shot.ui.rsplit_once('-') {
+        Some((base, "narrow")) => (base.to_owned(), Some(crate::style::PROPS_MIN_W)),
+        Some((base, w)) if w.strip_prefix('w').and_then(|n| n.parse::<f32>().ok()).is_some() => {
+            (base.to_owned(), w[1..].parse().ok())
+        }
+        _ => (shot.ui.clone(), None),
+    };
     ctx.request_repaint();
     if frame == 3 {
+        if props_width.is_some() {
+            app.launch.props_width = props_width;
+        }
         match ui.as_str() {
             "new-project" => app.open_new_project_dialog(),
             "export" | "export-advanced" | "export-back" | "export-focus" => {
@@ -164,6 +189,21 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                     app.player.seek(t(2.6));
                 }
             }
+            "text-props" => {
+                // A text clip with outline, shadow and box on, selected.
+                let t = void_core::Time::from_seconds;
+                let mut id = None;
+                app.edit("Add text", |p| {
+                    let mut c = void_core::TextClip::new("Subscribe");
+                    c.style.shadow_distance = 6.0;
+                    c.style.box_color[3] = 190;
+                    id = Some(p.add_text(c, t(0.0), t(4.0), 1));
+                    true
+                });
+                app.selection = id.into_iter().collect();
+                app.player.seek(t(1.0));
+                scroll_to(ctx, "text-effects");
+            }
             "freeze" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));
                 app.run(crate::keymap::Action::FreezeFrame, ctx);
@@ -173,6 +213,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     }
     if frame == SETTLE_FRAMES / 2 && ui == "export-back" {
         app.export.dialog.simple = true;
+    }
+    if frame == SETTLE_FRAMES / 2 && ui == "shape-props" {
+        // The first arrow shape (else any shape) selected, with a drop shadow:
+        // the shape properties with their widest rows.
+        let shapes = || app.project.tracks.iter().flat_map(|t| t.clips.iter()).filter(|c| c.shape.is_some());
+        let arrow = shapes().find(|c| c.shape.as_ref().is_some_and(|s| s.kind == void_core::ShapeKind::Arrow));
+        if let Some(id) = arrow.or_else(|| shapes().next()).map(|c| c.id) {
+            app.edit("Shadow", |p| p.update_shapes(&[id], |s| s.style.shadow = Some(Default::default())));
+            app.selection = [id].into_iter().collect();
+        }
     }
     if frame == SETTLE_FRAMES / 2 && ui == "properties" {
         // The first clip selected: the properties card with real rows.
