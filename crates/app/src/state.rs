@@ -197,6 +197,9 @@ pub struct Launch {
     pub bench_ui: Option<String>,
     /// Screenshots only: start the properties panel at this width (points).
     pub props_width: Option<f32>,
+    /// Screenshots only: the timeline panel at this height (points), for
+    /// the `tl-*` targets that show many tracks.
+    pub timeline_height: Option<f32>,
 }
 
 /// Command-line overrides of the effects settings (see [`Launch::effects_override`]).

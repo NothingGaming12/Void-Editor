@@ -37,6 +37,7 @@ mod header;
 mod hit;
 mod input;
 mod layout;
+mod look;
 mod menu;
 mod paint;
 mod ruler;
@@ -51,6 +52,8 @@ use menu::*;
 use waveform::*;
 
 const HEADER_W: f32 = 132.0;
+/// Left padding of the track names in the headers.
+const HEADER_PAD: f32 = 10.0;
 const RULER_H: f32 = 26.0;
 const ZOOM_LANE_H: f32 = 24.0;
 const BLUR_LANE_H: f32 = 22.0;
@@ -61,6 +64,11 @@ const VIDEO_H: f32 = 62.0;
 const AUDIO_H: f32 = 44.0;
 const ROW_GAP: f32 = 2.0;
 const LABEL_H: f32 = 15.0;
+/// Narrowest room (px) a clip or block label is elided into; below it only
+/// labels that fit whole are drawn (an ellipsis after one letter reads as noise).
+const MIN_ELIDED_LABEL: f32 = 34.0;
+/// Clips narrower than this (px) draw no outline unless selected.
+const NARROW_CLIP_PX: f32 = 4.0;
 const MIN_PX_PER_SEC: f32 = 0.05;
 const MAX_PX_PER_SEC: f32 = 4000.0;
 
@@ -121,6 +129,16 @@ pub struct TimelineView {
     /// Waveform meshes of the audio clips on screen, reused while nothing
     /// they depend on changes (see [`WaveKey`]).
     wave_cache: std::cell::RefCell<std::collections::HashMap<void_core::ClipId, (WaveKey, std::sync::Arc<egui::Mesh>)>>,
+    /// Hover and selection fades, playhead / marker / drop hover.
+    motion: look::Motion,
+    /// Rows growing or shrinking.
+    row_motion: look::RowMotion,
+    /// An eased keyboard zoom or zoom to fit in progress.
+    zoom_motion: Option<look::ZoomMotion>,
+    /// A gesture ran last frame (rows jump rather than animate the frame after a drag).
+    was_dragging: bool,
+    /// What is under the pointer this frame.
+    hovered: Hovered,
     /// Tests: what each frame of a gesture produced.
     #[cfg(test)]
     trace: Vec<LiveTrace>,
@@ -157,6 +175,11 @@ impl Default for TimelineView {
             reverse_pending: Default::default(),
             ghosts: vec![],
             wave_cache: Default::default(),
+            motion: Default::default(),
+            row_motion: Default::default(),
+            zoom_motion: None,
+            was_dragging: false,
+            hovered: Default::default(),
             #[cfg(test)]
             trace: vec![],
             #[cfg(test)]
@@ -166,11 +189,20 @@ impl Default for TimelineView {
 }
 
 impl TimelineView {
-    /// Zoom around the playhead (keyboard `=` / `-`).
+    /// Zoom around the playhead (keyboard `=` / `-`), eased over
+    /// `dur::MOVE` with the playhead kept in place.
     pub fn zoom_keyboard(&mut self, factor: f32, playhead: Time) {
+        let now = (self.px_per_sec, self.scroll);
+        // Repeated presses build on where the last one is going.
+        let running = self.zoom_motion.take();
+        if let Some(z) = running {
+            (self.px_per_sec, self.scroll) = z.to;
+        }
         let lanes = Rect::from_min_size(Pos2::ZERO, Vec2::new(self.lanes_width, 1.0));
         let x = self.x(lanes, playhead).clamp(0.0, self.lanes_width);
+        let anchor = (self.time_at(lanes, x).as_seconds(), x);
         self.zoom_at(lanes, x, factor);
+        self.ease_view_from(now, if running.is_none() { Some(anchor) } else { None });
     }
 
     /// Fit `duration` into view on the next frame (when the width is known).
@@ -183,6 +215,24 @@ impl TimelineView {
         let secs = duration.as_seconds().max(1.0) * 1.05;
         self.px_per_sec = (self.lanes_width / secs as f32).clamp(MIN_PX_PER_SEC, MAX_PX_PER_SEC);
         self.scroll = 0.0;
+    }
+
+    /// [`Self::fit`], eased (the Zoom to fit command).
+    pub fn fit_smooth(&mut self, duration: Time) {
+        let now = (self.px_per_sec, self.scroll);
+        self.zoom_motion = None;
+        self.fit(duration);
+        self.ease_view_from(now, None);
+    }
+
+    /// The view is already at its new zoom and scroll: show it easing there
+    /// from `from` (`anchor`: a time kept at the same x on the way).
+    fn ease_view_from(&mut self, from: (f32, f64), anchor: Option<(f64, f32)>) {
+        let to = (self.px_per_sec, self.scroll);
+        if to != from {
+            self.zoom_motion = Some(look::ZoomMotion { from, to, anchor, start: None });
+            (self.px_per_sec, self.scroll) = from;
+        }
     }
 
     /// Draws the timeline and handles its input for one frame; `base` is
@@ -205,6 +255,22 @@ impl TimelineView {
         ui.allocate_rect(full, Sense::hover());
         let painter = ui.painter_at(full);
         painter.rect_filled(full, 0.0, theme.roles.panel);
+        self.motion.begin(ui.ctx());
+        let now = self.motion.now();
+        if let Some(mut z) = self.zoom_motion {
+            let (view, done) = if self.motion.reduce() { (z.to, true) } else { z.step(now) };
+            (self.px_per_sec, self.scroll) = view;
+            self.zoom_motion = (!done).then_some(z);
+            if !done {
+                self.motion.mark_busy();
+            }
+        }
+        let dragging = !matches!(self.drag, Drag::None);
+        let jump = dragging || self.was_dragging || self.motion.reduce();
+        self.row_motion.update(base, now, jump);
+        if self.row_motion.moving() {
+            self.motion.mark_busy();
+        }
         let area = self.areas(full);
 
         // ---- Navigation input ---------------------------------------------------
@@ -218,6 +284,7 @@ impl TimelineView {
         let mut action = None;
         let primary_started = input.resp.drag_started_by(egui::PointerButton::Primary);
         self.hover_cursor(ui, &cx, input.hover);
+        self.ruler_hover(ui.ctx(), &cx, input.hover);
         if let Some(a) = self.cut_menu(&cx, &input.resp, selection) {
             action = Some(a);
         }
@@ -249,6 +316,7 @@ impl TimelineView {
         let project = live.preview.as_ref().unwrap_or(base);
         #[cfg(test)]
         self.drawn.push(project.clone());
+        self.motion.set_selection(selection);
         let layout = self.layout(project, area.body);
         if let Some(a) = self.paint_rows(ui, &cx, &painter, project, &layout, selection, thumbs, waveforms) {
             action = Some(a);
@@ -258,6 +326,11 @@ impl TimelineView {
             action = Some(a);
         }
         self.paint_playhead(&cx, &painter);
+        self.was_dragging = dragging || !matches!(self.drag, Drag::None);
+        if action.is_some() {
+            self.row_motion.edited(now);
+        }
+        self.motion.end(ui.ctx());
         action
     }
 }

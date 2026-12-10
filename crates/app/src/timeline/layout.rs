@@ -99,14 +99,31 @@ impl TimelineView {
     /// sub-lanes), shake lane (only while the project has a shake block, so
     /// it takes no height otherwise), Vn..V1, A1..An.
     pub(super) fn layout(&mut self, project: &Project, body: Rect) -> Vec<RowLayout> {
-        let blur_h = BLUR_LANE_H * project.blur_lanes().max(1) as f32;
+        let (rows, content_h) = self.rows(project, body);
+        self.scroll_y = self.scroll_y.clamp(0.0, (content_h - body.height()).max(0.0));
+        rows
+    }
+
+    /// [`Self::layout`] without clamping the vertical scroll: the rows and
+    /// the height of all of them (with gaps).
+    pub(super) fn rows(&self, project: &Project, body: Rect) -> (Vec<RowLayout>, f32) {
+        // Heights ease when rows appear or change (see `look::RowMotion`;
+        // exact during and right after a gesture).
+        let m = &self.row_motion;
+        let blur_h = m.blur_h(BLUR_LANE_H * project.blur_lanes().max(1) as f32);
+        let shake_h = m.shake_h(if project.shakes.is_empty() { 0.0 } else { SHAKE_LANE_H });
         // (track, blur lane, shake lane, height)
-        let shake_lane = (!project.shakes.is_empty()).then_some((None, false, true, SHAKE_LANE_H));
+        let shake_lane = (shake_h > 0.5).then_some((None, false, true, shake_h));
         let tracks = [Some((None, false, false, ZOOM_LANE_H)), Some((None, true, false, blur_h)), shake_lane]
             .into_iter()
             .flatten()
-            .chain(project.tracks_of(TrackKind::Video).rev().map(|t| (Some(t.id), false, false, VIDEO_H)))
-            .chain(project.tracks_of(TrackKind::Audio).map(|t| (Some(t.id), false, false, AUDIO_H)));
+            .chain(
+                project
+                    .tracks_of(TrackKind::Video)
+                    .rev()
+                    .map(|t| (Some(t.id), false, false, VIDEO_H * m.track_f(t.id))),
+            )
+            .chain(project.tracks_of(TrackKind::Audio).map(|t| (Some(t.id), false, false, AUDIO_H * m.track_f(t.id))));
         let mut rows = vec![];
         let mut y = body.top() - self.scroll_y;
         for (track, blur, shake, h) in tracks {
@@ -116,11 +133,20 @@ impl TimelineView {
                 shake,
                 rect: Rect::from_min_max(Pos2::new(body.left(), y), Pos2::new(body.right(), y + h)),
             });
-            y += h + ROW_GAP;
+            y += h + ROW_GAP.min(h);
         }
-        let content_h = y + self.scroll_y - body.top();
-        self.scroll_y = self.scroll_y.clamp(0.0, (content_h - body.height()).max(0.0));
-        rows
+        (rows, y + self.scroll_y - body.top())
+    }
+
+    /// Screenshots: the point at time `t` in the middle of the row of
+    /// `track` (`None` = the zoom lane) of a timeline drawn in `full`.
+    pub(crate) fn shot_point(&self, project: &Project, full: Rect, track: Option<TrackId>, t: Time) -> Option<Pos2> {
+        let lanes_x = full.left() + HEADER_W;
+        let body = Rect::from_min_max(Pos2::new(full.left(), full.top() + RULER_H), full.max);
+        let lanes = Rect::from_min_max(Pos2::new(lanes_x, body.top()), body.max);
+        let (rows, _) = self.rows(project, body);
+        let row = rows.iter().find(|r| r.track == track && !r.blur && !r.shake)?;
+        Some(Pos2::new(self.x(lanes, t), row.rect.center().y))
     }
 
     /// The box of a fade from or to black at `edge` of video clip `clip`, in

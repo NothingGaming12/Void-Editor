@@ -35,7 +35,7 @@ pub(super) fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         }
         Action::ZoomIn => app.view.timeline.zoom_keyboard(1.5, at),
         Action::ZoomOut => app.view.timeline.zoom_keyboard(1.0 / 1.5, at),
-        Action::ZoomFit => app.view.timeline.fit(app.player.duration()),
+        Action::ZoomFit => app.view.timeline.fit_smooth(app.player.duration()),
         Action::CheatSheet => app.windows.show_cheat_sheet = !app.windows.show_cheat_sheet,
         Action::Preferences => {
             app.windows.prefs.toggle();

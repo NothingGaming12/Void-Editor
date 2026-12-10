@@ -34,12 +34,20 @@ impl TimelineView {
             .chain(audio_tracks.iter().zip(&heard).filter(|(_, h)| **h).map(|(t, _)| t.id))
             .collect();
         self.draw_ruler(painter, theme, ruler, project);
-        self.draw_markers(painter, theme, ruler, project);
+        let _ = ruler;
+        self.draw_markers(painter, theme, cx.area, project);
         let rows_painter = painter.with_clip_rect(body);
         // Every transition, found once for all rows.
         let transitions = project.transitions();
-        // Gaps between rows show `letterbox`, separating tracks.
+        // Gaps between rows show `letterbox`, separating tracks; the header
+        // column runs on to the bottom under the last row.
         rows_painter.rect_filled(body, 0.0, r.letterbox);
+        if let Some(last) = layout.last().filter(|l| l.rect.bottom() < body.bottom()) {
+            let below =
+                Rect::from_min_max(Pos2::new(body.left(), last.rect.bottom()), Pos2::new(lanes_x, body.bottom()));
+            rows_painter.rect_filled(below, 0.0, r.panel);
+        }
+        let empty = project.tracks.iter().all(|t| t.clips.is_empty());
         for row in layout {
             let rect = row.rect;
             if rect.bottom() < body.top() || rect.top() > body.bottom() {
@@ -48,6 +56,8 @@ impl TimelineView {
             let header = Rect::from_min_max(rect.min, Pos2::new(lanes_x, rect.bottom()));
             let lane = Rect::from_min_max(Pos2::new(lanes_x, rect.top()), rect.max);
             let track = row.track.and_then(|id| project.track(id));
+            // A row growing in (or out) is drawn clipped to its height.
+            let rows_painter = rows_painter.with_clip_rect(rect.intersect(body));
             if let Some(a) = self.row_header(ui, cx, project, &rows_painter, row, track, header, lane) {
                 action = Some(a);
             }
@@ -55,20 +65,17 @@ impl TimelineView {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 if project.blurs.is_empty() {
                     lane_painter.text(
-                        lane.left_center() + Vec2::new(8.0, 0.0),
+                        Pos2::new(lane.left() + crate::style::S8, lane.top() + ZOOM_LANE_H / 2.0),
                         Align2::LEFT_CENTER,
                         "Blur lane · B adds a blur block",
                         FontId::proportional(crate::style::TEXT_SMALL),
-                        r.text_disabled,
+                        r.text_hint,
                     );
                 }
                 // Sub-lanes read like tracks: a gap line between them.
                 for i in 1..project.blur_lanes() {
                     let y = blur_lane_rect(lane, i).top();
-                    lane_painter.line_segment(
-                        [Pos2::new(lane.left(), y), Pos2::new(lane.right(), y)],
-                        Stroke::new(1.0, r.letterbox),
-                    );
+                    look::hline(&lane_painter, lane.left(), lane.right(), y, r.border_subtle);
                 }
                 for b in &project.blurs {
                     let sub = blur_lane_rect(lane, b.lane);
@@ -83,11 +90,11 @@ impl TimelineView {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 if project.zooms.is_empty() {
                     lane_painter.text(
-                        lane.left_center() + Vec2::new(8.0, 0.0),
+                        Pos2::new(lane.left() + crate::style::S8, lane.top() + ZOOM_LANE_H / 2.0),
                         Align2::LEFT_CENTER,
                         "Zoom lane · Z adds a zoom block",
                         FontId::proportional(crate::style::TEXT_SMALL),
-                        r.text_disabled,
+                        r.text_hint,
                     );
                 }
                 for z in &project.zooms {
@@ -96,6 +103,16 @@ impl TimelineView {
             }
             if let Some(track) = track {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
+                // The empty state: where to start, on V1.
+                if empty && project.tracks_of(TrackKind::Video).next().is_some_and(|v1| v1.id == track.id) {
+                    lane_painter.text(
+                        Pos2::new(lane.left() + crate::style::S8, lane.center().y),
+                        Align2::LEFT_CENTER,
+                        "Drag clips here from the media list, or double-click one to append it",
+                        FontId::proportional(crate::style::TEXT_SMALL),
+                        r.text_hint,
+                    );
+                }
                 for clip in &track.clips {
                     self.draw_clip(
                         &lane_painter,
@@ -119,14 +136,8 @@ impl TimelineView {
                     for clip in track.clips.iter().filter(|c| !c.is_synthetic()) {
                         for edge in [Edge::Start, Edge::End] {
                             if let Some(rect) = self.edge_fade_rect(lanes, lane, clip, edge) {
-                                self.draw_edge_fade(
-                                    &lane_painter,
-                                    theme,
-                                    lanes,
-                                    rect,
-                                    edge,
-                                    selection.contains(&clip.id),
-                                );
+                                let selected = selection.contains(&clip.id);
+                                self.draw_edge_fade(&lane_painter, theme, lanes, (rect, clip.id), edge, selected);
                             }
                         }
                     }
@@ -152,7 +163,9 @@ impl TimelineView {
                     Pos2::new(self.x(lanes, s), l.rect.top() + 1.0),
                     Pos2::new(self.x(lanes, e), l.rect.bottom() - 1.0),
                 );
-                rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
+                let fill = crate::theme::with_alpha(r.danger, 0.10);
+                rows_painter.rect_filled(rect, look::radius(), fill);
+                rows_painter.rect_stroke(rect, look::radius(), Stroke::new(1.5, r.danger), StrokeKind::Inside);
             }
         }
         if let Some((s, e, blur, shake, lane)) = live.invalid_zoom
@@ -163,21 +176,21 @@ impl TimelineView {
                 Pos2::new(self.x(lanes, s), row.top() + 1.0),
                 Pos2::new(self.x(lanes, e), row.bottom() - 1.0),
             );
-            rows_painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, r.danger), StrokeKind::Inside);
+            let fill = crate::theme::with_alpha(r.danger, 0.10);
+            rows_painter.rect_filled(rect, look::radius(), fill);
+            rows_painter.rect_stroke(rect, look::radius(), Stroke::new(1.5, r.danger), StrokeKind::Inside);
         }
         if let Some(rect) = live.select_box {
-            let rect = rect.intersect(body);
-            rows_painter.rect_filled(rect, 0.0, crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.5));
+            let rect = crate::pixels::snap_rect(rect.intersect(body), painter.pixels_per_point());
+            rows_painter.rect_filled(rect, 0.0, crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.4));
             rows_painter.rect_stroke(rect, 0.0, Stroke::new(1.0, r.accent), StrokeKind::Inside);
         }
+        self.marker_hover_line(painter, theme, cx.area, base);
         if let Some(t) = live.snap_line {
-            let x = self.x(lanes, t);
-            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(1.0, r.warning));
+            // Through the ruler too, so the snapped time reads against the ticks.
+            look::vline(painter, self.x(lanes, t), ruler.top(), body.bottom(), 1.0, r.warning);
         }
-        painter.line_segment(
-            [Pos2::new(lanes_x, body.top()), Pos2::new(lanes_x, body.bottom())],
-            Stroke::new(1.0, r.border_subtle),
-        );
+        look::vline(painter, lanes_x - 0.5, body.top(), body.bottom(), 1.0, r.border_subtle);
 
         // In/out marks: shaded range over ruler and lanes, with edge lines.
         if base.in_point.is_some() || base.out_point.is_some() {
@@ -194,16 +207,16 @@ impl TimelineView {
                 painter.rect_filled(
                     Rect::from_min_max(Pos2::new(xa, body.top()), Pos2::new(xb, body.bottom())),
                     0.0,
-                    crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.35),
+                    crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.3),
                 );
             }
             for (t, set) in [(a, base.in_point.is_some()), (b, base.out_point.is_some())] {
                 let x = self.x(lanes, t);
                 if set && x >= lanes.left() && x <= lanes.right() {
-                    painter.line_segment(
-                        [Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())],
-                        Stroke::new(1.0, r.accent_hover),
-                    );
+                    // Full strength in the ruler, faint over the tracks (a
+                    // strong line there reads as a second playhead).
+                    look::vline(painter, x, ruler.top(), ruler.bottom(), 1.0, crate::theme::with_alpha(r.accent, 0.8));
+                    look::vline(painter, x, body.top(), body.bottom(), 1.0, crate::theme::with_alpha(r.accent, 0.25));
                 }
             }
         }
@@ -226,33 +239,39 @@ impl TimelineView {
                 crate::theme::with_alpha(r.danger, 0.55),
             );
             for x in [xa, xa + w] {
-                painter.line_segment(
-                    [Pos2::new(x, body.top()), Pos2::new(x, body.bottom())],
-                    Stroke::new(1.0, crate::theme::with_alpha(r.danger, 0.8)),
-                );
+                look::vline(painter, x, body.top(), body.bottom(), 1.0, crate::theme::with_alpha(r.danger, 0.8));
             }
         }
     }
 
-    /// The playhead, on top of everything.
+    /// The playhead, on top of everything: a 1 px accent line on a whole
+    /// pixel column and a head in the ruler that lights while hovered or
+    /// scrubbing.
     pub(super) fn paint_playhead(&self, cx: &FrameCtx, painter: &egui::Painter) {
         let r = &cx.theme.roles;
         let Areas { ruler, body, lanes, .. } = cx.area;
-        let playhead = cx.playhead;
-        // Playhead on top of everything.
-        let x = self.x(lanes, playhead);
-        if x >= lanes.left() && x <= lanes.right() {
-            painter.line_segment([Pos2::new(x, ruler.top()), Pos2::new(x, body.bottom())], Stroke::new(1.0, r.accent));
-            // A tab with a point, sitting in the ruler.
-            let top = ruler.top();
-            let head = vec![
-                Pos2::new(x - 5.0, top),
-                Pos2::new(x + 5.0, top),
-                Pos2::new(x + 5.0, top + 6.0),
-                Pos2::new(x, top + 11.0),
-                Pos2::new(x - 5.0, top + 6.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(head, r.accent, Stroke::NONE));
+        let x = self.x(lanes, cx.playhead);
+        if x < lanes.left() || x > lanes.right() {
+            return;
         }
+        let ppp = painter.pixels_per_point();
+        let lit = self.motion.tween(&self.motion.playhead, crate::design::tokens::dur::MOVE);
+        let color = crate::theme::mix(r.accent, r.accent_hover, lit);
+        if lit > 0.0 {
+            // A soft halo while the head is hovered.
+            look::vline(painter, x, ruler.top(), body.bottom(), 3.0, crate::theme::with_alpha(r.accent, 0.22 * lit));
+        }
+        look::vline(painter, x, ruler.top(), body.bottom(), 1.0, color);
+        // A tab with a point, sitting in the ruler, centred on the line's pixel column.
+        let c = crate::pixels::stroke_center(x, 1.0, ppp);
+        let (half, top) = (5.5, ruler.top());
+        let head = vec![
+            Pos2::new(c - half, top),
+            Pos2::new(c + half, top),
+            Pos2::new(c + half, top + 7.0),
+            Pos2::new(c, top + 12.0),
+            Pos2::new(c - half, top + 7.0),
+        ];
+        painter.add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
     }
 }

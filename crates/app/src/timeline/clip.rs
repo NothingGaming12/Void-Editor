@@ -24,25 +24,38 @@ impl TimelineView {
         if x1 < lanes.left() || x0 > lanes.right() {
             return;
         }
-        let rect =
-            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
+        let ppp = painter.pixels_per_point();
+        let rect = look::crisp_x(
+            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0)),
+            ppp,
+        );
         let kind = match track.kind {
             TrackKind::Video if clip.is_text() => ClipKind::Text,
             TrackKind::Video if clip.is_shape() => ClipKind::Shape,
             TrackKind::Video => ClipKind::Video,
             TrackKind::Audio => ClipKind::Audio,
         };
+        // Media missing: the clip stays, marked offline until relinked.
+        let offline = self.offline.contains(&clip.source);
+        let hover = self.motion.hover_of(clip.id);
+        let sel = self.motion.selected_of(clip.id, selected);
+        let mut look = look::paint(theme, kind, hover, sel, !audible);
+        if offline {
+            look.body = crate::theme::mix(look.body, r.danger, 0.22);
+            look.border = crate::theme::mix(r.danger, r.accent, sel);
+        }
         // A speed ramp's pieces draw as one clip: square inner corners, one
         // label, outline and speed curve over the whole run (see `draw_ramp`).
         let ramp = clip.ramp.map(|_| (!ramp_inner(track, clip, Edge::Start), !ramp_inner(track, clip, Edge::End)));
+        let round = look::radius().nw;
         let radius = match ramp {
-            None => CornerRadius::same(3),
+            None => look::radius(),
             Some((first, last)) => {
-                let (l, r) = (if first { 3 } else { 0 }, if last { 3 } else { 0 });
+                let (l, r) = (if first { round } else { 0 }, if last { round } else { 0 });
                 CornerRadius { nw: l, sw: l, ne: r, se: r }
             }
         };
-        painter.rect_filled(rect, radius, theme.clip_fill(kind));
+        painter.rect_filled(rect, radius, look.body);
         // Left edge of the run the tiles line up with (the clip, or the ramp).
         let run_left = match clip.ramp {
             Some(id) => track.clips.iter().find(|c| c.ramp == Some(id)).map_or(rect.left(), |c| self.x(lanes, c.start)),
@@ -68,7 +81,11 @@ impl TimelineView {
                 let shown = if clip.ramp.is_some() { track.clip_at(centre).unwrap_or(clip) } else { clip };
                 let at = shown.source_time(centre.clamp(shown.start, shown.end()));
                 if let Some(tex) = thumbs.nearest(source.id, at) {
-                    let tile = Rect::from_min_size(Pos2::new(tx, body.top()), Vec2::new(tile_w, body.height()));
+                    // Whole pixels: no soft seams between tiles.
+                    let tile = Rect::from_min_max(
+                        Pos2::new(crate::pixels::round(tx, ppp), body.top()),
+                        Pos2::new(crate::pixels::round(tx + tile_w, ppp), body.bottom()),
+                    );
                     thumb_painter.image(
                         tex,
                         tile,
@@ -80,21 +97,17 @@ impl TimelineView {
         }
 
         // Waveform: one vertical line per pixel column, mirrored around the middle.
-        self.draw_waveform(painter, theme, lanes, rect, clip, kind, source, waveforms, audible);
+        self.draw_waveform(painter, lanes, rect, clip, kind, source, waveforms, look.ink, audible);
 
-        // Label strip across the top, in the clip's colour (the accent's
-        // lighter shade while selected).
-        let strip = Rect::from_min_max(rect.min, Pos2::new(rect.right(), (rect.top() + LABEL_H).min(rect.bottom())));
-        let strip_color =
-            if selected { r.accent_hover } else { crate::theme::mix(r.lanes, theme.clip_color(kind), 0.68) };
-        painter.rect_filled(strip, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, strip_color);
+        // The kind's stripe and the label band along the top (the accent while selected).
+        look::header(painter, rect, LABEL_H, &look);
 
         // Fades (audio, text): shade the faded part above the gain curve
         // (equal-power for audio, linear for text opacity), and draw the
         // handles used to drag them.
         if matches!(kind, ClipKind::Audio | ClipKind::Text) && rect.width() > 4.0 * FADE_HANDLE {
-            let shade = crate::theme::with_alpha(r.letterbox, 0.55);
-            let curve = Stroke::new(1.0, crate::theme::with_alpha(r.text, 0.7));
+            let shade = crate::theme::with_alpha(r.letterbox, 0.45);
+            let curve = Stroke::new(1.0, crate::theme::with_alpha(look.label, 0.75));
             let top = rect.top() + 2.0;
             let fade_px = |len: Time| (len.as_seconds() as f32 * self.px_per_sec).min(rect.width());
             for (len, from_left) in [(clip.fade_in, true), (clip.fade_out, false)] {
@@ -110,29 +123,44 @@ impl TimelineView {
                     Pos2::new(x, rect.bottom() - g * (rect.bottom() - top))
                 };
                 let line: Vec<Pos2> = (0..=steps).map(pt).collect();
-                // Shade between the curve and the top edge.
-                for pair in line.windows(2) {
-                    let poly = vec![pair[0], pair[1], Pos2::new(pair[1].x, top), Pos2::new(pair[0].x, top)];
-                    painter.add(egui::Shape::convex_polygon(poly, shade, Stroke::NONE));
+                // Shade between the curve and the top edge: one mesh (a strip of quads).
+                let mut mesh = egui::Mesh::default();
+                for (i, p) in line.iter().enumerate() {
+                    mesh.colored_vertex(*p, shade);
+                    mesh.colored_vertex(Pos2::new(p.x, top), shade);
+                    if i > 0 {
+                        let b = (2 * i) as u32;
+                        mesh.add_triangle(b - 2, b - 1, b);
+                        mesh.add_triangle(b - 1, b + 1, b);
+                    }
                 }
+                painter.add(egui::Shape::mesh(mesh));
                 painter.add(egui::Shape::line(line, curve));
             }
             let (first, last) = ramp.unwrap_or((true, true));
-            for (x, active, outer) in [
-                (rect.left() + fade_px(clip.fade_in).max(FADE_HANDLE), clip.fade_in > Time::ZERO, first),
-                (rect.right() - fade_px(clip.fade_out).max(FADE_HANDLE), clip.fade_out > Time::ZERO, last),
+            // Handles show while the clip is hovered (fading with it) or
+            // once the fade exists; they are grabbable either way.
+            for (x, active, outer, edge) in [
+                (rect.left() + fade_px(clip.fade_in).max(FADE_HANDLE), clip.fade_in > Time::ZERO, first, Edge::Start),
+                (rect.right() - fade_px(clip.fade_out).max(FADE_HANDLE), clip.fade_out > Time::ZERO, last, Edge::End),
             ] {
-                if !outer {
+                let shown = if active { 1.0 } else { hover };
+                if !outer || shown <= 0.0 {
                     continue;
                 }
-                let ppp = painter.pixels_per_point();
+                let lit = self.hovered.fade_handle == Some((clip.id, edge));
                 let handle = crate::pixels::square(Pos2::new(x, top + 4.0), FADE_HANDLE_DRAW, ppp);
-                painter.rect_filled(handle, 0.0, if active { r.text } else { r.widget_active });
+                let fill = if lit { r.text } else { crate::theme::mix(r.text_secondary, look.band, 0.2) };
+                painter.rect_filled(handle, 1.0, crate::theme::with_alpha(fill, shown));
             }
         }
 
-        // The label, dark on the strip (a ramp's is drawn once, over the run).
-        if rect.width() > 30.0 && ramp.is_none() {
+        // The label, light on the body (a ramp's is drawn once, over the run),
+        // elided to the room it has.
+        let text_x = rect.left().max(lanes.left())
+            + if matches!(kind, ClipKind::Audio | ClipKind::Text) { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
+        let room = rect.right().min(lanes.right()) - text_x - 4.0;
+        if room > 21.0 && ramp.is_none() {
             let label = match (source, clip.stream) {
                 (_, StreamRef::Shape) => clip.shape.as_ref().map_or("Shape", |s| s.kind.label()).to_string(),
                 (_, StreamRef::Text) => {
@@ -159,51 +187,32 @@ impl TimelineView {
                 (true, false) => format!("{label}  reversed"),
                 (true, true) => format!("{label}  reversed · preparing"),
             };
-            // Clips with fade handles in their top corners start the label after the handle.
-            let inset =
-                if matches!(kind, ClipKind::Audio | ClipKind::Text) { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
-            let text_pos = Pos2::new(rect.left().max(lanes.left()) + inset, rect.top() + LABEL_H / 2.0);
-            painter.with_clip_rect(rect.intersect(painter.clip_rect())).text(
-                text_pos,
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(crate::style::TEXT_MICRO),
-                r.on_accent,
-            );
-        }
-        // Muted / not soloed: dim the whole clip.
-        if !audible {
-            painter.rect_filled(rect, radius, crate::theme::with_alpha(r.lanes, 0.55));
-        }
-        // Media missing: the clip stays, marked offline until relinked.
-        let offline = self.offline.contains(&clip.source);
-        if offline {
-            painter.rect_filled(rect, radius, crate::theme::with_alpha(r.danger, 0.25));
-            if rect.width() > 50.0 {
-                painter.text(
-                    rect.left_bottom() + Vec2::new(5.0, -3.0),
-                    Align2::LEFT_BOTTOM,
-                    "offline",
-                    FontId::proportional(11.0),
-                    r.danger,
-                );
+            let label = if offline { format!("{label}  offline") } else { label };
+            // Under about four letters of room only short labels show (no "w…").
+            if room >= MIN_ELIDED_LABEL || label.chars().count() as f32 * 6.0 <= room {
+                let font = FontId::proportional(crate::style::TEXT_MICRO);
+                let galley = look::label_galley(painter, label, font, look.label, room);
+                let y = rect.top() + (LABEL_H + 1.0 - galley.size().y) / 2.0;
+                painter.galley(Pos2::new(text_x, crate::pixels::round(y, ppp)), galley, look.label);
             }
         }
-        let (width, color) = if selected {
-            (1.5, r.accent)
-        } else if offline {
-            (1.0, r.danger)
-        } else {
-            (1.0, r.clip_border)
-        };
         match ramp {
+            // A clip a few pixels wide (far zoomed out) is all body: an
+            // outline there would be all that shows.
+            None if rect.width() < NARROW_CLIP_PX && sel == 0.0 => {}
             None => {
-                painter.rect_stroke(rect, radius, Stroke::new(width, color), StrokeKind::Inside);
+                painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
             }
             // The last piece (drawn after the others) draws the run's
             // outline, label and curve.
-            Some((_, true)) => self.draw_ramp(painter, theme, project, lanes, lane, track, clip, kind, (width, color)),
+            Some((_, true)) => self.draw_ramp(painter, project, lanes, lane, track, clip, kind, &look),
             Some(_) => {}
+        }
+        // The trim edge under the pointer: a bar on the edge.
+        if let Some((id, edge)) = self.hovered.edge
+            && id == clip.id
+        {
+            look::edge_handle(painter, rect, edge, r.text);
         }
     }
 
@@ -214,16 +223,14 @@ impl TimelineView {
     pub(super) fn draw_ramp(
         &self,
         painter: &egui::Painter,
-        theme: &Theme,
         project: &Project,
         lanes: Rect,
         lane: Rect,
         track: &Track,
         last: &Clip,
         kind: ClipKind,
-        (width, color): (f32, egui::Color32),
+        look: &look::Paint,
     ) {
-        let r = &theme.roles;
         let Some(id) = last.ramp else { return };
         let mut pieces: Vec<&Clip> = vec![last];
         let mut at = track.clips.iter().position(|c| c.id == last.id).unwrap_or(0);
@@ -234,8 +241,10 @@ impl TimelineView {
         pieces.reverse();
         let first = pieces[0];
         let (x0, x1) = (self.x(lanes, first.start), self.x(lanes, last.end()));
-        let rect =
-            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0));
+        let rect = look::crisp_x(
+            Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0)),
+            painter.pixels_per_point(),
+        );
         let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         // The curve, in the body below the label strip.
         let body =
@@ -247,7 +256,7 @@ impl TimelineView {
         let (lo, hi) = (lo.ln(), hi.ln().max(lo.ln() + 1e-6));
         let y = |s: f64| body.bottom() - ((s.ln() - lo) / (hi - lo)) as f32 * body.height();
         if body.height() > 6.0 && x1 - x0 > 12.0 {
-            let faint = Stroke::new(1.0, crate::theme::with_alpha(r.text, 0.35));
+            let faint = Stroke::new(1.0, crate::theme::with_alpha(look.label, 0.35));
             let yb = y(base);
             let mut x = rect.left();
             while x < rect.right() {
@@ -263,10 +272,13 @@ impl TimelineView {
                 .filter(|p| p.x >= lanes.left() - 50.0 && p.x <= lanes.right() + 50.0)
                 .collect();
             if pts.len() >= 2 {
-                clipped.add(egui::Shape::line(pts, Stroke::new(1.5, crate::theme::with_alpha(r.text, 0.85))));
+                clipped.add(egui::Shape::line(pts, Stroke::new(1.5, crate::theme::with_alpha(look.label, 0.85))));
             }
         }
-        if rect.width() > 30.0 {
+        let inset = if kind == ClipKind::Audio { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
+        let text_x = rect.left().max(lanes.left()) + inset;
+        let room = rect.right().min(lanes.right()) - text_x - 4.0;
+        if room > 21.0 {
             let name = project.source(first.source).map_or("missing".to_string(), |s| match first.stream {
                 StreamRef::Audio(i) => {
                     let n = s.audio.iter().position(|a| a.stream == i).map_or(0, |n| n + 1);
@@ -277,15 +289,11 @@ impl TimelineView {
             let what = ramp.map_or("Speed ramp".to_string(), |r| {
                 format!("{} {}", r.params.preset.label(), r.params.target.label())
             });
-            let inset = if kind == ClipKind::Audio { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
-            clipped.text(
-                Pos2::new(rect.left().max(lanes.left()) + inset, rect.top() + LABEL_H / 2.0),
-                Align2::LEFT_CENTER,
-                format!("{name}  {what}"),
-                FontId::proportional(crate::style::TEXT_MICRO),
-                r.on_accent,
-            );
+            let font = FontId::proportional(crate::style::TEXT_MICRO);
+            let galley = look::label_galley(&clipped, format!("{name}  {what}"), font, look.label, room);
+            let y = rect.top() + (LABEL_H + 1.0 - galley.size().y) / 2.0;
+            clipped.galley(Pos2::new(text_x, crate::pixels::round(y, clipped.pixels_per_point())), galley, look.label);
         }
-        painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(width, color), StrokeKind::Inside);
+        painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
     }
 }

@@ -15,41 +15,22 @@ impl TimelineView {
         hover: Option<Pos2>,
     ) -> Option<TimelineAction> {
         let (base, playhead, snapping) = (cx.base, cx.playhead, cx.snapping);
-        let r = &cx.theme.roles;
-        let Areas { body, lanes, .. } = cx.area;
+        let Areas { lanes, .. } = cx.area;
         let mut action = None;
         // Drop target for media-list items.
         if let Some(src) = resp.dnd_hover_payload::<SourceId>()
             && let Some(p) = hover.filter(|p| lanes.contains(*p))
         {
             let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
-            let x = self.x(lanes, t);
-            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
-            if let Some(s) = base.source(*src) {
-                painter.text(
-                    Pos2::new(x + 6.0, body.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    &s.name,
-                    FontId::proportional(12.0),
-                    r.text,
-                );
-            }
+            let name = base.source(*src).map(|s| s.name.clone());
+            self.drop_line(cx, painter, self.x(lanes, t), name);
         }
         if let Some(snd) = resp.dnd_hover_payload::<crate::sounds_ui::SoundDrag>()
             && let Some(p) = hover.filter(|p| lanes.contains(*p))
         {
             let (t, _) = self.snap(base, self.time_at(lanes, p.x), &[], playhead, snapping);
-            let x = self.x(lanes, t);
-            painter.line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(2.0, r.warning));
-            if let Some(name) = snd.0.file_name() {
-                painter.text(
-                    Pos2::new(x + 6.0, body.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    name.to_string_lossy(),
-                    FontId::proportional(12.0),
-                    r.text,
-                );
-            }
+            let name = snd.0.file_name().map(|n| n.to_string_lossy().into_owned());
+            self.drop_line(cx, painter, self.x(lanes, t), name);
         }
         // `dnd_release_payload` takes the payload whatever its type: only ask for
         // a sound when one is carried, or a media-list item would be lost here.
@@ -81,5 +62,34 @@ impl TimelineView {
         }
 
         action
+    }
+
+    /// Where a dragged media item or sound would land: a 2 px line in the
+    /// snap colour (fading in as the drag enters the lanes) with the item's
+    /// name on a small raised label beside its top.
+    fn drop_line(&self, cx: &FrameCtx, painter: &egui::Painter, x: f32, name: Option<String>) {
+        let r = &cx.theme.roles;
+        let Areas { body, .. } = cx.area;
+        let shown = self.motion.tween(&self.motion.drop, crate::design::tokens::dur::MOVE);
+        look::vline(painter, x, body.top(), body.bottom(), 2.0, crate::theme::with_alpha(r.warning, shown));
+        if let Some(name) = name {
+            let font = FontId::proportional(crate::style::TEXT_SMALL);
+            let text = crate::theme::with_alpha(r.text, shown);
+            let galley = look::label_galley(painter, name, font, text, 320.0);
+            let pad = egui::vec2(crate::style::S6, crate::style::S2);
+            let pos = Pos2::new(x + crate::style::S6, body.top() + crate::style::S4);
+            let pill = crate::pixels::snap_rect(
+                Rect::from_min_size(pos, galley.size() + pad * 2.0),
+                painter.pixels_per_point(),
+            );
+            painter.rect(
+                pill,
+                crate::design::tokens::radius::corners(crate::design::tokens::radius::SM),
+                crate::theme::with_alpha(r.raised, shown),
+                Stroke::new(1.0, crate::theme::with_alpha(r.border, shown)),
+                StrokeKind::Inside,
+            );
+            painter.galley(pill.min + pad, galley, text);
+        }
     }
 }

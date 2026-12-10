@@ -20,15 +20,47 @@ pub struct Shot {
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
     /// keyboard focus rings), `hover-toolbar` (the pointer over a tool bar button).
+    /// Timeline targets (a tall timeline fitted to the project, the playhead at 33 s; made for
+    /// `void-bench timeline` projects): `tl-main`, `tl-select` (clips, a block and a transition
+    /// selected), `tl-hover` (the pointer over a clip), `tl-marker` (over a marker), `tl-drag` (a
+    /// clip being moved), `tl-box` (a selection box being drawn), `tl-drop` (a media item dragged
+    /// over the lanes), `tl-zoomin` (zoomed in on 26 s at 160 px/s).
     pub ui: String,
+    /// `--screenshot-size WxH`: wait (up to about 10 s) until the window has
+    /// this physical size before settling, so shots of one size compare (the
+    /// window manager sizes the window; see docs/design/restyle-2/README.md).
+    pub size: Option<[u32; 2]>,
     frame: u32,
+    waited: u32,
+    /// When the first frame ran (`tl-*` targets let thumbnails and waveforms finish first).
+    started: Option<std::time::Instant>,
     requested: bool,
 }
 
 impl Shot {
-    pub fn new(path: PathBuf, ui: Option<String>) -> Self {
-        Self { path, ui: ui.unwrap_or_else(|| "main".into()), frame: 0, requested: false }
+    pub fn new(path: PathBuf, ui: Option<String>, size: Option<[u32; 2]>) -> Self {
+        Self {
+            path,
+            ui: ui.unwrap_or_else(|| "main".into()),
+            size,
+            frame: 0,
+            waited: 0,
+            started: None,
+            requested: false,
+        }
     }
+}
+
+/// Screenshots: time `secs` on the row of the `n`th video track from V1
+/// (`Some`), or on the zoom lane (`None`), in the last frame's timeline.
+fn timeline_point(app: &EditorApp, video: Option<usize>, secs: f64) -> Option<egui::Pos2> {
+    let full = app.windows.onboarding.rects.timeline?;
+    let project = app.player.project();
+    let track = match video {
+        Some(n) => Some(project.tracks_of(void_core::TrackKind::Video).nth(n)?.id),
+        None => None,
+    };
+    app.view.timeline.shot_point(project, full, track, void_core::Time::from_seconds(secs))
 }
 
 /// Called at the start of every frame while a shot is pending.
@@ -48,6 +80,21 @@ fn scroll_to(ctx: &egui::Context, tag: &str) {
 
 pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     let Some(shot) = app.launch.screenshot.as_mut() else { return };
+    if let Some([w, h]) = shot.size {
+        let size = ctx.content_rect().size() * ctx.pixels_per_point();
+        let matches = (size.x.round() as u32, size.y.round() as u32) == (w, h);
+        if !matches && shot.waited < 1200 {
+            shot.waited += 1;
+            ctx.request_repaint();
+            return;
+        }
+    }
+    // Timeline targets: give thumbnails and waveforms time to be generated.
+    let started = *shot.started.get_or_insert_with(std::time::Instant::now);
+    if shot.ui.starts_with("tl-") && shot.frame == 2 && started.elapsed().as_secs_f32() < 15.0 {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    }
     shot.frame += 1;
     let frame = shot.frame;
     // `<name>-narrow`: the same target with the properties panel at its
@@ -63,6 +110,11 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     if frame == 3 {
         if props_width.is_some() {
             app.launch.props_width = props_width;
+        }
+        if ui.starts_with("tl-") {
+            app.launch.timeline_height = Some((ctx.content_rect().height() * 0.62).round());
+            app.view.timeline.request_fit(app.player.duration());
+            app.player.seek(void_core::Time::from_seconds(33.0));
         }
         match ui.as_str() {
             "new-project" => app.open_new_project_dialog(),
@@ -224,6 +276,27 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             app.selection = [id].into_iter().collect();
         }
     }
+    if frame == SETTLE_FRAMES / 2 && ui == "tl-zoomin" {
+        app.view.timeline.px_per_sec = 160.0;
+        app.view.timeline.scroll = 26.0;
+    }
+    if frame == SETTLE_FRAMES / 2 && ui == "tl-select" {
+        // A clip on V1 with its linked audio, a sound effect, a zoom block and a transition.
+        let p = &app.project;
+        let v1 = p.tracks_of(void_core::TrackKind::Video).next().and_then(|t| t.clips.get(4)).map(|c| c.id);
+        let mut ids: Vec<_> = p.with_links(&v1.into_iter().collect::<Vec<_>>());
+        ids.extend(p.tracks_of(void_core::TrackKind::Audio).last().and_then(|t| t.clips.get(2)).map(|c| c.id));
+        ids.extend(p.zooms.get(1).map(|z| z.id));
+        ids.extend(p.blurs.get(1).map(|b| b.id));
+        ids.extend(p.transitions().get(1).map(|t| t.transition.id));
+        app.selection = ids.into_iter().collect();
+    }
+    if frame == SETTLE_FRAMES / 2
+        && ui == "tl-drop"
+        && let Some(src) = app.project.sources.first().map(|s| s.id)
+    {
+        egui::DragAndDrop::set_payload(ctx, src);
+    }
     if frame == SETTLE_FRAMES / 2 && ui == "properties" {
         // The first clip selected: the properties card with real rows.
         let first = app.project.tracks.iter().find_map(|t| t.clips.first().map(|c| c.id));
@@ -265,8 +338,36 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
         "hover-toolbar" => {
             rects.timeline.map(|r| (r.left_top() + egui::vec2(43.0, -16.0), egui::PointerButton::Middle))
         }
+        "tl-hover" | "tl-drop" => timeline_point(app, Some(0), 24.6).map(|p| (p, egui::PointerButton::Middle)),
+        "tl-marker" => timeline_point(app, None, 58.0)
+            .zip(rects.timeline)
+            .map(|(p, r)| (egui::pos2(p.x + 1.0, r.top() + 20.0), egui::PointerButton::Middle)),
         _ => None,
     };
+    // A press, then the pointer moving over a dozen frames, never released:
+    // the gesture is in progress when the shot is taken.
+    let drag = match shot.ui.as_str() {
+        "tl-drag" => timeline_point(app, Some(0), 26.0).map(|p| (p, egui::vec2(96.0, 0.0))),
+        "tl-box" => timeline_point(app, None, 1.2).map(|p| (p - egui::vec2(0.0, 6.0), egui::vec2(240.0, 150.0))),
+        _ => None,
+    };
+    if let Some((from, by)) = drag {
+        let step = frame.wrapping_sub(SETTLE_FRAMES - 34);
+        let at = |i: u32| from + by * (i.min(12) as f32 / 12.0);
+        if step == 0 {
+            raw.events.push(egui::Event::PointerMoved(from));
+        } else if step == 1 {
+            let modifiers = Default::default();
+            raw.events.push(egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            });
+        } else if (2..=14).contains(&step) {
+            raw.events.push(egui::Event::PointerMoved(at(step - 1)));
+        }
+    }
     // The input lands about 30 frames before the capture, so what it opens
     // has finished opening (menus fade and scale in over `dur::OPEN`) even
     // on a high refresh rate display.
