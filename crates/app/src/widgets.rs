@@ -6,21 +6,28 @@ use crate::style;
 use crate::theme::Theme;
 use egui::{Align, Color32, Layout, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
 
-/// A text button painted with explicit colours (primary / danger buttons).
-fn filled_button(ui: &mut Ui, text: &str, fill: Color32, hover: Color32, ink: Color32, focus: Color32) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), style::semibold(style::TEXT_BODY), ink);
-    let size = Vec2::new(galley.size().x + 2.0 * style::S12, ui.spacing().interact_size.y);
+/// A text button painted with explicit colours (primary / danger buttons):
+/// `rest` fades to `hover` under the pointer and shows `pressed` while held.
+/// Keyboard focus is drawn by [`focus_ring`], like every other control.
+fn filled_button(ui: &mut Ui, text: &str, colors: [Color32; 4], ink_hover: Color32, bold: bool) -> Response {
+    let [rest, hover, pressed, ink] = colors;
+    let font = if bold { style::semibold(style::TEXT_BODY) } else { egui::FontId::proportional(style::TEXT_BODY) };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let pad = if ui.spacing().interact_size.y > style::CONTROL_H { style::S12 } else { style::S8 + style::S2 };
+    let size = Vec2::new(galley.size().x + 2.0 * pad, ui.spacing().interact_size.y);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let bg = if resp.is_pointer_button_down_on() || resp.hovered() { hover } else { fill };
-        let bg = if ui.is_enabled() { bg } else { bg.gamma_multiply(ui.visuals().disabled_alpha) };
-        p.rect_filled(rect, style::RADIUS, bg);
-        if resp.has_focus() {
-            p.rect_stroke(rect.expand(2.0), style::RADIUS + 2.0, Stroke::new(1.0, focus), StrokeKind::Inside);
+        let i = crate::design::motion::interact(ui.ctx(), &resp);
+        let mut bg = crate::theme::mix(crate::theme::mix(rest, hover, i.hover), pressed, i.press);
+        let mut ink = crate::theme::mix(ink, ink_hover, i.hover);
+        if !ui.is_enabled() {
+            let a = ui.visuals().disabled_alpha;
+            (bg, ink) = (bg.gamma_multiply(a), ink.gamma_multiply(a));
         }
-        p.galley(rect.center() - galley.size() / 2.0, galley, ink);
+        let p = ui.painter();
+        p.rect_filled(rect, style::RADIUS, bg);
+        p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, ink);
     }
     resp
 }
@@ -28,27 +35,14 @@ fn filled_button(ui: &mut Ui, text: &str, fill: Color32, hover: Color32, ink: Co
 /// The one accent-filled button of a dialog or bar (Export, Create, Add).
 pub fn primary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     let r = &theme.roles;
-    filled_button(ui, text, r.accent, r.accent_hover, r.on_accent, r.accent_hover)
+    filled_button(ui, text, [r.accent, r.accent_hover, theme.accent_pressed(), r.on_accent], r.on_accent, true)
 }
 
 /// A destructive action: quiet until hovered, then filled in the danger colour.
 pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     let r = &theme.roles;
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(style::TEXT_BODY), r.danger);
-    let size = Vec2::new(galley.size().x + 2.0 * style::S8, ui.spacing().interact_size.y);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
-    if ui.is_rect_visible(rect) {
-        let hot = resp.hovered() || resp.has_focus();
-        let p = ui.painter();
-        p.rect_filled(rect, style::RADIUS, if hot { r.danger } else { r.widget });
-        p.galley_with_override_text_color(
-            rect.center() - galley.size() / 2.0,
-            galley,
-            if hot { r.on_accent } else { r.danger },
-        );
-    }
-    resp
+    let pressed = crate::theme::mix(r.danger, r.letterbox, 0.18);
+    filled_button(ui, text, [r.widget, r.danger, pressed, r.danger], r.on_accent, false)
 }
 
 /// The glyph size of `icon` in a bar button: play / pause are the large
@@ -101,7 +95,7 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: im
         let ink = match (ui.is_enabled(), on) {
             (false, _) => r.text_disabled,
             (true, true) => crate::theme::mix(r.accent, r.accent_hover, i.hover),
-            (true, false) => crate::theme::mix(r.text_hint, r.text, i.hover),
+            (true, false) => crate::theme::mix(r.text_secondary, r.text, i.hover),
         };
         icons::paint_sized(ui.painter(), rect.center(), bar_icon_size(icon), icon, ink);
     }
@@ -152,50 +146,91 @@ fn icon_text(
     })
 }
 
-/// Panel title: the semibold line at the top of a panel.
-pub fn panel_title(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
-    ui.label(RichText::new(text).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text_secondary))
+/// The header row of a side panel: one control-high row (a title, tabs, a
+/// button at the right), then a rule. Every panel's first row has the same
+/// height and the same rule under it, so the panels line up across the window.
+pub fn panel_header<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let row = Vec2::new(ui.available_width(), style::CONTROL_H);
+    let inner = ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), add).inner;
+    ui.add_space(style::S6 - ui.spacing().item_spacing.y);
+    rule(ui, theme);
+    ui.add_space(style::S6 - ui.spacing().item_spacing.y);
+    inner
 }
 
-/// Section header inside a panel: a hairline, then a semibold caption.
-pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
-    ui.add_space(style::S6);
+/// Panel title: the semibold name of a panel in its header row.
+pub fn panel_title(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
+    ui.label(RichText::new(text).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text))
+}
+
+/// A 1 px rule across the available width (`border_subtle`).
+pub fn rule(ui: &mut Ui, theme: &Theme) {
     let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
-    ui.add_space(style::S2);
-    ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary))
+    let y = ui.painter().round_to_pixel_center(line.center().y);
+    ui.painter().hline(line.x_range(), y, Stroke::new(1.0, theme.roles.border_subtle));
+}
+
+/// The space and rule that open a section: 12 px between sections, 8 px
+/// from the rule to the title (`item_spacing` included).
+fn section_rule(ui: &mut Ui, theme: &Theme) {
+    let gap = ui.spacing().item_spacing.y;
+    ui.add_space((style::S12 - gap).max(0.0));
+    rule(ui, theme);
+    ui.add_space((style::S8 - gap).max(0.0));
+}
+
+fn section_text(title: &str, theme: &Theme) -> RichText {
+    RichText::new(title).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text)
+}
+
+/// Section header inside a panel: a hairline, then a semibold title.
+pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
+    section_rule(ui, theme);
+    ui.label(section_text(title, theme))
 }
 
 /// Section header with a control at the right (a Reset button); `tip` shows
 /// when hovering the title.
 pub fn section_with<R>(ui: &mut Ui, theme: &Theme, title: &str, tip: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(style::S6);
-    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme.roles.border_subtle));
-    ui.add_space(style::S2);
-    ui.horizontal(|ui| {
-        let title =
-            ui.label(RichText::new(title).font(style::semibold(style::TEXT_SMALL)).color(theme.roles.text_secondary));
+    section_rule(ui, theme);
+    // The title row is as high as the text, so the section reads the same with or without a control.
+    let h = ui.text_style_height(&egui::TextStyle::Body);
+    let row = Vec2::new(ui.available_width(), h);
+    ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+        let title = ui.label(section_text(title, theme));
         if !tip.is_empty() {
             title.on_hover_text(tip);
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), right).inner
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().interact_size.y = h;
+            ui.spacing_mut().button_padding.y = 0.0;
+            right(ui)
+        })
+        .inner
     })
     .inner
 }
 
 /// A number field (or any widget drawn with button visuals) as a sunken well
-/// with a hairline border, so values read as fields and not as buttons.
+/// with a hairline border, so values read as fields and not as buttons: the
+/// border brightens on hover and turns accent while dragged.
 pub fn field(ui: &mut Ui, widget: impl egui::Widget) -> Response {
-    let saved = (ui.visuals().widgets.inactive, ui.spacing().interact_size.x);
-    let (well, edge) = (ui.visuals().extreme_bg_color, ui.visuals().widgets.noninteractive.bg_stroke);
-    let inactive = &mut ui.visuals_mut().widgets.inactive;
-    inactive.weak_bg_fill = well;
-    inactive.bg_fill = well;
-    inactive.bg_stroke = edge;
+    let w = &ui.visuals().widgets;
+    let saved = ([w.inactive, w.hovered, w.active], ui.spacing().interact_size.x);
+    let (subtle, edge) = (w.noninteractive.bg_stroke.color, w.hovered.bg_stroke.color);
+    let v = ui.visuals_mut();
+    let (well, accent) = (v.extreme_bg_color, v.selection.stroke.color);
+    for (w, edge) in
+        [(&mut v.widgets.inactive, subtle), (&mut v.widgets.hovered, edge), (&mut v.widgets.active, accent)]
+    {
+        w.weak_bg_fill = well;
+        w.bg_fill = well;
+        w.bg_stroke = Stroke::new(1.0, edge);
+    }
     ui.spacing_mut().interact_size.x = 60.0;
     let resp = ui.add(widget);
-    ui.visuals_mut().widgets.inactive = saved.0;
+    let w = &mut ui.visuals_mut().widgets;
+    [w.inactive, w.hovered, w.active] = saved.0;
     ui.spacing_mut().interact_size.x = saved.1;
     resp
 }
@@ -251,49 +286,70 @@ pub fn status_dot(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Respo
     .inner
 }
 
-/// One choice out of a few, as joined segments. Returns true when it changed.
+/// One choice out of a few, as segments in a sunken track (tabs, Simple /
+/// Advanced, proxy quality). The chosen segment is a raised neutral chip that
+/// slides to the new choice; the accent stays for states that need it.
+/// Returns true when it changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
     let r = &theme.roles;
+    let font = egui::FontId::proportional(style::TEXT_BODY);
+    let inset = style::S2;
+    let h = ui.spacing().interact_size.y;
+    let galleys: Vec<_> =
+        options.iter().map(|(_, text)| ui.painter().layout_no_wrap((*text).to_owned(), font.clone(), r.text)).collect();
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * style::S8).collect();
+    // Stable from frame to frame (the place in the layout), not from the position on screen.
+    let id = ui.next_auto_id().with("segmented");
+    let (track, _) = ui.allocate_exact_size(Vec2::new(widths.iter().sum::<f32>() + 2.0 * inset, h), Sense::hover());
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 1.0;
-        let n = options.len();
-        for (i, &(option, text)) in options.iter().enumerate() {
-            let on = *value == option;
-            let ink = if on { r.accent } else { r.text_secondary };
-            let galley =
-                ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(style::TEXT_BODY), ink);
-            let size = Vec2::new(galley.size().x + 2.0 * style::S8, ui.spacing().interact_size.y);
-            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, text));
-            if ui.is_rect_visible(rect) {
-                let rad = style::RADIUS as u8;
-                let radius = egui::CornerRadius {
-                    nw: if i == 0 { rad } else { 0 },
-                    sw: if i == 0 { rad } else { 0 },
-                    ne: if i + 1 == n { rad } else { 0 },
-                    se: if i + 1 == n { rad } else { 0 },
-                };
-                let fill = if on {
-                    theme.accent_fill()
-                } else if resp.hovered() {
-                    r.widget_hover
-                } else {
-                    r.widget
-                };
-                let p = ui.painter();
-                p.rect_filled(rect, radius, fill);
-                if resp.has_focus() {
-                    p.rect_stroke(rect, radius, Stroke::new(1.0, r.accent), StrokeKind::Inside);
-                }
-                p.galley(rect.center() - galley.size() / 2.0, galley, ink);
-            }
-            if resp.clicked() && !on {
-                *value = option;
-                changed = true;
-            }
+    let mut x = track.left() + inset;
+    let mut chosen = None;
+    let mut segments = Vec::with_capacity(options.len());
+    for (i, &(option, text)) in options.iter().enumerate() {
+        let rect = egui::Rect::from_min_size(egui::pos2(x, track.top() + inset), Vec2::new(widths[i], h - 2.0 * inset));
+        x += widths[i];
+        let resp = ui.interact(rect, id.with(i), Sense::click());
+        let on = *value == option;
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, text));
+        if resp.clicked() && !on {
+            *value = option;
+            changed = true;
         }
-    });
+        if *value == option {
+            chosen = Some(rect.left());
+        }
+        segments.push((rect, resp));
+    }
+    if ui.is_rect_visible(track) {
+        let p = ui.painter();
+        let outer = style::RADIUS;
+        p.rect(track, outer, r.field, Stroke::new(1.0, r.border_subtle), StrokeKind::Inside);
+        // The chip slides between segments (no animation the first time it is drawn).
+        let inner = crate::design::tokens::radius::nested(outer, inset - 1.0);
+        if let Some(target) = chosen {
+            use crate::design::{motion::spring, tokens::Spring};
+            // Relative to the track, so scrolling the panel never makes the chip lag behind.
+            let w = segments.iter().find(|(rect, _)| rect.left() == target).map_or(0.0, |(rect, _)| rect.width());
+            let left = track.left() + spring(ui.ctx(), id, target - track.left(), Spring::SNAPPY);
+            let w = spring(ui.ctx(), id.with("w"), w, Spring::SNAPPY);
+            let chip = egui::Rect::from_min_size(egui::pos2(left, track.top() + inset), Vec2::new(w, h - 2.0 * inset));
+            p.rect_filled(chip, inner, r.widget_hover);
+        }
+        let enabled = ui.is_enabled();
+        for (((rect, resp), galley), &(option, _)) in segments.iter().zip(galleys).zip(options) {
+            let on = *value == option;
+            let i = crate::design::motion::interact(ui.ctx(), resp);
+            if !on && i.hover > 0.0 {
+                p.rect_filled(*rect, inner, r.widget.gamma_multiply(i.hover));
+            }
+            let ink = match (enabled, on) {
+                (false, _) => r.text_disabled,
+                (true, true) => r.text,
+                (true, false) => crate::theme::mix(r.text_secondary, r.text, i.hover),
+            };
+            p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, ink);
+        }
+    }
     changed
 }
 
@@ -446,6 +502,52 @@ pub fn window_title(ui: &mut Ui, title: &str, open: &mut bool) {
     ui.painter().hline(line.x_range(), line.center().y, ui.visuals().widgets.noninteractive.bg_stroke);
     let used = ui.cursor().top() - top;
     ui.add_space((WINDOW_TITLE_H - used).max(0.0));
+}
+
+/// Whether the keyboard is driving focus: set by Tab and the arrow keys,
+/// cleared by any pointer press (pointer clicks never show a focus ring).
+/// Writes only when it changes (no per-frame allocation).
+fn keyboard_navigation(ctx: &egui::Context) -> bool {
+    use egui::{Event, Key};
+    let id = egui::Id::unique("void-keyboard-navigation");
+    let (keys, pointer) = ctx.input(|i| {
+        let keys = i.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key {
+                    key: Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        (keys, i.pointer.any_pressed())
+    });
+    let was = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let now = !pointer && (keys || was);
+    if now != was {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+    }
+    now
+}
+
+/// The keyboard focus ring (docs/design-system.md, sections 2.2 and 11): a
+/// 1.5 px accent ring 1 px outside whichever control has keyboard focus,
+/// standard egui widgets and our own alike. Drawn once at the end of the
+/// frame, on the focused control's layer, only while the keyboard drives
+/// focus.
+pub fn focus_ring(ctx: &egui::Context, theme: &Theme) {
+    if !keyboard_navigation(ctx) {
+        return;
+    }
+    let Some(resp) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else { return };
+    let rect = resp.interact_rect;
+    if !rect.is_positive() {
+        return;
+    }
+    let ring = Stroke::new(1.5, theme.roles.accent);
+    let radius = style::RADIUS + 1.0;
+    ctx.layer_painter(resp.layer_id).rect_stroke(rect.expand(1.0), radius, ring, StrokeKind::Outside);
 }
 
 #[cfg(test)]

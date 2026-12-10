@@ -954,6 +954,70 @@ fn relink_dialog(app: &mut EditorApp, ctx: &egui::Context) {
     app.finish_relink_if_done();
 }
 
+/// What a click on a recent project's row did.
+enum RecentClick {
+    Open,
+    Forget,
+}
+
+/// One recent project: the name, its folder (dimmed, shortened from the
+/// left if long), and a remove button that shows while the row is hovered.
+/// A missing project is dimmed and can only be removed.
+fn recent_row(ui: &mut egui::Ui, theme: &crate::theme::Theme, path: &std::path::Path) -> Option<RecentClick> {
+    use crate::icons::{self, Icon};
+    let r = &theme.roles;
+    let exists = path.exists();
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let h = crate::style::DIALOG_CONTROL_H;
+    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, exists, &name));
+    let close = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - h / 2.0, rect.center().y),
+        egui::Vec2::splat(crate::style::ICON_BUTTON),
+    );
+    let forget = ui.interact(close, row.id.with("forget"), egui::Sense::click());
+    forget.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Remove from list"));
+    let hot = row.hovered() || forget.hovered() || row.has_focus() || forget.has_focus();
+    if ui.is_rect_visible(rect) {
+        let i = crate::design::motion::interact(ui.ctx(), &row);
+        let p = ui.painter();
+        if hot || i.hover > 0.0 {
+            let fill = if exists { r.widget } else { r.panel };
+            p.rect_filled(rect, crate::style::RADIUS, fill.gamma_multiply(i.hover.max(if hot { 1.0 } else { 0.0 })));
+        }
+        let pad = crate::style::S8;
+        let name_ink = if exists { r.text } else { r.text_disabled };
+        let name_galley = p.layout_no_wrap(name, egui::FontId::proportional(crate::style::TEXT_BODY), name_ink);
+        let name_at = egui::pos2(rect.left() + pad, rect.center().y - name_galley.size().y / 2.0);
+        let name_w = name_galley.size().x;
+        p.galley(name_at, name_galley, name_ink);
+        // The folder fills the space between the name and the remove button.
+        let dir = if exists { dir } else { format!("{dir} (missing)") };
+        let room = (close.left() - crate::style::S4) - (name_at.x + name_w + crate::style::S12);
+        if room > 24.0 {
+            let font = egui::FontId::proportional(crate::style::TEXT_SMALL);
+            let mut job = egui::text::LayoutJob::simple_singleline(dir, font, r.text_hint);
+            job.wrap =
+                egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, ..Default::default() };
+            let g = p.layout_job(job);
+            let at = egui::pos2(close.left() - crate::style::S4 - g.size().x, rect.center().y - g.size().y / 2.0);
+            p.galley(at, g, r.text_hint);
+        }
+        if hot {
+            let ink = if forget.hovered() { r.text } else { r.text_hint };
+            icons::paint_sized(p, close.center(), crate::design::tokens::icon::SM, Icon::Close, ink);
+        }
+    }
+    if forget.on_hover_text("Remove from list").clicked() {
+        Some(RecentClick::Forget)
+    } else if exists && row.on_hover_text(path.display().to_string()).clicked() {
+        Some(RecentClick::Open)
+    } else {
+        None
+    }
+}
+
 /// Start screen (empty untitled project): new / open / import and recent projects.
 pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
@@ -961,61 +1025,47 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let mut import = false;
     let mut new = false;
     let mut forget = None;
-    ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.18).max(16.0));
+    let theme = app.theme.clone();
+    // One centred column: title, the three ways in (New is the primary
+    // action), then the recent projects as full-width rows.
+    let column = 460.0_f32.min(ui.available_width() - 2.0 * crate::style::S16);
+    let left = ui.max_rect().center().x - column / 2.0;
+    let top = ui.max_rect().top() + (ui.available_height() * 0.2).max(crate::style::S16);
+    let area = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(column, ui.max_rect().bottom() - top));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
         ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
+        ui.add_space(crate::style::S2);
         ui.label(RichText::new("Start a project, or drop media files on the window").color(r.text_hint));
-        ui.add_space(14.0);
+        ui.add_space(crate::style::S16);
         ui.horizontal(|ui| {
-            let w = 3.0 * 130.0 + 2.0 * ui.spacing().item_spacing.x;
-            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-            if ui.add_sized([130.0, 30.0], egui::Button::new("New project…")).clicked() {
+            crate::widgets::dialog_spacing(ui);
+            if crate::widgets::primary_button(ui, &theme, "New project…").clicked() {
                 new = true;
             }
-            if ui.add_sized([130.0, 30.0], egui::Button::new("Open project…")).clicked() {
+            if ui.button("Open project…").clicked() {
                 action = Some(Pending::Open(None));
             }
-            if ui.add_sized([130.0, 30.0], egui::Button::new("Import media…")).clicked() {
+            if ui.button("Import media…").clicked() {
                 import = true;
             }
         });
         if !app.session.recent.is_empty() && app.session.recent_max > 0 {
-            ui.add_space(22.0);
+            ui.add_space(crate::style::XXL_GAP);
             ui.label(
                 RichText::new("Recent projects")
-                    .font(crate::style::semibold(crate::style::TEXT_SMALL))
+                    .font(crate::style::semibold(crate::style::TEXT_BODY))
                     .color(r.text_secondary),
             );
-            ui.add_space(4.0);
+            ui.add_space(crate::style::S2);
+            crate::widgets::rule(ui, &theme);
+            ui.add_space(crate::style::S2);
+            ui.spacing_mut().item_spacing.y = 0.0;
             for p in app.session.recent.iter().take(app.session.recent_max).cloned().collect::<Vec<_>>() {
-                let exists = p.exists();
-                let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - 440.0) / 2.0).max(0.0));
-                    let text = RichText::new(&name).color(if exists { r.text } else { r.text_disabled });
-                    let resp = ui.add_enabled(exists, egui::Button::new(text).frame(false));
-                    if resp.clicked() {
-                        action = Some(Pending::Open(Some(p.clone())));
-                    }
-                    let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                    ui.label(
-                        RichText::new(if exists { dir } else { format!("{dir} (missing)") })
-                            .size(crate::style::TEXT_SMALL)
-                            .color(r.text_hint),
-                    );
-                    if crate::icons::button(
-                        ui,
-                        crate::icons::Icon::Close,
-                        16.0,
-                        r.text_disabled,
-                        r.text,
-                        "Remove from list",
-                    )
-                    .clicked()
-                    {
-                        forget = Some(p.clone());
-                    }
-                });
+                match recent_row(ui, &theme, &p) {
+                    Some(RecentClick::Open) => action = Some(Pending::Open(Some(p.clone()))),
+                    Some(RecentClick::Forget) => forget = Some(p.clone()),
+                    None => {}
+                }
             }
         }
     });

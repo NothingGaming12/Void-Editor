@@ -231,6 +231,14 @@ impl Theme {
     }
 
     /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
+    ///
+    /// The states follow docs/design-system.md, section 8: idle controls on
+    /// `widget`, hover `widget_hover`, pressed `widget_active`; borders only
+    /// show where a control sits on a darker surface (fields: `field` with a
+    /// `border_subtle` edge that brightens to `border` on hover and turns
+    /// accent while focused). On a button the same strokes match its fill, so
+    /// buttons stay flat. Keyboard focus is the separate ring of
+    /// `widgets::focus_ring`; a pressed button shows no accent.
     pub fn visuals(&self) -> egui::Visuals {
         let r = &self.roles;
         let mut v = egui::Visuals::dark();
@@ -245,30 +253,32 @@ impl Theme {
         v.hyperlink_color = r.accent;
         v.warn_fg_color = r.warning;
         v.error_fg_color = r.danger;
-        v.selection.bg_fill = with_alpha(r.accent, 0.35);
+        // Selected buttons, text selection and the filled part of sliders: the
+        // quiet accent, opaque so text over it keeps its contrast.
+        v.selection.bg_fill = self.accent_fill();
         v.selection.stroke = Stroke::new(1.0, r.accent);
         v.weak_text_color = Some(r.text_hint);
         v.text_cursor.stroke = Stroke::new(1.5, r.accent);
 
+        let edge = |c| Stroke::new(1.0, c);
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = r.panel;
         w.noninteractive.weak_bg_fill = r.panel;
-        w.noninteractive.bg_stroke = Stroke::new(1.0, r.border_subtle);
-        w.noninteractive.fg_stroke = Stroke::new(1.0, r.text_secondary);
+        w.noninteractive.bg_stroke = edge(r.border_subtle);
+        w.noninteractive.fg_stroke = edge(r.text_secondary);
         w.inactive.bg_fill = r.widget;
         w.inactive.weak_bg_fill = r.widget;
-        w.inactive.bg_stroke = Stroke::NONE;
-        w.inactive.fg_stroke = Stroke::new(1.0, r.text);
+        w.inactive.bg_stroke = edge(r.border_subtle);
+        w.inactive.fg_stroke = edge(r.text);
         w.hovered.bg_fill = r.widget_hover;
         w.hovered.weak_bg_fill = r.widget_hover;
-        w.hovered.bg_stroke = Stroke::new(1.0, r.clip_border);
-        w.hovered.fg_stroke = Stroke::new(1.0, r.text);
+        w.hovered.bg_stroke = edge(r.border);
+        w.hovered.fg_stroke = edge(r.text);
         w.active.bg_fill = r.widget_active;
         w.active.weak_bg_fill = r.widget_active;
-        w.active.bg_stroke = Stroke::new(1.0, r.accent);
-        w.active.fg_stroke = Stroke::new(1.0, r.text);
+        w.active.bg_stroke = edge(r.widget_active);
+        w.active.fg_stroke = edge(r.text);
         w.open = w.hovered;
-        w.open.bg_stroke = Stroke::new(1.0, r.accent);
         v
     }
 }

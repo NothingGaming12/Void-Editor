@@ -64,7 +64,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     use crate::icons::Icon;
     use crate::keymap::Action;
     let theme = app.theme.clone();
-    ui.horizontal(|ui| {
+    crate::widgets::panel_header(ui, &theme, |ui| {
         use crate::sounds_ui::MediaTab;
         let mut tab = app.panels.sounds.tab;
         crate::widgets::segmented(ui, &theme, &mut tab, &[(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds")]);
@@ -78,10 +78,6 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
             });
         }
     });
-    ui.add_space(crate::style::S2);
-    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0, theme.roles.border_subtle));
-    ui.add_space(crate::style::S2);
     if app.panels.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
         crate::sounds_ui::show(app, ui);
         return;
@@ -141,16 +137,26 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                         });
                     })
                     .response;
-                let trash = crate::icons::button(
-                    ui,
-                    crate::icons::Icon::Trash,
-                    trash_w,
-                    r.text_disabled,
-                    r.danger,
-                    "Remove from project",
-                );
-                if trash.clicked() {
-                    remove = Some(s.id);
+                // The remove button shows while the row is hovered or selected (it is
+                // also in the row's menu); an invisible button takes no clicks.
+                let drawn = ui.min_rect();
+                let row = egui::Rect::from_min_max(drawn.min, egui::pos2(ui.max_rect().right(), drawn.bottom()));
+                let row_hot = ui.rect_contains_pointer(row.expand2(egui::vec2(crate::style::S4, crate::style::S2)))
+                    || app.panels.media_selected == Some(s.id);
+                if row_hot {
+                    let trash = crate::icons::button(
+                        ui,
+                        crate::icons::Icon::Trash,
+                        trash_w,
+                        r.text_hint,
+                        r.danger,
+                        "Remove from project",
+                    );
+                    if trash.clicked() {
+                        remove = Some(s.id);
+                    }
+                } else {
+                    ui.add_space(trash_w);
                 }
                 resp
             });
@@ -461,14 +467,15 @@ fn audio_section(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::Pr
 }
 
 pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
+    // The header stays put while the properties scroll (like the media list's).
+    let theme = app.theme.clone();
+    crate::widgets::panel_header(ui, &theme, |ui| crate::widgets::panel_title(ui, &theme, "Properties"));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| properties_body(app, ui));
 }
 
 fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
     let r = app.theme.roles.clone();
     let theme = app.theme.clone();
-    crate::widgets::panel_title(ui, &theme, "Properties");
-    ui.add_space(crate::style::S2);
     let project = app.player.project().clone();
     let row = |ui: &mut egui::Ui, k: &str, v: String| crate::widgets::value_row(ui, &theme, k, v);
     if let Some(z) = crate::zoom_ui::selected(&project, &app.selection).cloned() {
@@ -963,9 +970,12 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             add(ui)
         });
     };
+    // A thin divider between tool groups: 16 px high, 6 px clear on each side
+    // (with the 2 px button gap), on a whole pixel column.
     let gap = |ui: &mut egui::Ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(crate::style::S8, crate::style::ICON), Sense::hover());
-        ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, r.border_subtle));
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(crate::style::S8, 16.0), Sense::hover());
+        let x = ui.painter().round_to_pixel_center(rect.center().x);
+        ui.painter().vline(x, rect.y_range(), egui::Stroke::new(1.0, r.border));
     };
 
     // Left: edit tools.
@@ -1030,16 +1040,16 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 run = Some(action);
             }
         }
-        ui.add_space(crate::style::S8);
+        ui.add_space(crate::style::S6);
         let fps = app.player.frame_rate();
         let pos = app.player.position();
-        ui.label(RichText::new(pos.to_string()).font(crate::style::mono(crate::style::TEXT_TITLE)).color(r.text));
+        clock(ui, &theme, &pos.to_string());
         if wide {
-            ui.add_space(crate::style::S4);
+            ui.add_space(crate::style::S2);
             let small = crate::style::mono(crate::style::TEXT_SMALL);
             ui.label(RichText::new(format!("/ {}", app.player.duration())).font(small.clone()).color(r.text_hint));
             ui.add_space(crate::style::S4);
-            ui.label(RichText::new(format!("frame {}", pos.to_frame(fps))).font(small).color(r.text_disabled));
+            ui.label(RichText::new(format!("frame {}", pos.to_frame(fps))).font(small).color(r.text_hint));
         }
     });
 
@@ -1083,6 +1093,23 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     if let Some(action) = run {
         app.run(action, &ctx);
     }
+}
+
+/// The transport clock: the playhead time in the mono timecode face, in a
+/// sunken well as wide as its widest value, so the digits never move the
+/// controls around it.
+fn clock(ui: &mut egui::Ui, theme: &crate::theme::Theme, time: &str) {
+    let r = &theme.roles;
+    let font = crate::style::mono(crate::style::TEXT_TITLE);
+    let galley = ui.painter().layout_no_wrap(time.to_owned(), font, r.text);
+    // Every digit of the mono face has the same advance: size the well for a 2-digit hour.
+    let digit = ui.fonts_mut(|f| f.glyph_width(&crate::style::mono(crate::style::TEXT_TITLE), '0'));
+    let width = (digit * "00:00:00.000".len() as f32).max(galley.size().x) + 2.0 * crate::style::S8;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, crate::style::CONTROL_H), Sense::hover());
+    let p = ui.painter();
+    p.rect(rect, crate::style::RADIUS, r.field, egui::Stroke::new(1.0, r.border_subtle), egui::StrokeKind::Inside);
+    let at = egui::pos2(rect.left() + crate::style::S8, rect.center().y - galley.size().y / 2.0);
+    p.galley(at, galley, r.text);
 }
 
 /// Bottom line of the window: the last status message at the left; export
@@ -1161,12 +1188,19 @@ fn proxy_summary(project: &void_core::Project, jobs: &crate::state::Background) 
 }
 
 /// Master meter display state: falling bars, peak hold, clip light.
-#[derive(Default)]
 pub struct MeterState {
     level: [f32; 2],
     hold: [(f32, f32); 2],
     clip_until: f32,
     now: f32,
+}
+
+impl Default for MeterState {
+    /// Silent: the bars start empty (a 0 dB start showed full bars that fell
+    /// for three seconds after launch, repainting meanwhile).
+    fn default() -> Self {
+        Self { level: [METER_FLOOR_DB; 2], hold: [(METER_FLOOR_DB, 0.0); 2], clip_until: 0.0, now: 0.0 }
+    }
 }
 
 /// Meter range (dBFS).

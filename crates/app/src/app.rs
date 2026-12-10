@@ -423,6 +423,9 @@ impl eframe::App for EditorApp {
         // The design effects in force this frame (settings, then command-line overrides).
         let effects = self.launch.effects_override.apply(self.settings.effects());
         crate::design::set_effects(&ctx, effects);
+        // Shadows follow the effects quality (`--effects` included); a compare while unchanged.
+        let look = crate::style::Look { quality: effects.quality, ..self.settings.look() };
+        crate::style::ensure_look(&ctx, &self.theme, look);
         if let Some(b) = &mut self.launch.bench {
             b.effects = effects;
             b.icons = Some(crate::icons::cache::stats(&ctx));
@@ -669,6 +672,8 @@ impl eframe::App for EditorApp {
         self.windows.onboarding.rects.media = Some(media.response.rect);
         self.windows.onboarding.rects.properties = Some(properties.response.rect);
         self.windows.onboarding.rects.preview = Some(preview.response.rect);
+
+        crate::widgets::focus_ring(&ctx, &self.theme);
 
         let continuous = self.player.is_playing() || self.launch.bench.is_some();
         self.preview.ui_frames.end_frame(frame_start, continuous);
