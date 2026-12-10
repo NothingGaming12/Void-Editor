@@ -422,6 +422,8 @@ impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
+        // A window dragged by its title row moves before any window is laid out.
+        crate::widgets::title_drags(&ctx);
         // The design effects in force this frame (settings, then command-line overrides).
         let effects = self.launch.effects_override.apply(self.settings.effects());
         crate::design::set_effects(&ctx, effects);
