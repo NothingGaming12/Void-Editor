@@ -271,6 +271,28 @@ mod tests {
         assert!(big.spacing.item_spacing.y < plain.spacing.item_spacing.y);
     }
 
+    /// Shadows follow the effects quality; `ensure_look` re-applies only on a change.
+    #[test]
+    fn shadows_follow_the_effects_quality() {
+        let theme = Theme::load_default();
+        let ctx = egui::Context::default();
+        apply_look(&ctx, &theme, Look { quality: Quality::Low, ..Look::default() });
+        assert_eq!(ctx.global_style().visuals.window_shadow, egui::Shadow::NONE);
+        ensure_look(&ctx, &theme, Look { quality: Quality::High, ..Look::default() });
+        let high = ctx.global_style().visuals.window_shadow;
+        assert_eq!(high.blur, 16);
+        assert_eq!(ctx.global_style().visuals.popup_shadow.blur, 8);
+        // Unchanged: nothing is re-applied (the style object stays the same).
+        let before = ctx.global_style();
+        ensure_look(&ctx, &theme, Look { quality: Quality::High, ..Look::default() });
+        assert!(std::sync::Arc::ptr_eq(&before, &ctx.global_style()));
+        // Token radii: controls SM, menus MD, windows LG.
+        let v = &ctx.global_style().visuals;
+        assert_eq!(v.widgets.inactive.corner_radius, tokens::radius::corners(tokens::radius::SM));
+        assert_eq!(v.menu_corner_radius, tokens::radius::corners(tokens::radius::MD));
+        assert_eq!(v.window_corner_radius, tokens::radius::corners(tokens::radius::LG));
+    }
+
     /// Scroll bars take their own gutter: content never extends under them.
     #[test]
     fn scroll_bars_never_cover_content() {

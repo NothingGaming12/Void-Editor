@@ -158,9 +158,10 @@ pub fn panel_header<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> 
     inner
 }
 
-/// Panel title: the semibold name of a panel in its header row.
+/// Panel title: the semibold name of a panel in its header row, in the
+/// secondary ink (the content's own heading below it is the strong line).
 pub fn panel_title(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
-    ui.label(RichText::new(text).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text))
+    ui.label(RichText::new(text).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text_secondary))
 }
 
 /// A 1 px rule across the available width (`border_subtle`).
@@ -724,5 +725,56 @@ mod tests {
         let simple_again = height(5);
         assert!(advanced > simple + 100.0, "{simple} {advanced}");
         assert!((simple_again - simple).abs() < 1.0, "kept the advanced size: {simple} -> {simple_again}");
+    }
+
+    fn key(ctx: &egui::Context, key: egui::Key) {
+        for pressed in [true, false] {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            let mut out = ctx.run_ui(input, |ui| {
+                keyboard_navigation(ui.ctx());
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    /// The focus ring follows the keyboard: Tab turns it on, a pointer press turns it off.
+    #[test]
+    fn keyboard_navigation_is_on_after_tab_and_off_after_a_click() {
+        let (ctx, _) = context();
+        assert!(!keyboard_navigation(&ctx));
+        key(&ctx, egui::Key::Tab);
+        assert!(ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("void-keyboard-navigation"))).unwrap_or(false));
+        click(&ctx, egui::pos2(5.0, 5.0), |ui| {
+            keyboard_navigation(ui.ctx());
+        });
+        assert!(!ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("void-keyboard-navigation"))).unwrap_or(true));
+    }
+
+    /// A slider is a slim rail plus a real number field; dragging the rail changes the value.
+    #[test]
+    fn sliders_are_slim_and_keep_a_value_field() {
+        let (ctx, theme) = context();
+        let mut v = 0.0f32;
+        let origin = std::cell::Cell::new(egui::Pos2::ZERO);
+        let height = std::cell::Cell::new(0.0);
+        let mut show = |ui: &mut Ui| {
+            crate::widgets::dialog_spacing(ui);
+            origin.set(ui.cursor().min);
+            let r = slider(ui, &theme.roles, &mut v, 0.0..=1.0, " s", false);
+            height.set(r.rect.height());
+        };
+        let mut out = ctx.run_ui(Default::default(), &mut show);
+        out.textures_delta.clear();
+        // The row is as high as the field (a dialog control), the rail inside it.
+        assert!((height.get() - style::DIALOG_CONTROL_H).abs() < 0.5, "{}", height.get());
+        click(&ctx, origin.get() + Vec2::new(90.0, height.get() / 2.0), &mut show);
+        assert!(v > 0.5, "clicking right of centre on the rail moves the value: {v}");
     }
 }

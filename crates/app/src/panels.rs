@@ -1330,6 +1330,12 @@ mod tests {
         (p, ids)
     }
 
+    #[test]
+    fn the_meter_rests_empty_and_requests_no_repaint() {
+        let m = super::MeterState::default();
+        assert!(!m.active(), "a fresh meter shows silence and does not animate");
+    }
+
     /// The volume control must be reachable from a video clip (its linked
     /// audio), from an audio clip, and never target video clips.
     #[test]

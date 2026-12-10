@@ -146,11 +146,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         }
     });
     row(ui, "Align", hint, |ui| {
-        for (a, label) in [(TextAlign::Right, "Right"), (TextAlign::Center, "Centre"), (TextAlign::Left, "Left")] {
-            if ui.selectable_label(st.align == a, label).clicked() && st.align != a {
-                st.align = a;
-                change.merge(Change::Done);
-            }
+        let options = [(TextAlign::Left, "Left"), (TextAlign::Center, "Centre"), (TextAlign::Right, "Right")];
+        if crate::widgets::segmented(ui, &theme, &mut st.align, &options) {
+            change.merge(Change::Done);
         }
     });
     row(ui, "Colour", hint, |ui| change.merge(color_button(ui, "fill", &mut st.color)));

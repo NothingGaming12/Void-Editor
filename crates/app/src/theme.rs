@@ -402,6 +402,23 @@ mod tests {
             assert!(contrast(r.text_hint, bg) >= 4.5, "hint text on {name}");
         }
         assert!(contrast(r.on_accent, r.accent) >= 4.5, "label on the accent");
+        // The restyle's state pairs: chosen segments, fields, selected rows, buttons.
+        for (name, fg, bg) in [
+            ("text on a chosen segment", r.text, r.widget_hover),
+            ("text on a button", r.text, r.widget),
+            ("text on a pressed button", r.text, r.widget_active),
+            ("value in a field", r.text, r.field),
+            ("hint in a field", r.text_hint, r.field),
+            ("label on a selected row", r.text, t.accent_fill()),
+            ("accent ink on its fill", r.accent, t.accent_fill()),
+            ("label on a hovered primary", r.on_accent, r.accent_hover),
+        ] {
+            assert!(contrast(fg, bg) >= 4.5, "{name}: {:.2}", contrast(fg, bg));
+        }
+        // Focus rings and control edges: 3:1 against the surfaces they sit on.
+        for bg in [r.panel, r.raised] {
+            assert!(contrast(r.accent, bg) >= 3.0, "focus ring");
+        }
     }
 
     #[test]
