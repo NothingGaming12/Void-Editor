@@ -317,10 +317,13 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
     let mut kind = block.kind;
     ui.horizontal(|ui| {
         ui.label(RichText::new("Type").color(r.text_hint));
-        ui.selectable_value(&mut kind, BlurKind::Gaussian, "Gaussian").on_hover_text("A smooth blur");
-        ui.selectable_value(&mut kind, BlurKind::Mosaic, "Mosaic").on_hover_text("Pixelate into flat squares");
-        ui.selectable_value(&mut kind, BlurKind::BlackBox, "Black box")
-            .on_hover_text("Cover the region with solid black");
+        crate::widgets::segmented_tips(
+            ui,
+            &app.theme.clone(),
+            &mut kind,
+            &[(BlurKind::Gaussian, "Gaussian"), (BlurKind::Mosaic, "Mosaic"), (BlurKind::BlackBox, "Black box")],
+            &["A smooth blur", "Pixelate into flat squares", "Cover the region with solid black"],
+        );
     });
     if kind != block.kind {
         let mut params = block.clone();
@@ -381,8 +384,12 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &BlurBlock) {
                 app.tools.blur_region = i;
             }
             let mut shape = region.shape;
-            ui.selectable_value(&mut shape, BlurShape::Rectangle, "Rectangle");
-            ui.selectable_value(&mut shape, BlurShape::Ellipse, "Ellipse");
+            crate::widgets::segmented(
+                ui,
+                &app.theme.clone(),
+                &mut shape,
+                &[(BlurShape::Rectangle, "Rectangle"), (BlurShape::Ellipse, "Ellipse")],
+            );
             if shape != region.shape {
                 shape_change = Some((i, shape));
             }

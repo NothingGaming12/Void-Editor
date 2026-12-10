@@ -317,10 +317,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             });
             ui.end_row();
             ui.label(RichText::new("Speed").color(r.text_hint));
-            ui.add(egui::Slider::new(&mut d.speed, SPEED_RANGE).suffix(" wpm"));
+            crate::widgets::slider(ui, &theme.roles, &mut d.speed, SPEED_RANGE, " wpm", false);
             ui.end_row();
             ui.label(RichText::new("Pitch").color(r.text_hint));
-            ui.add(egui::Slider::new(&mut d.pitch, PITCH_RANGE));
+            crate::widgets::slider(ui, &theme.roles, &mut d.pitch, PITCH_RANGE, "", false);
             ui.end_row();
         });
         let problem = d.problem();

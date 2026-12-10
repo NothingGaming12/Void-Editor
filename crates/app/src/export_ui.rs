@@ -648,7 +648,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 if d.audio_only {
                     audio_only_rows(d, ui, &r);
                 } else {
-                    video_rows(d, ui, &r, &project);
+                    video_rows(d, ui, &theme, &project);
                 }
 
                 label(ui, "Range");
@@ -860,7 +860,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 }
 
 /// Rows of the form for a video export.
-fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, project: &void_core::Project) {
+fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &void_core::Project) {
+    let r = &theme.roles;
     let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
     if d.simple {
         label(ui, "Quality");
@@ -881,13 +882,13 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
 
         label(ui, "Video codec");
         let before = d.codec;
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut d.codec, Codec::H264, "H.264");
-            ui.selectable_value(&mut d.codec, Codec::Hevc, "HEVC");
-            ui.selectable_value(&mut d.codec, Codec::Av1, "AV1").on_hover_text(
-                "Smallest files; needs an AV1 hardware encoder (RX 7000+, RTX 40+) or a slow software encode",
-            );
-        });
+        crate::widgets::segmented_tips(
+            ui,
+            theme,
+            &mut d.codec,
+            &[(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::Av1, "AV1")],
+            &["", "", "Smallest files; needs an AV1 hardware encoder (RX 7000+, RTX 40+) or a slow software encode"],
+        );
         ui.end_row();
         if d.codec != before {
             d.bitrate = None; // back to the default for the codec
@@ -905,10 +906,16 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
             {
                 d.bitrate = Some(mbps);
             }
-            ui.selectable_value(&mut d.rate_mode, RateMode::Vbr, "Variable")
-                .on_hover_text("Average bitrate; busy scenes may use up to 1.25× (recommended)");
-            ui.selectable_value(&mut d.rate_mode, RateMode::Cbr, "Constant")
-                .on_hover_text("The same bitrate throughout; bigger for simple scenes");
+            crate::widgets::segmented_tips(
+                ui,
+                theme,
+                &mut d.rate_mode,
+                &[(RateMode::Vbr, "Variable"), (RateMode::Cbr, "Constant")],
+                &[
+                    "Average bitrate; busy scenes may use up to 1.25× (recommended)",
+                    "The same bitrate throughout; bigger for simple scenes",
+                ],
+            );
         });
         ui.end_row();
     }
@@ -955,7 +962,10 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, 
                     .on_hover_text("Fills the bars with a blurred, enlarged copy of the picture.");
             }
             if d.crop {
-                ui.add(egui::Slider::new(&mut d.offset, -1.0..=1.0).text("left to right"));
+                ui.horizontal(|ui| {
+                    crate::widgets::slider(ui, r, &mut d.offset, -1.0..=1.0, "", false);
+                    ui.label("left to right");
+                });
             }
         });
         ui.end_row();
@@ -1116,7 +1126,10 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
             } else {
                 "top to bottom"
             };
-            ui.add(egui::Slider::new(&mut d.dual_offset, -1.0..=1.0).text(side));
+            ui.horizontal(|ui| {
+                crate::widgets::slider(ui, r, &mut d.dual_offset, -1.0..=1.0, "", false);
+                ui.label(side);
+            });
             let win = crop_window(project, (w, h), d.dual_offset);
             ui.label(
                 RichText::new(format!(

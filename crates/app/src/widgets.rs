@@ -215,6 +215,11 @@ pub fn section_with<R>(ui: &mut Ui, theme: &Theme, title: &str, tip: &str, right
 /// with a hairline border, so values read as fields and not as buttons: the
 /// border brightens on hover and turns accent while dragged.
 pub fn field(ui: &mut Ui, widget: impl egui::Widget) -> Response {
+    field_min(ui, widget, 60.0)
+}
+
+/// [`field`] at least `min_width` wide (a column of fields with one edge).
+pub fn field_min(ui: &mut Ui, widget: impl egui::Widget, min_width: f32) -> Response {
     let w = &ui.visuals().widgets;
     let saved = ([w.inactive, w.hovered, w.active], ui.spacing().interact_size.x);
     let (subtle, edge) = (w.noninteractive.bg_stroke.color, w.hovered.bg_stroke.color);
@@ -227,7 +232,7 @@ pub fn field(ui: &mut Ui, widget: impl egui::Widget) -> Response {
         w.bg_fill = well;
         w.bg_stroke = Stroke::new(1.0, edge);
     }
-    ui.spacing_mut().interact_size.x = 60.0;
+    ui.spacing_mut().interact_size.x = min_width;
     let resp = ui.add(widget);
     let w = &mut ui.visuals_mut().widgets;
     [w.inactive, w.hovered, w.active] = saved.0;
@@ -286,11 +291,82 @@ pub fn status_dot(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Respo
     .inner
 }
 
+/// A slider: a slim rail with a small knob, then the value in a number
+/// field like every other field. egui sizes a slider's knob from the row
+/// height (a 21 px ring in a dialog row) and draws its value box as a
+/// button; this keeps the rail 14 px high and the value a real field.
+pub fn slider<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    r: &crate::theme::Roles,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    suffix: &str,
+    logarithmic: bool,
+) -> Response {
+    // The value field sits at the outer edge: after the rail in a left-to-right
+    // row, first (rightmost) in a right-aligned property row, so fields line up.
+    let rtl = ui.layout().prefer_right_to_left();
+    let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
+    let number = |ui: &mut Ui, value: &mut N| {
+        let mut drag = egui::DragValue::new(value).range(range.clone()).suffix(suffix);
+        if !N::INTEGRAL {
+            drag = drag.speed((hi - lo) / 300.0).max_decimals(2);
+        }
+        field_min(ui, drag, 80.0)
+    };
+    let rail = |ui: &mut Ui, value: &mut N| {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 14.0;
+            let v = ui.visuals_mut();
+            // The rail and the resting knob share `inactive.bg_fill` in egui.
+            v.widgets.inactive.bg_fill = r.border;
+            v.widgets.inactive.fg_stroke = Stroke::new(1.0, r.text_secondary);
+            v.widgets.hovered.bg_fill = r.widget_active;
+            v.widgets.active.bg_fill = r.widget_active;
+            v.widgets.active.fg_stroke = Stroke::new(1.0, r.accent);
+            v.selection.bg_fill = crate::theme::mix(r.panel, r.accent, 0.55);
+            ui.add(egui::Slider::new(value, range.clone()).show_value(false).logarithmic(logarithmic))
+        })
+        .inner
+    };
+    ui.horizontal(|ui| {
+        if rtl {
+            let f = number(ui, value);
+            f | rail(ui, value)
+        } else {
+            let s = rail(ui, value);
+            s | number(ui, value)
+        }
+    })
+    .inner
+}
+
 /// One choice out of a few, as segments in a sunken track (tabs, Simple /
 /// Advanced, proxy quality). The chosen segment is a raised neutral chip that
 /// slides to the new choice; the accent stays for states that need it.
 /// Returns true when it changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
+    segmented_impl(ui, theme, value, options, |_| None)
+}
+
+/// [`segmented`] with a tooltip per option (`tips[i]` for `options[i]`; empty = none).
+pub fn segmented_tips<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    theme: &Theme,
+    value: &mut T,
+    options: &[(T, &str)],
+    tips: &[&str],
+) -> bool {
+    segmented_impl(ui, theme, value, options, |i| tips.get(i).copied().filter(|t| !t.is_empty()))
+}
+
+fn segmented_impl<'t, T: PartialEq + Copy>(
+    ui: &mut Ui,
+    theme: &Theme,
+    value: &mut T,
+    options: &[(T, &str)],
+    tip: impl Fn(usize) -> Option<&'t str>,
+) -> bool {
     let r = &theme.roles;
     let font = egui::FontId::proportional(style::TEXT_BODY);
     let inset = style::S2;
@@ -308,7 +384,10 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, theme: &Theme, value: &mut T,
     for (i, &(option, text)) in options.iter().enumerate() {
         let rect = egui::Rect::from_min_size(egui::pos2(x, track.top() + inset), Vec2::new(widths[i], h - 2.0 * inset));
         x += widths[i];
-        let resp = ui.interact(rect, id.with(i), Sense::click());
+        let mut resp = ui.interact(rect, id.with(i), Sense::click());
+        if let Some(t) = tip(i) {
+            resp = resp.on_hover_text(t);
+        }
         let on = *value == option;
         resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, text));
         if resp.clicked() && !on {
