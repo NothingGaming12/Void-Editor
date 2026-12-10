@@ -32,28 +32,32 @@ impl TimelineView {
     pub(super) fn draw_waveform(
         &self,
         painter: &egui::Painter,
-        theme: &Theme,
         lanes: Rect,
         rect: Rect,
         clip: &Clip,
         kind: ClipKind,
         source: Option<&void_core::Source>,
         waveforms: &void_engine::WaveformCache,
+        ink: egui::Color32,
         audible: bool,
     ) {
         if let (ClipKind::Audio, Some(source), StreamRef::Audio(stream)) = (kind, source, clip.stream)
             && let Some(peaks) = waveforms.get(source.id, stream)
         {
             let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 2.0));
+            // Columns on whole physical pixels, the middle on a pixel row: crisp at any scale.
+            let ppp = painter.pixels_per_point();
             let visible = body.intersect(lanes).intersect(painter.clip_rect());
-            let mid = body.center().y;
+            let mid = crate::pixels::round(body.center().y, ppp);
             let half = body.height() / 2.0;
-            let color = crate::theme::with_alpha(theme.clip_color(kind), if audible { 0.85 } else { 0.35 });
+            // The kind's colour, a little translucent so the body shows at
+            // the quiet edges (already dimmed with a muted clip).
+            let color = crate::theme::with_alpha(ink, if audible { 0.9 } else { 0.7 });
             // Source seconds per pixel: a sped-up clip packs more source in.
             let secs_per_px = clip.speed.as_f64() / self.px_per_sec as f64;
             // Source time is linear in x within a clip: convert the first
             // column exactly, then step (down for a reversed clip).
-            let first = visible.left().floor();
+            let first = (visible.left() * ppp).floor() / ppp;
             let start = clip.source_time(self.time_at(lanes, first)).as_seconds();
             let step = if clip.reverse { -secs_per_px } else { secs_per_px };
             let key = WaveKey {
@@ -79,20 +83,22 @@ impl TimelineView {
                         // readable (linear amplitude would draw them as a flat line).
                         // A reversed clip walks the source downwards: this column
                         // covers the source just below `t0`.
-                        let (a, b) = if clip.reverse { (t0 - secs_per_px, t0) } else { (t0, t0 + secs_per_px) };
+                        let col = secs_per_px / ppp as f64;
+                        let (a, b) = if clip.reverse { (t0 - col, t0) } else { (t0, t0 + col) };
                         let v = peaks.peak(a.max(0.0), b);
                         let frac =
                             ((void_audio::mix::gain_to_db(v) + WAVEFORM_RANGE_DB) / WAVEFORM_RANGE_DB).clamp(0.0, 1.0);
                         if frac > 0.0 {
-                            let h = (frac * half).max(0.5);
-                            // One pixel column, as a quad.
+                            // Whole pixels tall (at least one): no half-lit tips.
+                            let h = ((frac * half * ppp).round().max(0.5)) / ppp;
+                            // One physical pixel column, as a quad.
                             mesh.add_colored_rect(
-                                Rect::from_min_max(Pos2::new(x, mid - h), Pos2::new(x + 1.0, mid + h)),
+                                Rect::from_min_max(Pos2::new(x, mid - h), Pos2::new(x + 1.0 / ppp, mid + h)),
                                 color,
                             );
                         }
-                        x += 1.0;
-                        t0 += step;
+                        x += 1.0 / ppp;
+                        t0 += step / ppp as f64;
                     }
                     let mesh = std::sync::Arc::new(mesh);
                     if cache.len() >= WAVE_CACHE_MAX {

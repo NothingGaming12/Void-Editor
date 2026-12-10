@@ -204,6 +204,7 @@ impl EditorApp {
             effects_override: Default::default(),
             bench_ui: None,
             props_width: None,
+            timeline_height: None,
         };
         let mut app = Self {
             theme,
@@ -421,6 +422,8 @@ impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
+        // A window dragged by its title row moves before any window is laid out.
+        crate::widgets::title_drags(&ctx);
         // The design effects in force this frame (settings, then command-line overrides).
         let effects = self.launch.effects_override.apply(self.settings.effects());
         crate::design::set_effects(&ctx, effects);
@@ -582,26 +585,25 @@ impl eframe::App for EditorApp {
             .exact_size(crate::style::STATUS_BAR_H)
             .frame(bar(panel_fill))
             .show(ui, |ui| panels::status_bar(self, ui));
-        let timeline_panel = egui::Panel::bottom("timeline")
-            .resizable(true)
-            .default_size(300.0)
-            .min_size(140.0)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                let project = self.player.project().clone();
-                self.view.timeline.transition_length = self.transition_length();
-                self.view.timeline.fade_length = self.fade_length();
-                self.view.timeline.show(
-                    ui,
-                    &self.theme,
-                    &project,
-                    &mut self.player,
-                    &mut self.selection,
-                    &self.jobs.thumbs,
-                    &self.jobs.waveforms,
-                    self.view.snapping,
-                )
-            });
+        let mut timeline_panel = egui::Panel::bottom("timeline").resizable(true).default_size(300.0).min_size(140.0);
+        if let Some(h) = self.launch.timeline_height {
+            timeline_panel = timeline_panel.exact_size(h);
+        }
+        let timeline_panel = timeline_panel.frame(egui::Frame::NONE).show(ui, |ui| {
+            let project = self.player.project().clone();
+            self.view.timeline.transition_length = self.transition_length();
+            self.view.timeline.fade_length = self.fade_length();
+            self.view.timeline.show(
+                ui,
+                &self.theme,
+                &project,
+                &mut self.player,
+                &mut self.selection,
+                &self.jobs.thumbs,
+                &self.jobs.waveforms,
+                self.view.snapping,
+            )
+        });
         self.windows.onboarding.rects.timeline = Some(timeline_panel.response.rect);
         let action = timeline_panel.inner;
         match action {

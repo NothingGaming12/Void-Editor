@@ -12,6 +12,7 @@
 //! void-bench project-writeloop <file.void> / project-check <file.void>   (kill -9 tests)
 //! void-bench layers <clip> <clip> <clip> --count 3 --out DIR   write layers1..N.void (overlay benches)
 //! void-bench speed <clip> --out DIR                   write speed-*.void (one clip per speed, and a mixed edit)
+//! void-bench timeline <clips...> [image] --out DIR    write timeline-showcase.void and timeline-long.void (timeline look and draw cost)
 //! void-bench all    <files...>
 //! ```
 
@@ -19,6 +20,7 @@ mod captions;
 mod color;
 mod export;
 mod project;
+mod timeline;
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -167,6 +169,10 @@ fn main() -> Result<()> {
         }
         "reverse-prepare" => return project::reverse_prepare(&opts.files[0]),
         "reverse-build" => return project::reverse_build(&opts.files, opts.seconds.max(1.0)),
+        "timeline" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-timeline"));
+            return timeline::run(&opts.files, &out);
+        }
         "layers" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-layers"));
             return project::layers(&opts.files, opts.count.min(4), &out);

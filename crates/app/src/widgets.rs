@@ -745,12 +745,38 @@ pub const WINDOW_TITLE_H: f32 = 30.0;
 /// A window's title row: the title and a close button from the icon set,
 /// then a rule. Windows use `.title_bar(false)` and call this first, instead
 /// of egui's title bar (whose close cross is a 1 px painted line).
+///
+/// It also makes the window move only by its title bar, like a desktop
+/// window: egui moves a window without a title bar by a drag anywhere on
+/// it. A drag-only (not focusable) widget behind the content takes body
+/// drags and does nothing with them, and the title row (from the window's
+/// top edge to the rule) is a drag widget whose drag [`title_drags`] applies
+/// at the start of each frame, before the window is laid out.
 pub fn window_title(ui: &mut Ui, title: &str, open: &mut bool) {
     let (text, weak) = (ui.visuals().strong_text_color(), ui.visuals().weak_text_color());
     let top = ui.cursor().top();
+    let layer = ui.layer_id();
+    // The whole window: last frame's rectangle (the frame margin included),
+    // or this frame's content area on the first frame.
+    let window = egui::AreaState::load(ui.ctx(), layer.id).map_or(ui.max_rect(), |s| s.rect());
+    ui.interact(window, layer.id.with("void-body-drag"), Sense::DRAG);
+    let bar = egui::Rect::from_x_y_ranges(window.x_range(), window.top()..=top + WINDOW_TITLE_H);
+    ui.interact(bar, layer.id.with(TITLE_DRAG), Sense::DRAG);
+    // Known to `title_drags`, which starts the move (no allocation once listed).
+    let key = egui::Id::unique(TITLE_DRAG);
+    if !ui.ctx().data(|d| d.get_temp::<std::sync::Arc<Vec<egui::LayerId>>>(key).is_some_and(|l| l.contains(&layer))) {
+        ui.ctx().data_mut(|d| {
+            let list = d.get_temp_mut_or_default::<std::sync::Arc<Vec<egui::LayerId>>>(key);
+            std::sync::Arc::make_mut(list).push(layer);
+        });
+    }
     ui.horizontal(|ui| {
         ui.set_height(22.0);
-        ui.label(RichText::new(title).font(style::semibold(style::TEXT_TITLE)).color(text));
+        // Not selectable: a drag on the title text moves the window.
+        ui.add(
+            egui::Label::new(RichText::new(title).font(style::semibold(style::TEXT_TITLE)).color(text))
+                .selectable(false),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icons::button(ui, Icon::Close, 22.0, weak, text, &format!("Close {title}")).clicked() {
                 *open = false;
@@ -761,6 +787,52 @@ pub fn window_title(ui: &mut Ui, title: &str, open: &mut bool) {
     ui.painter().hline(line.x_range(), line.center().y, ui.visuals().widgets.noninteractive.bg_stroke);
     let used = ui.cursor().top() - top;
     ui.add_space((WINDOW_TITLE_H - used).max(0.0));
+}
+
+/// Id salt of a window's title-row drag widget, and the key of the drag in progress.
+const TITLE_DRAG: &str = "void-title-drag";
+
+/// A window being moved by its title row: where the press was and where the
+/// window's top-left corner was then.
+#[derive(Clone, Copy)]
+struct TitleDrag {
+    layer: egui::LayerId,
+    origin: egui::Pos2,
+    left_top: egui::Pos2,
+}
+
+/// Moves the window whose title row is being dragged (see [`window_title`]).
+/// Call once at the start of every frame, before any window is shown, so
+/// the window is laid out at the pointer's position this frame (no lag).
+/// The position is the grab offset from where the drag began, not a sum of
+/// deltas, so it never drifts; the window's own screen constraint then keeps
+/// it inside the window, and dragging back brings it straight back.
+pub fn title_drags(ctx: &egui::Context) {
+    let key = egui::Id::unique(TITLE_DRAG);
+    let grab = ctx.data(|d| d.get_temp::<TitleDrag>(key)).or_else(|| {
+        // egui decides this pass's drag at its start, from last pass's
+        // widgets: a title row that just started a drag begins the move.
+        let dragged = ctx.dragged_id()?;
+        let bars = ctx.data(|d| d.get_temp::<std::sync::Arc<Vec<egui::LayerId>>>(key))?;
+        let layer = *bars.iter().find(|l| l.id.with(TITLE_DRAG) == dragged)?;
+        let origin = ctx.input(|i| i.pointer.press_origin())?;
+        let grab = TitleDrag { layer, origin, left_top: egui::AreaState::load(ctx, layer.id)?.left_top_pos() };
+        ctx.data_mut(|d| d.insert_temp(key, grab));
+        Some(grab)
+    });
+    let Some(grab) = grab else { return };
+    let (down, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+    let live = ctx.dragged_id() == Some(grab.layer.id.with(TITLE_DRAG));
+    match (down && live, pos, egui::AreaState::load(ctx, grab.layer.id)) {
+        (true, Some(pos), Some(mut state)) => {
+            let to = grab.left_top + (pos - grab.origin);
+            if state.left_top_pos() != to {
+                state.set_left_top_pos(to);
+                ctx.memory_mut(|m| m.areas_mut().set_state(grab.layer, state));
+            }
+        }
+        _ => ctx.data_mut(|d| d.remove::<TitleDrag>(key)),
+    }
 }
 
 /// Whether the keyboard is driving focus: set by Tab and the arrow keys,
@@ -876,6 +948,97 @@ mod tests {
         let at = origin.get() + Vec2::new(10.0, 10.0);
         click(&ctx, at, &mut show);
         assert!(primary && !toggle);
+    }
+
+    /// A window moves only by its title row: a drag that starts on the body
+    /// (a label, empty space, inside a scroll area) leaves it where it is; a
+    /// title drag follows the pointer exactly, from the first moved frame,
+    /// and the window stays on screen when dragged past an edge.
+    #[test]
+    fn windows_move_only_by_their_title_row() {
+        let (ctx, theme) = context();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let mut t = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            t += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(t), events, ..Default::default() };
+            let mut rect = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                title_drags(ui.ctx());
+                let mut open = true;
+                rect = dialog_window("Drag test", 300.0)
+                    .default_pos(egui::pos2(200.0, 150.0))
+                    .title_bar(false)
+                    .show(ui.ctx(), |ui| {
+                        window_title(ui, "Drag test", &mut open);
+                        ui.label("A label");
+                        ui.add_space(40.0);
+                        egui::ScrollArea::vertical().max_height(80.0).show(ui, |ui| {
+                            for i in 0..20 {
+                                ui.label(format!("row {i}"));
+                            }
+                        });
+                        dialog_footer(ui, &theme, |ui| primary_button(ui, &theme, "OK"));
+                    })
+                    .map(|r| r.response.rect);
+            });
+            out.textures_delta.clear();
+            rect.expect("window shown")
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let drag = |frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::Rect, from: egui::Pos2, path: &[Vec2]| {
+            frame(vec![egui::Event::PointerMoved(from)]);
+            frame(vec![button(from, true)]);
+            let mut rects = vec![];
+            for d in path {
+                rects.push(frame(vec![egui::Event::PointerMoved(from + *d)]));
+            }
+            let end = from + *path.last().unwrap();
+            frame(vec![button(end, false)]);
+            rects.push(frame(vec![]));
+            rects
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let start = frame(vec![]);
+        let steps: Vec<Vec2> = (1..=10).map(|i| Vec2::new(12.0, 7.0) * i as f32).collect();
+
+        // Body drags: on the label, on empty space, inside the scroll area, on the frame margin.
+        let body = [
+            start.left_top() + Vec2::new(30.0, crate::widgets::WINDOW_TITLE_H + 18.0),
+            start.left_top() + Vec2::new(200.0, crate::widgets::WINDOW_TITLE_H + 40.0),
+            start.left_top() + Vec2::new(60.0, crate::widgets::WINDOW_TITLE_H + 90.0),
+            start.left_top() + Vec2::new(4.0, start.height() / 2.0),
+        ];
+        for from in body {
+            let rects = drag(&mut frame, from, &steps);
+            assert!(rects.iter().all(|r| *r == start), "a body drag from {from:?} moved the window: {rects:?}");
+        }
+
+        // A title drag: the window follows the grab point.
+        let grab = start.left_top() + Vec2::new(60.0, 14.0);
+        let rects = drag(&mut frame, grab, &steps);
+        let last = *rects.last().unwrap();
+        assert_eq!(last.left_top(), start.left_top() + *steps.last().unwrap(), "follows the pointer");
+        assert_eq!(last.size(), start.size(), "same size");
+        // Every frame is exactly under the pointer, the first moved one too (no lag, no jump, no drift).
+        for (r, d) in rects.iter().zip(&steps) {
+            assert_eq!(r.left_top(), start.left_top() + *d);
+        }
+
+        // Past the screen edge: the window stays on screen, and comes back with the pointer.
+        let moved = last;
+        let grab = moved.left_top() + Vec2::new(60.0, 14.0);
+        let out_and_back = [Vec2::new(-900.0, -600.0), Vec2::new(-1500.0, -900.0), Vec2::new(-20.0, -10.0)];
+        let rects = drag(&mut frame, grab, &out_and_back);
+        assert!(rects.iter().all(|r| screen.contains_rect(*r)), "{rects:?}");
+        assert_eq!(rects.last().unwrap().left_top(), moved.left_top() + Vec2::new(-20.0, -10.0));
     }
 
     /// A dialog window shrinks back when its content does (Advanced -> Simple).

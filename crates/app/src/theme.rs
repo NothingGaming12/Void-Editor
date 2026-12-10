@@ -70,6 +70,8 @@ roles!(
     clip_shake,
     clip_shape,
     clip_transition,
+    clip_hover,
+    marker,
     danger,
     warning,
     success,
@@ -95,6 +97,9 @@ pub struct Theme {
     primary: Color32,
     /// [`Theme::primary`] while hovered: a little lighter, still 4.5:1.
     primary_hover: Color32,
+    /// The label band of each [`ClipKind`] on the timeline: the kind's hue,
+    /// deep enough for light `text` to read at 4.5:1 (see [`Theme::clip_band`]).
+    clip_bands: [Color32; ClipKind::ALL.len()],
 }
 
 /// What a clip represents, for picking its colour.
@@ -108,6 +113,36 @@ pub enum ClipKind {
     Shake,
     Shape,
     Transition,
+}
+
+impl ClipKind {
+    pub const ALL: [ClipKind; 8] = [
+        ClipKind::Video,
+        ClipKind::Audio,
+        ClipKind::Text,
+        ClipKind::Zoom,
+        ClipKind::Blur,
+        ClipKind::Shake,
+        ClipKind::Shape,
+        ClipKind::Transition,
+    ];
+}
+
+/// Saturation cap of the timeline's deep clip colours: rich enough to tell
+/// kinds apart at a glance, calm enough not to read as a rainbow.
+const CLIP_DEEP_SAT: f32 = 0.42;
+
+/// A clip kind's label band: the kind's hue at saturation at most
+/// [`CLIP_DEEP_SAT`] and the highest lightness (at most 0.36) where `text`
+/// still reads at 4.6:1 (like [`Theme::primary`] for the accent).
+fn clip_band(kind: Color32, text: Color32) -> Color32 {
+    let (h, s, _) = hsl(kind);
+    let s = s.min(CLIP_DEEP_SAT);
+    let mut l = 0.36;
+    while l > 0.05 && contrast(text, from_hsl(h, s, l)) < 4.6 {
+        l -= 0.005;
+    }
+    from_hsl(h, s, l)
 }
 
 impl Theme {
@@ -195,35 +230,50 @@ impl Theme {
         }
         let roles = Roles::resolve(lookup)?;
         let (primary, primary_hover) = deep_fills(roles.accent, roles.text);
+        let clip_bands = ClipKind::ALL.map(|k| clip_band(kind_color(&roles, k), roles.text));
         Ok(Self {
             name: file.name.clone().unwrap_or_default(),
             roles,
             primary,
             primary_hover,
+            clip_bands,
             palette: file.palette.iter().filter_map(|(k, v)| Some((k.clone(), parse_hex(v)?))).collect(),
-            clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.3),
+            clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.6),
             selection_alpha: file.style.get("selection_alpha").copied().unwrap_or(0.2),
             accent_fill_mix: file.style.get("accent_fill_mix").copied().unwrap_or(0.25),
         })
     }
 
     pub fn clip_color(&self, kind: ClipKind) -> Color32 {
-        let r = &self.roles;
-        match kind {
-            ClipKind::Video => r.clip_video,
-            ClipKind::Audio => r.clip_audio,
-            ClipKind::Text => r.clip_text,
-            ClipKind::Zoom => r.clip_zoom,
-            ClipKind::Blur => r.clip_blur,
-            ClipKind::Shake => r.clip_shake,
-            ClipKind::Shape => r.clip_shape,
-            ClipKind::Transition => r.clip_transition,
-        }
+        kind_color(&self.roles, kind)
     }
 
-    /// Muted clip body colour: clip colour mixed into the lane background.
+    /// The label band of a timeline clip or block of `kind` (light `text` on it reads at 4.5:1).
+    pub fn clip_band(&self, kind: ClipKind) -> Color32 {
+        self.clip_bands[ClipKind::ALL.iter().position(|k| *k == kind).unwrap_or(0)]
+    }
+}
+
+/// The role colour of a clip kind.
+fn kind_color(r: &Roles, kind: ClipKind) -> Color32 {
+    match kind {
+        ClipKind::Video => r.clip_video,
+        ClipKind::Audio => r.clip_audio,
+        ClipKind::Text => r.clip_text,
+        ClipKind::Zoom => r.clip_zoom,
+        ClipKind::Blur => r.clip_blur,
+        ClipKind::Shake => r.clip_shake,
+        ClipKind::Shape => r.clip_shape,
+        ClipKind::Transition => r.clip_transition,
+    }
+}
+
+impl Theme {
+    /// A clip's body on the timeline (behind its thumbnails or waveform):
+    /// its label band taken `1 - clip_fill_mix` of the way back into the
+    /// lanes, so the kind's hue stays but the body sits deeper than the band.
     pub fn clip_fill(&self, kind: ClipKind) -> Color32 {
-        mix(self.roles.lanes, self.clip_color(kind), self.clip_fill_mix)
+        mix(self.roles.lanes, self.clip_band(kind), self.clip_fill_mix)
     }
 
     /// Translucent accent for selections and ranges.

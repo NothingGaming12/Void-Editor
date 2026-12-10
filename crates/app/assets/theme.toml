@@ -49,6 +49,7 @@ widget_active = "surface2" # pressed
 border = "surface1"        # control and dialog outlines
 border_subtle = "surface0" # panel separators, section rules
 clip_border = "surface2"
+clip_hover = "overlay2"    # a hovered clip or block's outline (timeline)
 # Lines and text
 gridline = "overlay0"
 tick_minor = "overlay0"
@@ -68,8 +69,9 @@ clip_text = "peach"
 clip_zoom = "pink"
 clip_blur = "sapphire"
 clip_shake = "maroon"
-clip_shape = "sky"
+clip_shape = "green"       # apart from audio teal once deepened (restyle slice 2)
 clip_transition = "flamingo"
+marker = "rosewater"       # timeline markers (not the accent: it stays for the selection)
 # Status
 danger = "red"             # mute active, errors
 warning = "yellow"         # solo active, warnings, snap line
@@ -81,6 +83,6 @@ highlight = "text"         # hairline highlights (design system; used sparingly)
 shadow = "crust"           # soft shadows of menus and dialogs (docs/design-system.md, Elevation)
 
 [style]
-clip_fill_mix = 0.30       # clip body = this much clip colour mixed into `lanes`
+clip_fill_mix = 0.60       # clip body = its label band (`Theme::clip_band`) mixed this far into `lanes`
 selection_alpha = 0.20     # selection / in-out range fill opacity
 accent_fill_mix = 0.25     # active toggles / selected rows = this much accent mixed into `panel`

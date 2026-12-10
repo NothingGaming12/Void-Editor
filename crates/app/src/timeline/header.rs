@@ -25,11 +25,12 @@ impl TimelineView {
         rows_painter.rect_filled(header, 0.0, r.panel);
         // Effect lanes (zoom, blur) sit on the panel colour; tracks on `lanes`.
         rows_painter.rect_filled(lane, 0.0, if track.is_some() { r.lanes } else { r.panel });
-        // A strip in the track type's colour down the header's left edge.
+        // A thin strip in the track type's colour down the header's left edge.
         if let Some(t) = track {
             let kind = if t.kind == TrackKind::Audio { ClipKind::Audio } else { ClipKind::Video };
-            let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + 3.0, header.bottom()));
-            rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.panel, theme.clip_color(kind), 0.7));
+            let w = crate::pixels::round(2.0, rows_painter.pixels_per_point());
+            let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + w, header.bottom()));
+            rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.panel, theme.clip_color(kind), 0.6));
         }
         let (name, color) = match track {
             // The zoom lane's header holds the add-track buttons.
@@ -39,10 +40,13 @@ impl TimelineView {
             Some(t) => (t.name.clone(), r.text_secondary),
         };
         let is_audio = track.is_some_and(|t| t.kind == TrackKind::Audio);
+        // Names line up on one column; an audio track's sits above its controls.
         let name_pos = if is_audio {
-            header.left_top() + Vec2::new(10.0, 4.0)
+            header.left_top() + Vec2::new(HEADER_PAD, 4.0)
+        } else if track.is_none() {
+            Pos2::new(header.left() + HEADER_PAD, header.top() + (BLUR_LANE_H.min(header.height())) / 2.0)
         } else {
-            header.left_center() + Vec2::new(10.0, 0.0)
+            header.left_center() + Vec2::new(HEADER_PAD, 0.0)
         };
         rows_painter.text(
             name_pos,
@@ -96,9 +100,10 @@ impl TimelineView {
                 action = Some(TimelineAction::AddTrack(TrackKind::Video));
             }
         }
-        // Audio track controls (only when the row is fully visible).
+        // Audio track controls (only when the row is fully visible and grown in).
         if let Some(t) = track.filter(|t| t.kind == TrackKind::Audio)
             && body.contains_rect(header)
+            && header.height() >= AUDIO_H - 0.5
             && let Some(a) = self.track_controls(ui, theme, base, t, header)
         {
             action = Some(a);
@@ -120,16 +125,22 @@ impl TimelineView {
         let r = &theme.roles;
         let mut action = None;
         let y = header.top() + 21.0;
-        // Mute and solo: icons (speaker off, headphones) on a small well that
-        // fills with the state's colour while on; hover fades in.
+        // Mute and solo: icons (speaker off, headphones) on a small flat
+        // well; on = the state's colour as ink on a quiet tint of it (like
+        // every icon toggle, so the header stays calm); hover and the
+        // switch fade.
         let toggle =
             |ui: &mut egui::Ui, x: f32, icon: crate::icons::Icon, on: bool, on_color: egui::Color32, id: &str| {
                 let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(22.0, 18.0));
                 let resp = ui.interact(rect, ui.scope_id().with((track.id, id)), Sense::click());
                 let hover = crate::design::motion::interact(ui.ctx(), &resp).hover;
-                let fill = if on { on_color } else { crate::theme::mix(r.widget, r.widget_hover, hover) };
-                ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
-                let ink = if on { r.on_accent } else { crate::theme::mix(r.text_secondary, r.text, hover) };
+                let spring = crate::design::tokens::Spring::SNAPPY;
+                let on_t = crate::design::motion::spring(ui.ctx(), resp.id.with("on"), on as u8 as f32, spring);
+                let idle = crate::theme::mix(r.widget, r.widget_hover, hover);
+                let lit = crate::theme::mix(crate::theme::mix(r.panel, on_color, 0.22), r.widget_hover, hover * 0.3);
+                ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, crate::theme::mix(idle, lit, on_t));
+                let idle_ink = crate::theme::mix(r.text_secondary, r.text, hover);
+                let ink = crate::theme::mix(idle_ink, on_color, on_t);
                 crate::icons::paint_sized(ui.painter(), rect.center(), crate::design::tokens::icon::MD, icon, ink);
                 resp
             };

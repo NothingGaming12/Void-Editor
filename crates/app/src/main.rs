@@ -6,7 +6,7 @@
 //!   [--bench-autosave]     (autosave every second while the bench runs)
 //! `void-editor project.void` opens a project.
 //!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
-//!   [--screenshot PATH.ppm [--screenshot-ui WHAT]] [--zoom F]  (see `screenshot`)
+//!   [--screenshot PATH.ppm [--screenshot-ui WHAT] [--screenshot-size WxH]] [--zoom F]  (see `screenshot`)
 //! Files given on the command line are imported and appended to the timeline.
 
 mod actions;
@@ -92,6 +92,7 @@ fn main() -> Result<()> {
     let mut proxy_res = None;
     let mut screenshot = None;
     let mut screenshot_ui = None;
+    let mut screenshot_size = None;
     let mut zoom = None;
     let mut effects = state::EffectsOverride::default();
     let mut bench_ui = None;
@@ -115,6 +116,12 @@ fn main() -> Result<()> {
             "--bench-autosave" => bench_autosave = true,
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
             "--screenshot-ui" => screenshot_ui = args.next(),
+            "--screenshot-size" => {
+                screenshot_size = args.next().and_then(|s| {
+                    let (w, h) = s.split_once('x')?;
+                    Some([w.parse().ok()?, h.parse().ok()?])
+                })
+            }
             "--zoom" => zoom = args.next().and_then(|s| s.parse::<f32>().ok()),
             "--effects" => effects.quality = args.next().and_then(|s| design::Quality::parse(&s)),
             "--reduce-motion" => effects.reduce_motion = Some(true),
@@ -167,7 +174,7 @@ fn main() -> Result<()> {
                 app.launch.bench_autosave = bench_autosave;
                 app.launch.effects_override = effects;
                 app.launch.bench_ui = bench_ui;
-                app.launch.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui));
+                app.launch.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui, screenshot_size));
                 if app.launch.screenshot.is_some() {
                     // A throwaway run: no recovery offer, no autosaves, no prompts.
                     app.session.recovery.clear();
