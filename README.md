@@ -1,5 +1,7 @@
 # Void Editor
 
+<img src="assets/logo/png/void-editor-128.png" width="128" height="128" alt="Void Editor logo (pixel art)" style="image-rendering: pixelated">
+
 A native video editor for Linux, written in Rust. Its main goal is smooth scrubbing and playback; a small, uncluttered UI comes second.
 
 Void Editor is a personal tool for editing YouTube videos: long OBS recordings (1–2 h) with overlays and sound effects, plus vertical Shorts. It uses the GPU for decoding (VAAPI) and rendering (wgpu), and draws its own timeline. There is no Electron and no web view.
@@ -184,6 +186,14 @@ Build and run:
 ```sh
 cargo build --release
 cargo run --release -- path/to/video.mp4 [more files...]
+```
+
+To add Void Editor to your application menu and give it its icon on Wayland (where the window icon comes from the desktop file, matched by the app id `void-editor`):
+
+```sh
+install -Dm755 target/release/void-editor ~/.local/bin/void-editor
+install -Dm644 packaging/linux/void-editor.desktop ~/.local/share/applications/void-editor.desktop
+for n in 16 24 32 48 64 128 256 512; do install -Dm644 assets/logo/png/void-editor-$n.png ~/.local/share/icons/hicolor/${n}x$n/apps/void-editor.png; done
 ```
 
 Files given on the command line are imported and appended to the timeline. You can also start without arguments and drop files onto the window, or press Ctrl+I.

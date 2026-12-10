@@ -1074,6 +1074,8 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     let top = ui.max_rect().top() + (ui.available_height() * 0.18).max(crate::style::S16);
     let area = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(column, ui.max_rect().bottom() - top));
     ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        crate::logo::show(ui, crate::logo::START_SLOT, 1.0);
+        ui.add_space(crate::style::S4);
         ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
         ui.add_space(crate::style::S2);
         ui.label(RichText::new("Start a project, or drop media files on the window").color(r.text_hint));

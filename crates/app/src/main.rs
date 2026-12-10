@@ -36,6 +36,7 @@ mod icons;
 mod key_props;
 mod keymap;
 mod keymap_presets;
+mod logo;
 mod markers_ui;
 mod new_project;
 mod onboarding;
@@ -154,6 +155,9 @@ fn main() -> Result<()> {
         .with_min_inner_size(titlebar::MIN_SIZE)
         .with_decorations(settings.title_bar().decorations())
         .with_drag_and_drop(true);
+    if let Some(icon) = logo::window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     if bench.is_none() && screenshot.is_none() {
         viewport = settings.window.apply(viewport);
     }

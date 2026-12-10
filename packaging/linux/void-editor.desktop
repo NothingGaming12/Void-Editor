@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Void Editor
+GenericName=Video Editor
+Comment=A fast, native video editor
+Exec=void-editor %F
+Icon=void-editor
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;
+StartupWMClass=void-editor

@@ -125,8 +125,6 @@ icon_set! {
     WindowMaximize => "custom-window-maximize",
     /// Restore a maximised window: two overlapping squares (custom).
     WindowRestore => "custom-window-restore",
-    /// The app's mark: an empty-set sign (custom).
-    AppMark => "custom-void",
 }
 
 impl Icon {

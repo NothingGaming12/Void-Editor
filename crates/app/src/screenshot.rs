@@ -344,9 +344,9 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
     let frame = shot.frame + 1; // the frame `raw` is for
     let rects = &app.windows.onboarding.rects;
     let point = match shot.ui.as_str() {
-        // File, after the app's mark in the custom title bar.
+        // File, after the app's logo in the custom title bar.
         "menu-file" => {
-            Some((egui::pos2(if app.view.chrome.custom() { 44.0 } else { 20.0 }, 14.0), egui::PointerButton::Primary))
+            Some((egui::pos2(if app.view.chrome.custom() { 60.0 } else { 20.0 }, 14.0), egui::PointerButton::Primary))
         }
         "media-menu" => rects.media.map(|r| (r.left_top() + egui::vec2(60.0, 60.0), egui::PointerButton::Secondary)),
         "track-menu" => {

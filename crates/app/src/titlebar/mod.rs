@@ -244,13 +244,12 @@ pub fn focus(ui: &Ui, chrome: &Chrome) -> f32 {
     motion::spring(ui.ctx(), id, chrome.shown_state().focused as u8 as f32, Spring::SNAPPY).clamp(0.0, 1.0)
 }
 
-/// The app's mark at the start of the bar.
-pub fn mark(ui: &mut Ui, theme: &Theme, focus: f32) {
-    let r = &theme.roles;
-    let size = crate::design::tokens::icon::MD;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size + crate::style::S4, size), Sense::hover());
-    let ink = crate::theme::mix(r.text_hint, r.accent, focus);
-    icons::paint_sized(ui.painter(), rect.center(), size, Icon::AppMark, ink);
+/// The app's pixel-art logo at the start of the bar (`crate::logo`: whole
+/// scales, whole pixels). An unfocused window's logo steps back with its
+/// name by fading as a whole; its colours are never tinted.
+pub fn mark(ui: &mut Ui, focus: f32) {
+    let resp = crate::logo::show(ui, crate::logo::TITLE_BAR_SLOT, 0.55 + 0.45 * focus);
+    ui.add_space(crate::style::S2);
     resp.on_hover_text("Void Editor");
 }
 

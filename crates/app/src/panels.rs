@@ -817,7 +817,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     };
     ui.horizontal_centered(|ui| {
         if custom {
-            crate::titlebar::mark(ui, &theme, focus);
+            crate::titlebar::mark(ui, focus);
         }
         if focus < 1.0 {
             // An unfocused window's menu titles step back with its name.

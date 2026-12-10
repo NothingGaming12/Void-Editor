@@ -3496,6 +3496,7 @@ dependencies = [
  "env_logger",
  "log",
  "parking_lot",
+ "png",
  "resvg",
  "rfd",
  "serde",

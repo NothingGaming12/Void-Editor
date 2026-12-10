@@ -17,4 +17,8 @@ fn main() {
     // Re-run when HEAD moves (a commit or a branch switch).
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/logs/HEAD");
+    // TODO(windows port): embed assets/logo/void-editor-windows.ico as the
+    // executable's icon when CARGO_CFG_TARGET_OS is "windows" (needs a
+    // resource compiler crate such as `embed-resource`; see
+    // assets/logo/README.md). The .ico is hand-made: never regenerate it.
 }

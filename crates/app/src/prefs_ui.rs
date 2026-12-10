@@ -2078,6 +2078,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
 /// About: version, licence, GPU / decoder / FFmpeg, links and folders.
 fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
+    crate::logo::show(ui, crate::logo::ABOUT_SLOT, 1.0);
     ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
     ui.label(
         RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
