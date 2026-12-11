@@ -43,20 +43,29 @@ jobs:
       - name: Test
         run: cargo test --locked --no-default-features
 
-  # Windows (docs/windows-port.md, section 4). Non-blocking until the Windows
-  # port's process work (W3) is in; then the owner can make it required.
+  # Windows (docs/windows-port.md, section 4). Non-blocking until it has been
+  # green twice and the Windows port's process work (W3) is in; then the owner
+  # can make it required.
+  #
+  # Time: a cold run (no caches) took 1h 11m: ~12 min building Rubber Band
+  # with vcpkg, ~18 min for the first clippy (whisper.cpp's Vulkan shaders)
+  # and ~29 min compiling the test binaries; the tests themselves run in ~7
+  # min. The caches below are restored and saved as separate steps, so a
+  # failing test no longer throws them away (actions/cache only saves when
+  # the whole job succeeds, so every run of a red job started cold).
   windows:
     runs-on: windows-latest
     continue-on-error: true
-    timeout-minutes: 150
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
       # The same shared GPL FFmpeg 9.1 build as the development machine.
       FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.7z
-      # From the first CI run's log ("FFmpeg archive SHA-256"); a mismatch
-      # fails the job, empty only warns.
+      # Matches the sha256 digest GitHub publishes for this asset on the
+      # GyanD/codexffmpeg 9.1 release (and the first CI run's log). A mismatch
+      # fails the job; empty only warns.
       FFMPEG_SHA256: 6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7
       FFMPEG_DIR: C:\ffmpeg
       VULKAN_SDK_VERSION: 1.4.363.0
@@ -71,8 +80,25 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # lib.exe (FFmpeg import libraries), rc.exe (the exe's icon) and dumpbin.
-      - uses: ilammy/msvc-dev-cmd@v1
+      # lib.exe (FFmpeg import libraries), rc.exe (the exe's icon) and dumpbin:
+      # the MSVC x64 developer environment from vcvars64.bat. (This replaces
+      # ilammy/msvc-dev-cmd, which has no release that runs on Node 24.)
+      - name: MSVC developer environment
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with the C++ tools was not found" }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $lines = cmd /c "call `"$vcvars`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed" }
+          foreach ($line in $lines) {
+            $name, $value = $line -split '=', 2
+            # VCPKG_ROOT would point vcpkg.exe at Visual Studio's own copy.
+            if ($name -eq 'VCPKG_ROOT' -or $name -like '__*') { continue }
+            if ($value -and $before[$name] -ne $value) { "$name=$value" | Add-Content $env:GITHUB_ENV }
+          }
 
       # Short target folder and whisper.cpp's pinned CPU flags, from the same
       # script the release zip uses.
@@ -88,9 +114,9 @@ jobs:
           "vcpkg_commit=$(git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD)" | Add-Content $env:GITHUB_OUTPUT
         id: buildenv
 
-      - name: Cache FFmpeg
+      - name: Restore FFmpeg
         id: ffmpeg-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v6
         with:
           path: C:\ffmpeg
           key: ffmpeg-${{ env.FFMPEG_URL }}-${{ env.FFMPEG_SHA256 }}
@@ -118,9 +144,16 @@ jobs:
           }
           Get-ChildItem C:\ffmpeg\lib -Filter *.lib | ForEach-Object Name
 
-      - name: Cache vcpkg packages
+      - name: Save FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: C:\ffmpeg
+          key: ${{ steps.ffmpeg-cache.outputs.cache-primary-key }}
+
+      - name: Restore vcpkg packages
         id: vcpkg-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v6
         with:
           path: C:\vcpkg\installed
           key: vcpkg-rubberband-${{ steps.buildenv.outputs.vcpkg_commit }}
@@ -130,6 +163,13 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install rubberband:x64-windows
           if ($LASTEXITCODE -ne 0) { throw "vcpkg failed" }
+
+      - name: Save vcpkg packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: C:\vcpkg\installed
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       # The Vulkan SDK builds whisper.cpp's Vulkan backend (default features);
       # the runtime puts vulkan-1.dll in System32, which the test binaries
@@ -150,8 +190,12 @@ jobs:
           Write-Host "VULKAN_SDK=$env:VULKAN_SDK CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
           Write-Host "vulkan-1.dll in System32: $(Test-Path C:\Windows\System32\vulkan-1.dll)"
 
-      - name: Cache cargo registry and target
-        uses: actions/cache@v4
+      # Saved at the end of the job even when a test fails (the compiled
+      # dependencies are what matters), but not after a timeout or a cancel,
+      # which could leave a half-built target under the key.
+      - name: Restore cargo registry and target
+        id: cargo-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~\.cargo\registry\index
@@ -175,3 +219,14 @@ jobs:
 
       - name: Test (no default features)
         run: cargo test --locked --no-default-features
+
+      - name: Save cargo registry and target
+        if: (success() || failure()) && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            ~\.cargo\git\db
+            C:\vt
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
