@@ -607,7 +607,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)?;
+        rename_replacing(&tmp, path)?;
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
@@ -617,6 +617,31 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// `std::fs::rename` over an existing file. On Windows a backup tool, an
+/// antivirus scanner or a sync client (Dropbox, OneDrive) briefly holding the
+/// old file open without delete sharing makes the replace fail with a sharing
+/// violation or access denied; it is tried again for up to about a second.
+/// Elsewhere this is a plain rename.
+fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        const BUSY: [i32; 3] = [5, 32, 33];
+        let mut tries = 0;
+        loop {
+            match std::fs::rename(from, to) {
+                Err(e) if tries < 20 && e.raw_os_error().is_some_and(|c| BUSY.contains(&c)) => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                other => return other,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    std::fs::rename(from, to)
 }
 
 /// Whether the process that named a temp file `<pid>[-<n>]` may still be
@@ -938,6 +963,28 @@ mod tests {
         assert!(matches!(from_str("not ron at all"), Err(FileError::Parse(_))));
     }
 
+    /// Windows: a save goes through while another program holds the old
+    /// file open for a moment (no delete sharing), as scanners and sync
+    /// clients do.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_out_a_reader_holding_the_old_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("void-atomic-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.void");
+        write_atomic(&path, b"one").unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        write_atomic(&path, b"two").unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn atomic_write_replaces_and_cleans_up() {
         let dir = std::env::temp_dir().join(format!("void-atomic-{}", std::process::id()));

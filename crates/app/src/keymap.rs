@@ -283,7 +283,7 @@ pub struct Keymap {
 
 impl Keymap {
     pub fn user_path() -> Option<std::path::PathBuf> {
-        dirs::config_dir().map(|d| d.join("void-editor").join("keymap.toml"))
+        void_media::paths::config().map(|d| d.join("keymap.toml"))
     }
 
     /// Void's built-in bindings only.

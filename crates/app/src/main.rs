@@ -80,6 +80,18 @@ use anyhow::Result;
 use std::path::PathBuf;
 use void_media::HwAccel;
 
+/// A `.void` argument opens as the project. Windows file names ignore case
+/// (Explorer may pass `Show.VOID`); Linux keeps its exact match.
+fn is_project_arg(arg: &str) -> bool {
+    let ext = format!(".{}", void_core::file::EXTENSION);
+    if cfg!(windows) {
+        arg.len() >= ext.len()
+            && arg.is_char_boundary(arg.len() - ext.len())
+            && arg[arg.len() - ext.len()..].eq_ignore_ascii_case(&ext)
+    } else {
+        arg.ends_with(&ext)
+    }
+}
 fn main() -> Result<()> {
     void_media::process::attach_parent_console();
     // Windows: the Job Object that ties ffmpeg children to the editor's life.
@@ -137,9 +149,7 @@ fn main() -> Result<()> {
             "--bench-ui" => bench_ui = args.next(),
             "--icon-sheet" => icon_sheet = args.next().map(PathBuf::from),
             "--sheet-zoom" => sheet_zoom = args.next().and_then(|s| s.parse().ok()).unwrap_or(4),
-            _ if arg.ends_with(&format!(".{}", void_core::file::EXTENSION)) && project.is_none() => {
-                project = Some(PathBuf::from(arg))
-            }
+            _ if is_project_arg(&arg) && project.is_none() => project = Some(PathBuf::from(arg)),
             _ => files.push(PathBuf::from(arg)),
         }
     }

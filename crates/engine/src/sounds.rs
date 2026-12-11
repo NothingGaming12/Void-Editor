@@ -219,7 +219,7 @@ fn save_index(path: Option<&Path>, shared: &Mutex<Shared>) {
 pub fn cache_path(folder: &Path) -> Option<PathBuf> {
     let mut h = Fnv64::new();
     h.write(folder.as_os_str().as_encoded_bytes());
-    Some(dirs::cache_dir()?.join("void-editor").join("sounds").join(format!("index-{:016x}.tsv", h.finish())))
+    Some(void_media::paths::cache()?.join("sounds").join(format!("index-{:016x}.tsv", h.finish())))
 }
 
 /// Duration and small waveform of a file: one mono 8 kHz decode of (at most)
@@ -313,6 +313,25 @@ pub fn parse_index(text: &str, folder: &Path) -> Vec<SoundEntry> {
 mod tests {
     use super::*;
 
+    /// Windows: a junction (what `mklink /J` makes, no admin rights needed)
+    /// pointing back up the tree is not followed, so the scan ends.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_loop_does_not_hang_the_scan() {
+        let root = std::env::temp_dir().join(format!("void-sounds-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sfx")).unwrap();
+        std::fs::write(root.join("sfx").join("hit.wav"), b"RIFF").unwrap();
+        let link = root.join("sfx").join("loop");
+        let made =
+            void_media::process::command("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&root).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+        let files = walk(&root, &AtomicBool::new(false));
+        let rels: Vec<_> = files.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(rels, ["sfx/hit.wav"]);
+        std::fs::remove_dir(&link).unwrap(); // the junction itself, not its target
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     fn entry(rel: &str) -> SoundEntry {
         SoundEntry {
             path: Path::new("/lib").join(rel),

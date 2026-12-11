@@ -31,11 +31,12 @@ pub const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
 pub const RECENT_LIMIT: usize = 50;
 
 fn data_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("void-editor")
+    void_media::paths::data().unwrap_or_else(|| std::env::temp_dir().join("void-editor"))
 }
 
+/// Autosaves: big and tied to this machine, so `%LOCALAPPDATA%` on Windows.
 pub fn autosave_dir() -> PathBuf {
-    data_dir().join("autosave")
+    void_media::paths::local_data_sub("autosave").unwrap_or_else(|| data_dir().join("autosave"))
 }
 
 fn recent_file() -> PathBuf {

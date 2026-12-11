@@ -121,9 +121,12 @@ pub fn models_dir() -> PathBuf {
     MODELS_DIR.read().ok().and_then(|d| d.clone()).unwrap_or_else(default_models_dir)
 }
 
-/// `~/.local/share/void-editor/models`.
+/// `~/.local/share/void-editor/models`; on Windows
+/// `%LOCALAPPDATA%\void-editor\models`, where models an earlier build put in
+/// Roaming are moved on first use (no download again).
 pub fn default_models_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("models")
+    void_media::paths::local_data_sub("models")
+        .unwrap_or_else(|| std::env::temp_dir().join("void-editor").join("models"))
 }
 
 /// Use `dir` for models from now on (`None`: the default folder). Models are

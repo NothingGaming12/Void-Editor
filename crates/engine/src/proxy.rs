@@ -190,7 +190,8 @@ pub struct ProxyManager {
 impl ProxyManager {
     /// `notify` is called (from the worker) whenever a status changes.
     pub fn new(resolution: ProxyResolution, notify: impl Fn() + Send + 'static) -> Self {
-        let cache_dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("proxies");
+        let cache_dir =
+            void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("proxies");
         remove_partials(&cache_dir);
         remove_other_resolutions(&cache_dir, resolution);
         let shared = Arc::new(Mutex::new(Shared::default()));

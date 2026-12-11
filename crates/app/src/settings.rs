@@ -232,7 +232,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("void-editor").join("settings.toml"))
+        void_media::paths::config().map(|d| d.join("settings.toml"))
     }
 
     /// Load, falling back to defaults (missing file or keys, or parse errors).

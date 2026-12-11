@@ -3542,6 +3542,7 @@ name = "void-media"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs",
  "ffmpeg-next",
  "ffmpeg-sys-next",
  "libc",

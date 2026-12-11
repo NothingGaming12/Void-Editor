@@ -60,7 +60,7 @@ pub(super) fn spawn_job(
 // ---- Cleanup registry -----------------------------------------------------
 
 pub(super) fn work_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("export")
+    void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("export")
 }
 
 fn registry() -> PathBuf {

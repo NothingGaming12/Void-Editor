@@ -690,7 +690,7 @@ fn gather_about() -> AboutInfo {
 
 /// A cache folder of the Storage section.
 fn cache_path(jobs: &crate::state::Background, key: &str) -> Option<PathBuf> {
-    let cache = || dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
+    let cache = || void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor"));
     Some(match key {
         "cache_proxies" => jobs.proxies.cache_dir().to_path_buf(),
         "cache_reverse" => jobs.reverse.cache_dir().to_path_buf(),
@@ -1742,7 +1742,7 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             .on_hover_text("Probe every backend again (a tiny decode and encode each), ignoring the cached result")
             .clicked()
         {
-            let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
+            let cache = void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor"));
             hw::start_detection(std::sync::Arc::new(hw::SystemProber), Some(hw::cache_file(&cache)), true);
             let d = hw::decode_backend();
             app.status = Some(match d.fallback {
@@ -2128,10 +2128,15 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         }
     }
     crate::widgets::section(ui, theme, "Folders");
-    let config = dirs::config_dir().unwrap_or_default().join("void-editor");
-    let data = dirs::data_dir().unwrap_or_default().join("void-editor");
-    let cache = dirs::cache_dir().unwrap_or_default().join("void-editor");
-    for (label, dir) in [("Settings", config), ("Data", data), ("Cache", cache)] {
+    use void_media::paths;
+    let config = paths::config().unwrap_or_default();
+    let data = paths::data().unwrap_or_default();
+    let local = paths::local_data().unwrap_or_default();
+    let cache = paths::cache().unwrap_or_default();
+    // Windows keeps models, autosaves and crash files in a second, local
+    // data folder; on Linux it is the same folder and isn't listed twice.
+    let local = (local != data).then_some(("Local data", local));
+    for (label, dir) in [("Settings", config), ("Data", data)].into_iter().chain(local).chain([("Cache", cache)]) {
         ui.horizontal(|ui| {
             crate::widgets::row_label(ui, label, r.text_hint);
             ui.add(

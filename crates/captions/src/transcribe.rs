@@ -43,18 +43,31 @@ impl Transcriber {
     /// tried first and the CPU is the fallback if that fails.
     pub fn load(model: &Path, prefer_gpu: bool) -> Result<Self> {
         let path = model.to_str().context("the model path isn't valid UTF-8")?;
+        // whisper.cpp opens the file with a narrow (`char`) path, which the
+        // C runtime reads in the ANSI code page on Windows: a model under
+        // `C:\Users\Jöhn\...` fails to open. Such paths are read here and
+        // handed over as a buffer instead (more memory for a moment, so only
+        // when needed). Linux opens by path as before.
+        let buffer = if cfg!(windows) && !path.is_ascii() {
+            Some(std::fs::read(model).with_context(|| format!("reading the model {}", model.display()))?)
+        } else {
+            None
+        };
+        let open = |params: WhisperContextParameters| match &buffer {
+            Some(b) => WhisperContext::new_from_buffer_with_params(b, params),
+            None => WhisperContext::new_with_params(path, params),
+        };
         if prefer_gpu && cfg!(feature = "vulkan") {
             let mut params = WhisperContextParameters::default();
             params.use_gpu(true);
-            match WhisperContext::new_with_params(path, params) {
+            match open(params) {
                 Ok(ctx) => return Ok(Self { ctx, gpu: true }),
                 Err(e) => log::warn!("whisper on the GPU failed ({e}); using the CPU"),
             }
         }
         let mut params = WhisperContextParameters::default();
         params.use_gpu(false);
-        let ctx = WhisperContext::new_with_params(path, params)
-            .map_err(|e| anyhow!("couldn't load the model {}: {e}", model.display()))?;
+        let ctx = open(params).map_err(|e| anyhow!("couldn't load the model {}: {e}", model.display()))?;
         Ok(Self { ctx, gpu: false })
     }
 

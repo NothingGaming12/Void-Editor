@@ -465,7 +465,7 @@ impl Drop for ReverseManager {
 
 /// `~/.cache/void-editor/reverse`.
 pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("reverse")
+    void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("reverse")
 }
 
 /// Render everything `project` needs and doesn't have yet, on this thread

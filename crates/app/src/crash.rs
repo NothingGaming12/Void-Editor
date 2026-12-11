@@ -19,9 +19,10 @@ const MAX_PER_RUN: usize = 3;
 /// Backtrace characters kept.
 const MAX_BACKTRACE: usize = 24_000;
 
-/// Where crash files go: `<data dir>/void-editor/crashes`.
+/// Where crash files go: `<local data dir>/void-editor/crashes`
+/// (`%LOCALAPPDATA%` on Windows; see `void_media::paths`).
 pub fn dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join("void-editor").join("crashes"))
+    void_media::paths::local_data_sub("crashes")
 }
 
 /// The panic message, location and backtrace as report text.
@@ -277,7 +278,6 @@ mod tests {
     /// The real hook, in a child process: it writes the file, then the
     /// process exits with the panic code and no abort or hang.
     #[test]
-    #[cfg_attr(windows, ignore = "redirects data with XDG_DATA_HOME, which Windows ignores (W4 adds VOID_DATA_DIR)")]
     fn the_panic_hook_writes_a_file_and_the_process_ends_normally() {
         if std::env::var("VOID_CRASH_CHILD").is_ok() {
             report::init_logging();
@@ -295,6 +295,8 @@ mod tests {
             ])
             .env("VOID_CRASH_CHILD", "1")
             .env("XDG_DATA_HOME", &home)
+            // Windows ignores XDG_*; this names the same folder there.
+            .env("VOID_DATA_DIR", home.join("void-editor"))
             .env("RUST_LOG", "info")
             .output()
             .unwrap();

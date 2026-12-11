@@ -86,7 +86,7 @@ impl Drop for WaveformCache {
 impl WaveformCache {
     /// `notify` is called (from the worker) when new peak data is available.
     pub fn new(notify: impl Fn() + Send + 'static) -> Self {
-        let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("peaks");
+        let dir = void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("peaks");
         let peaks: Arc<Mutex<HashMap<Key, Arc<Peaks>>>> = Arc::default();
         let (requests, rx) = crossbeam_channel::unbounded::<(Key, PathBuf)>();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
