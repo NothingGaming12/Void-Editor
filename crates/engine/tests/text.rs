@@ -262,3 +262,128 @@ fn scaled_up_text_is_drawn_at_its_shown_size() {
         "the stretched picture is clearly worse: {stretched:?}"
     );
 }
+
+/// Every text clip on screen at `t`, bottom track first, unstacked with the
+/// same pure function the player uses, composited over black. `unstack: false`
+/// draws them where their transforms say (what both did before).
+fn preview_texts_rgb(p: &Project, t: Time, unstack: bool, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+    let canvas = [p.width, p.height];
+    let mut shown = vec![];
+    for track in p.tracks_of(void_core::TrackKind::Video) {
+        if let Some(clip) = track.clip_at(t).filter(|c| c.is_text()) {
+            let pic = render_picture(clip.text.as_ref().unwrap(), canvas, 1.0).unwrap();
+            let caption = clip.text.as_ref().unwrap().caption_set != 0;
+            shown.push((pic, clip.transform, caption));
+        }
+    }
+    if unstack {
+        let mut boxes: Vec<void_core::TextBox> = shown
+            .iter()
+            .map(|(pic, tr, caption)| void_core::TextBox { transform: *tr, size: pic.size, caption: *caption })
+            .collect();
+        void_core::unstack(&mut boxes, canvas);
+        for (s, b) in shown.iter_mut().zip(&boxes) {
+            s.1 = b.transform;
+        }
+    }
+    let layers: Vec<Layer> = shown
+        .iter()
+        .enumerate()
+        .map(|(i, (pic, tr, _))| Layer {
+            slot: 1 + i as u64,
+            frame_id: pic.frame.id,
+            image: YuvImage {
+                width: pic.frame.width,
+                height: pic.frame.height,
+                layout: pic.frame.layout,
+                planes: pic.frame.plane_refs(),
+                color: pic.frame.color,
+            },
+            rect: native_layer_rect(pic.size, canvas, FULL_FRAME, canvas, tr),
+            opacity: tr.opacity,
+            key: None,
+            crop: Default::default(),
+            text: true,
+            mix: None,
+            vignette: None,
+            grade: None,
+            glow: None,
+            fill: None,
+        })
+        .collect();
+    let mut comp = Compositor::new();
+    comp.draw(device, queue, &layers, W, H);
+    displayed_rgb(&comp.read_output(device, queue).unwrap())
+}
+
+/// Two caption sets (one per speaker) on screen at once, at the same place:
+/// the export draws the upper one just above the lower one, exactly where the
+/// preview's unstacking puts it, instead of on top of it.
+#[test]
+fn stacked_captions_are_moved_apart_the_same_in_preview_and_export() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    if Command::new("ffmpeg").arg("-version").output().is_err() {
+        eprintln!("SKIPPED: no ffmpeg");
+        return;
+    }
+    let mut p = Project::new(Rational::new(30, 1), W, H);
+    let style = caption("").style;
+    let place = Transform { y: 0.3, ..Transform::IDENTITY };
+    let item = |text: &str, from: f64, to: f64| void_core::CaptionItem {
+        start: Time::from_seconds(from),
+        duration: Time::from_seconds(to - from),
+        text: text.into(),
+        words: vec![],
+    };
+    p.add_caption_set(&[item("Hello there", 0.0, 2.0)], &style, place).unwrap();
+    p.add_caption_set(&[item("Who is it", 0.5, 2.0)], &style, place).unwrap();
+    assert_eq!(p.tracks_of(void_core::TrackKind::Video).filter(|t| !t.clips.is_empty()).count(), 2);
+    let out = std::env::temp_dir().join(format!("void-text-unstack-{}.mp4", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let settings = ExportSettings {
+        path: out.clone(),
+        preset: Preset::matching(W, H, 30),
+        codec: Codec::H264,
+        bitrate_kbps: 8000,
+        range: None,
+        separate_audio: false,
+        framing: Framing::Fit,
+        software_fallback: true,
+        force_software: true,
+        ..Default::default()
+    };
+    let job = start_export(Arc::new(p.clone()), settings, || {});
+    while !job.finished() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(job.progress.lock().phase.clone(), Phase::Done, "export failed");
+    let err = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as f64).sum::<f64>() / a.len() as f64;
+    let at = 1.0;
+    let got = decode_frame(&out, at).expect("decoded frame");
+    let t = Time::from_seconds(at);
+    let want = preview_texts_rgb(&p, t, true, &device, &queue);
+    let stacked = preview_texts_rgb(&p, t, false, &device, &queue);
+    let (matched, old) = (err(&want, &got), err(&stacked, &got));
+    eprintln!("export vs unstacked preview {matched:.3}, vs stacked {old:.3}");
+    // Two boxed captions: twice the area of the single one above (1.30 there),
+    // measured 2.33 here.
+    assert!(matched < 3.0, "export vs preview: mean abs error {matched:.2}");
+    assert!(old > matched * 3.0, "the export is not drawn stacked ({old:.2} vs {matched:.2})");
+    // And the comparison can tell a placement error of two pixels.
+    let shifted: Vec<u8> = (0..want.len()).map(|i| want[i.saturating_sub(6)]).collect();
+    let off = err(&shifted, &got);
+    eprintln!("same, preview shifted 2 px: {off:.3}");
+    assert!(off > matched * 1.5, "a 2 px shift ({off:.2}) must stand out from the match ({matched:.2})");
+    // Before the second caption starts, the first is where it was placed.
+    let alone = Time::from_seconds(0.25);
+    let first = decode_frame(&out, 0.25).expect("decoded frame");
+    assert!(err(&preview_texts_rgb(&p, alone, false, &device, &queue), &first) < 1.5);
+    let _ = std::fs::remove_file(&out);
+}

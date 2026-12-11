@@ -947,7 +947,8 @@ impl Player {
         let fps = self.project.frame_rate;
         let frame_time = Time::from_frame(t.to_frame(fps), fps);
         let canvas = [self.project.width, self.project.height];
-        self.project
+        let mut layers: Vec<ShownLayer> = self
+            .project
             .tracks_of(TrackKind::Video)
             .filter_map(|track| {
                 if let Some(clip) = track.clip_at(t).filter(|c| c.is_text()) {
@@ -983,7 +984,20 @@ impl Player {
                 Some(vec![layer_of(track.id, 0, frame, clip, None, at, &self.project.luts)])
             })
             .flatten()
-            .collect()
+            .collect();
+        // Two texts on screen at once never draw on top of each other (the
+        // same function as the export).
+        let project = &self.project;
+        crate::text_layers::unstack_layers(
+            &mut layers,
+            canvas,
+            |l| {
+                let caption = project.track(l.track)?.clip_at(t).is_some_and(crate::text_layers::is_caption);
+                Some(void_core::TextBox { transform: l.transform, size: l.native_size?, caption })
+            },
+            |l, y| l.transform.y = y,
+        );
+        layers
     }
 
     /// Compositor slots of the tracks that have transitions (both sub-lanes

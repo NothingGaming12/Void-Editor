@@ -7,6 +7,8 @@
 //!   other track is ever involved.
 //! - [`transcribe`] runs whisper.cpp (Vulkan when it works, else the CPU) and
 //!   returns timed words.
+//! - [`speech`] finds where in the audio someone is talking and moves each
+//!   word onto it (whisper's word spans cover the pauses around them).
 //! - [`layout`] groups words into short one- or two-line phrases, and
 //!   [`plan::captions_for_piece`] maps them back onto the timeline through the
 //!   clip's speed, trim, split position and direction.
@@ -25,6 +27,7 @@ pub mod job;
 pub mod layout;
 pub mod model;
 pub mod plan;
+pub mod speech;
 pub mod transcribe;
 
 pub use job::{CaptionJob, JobState, Request};

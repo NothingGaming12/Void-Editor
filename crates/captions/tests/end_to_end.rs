@@ -207,3 +207,116 @@ fn cancel_stops_the_job_quickly() {
     assert_eq!(job.state(), JobState::Cancelled);
     assert!(job.take_result().is_none());
 }
+
+/// 16-bit mono 22.05 kHz samples of `text` said by espeak-ng `voice`.
+fn say(dir: &Path, name: &str, voice: &str, text: &str) -> Option<Vec<i16>> {
+    let wav = dir.join(name);
+    let ok = Command::new("espeak-ng")
+        .args(["-v", voice, "-s", "150", "-w"])
+        .arg(&wav)
+        .arg(text)
+        .stderr(Stdio::null())
+        .status()
+        .ok()?
+        .success();
+    let bytes = std::fs::read(&wav).ok().filter(|_| ok)?;
+    Some(bytes[44..].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect())
+}
+
+/// A WAV file of 16-bit mono 22.05 kHz `samples`.
+fn write_wav(path: &Path, samples: &[i16]) {
+    let data = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&22_050u32.to_le_bytes());
+    out.extend_from_slice(&44_100u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+/// Seconds from the start of `samples` to the first loud one.
+fn onset(samples: &[i16]) -> f64 {
+    samples.iter().position(|s| s.unsigned_abs() > 1500).unwrap_or(0) as f64 / 22_050.0
+}
+
+/// The bug report's recording, in miniature: two voices taking turns with long
+/// pauses, the last line said right at the end of the file. whisper's word
+/// spans cover the pauses, so before the fix the first word after a pause was
+/// shown alone seconds before it was said, and the last line ended up before
+/// its speech.
+#[test]
+fn lines_after_a_pause_and_at_the_very_end_are_captioned_where_they_are_said() {
+    let Some(model) = model() else {
+        eprintln!("SKIPPED: no whisper model on disk (void-bench captions-model tiny)");
+        return;
+    };
+    let dir = Dir(std::env::temp_dir().join(format!("void-captions-turns-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let lines =
+        [("en-us", "I said up and down."), ("en-gb+m3", "The legend was wrong."), ("en-us", "What are you doing?")];
+    let mut said = vec![];
+    for (i, (voice, text)) in lines.iter().enumerate() {
+        let Some(s) = say(&dir.0, &format!("{i}.wav"), voice, text) else {
+            eprintln!("SKIPPED: espeak-ng isn't installed");
+            return;
+        };
+        said.push(s);
+    }
+    // Line, 3 s of silence, line, 2 s, line, and the file ends as the last
+    // word does (espeak's own trailing silence trimmed).
+    let silence = |s: f64| vec![0i16; (s * 22_050.0) as usize];
+    let last = &said[2];
+    let end = last.iter().rposition(|s| s.unsigned_abs() > 1500).unwrap_or(last.len()) + 400;
+    let parts: Vec<Vec<i16>> =
+        vec![said[0].clone(), silence(3.0), said[1].clone(), silence(2.0), last[..end.min(last.len())].to_vec()];
+    let mut starts = vec![];
+    let mut all = vec![];
+    for (i, part) in parts.iter().enumerate() {
+        if i % 2 == 0 {
+            starts.push(all.len() as f64 / 22_050.0 + onset(part));
+        }
+        all.extend_from_slice(part);
+    }
+    let wav = dir.0.join("turns.wav");
+    write_wav(&wav, &all);
+    let seconds = all.len() as f64 / 22_050.0;
+    let (p, a1, _) = project(&wav, seconds);
+    let (caps, _) = run(&p, a1, &model);
+    for c in &caps {
+        eprintln!(
+            "{:7.2} +{:4.2}  {}",
+            c.start.as_seconds() - 10.0,
+            c.duration.as_seconds(),
+            c.text.replace('\n', " / ")
+        );
+    }
+    eprintln!("lines start at {starts:?}, file ends at {seconds:.2}");
+    // Each line's caption starts when the line is heard (the clip is at 10 s),
+    // not up to seconds early over the pause before it.
+    for (line, key) in starts.iter().zip(["down", "legend", "doing"]) {
+        let c = caps.iter().find(|c| c.text.to_lowercase().contains(key)).unwrap_or_else(|| panic!("no {key}"));
+        // The caption holding the line starts at most a little before it...
+        let first =
+            caps.iter().find(|x| x.start + x.duration > c.start - Time::from_seconds(0.01) && x.start <= c.start);
+        let at = first.unwrap().start.as_seconds() - 10.0;
+        assert!((line - 0.35..line + 0.6).contains(&at), "{key}: caption at {at:.2}, said at {line:.2}");
+    }
+    // ...no single word is stranded on its own, nothing overlaps...
+    assert!(caps.iter().all(|c| c.text.split_whitespace().count() > 1), "one-word fragments: {caps:?}");
+    assert!(caps.windows(2).all(|w| w[0].start + w[0].duration <= w[1].start));
+    // ...and the last line, said right up to the end of the file, is shown.
+    let tail = caps.last().unwrap();
+    assert!(tail.text.to_lowercase().contains("doing"), "{tail:?}");
+    assert!((tail.start + tail.duration).as_seconds() - 10.0 > starts[2] + 0.5);
+}

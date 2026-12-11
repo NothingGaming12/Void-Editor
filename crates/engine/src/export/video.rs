@@ -225,6 +225,20 @@ fn composite_frame(
             }
         }
     }
+    // Two texts on screen at once never draw on top of each other (the same
+    // function as the preview).
+    crate::text_layers::unstack_layers(
+        &mut shown,
+        canvas,
+        |(_, clip, transform, _, native, ..)| {
+            Some(void_core::TextBox {
+                transform: *transform,
+                size: (*native)?,
+                caption: crate::text_layers::is_caption(clip),
+            })
+        },
+        |l, y| l.2.y = y,
+    );
     let layers: Vec<Layer> = shown
         .iter()
         .map(|(slot, clip, transform, vf, native, opacity, mix)| Layer {
