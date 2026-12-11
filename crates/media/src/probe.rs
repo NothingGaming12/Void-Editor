@@ -37,6 +37,10 @@ pub struct VideoStreamInfo {
     /// The `ffmpeg` program seeks and times frames from the container's
     /// start, the editor from the stream's own.
     pub start_offset: f64,
+    /// Seconds from this stream's first frame to its end (the stream's own
+    /// duration, not the container's: an audio track often runs on a few
+    /// milliseconds past the last picture). `None` when the file stores none.
+    pub duration: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -114,6 +118,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     bit_rate: if raw.bit_rate > 0 { raw.bit_rate as u64 } else { input.bit_rate().max(0) as u64 },
                     color: color_tags(raw),
                     start_offset: start_offset(stream.start_time(), stream.time_base(), input_start),
+                    duration: stream_duration(stream.duration(), stream.time_base()),
                 }));
             }
             media::Type::Audio => {
@@ -142,6 +147,12 @@ fn start_offset(stream_start: i64, tb: ffmpeg_next::Rational, input_start: i64) 
     }
     let s = stream_start as f64 * tb.numerator() as f64 / tb.denominator() as f64;
     (s - input_start as f64 / ffmpeg_next::ffi::AV_TIME_BASE as f64).max(0.0)
+}
+
+/// A stream's own duration in seconds, `None` when unknown.
+fn stream_duration(duration: i64, tb: ffmpeg_next::Rational) -> Option<f64> {
+    (duration > 0 && duration != ffmpeg_next::ffi::AV_NOPTS_VALUE && tb.denominator() != 0)
+        .then(|| duration as f64 * tb.numerator() as f64 / tb.denominator() as f64)
 }
 
 fn color_tags(p: &ffmpeg_next::ffi::AVCodecParameters) -> ColorTags {

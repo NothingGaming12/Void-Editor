@@ -44,6 +44,9 @@ use void_media::process::{background_command, die_with_parent};
 
 /// Bump when the render format changes, so old renders are rebuilt. 2: video
 /// pieces start at the video stream's first frame, not the container's start.
+/// (Padding a range that runs past the video's last frame, see [`build_video`],
+/// needed no bump: such a range never rendered before, and every render that
+/// passed the frame count holds the same frames now.)
 pub const REVERSE_VERSION: u32 = 2;
 /// Synthetic source ids start here (real ids count up from 1).
 const SYNTH_BASE: SourceId = 0x8000_0000;
@@ -62,6 +65,9 @@ const HANDLE_PAD: Time = Time(void_core::time::TICKS_PER_SECOND);
 const SEGMENT_BYTES: u64 = 360 << 20;
 /// Segments encoded at once.
 const PARALLEL: usize = 2;
+/// How far a container's duration may sit under the true end: it is stored
+/// in whole microseconds (`AV_TIME_BASE`), rounded either way.
+const DURATION_ROUNDING: Time = Time((void_core::time::TICKS_PER_SECOND + 999_999) / 1_000_000);
 
 /// Which stream of a source a render holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -172,7 +178,10 @@ fn aligned(src: &Source, part: Part, lo: Time, hi: Time) -> Option<Need> {
     if part == Part::Video {
         let fps = src.video.as_ref()?.frame_rate;
         // Whole frames inside the file: the last, partial one is left out.
-        let last = src.duration.to_frame(fps);
+        // The container stores its duration in whole microseconds, so a
+        // file of exactly 301 frames at 30 fps says 10.033333 s, a hair under
+        // frame 301's end: allow that rounding, or the last frame is dropped.
+        let last = (src.duration + DURATION_ROUNDING).to_frame(fps);
         let first = lo.to_frame(fps);
         let end = (hi.to_frame(fps) + i64::from(Time::from_frame(hi.to_frame(fps), fps) < hi)).min(last);
         lo = Time::from_frame(first, fps);
@@ -729,11 +738,68 @@ fn build_audio(src: &Source, need: &Need, stream: usize, out: &Path, stop: &dyn 
     Ok(())
 }
 
-/// One reversed piece of the video: frames `bottom..top` (frame indices).
+/// One reversed piece of the video: frames `bottom..top` (frame indices),
+/// then `pad` copies of frame `top - 1` in front of them (the reversed
+/// piece's first picture held: the part of the range past the video's end).
 struct Segment {
     bottom: i64,
     top: i64,
+    pad: i64,
     out: PathBuf,
+}
+
+impl Segment {
+    /// Frames in the reversed piece.
+    fn frames(&self) -> i64 {
+        self.top - self.bottom + self.pad
+    }
+}
+
+/// How many frames the video stream really has on the `fps` grid, counted
+/// from its first frame; `None` when that can't be told. The source's
+/// duration is the container's, which is the *longest* stream's: an OBS
+/// recording's audio often runs a few milliseconds past its last picture,
+/// and at 120 fps that is often a whole frame more than the video holds
+/// (`120fps blur test.mp4`: 3008 frames, container 25.077 s = 3009 frames).
+fn video_frames(
+    path: &Path,
+    stream: Option<&void_media::VideoStreamInfo>,
+    fps: Rational,
+    variable: bool,
+) -> Option<i64> {
+    // A variable-rate source is resampled onto the grid up to its end.
+    if variable {
+        let secs = stream?.duration?;
+        return Some((secs * fps.as_f64()).round() as i64);
+    }
+    // A constant-rate one has one frame per grid step: its count is exact.
+    void_media::count_video_frames(path).ok().flatten().map(|n| n as i64)
+}
+
+/// The pieces that make `lo..hi` (frame indices) reversed, from the top of
+/// the range down, at most `seg_frames` each. Frames from `real_end` on don't
+/// exist in the file: playback and export hold the last real frame there
+/// (the decoder has nothing more), so the top piece repeats it instead, and
+/// the render keeps exactly `hi - lo` frames (time `r` in it stays source
+/// time `hi - r`).
+fn plan_segments(lo: i64, hi: i64, real_end: Option<i64>, seg_frames: i64) -> Vec<(i64, i64, i64)> {
+    let (dlo, dhi) = match real_end {
+        Some(end) if end < hi && end > lo => (lo, end),
+        // Wholly past the end: the last real frame, held for the whole range.
+        Some(end) if end < hi && end > 0 => (end - 1, end),
+        _ => (lo, hi),
+    };
+    let mut out = vec![];
+    let mut top = dhi;
+    while top > dlo {
+        let bottom = (top - seg_frames).max(dlo);
+        out.push((bottom, top, 0));
+        top = bottom;
+    }
+    if let Some(first) = out.first_mut() {
+        first.2 = (hi - lo) - (dhi - dlo);
+    }
+    out
 }
 
 fn build_video(
@@ -760,12 +826,21 @@ fn build_video(
     // Segments from the top of the range down: their reversed pieces
     // concatenated in this order are the whole range reversed.
     let seg_frames = (SEGMENT_BYTES / (v.width as u64 * v.height as u64 * 3 / 2).max(1)).clamp(24, 240) as i64;
-    let mut segments = vec![];
-    let mut top = hi;
-    while top > lo {
-        let bottom = (top - seg_frames).max(lo);
-        segments.push(Segment { bottom, top, out: partial.with_extension(format!("seg{}.mp4", segments.len())) });
-        top = bottom;
+    let real_end = video_frames(&src.path, info.video_streams().next(), fps, variable);
+    if real_end.is_some_and(|e| e < hi) {
+        log::info!(
+            "reverse {}: frames {lo}..{hi} wanted, the video has {} (the container runs on past it); holding the last one",
+            src.name,
+            real_end.unwrap_or(0)
+        );
+    }
+    let segments: Vec<Segment> = plan_segments(lo, hi, real_end, seg_frames)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (bottom, top, pad))| Segment { bottom, top, pad, out: partial.with_extension(format!("seg{i}.mp4")) })
+        .collect();
+    if segments.is_empty() {
+        bail!("{} has no video frames to reverse", src.name);
     }
     let cleanup = |segments: &[Segment]| segments.iter().for_each(|s| drop(std::fs::remove_file(&s.out)));
 
@@ -774,6 +849,7 @@ fn build_video(
     let mut running: Vec<(usize, Child, bool)> = vec![];
     let mut next = 0;
     let mut done = 0;
+    let mut short: Vec<String> = vec![];
     let outcome: Result<()> = (|| {
         while done < segments.len() {
             if stop() {
@@ -790,7 +866,19 @@ fn build_video(
                 match running[i].1.try_wait()? {
                     None => i += 1,
                     Some(status) if status.success() => {
-                        running.remove(i);
+                        let (idx, _, _) = running.remove(i);
+                        let seg = &segments[idx];
+                        let got = void_media::count_video_frames(&seg.out).ok().flatten().unwrap_or(0) as i64;
+                        log::debug!("reverse piece {idx}: frames {}..{} + {}, got {got}", seg.bottom, seg.top, seg.pad);
+                        if got != seg.frames() {
+                            short.push(format!(
+                                "piece {idx} (frames {}..{}, {} held) has {got}, expected {}",
+                                seg.bottom,
+                                seg.top,
+                                seg.pad,
+                                seg.frames()
+                            ));
+                        }
                         done += 1;
                     }
                     Some(_) if running[i].2 => {
@@ -820,6 +908,9 @@ fn build_video(
             }
             progress(done as f32 / segments.len() as f32 * 0.95);
             std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if !short.is_empty() {
+            bail!("reversed render of {} is missing frames: {}", src.name, short.join("; "));
         }
         Ok(())
     })();
@@ -945,7 +1036,10 @@ fn segment_command_with(
     // Every piece starts at 0 and steps by exactly one frame.
     let pts = format!("setpts=N*{}/({}*TB)", fps.den, fps.num);
     let grid = if variable { format!("fps=fps={}/{}:start_time=0,", fps.num, fps.den) } else { String::new() };
-    let pick = format!("{grid}trim=start={start:.6}:end={end:.6},reverse");
+    // Past the video's end the last frame is held (see `plan_segments`): it
+    // is the reversed piece's first one.
+    let hold = if seg.pad > 0 { format!(",tpad=start={}:start_mode=clone", seg.pad) } else { String::new() };
+    let pick = format!("{grid}trim=start={start:.6}:end={end:.6},reverse{hold}");
     let vf = format!("{pick},{pts},{scale}{}", hw::backend(encode).upload_filter());
     cmd.args(["-vf", &vf]);
     if let Some(args) = hw::backend(encode).intra_args(RENDER_QP) {
@@ -1015,7 +1109,7 @@ mod tests {
     #[test]
     fn a_variable_rate_source_is_resampled_onto_the_grid_first() {
         let (p, _) = project();
-        let seg = Segment { bottom: 100, top: 160, out: "o.mp4".into() };
+        let seg = Segment { bottom: 100, top: 160, pad: 0, out: "o.mp4".into() };
         let tags = void_media::ColorTags::default();
         let fps = Rational::new(30000, 1001);
         let args = |variable| {
@@ -1049,7 +1143,7 @@ mod tests {
             primaries: "bt709".into(),
             chroma_location: "left".into(),
         };
-        let seg = Segment { bottom: 100, top: 160, out: "o.mp4".into() };
+        let seg = Segment { bottom: 100, top: 160, pad: 0, out: "o.mp4".into() };
         let fps = Rational::new(60, 1);
         let cmd = |d, e| {
             let c = segment_command(src, &seg, fps, (1920, 1080), &tags, d, e).unwrap();
@@ -1153,6 +1247,55 @@ mod tests {
         assert_eq!(video.lo, Time::from_frame(video.lo.to_frame(fps), fps));
         assert_eq!(video.hi, Time::from_frame(video.hi.to_frame(fps), fps));
         assert!(video.lo <= secs(20.0) + Time(1) && video.hi <= secs(30.0));
+    }
+
+    #[test]
+    fn a_duration_rounded_down_to_the_microsecond_keeps_the_last_frame() {
+        // 301 frames at 30 fps end at 10.0333... s; the container says
+        // 10.033333 s (whole microseconds), a hair under: frame 300 is whole.
+        let (p, _) = project();
+        let mut src = p.sources[0].clone();
+        let fps = Rational::new(30, 1);
+        src.video.as_mut().unwrap().frame_rate = fps;
+        src.duration = secs(10.033333);
+        let n = aligned(&src, Part::Video, Time::ZERO, src.duration).unwrap();
+        assert_eq!(n.hi, Time::from_frame(301, fps));
+        // A genuinely partial last frame is still left out.
+        src.duration = secs(10.03);
+        let n = aligned(&src, Part::Video, Time::ZERO, src.duration).unwrap();
+        assert_eq!(n.hi, Time::from_frame(300, fps));
+    }
+
+    #[test]
+    fn pieces_past_the_videos_end_hold_its_last_frame() {
+        // The range ends where the video does: no padding.
+        assert_eq!(plan_segments(0, 300, Some(300), 121), vec![(179, 300, 0), (58, 179, 0), (0, 58, 0)]);
+        // `120fps blur test.mp4`: 3008 frames, the container says 3009. The
+        // top piece holds frame 3007 once more; the pieces still add up.
+        let p = plan_segments(0, 3009, Some(3008), 121);
+        assert_eq!(p[0], (2887, 3008, 1));
+        assert_eq!(p.last().unwrap().0, 0);
+        assert_eq!(p.iter().map(|(b, t, pad)| t - b + pad).sum::<i64>(), 3009);
+        // A range wholly past the end is the last frame, held throughout.
+        assert_eq!(plan_segments(3010, 3020, Some(3008), 121), vec![(3007, 3008, 9)]);
+        // Unknown length: as asked.
+        assert_eq!(plan_segments(10, 20, None, 121), vec![(10, 20, 0)]);
+        // Mid-file ranges are untouched.
+        assert_eq!(plan_segments(10, 20, Some(3008), 121), vec![(10, 20, 0)]);
+    }
+
+    #[test]
+    fn a_held_piece_pads_after_reversing() {
+        let (p, _) = project();
+        let src = &p.sources[0];
+        let fps = Rational::new(60, 1);
+        let seg = Segment { bottom: 100, top: 160, pad: 2, out: "o.mp4".into() };
+        let cmd =
+            segment_command(src, &seg, fps, (1920, 1080), &Default::default(), Backend::Software, Backend::Software)
+                .unwrap();
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let vf = &args[args.iter().position(|a| a == "-vf").unwrap() + 1];
+        assert!(vf.contains(",reverse,tpad=start=2:start_mode=clone,setpts="), "{vf}");
     }
 
     #[test]
