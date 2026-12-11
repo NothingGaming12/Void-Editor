@@ -17,6 +17,10 @@
 //! The result is plain [`void_core::CaptionItem`]s; adding them to the project
 //! is `Project::add_caption_set`.
 
+/// Whether this build can run whisper on the GPU (the `vulkan` feature).
+/// Without it the GPU choice does nothing, so the interface hides it.
+pub const GPU_BUILD: bool = cfg!(feature = "vulkan");
+
 pub mod job;
 pub mod layout;
 pub mod model;

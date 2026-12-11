@@ -372,11 +372,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             });
             ui.end_row();
         });
-        ui.add_enabled_ui(!busy, |ui| {
-            crate::widgets::checkbox(ui, &mut gpu, "Use the GPU (Vulkan) when it works").on_hover_text(
-                "Much faster. If the GPU can't be used, the processor does the work, so leaving this on is safe",
-            );
-        });
+        // A build without Vulkan always runs on the processor: no choice to offer.
+        if void_captions::GPU_BUILD {
+            ui.add_enabled_ui(!busy, |ui| {
+                crate::widgets::checkbox(ui, &mut gpu, "Use the GPU (Vulkan) when it works").on_hover_text(
+                    "Much faster. If the GPU can't be used, the processor does the work, so leaving this on is safe",
+                );
+            });
+        }
 
         // The chosen model: ready, or downloadable (with its size shown first).
         ui.add_space(6.0);
