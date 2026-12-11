@@ -26,6 +26,35 @@ const CACHE_PICTURES: usize = 192;
 /// track's text and footage keep separate GPU textures.
 pub(crate) const TEXT_SLOT_BASE: u64 = 1 << 32;
 
+/// Move text layers that would be drawn on top of each other apart
+/// ([`void_core::unstack`]): `items` are the frame's layers bottom first;
+/// `text_box` says which are text (and where), `set_y` moves one. Preview and
+/// export both call this, so they place the pictures identically.
+pub(crate) fn unstack_layers<T>(
+    items: &mut [T],
+    canvas: [u32; 2],
+    text_box: impl Fn(&T) -> Option<void_core::TextBox>,
+    set_y: impl Fn(&mut T, f32),
+) {
+    let found: Vec<(usize, void_core::TextBox)> =
+        items.iter().enumerate().filter_map(|(i, l)| Some((i, text_box(l)?))).collect();
+    if found.len() < 2 {
+        return;
+    }
+    let mut boxes: Vec<void_core::TextBox> = found.iter().map(|(_, b)| *b).collect();
+    void_core::unstack(&mut boxes, canvas);
+    for ((i, before), after) in found.iter().zip(&boxes) {
+        if after.transform.y != before.transform.y {
+            set_y(&mut items[*i], after.transform.y);
+        }
+    }
+}
+
+/// Whether a clip is a generated caption.
+pub(crate) fn is_caption(clip: &Clip) -> bool {
+    clip.text.as_ref().is_some_and(|t| t.caption_set != 0)
+}
+
 /// A rasterized text clip, ready for the compositor.
 pub struct TextPicture {
     /// Premultiplied RGBA at `scale` output pixels per canvas pixel.

@@ -96,6 +96,7 @@ impl Transcriber {
         let mut words = vec![];
         for seg in state.as_iter() {
             let text = seg.to_str_lossy().map_err(|e| anyhow!("whisper: {e}"))?;
+            log::debug!("whisper segment {}..{} cs: {text:?}", seg.start_timestamp(), seg.end_timestamp());
             // Timestamps are in 10 ms units.
             words.extend(split_segment(
                 &text,

@@ -3,6 +3,7 @@
 
 use crate::layout::{Layout, Word};
 use crate::plan::{self, Scope};
+use crate::speech::{SpeechMap, fit_words};
 use crate::transcribe::{Cancelled, SAMPLE_RATE, Transcriber};
 use anyhow::{Result, anyhow};
 use parking_lot::Mutex;
@@ -17,6 +18,9 @@ use void_media::AudioDecoder;
 pub const CHUNK_SECONDS: f64 = 600.0;
 /// A long run is cut where it is quietest within this much of a chunk's end.
 pub const SEARCH_SECONDS: f64 = 30.0;
+
+/// Silence added after the last chunk, seconds (see `run`).
+pub const TAIL_PAD_SECONDS: f64 = 1.5;
 
 /// What to do.
 #[derive(Clone)]
@@ -228,7 +232,33 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
                 let t = g.total_seconds.max(1e-3);
                 g.fraction = ((offset + chunk_seconds * pct as f64 / 100.0) / t).clamp(0.0, 1.0) as f32;
             };
-            let found = transcriber.run(&mut state, &pcm, &req.language, frac, cancel.clone())?;
+            // whisper.cpp stops decoding when less than a second is left past
+            // its last timestamp, so speech in the final second of the audio
+            // is never transcribed: give it silence to run into.
+            let padded: Vec<f32>;
+            let audio = if last {
+                padded = pcm
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat_n(0.0, (TAIL_PAD_SECONDS * SAMPLE_RATE as f64) as usize))
+                    .collect();
+                &padded[..]
+            } else {
+                &pcm[..]
+            };
+            let mut found = transcriber.run(&mut state, audio, &req.language, frac, cancel.clone())?;
+            // whisper's times can run past the audio it was given.
+            for w in &mut found {
+                w.start = w.start.clamp(0.0, chunk_seconds);
+                w.end = w.end.clamp(w.start, chunk_seconds);
+            }
+            // Its word spans cover the pauses around them: move each word onto
+            // the sound it is (see `speech`).
+            let map = SpeechMap::from_pcm(&pcm, SAMPLE_RATE);
+            fit_words(&mut found, &map);
+            for (a, b) in map.uncovered(&found) {
+                log::info!("captions: speech without words at {:.2}..{:.2} s", a + base, b + base);
+            }
             words.extend(found.into_iter().map(|w| Word { start: w.start + base, end: w.end + base, ..w }));
             done_seconds += chunk_seconds;
             start = base + chunk_seconds;
@@ -238,7 +268,8 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
         }
         progress.lock().captions = items.len();
     }
-    items.sort_by_key(|i| i.start);
+    // One track: no caption may overlap the next, across pieces too.
+    plan::tidy(&mut items);
     Ok(items)
 }
 

@@ -203,16 +203,30 @@ pub fn captions_for_piece(piece: &Piece, words: &[Word], layout: &Layout, fps: R
             })
         })
         .collect();
+    tidy(&mut items);
+    items
+}
+
+/// Put one track's captions in order and make sure none overlaps the next:
+/// each end is clamped to the next start (word times with it), and a caption
+/// left with no time is dropped. The job runs this over all pieces together,
+/// since two pieces' captions, each snapped to whole frames, can overlap by a
+/// frame where the clips meet off a frame boundary.
+pub fn tidy(items: &mut Vec<CaptionItem>) {
     items.sort_by_key(|i| i.start);
     for i in 1..items.len() {
         let next = items[i].start;
         let prev = &mut items[i - 1];
         if prev.start + prev.duration > next {
-            prev.duration = next - prev.start;
+            prev.duration = next.max(prev.start) - prev.start;
+            let d = prev.duration;
+            for w in &mut prev.words {
+                w.start = w.start.min(d);
+                w.end = w.end.clamp(w.start, d);
+            }
         }
     }
     items.retain(|i| i.duration > Time::ZERO);
-    items
 }
 
 #[cfg(test)]
@@ -482,6 +496,31 @@ mod tests {
         for c in &caps {
             assert_eq!(c.start.to_frame(FPS) as f64, (c.start.as_seconds() * 60.0).round());
         }
+    }
+
+    #[test]
+    fn pieces_meeting_off_a_frame_boundary_never_overlap() {
+        let (mut p, ids) = project();
+        // Split a third of a frame past 10 s: both halves' captions snap
+        // outward to whole frames and would share a frame.
+        let cut = t(10.0) + Time(Time::from_frame(1, FPS).0 / 3);
+        p.split(&[ids.mic_clip], cut);
+        let pc = pieces(&p, &scope(ids.mic)).unwrap();
+        assert_eq!(pc.len(), 2);
+        let words = vec![
+            Word::new("left", 9.0, 9.4),
+            Word::new("side.", 9.5, 10.0),
+            Word::new("right", 10.006, 10.5),
+            Word::new("side", 10.5, 11.0),
+        ];
+        let mut all: Vec<_> =
+            pc.iter().flat_map(|piece| captions_for_piece(piece, &words, &Layout::landscape(), FPS)).collect();
+        all.sort_by_key(|c| c.start);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[0].start + all[0].duration > all[1].start, "the bug: one frame shared");
+        tidy(&mut all);
+        assert!(all.windows(2).all(|x| x[0].start + x[0].duration <= x[1].start), "{all:?}");
+        assert!(all.iter().all(|c| c.words.iter().all(|w| w.start <= w.end && w.end <= c.duration)));
     }
 
     #[test]

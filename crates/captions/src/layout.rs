@@ -34,17 +34,41 @@ pub struct Layout {
     pub min_seconds: f64,
     /// Held this long after the last word (when the next caption leaves room).
     pub hold: f64,
+    /// A caption that can't stay on screen this long (the next one starts too
+    /// soon) is merged into its nearest neighbour, seconds.
+    pub min_fragment: f64,
+    /// A gap shorter than this between two captions is closed (the first one
+    /// stays up until the next appears), so they don't flicker, seconds.
+    pub close_gap: f64,
 }
 
 impl Layout {
     /// 16:9: wide lines, up to 5 s on screen.
     pub fn landscape() -> Self {
-        Layout { max_line_chars: 42, max_lines: 2, max_seconds: 5.0, gap_break: 0.6, min_seconds: 0.6, hold: 0.15 }
+        Layout {
+            max_line_chars: 42,
+            max_lines: 2,
+            max_seconds: 5.0,
+            gap_break: 0.6,
+            min_seconds: 0.6,
+            hold: 0.15,
+            min_fragment: 0.4,
+            close_gap: 0.5,
+        }
     }
 
     /// 9:16 (Shorts): narrow lines, quicker captions.
     pub fn vertical() -> Self {
-        Layout { max_line_chars: 20, max_lines: 2, max_seconds: 3.0, gap_break: 0.5, min_seconds: 0.5, hold: 0.1 }
+        Layout {
+            max_line_chars: 20,
+            max_lines: 2,
+            max_seconds: 3.0,
+            gap_break: 0.5,
+            min_seconds: 0.5,
+            hold: 0.1,
+            min_fragment: 0.3,
+            close_gap: 0.4,
+        }
     }
 
     /// The layout that suits a project frame.
@@ -83,7 +107,7 @@ pub fn is_non_speech(text: &str) -> bool {
             && t.chars().any(|c| matches!(c, '♪' | '♫' | '♬' | '*' | '_' | '-' | '–' | '—'))
 }
 
-fn ends_sentence(w: &str) -> bool {
+pub(crate) fn ends_sentence(w: &str) -> bool {
     w.trim_end_matches(['"', '\'', ')', '”']).ends_with(['.', '?', '!', '…'])
 }
 
@@ -125,37 +149,68 @@ pub fn break_lines(words: &[&str], max_line_chars: usize) -> String {
     }
 }
 
+/// The longest a word is plausibly held: whisper's end is unreliable around
+/// pauses and music (see [`phrases`]).
+fn said_by(w: &Word) -> f64 {
+    w.end.min(w.start + (0.4f64).max(0.12 * chars(&w.text) as f64))
+}
+
+/// When each group of words is on screen: from its first word to its last
+/// (held for the layout's hold and minimum), never into the next group.
+fn spans(groups: &[Vec<&Word>], layout: &Layout) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = groups
+        .iter()
+        .map(|g| {
+            let start = g[0].start;
+            let end = said_by(g[g.len() - 1]).max(start);
+            (start, (end + layout.hold).max(start + layout.min_seconds))
+        })
+        .collect();
+    for i in 0..out.len() {
+        let room = out.get(i + 1).map_or(f64::INFINITY, |n| n.0);
+        let s = &mut out[i];
+        s.1 = s.1.min(room).max(s.0);
+        // A short gap before the next caption is closed.
+        if room - s.1 < layout.close_gap {
+            s.1 = room;
+        }
+    }
+    out
+}
+
 /// Group `words` (in time order) into phrases. A new phrase starts at a
 /// pause, after a sentence end, after a comma once the phrase is a line
 /// long, and whenever the next word would overflow the character or time
 /// budget. Non-speech markers are dropped. Ends are stretched to the layout's
-/// hold and minimum, never past the next phrase.
+/// hold and minimum, never past the next phrase; a short gap to the next
+/// phrase is closed, and a phrase that would be on screen for less than the
+/// layout's `min_fragment` joins its nearest neighbour when the two fit
+/// together.
 pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
     let mut out: Vec<Vec<&Word>> = vec![];
     let mut cur: Vec<&Word> = vec![];
     let mut cur_chars = 0usize;
-    // Whether `cur` plus `w` no longer fits the lines allowed.
-    let overflows = |cur: &[&Word], w: &Word| {
-        let texts: Vec<&str> = cur.iter().map(|w| w.text.as_str()).chain([w.text.as_str()]).collect();
+    // Whether `texts` no longer fits the lines allowed.
+    let overflows = |texts: &[&str]| {
         let longest = if layout.max_lines < 2 {
             texts.iter().map(|t| chars(t)).sum::<usize>() + texts.len() - 1
         } else {
-            best_split(&texts, layout.max_line_chars).0
+            best_split(texts, layout.max_line_chars).0
         };
         longest > layout.max_line_chars
     };
-    // A word's end is where whisper thinks the sound stops, which is
-    // unreliable around pauses and music: never hold a word longer than its
-    // length plausibly takes to say.
-    let words: Vec<Word> = words
-        .iter()
-        .map(|w| Word { end: w.end.min(w.start + (0.4f64).max(0.12 * chars(&w.text) as f64)), ..w.clone() })
-        .collect();
+    let texts = |ws: &[&Word]| -> Vec<String> { ws.iter().map(|w| w.text.clone()).collect() };
     for w in words.iter().filter(|w| !is_non_speech(&w.text)) {
         if let Some(last) = cur.last() {
-            let too_long = overflows(&cur, w);
+            let mut t = texts(&cur);
+            t.push(w.text.clone());
+            let too_long = overflows(&t.iter().map(String::as_str).collect::<Vec<_>>());
+            // A pause is measured from where whisper (after `speech::fit_words`)
+            // says the last word ends, not from the capped end shown on
+            // screen: capping first would invent pauses in the middle of
+            // continuous speech and strand single words.
             let paused = w.start - last.end > layout.gap_break;
-            let too_slow = w.end - cur[0].start > layout.max_seconds;
+            let too_slow = said_by(w) - cur[0].start > layout.max_seconds;
             let sentence = ends_sentence(&last.text);
             let clause = ends_clause(&last.text) && cur_chars >= layout.max_line_chars;
             if too_long || paused || too_slow || sentence || clause {
@@ -169,9 +224,39 @@ pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
     if !cur.is_empty() {
         out.push(cur);
     }
-    let mut phrases: Vec<Phrase> = out
-        .iter()
-        .map(|ws| {
+    // Fragments: a group squeezed below `min_fragment` by the next one joins
+    // the nearer neighbour, if the joined words still fit the lines and the
+    // time budget. One merge at a time, until none is left.
+    loop {
+        let sp = spans(&out, layout);
+        let fits = |a: &[&Word], b: &[&Word]| {
+            let joined: Vec<&str> = a.iter().chain(b).map(|w| w.text.as_str()).collect();
+            !overflows(&joined) && said_by(b[b.len() - 1]) - a[0].start <= layout.max_seconds + layout.min_fragment
+        };
+        let merge = (0..out.len()).find_map(|i| {
+            if sp[i].1 - sp[i].0 >= layout.min_fragment - 1e-9 {
+                return None;
+            }
+            // Gaps between the spoken words, to the previous and next group.
+            let before =
+                (i > 0 && fits(&out[i - 1], &out[i])).then(|| out[i][0].start - out[i - 1][out[i - 1].len() - 1].end);
+            let after = (i + 1 < out.len() && fits(&out[i], &out[i + 1]))
+                .then(|| out[i + 1][0].start - out[i][out[i].len() - 1].end);
+            match (before, after) {
+                (Some(b), Some(a)) => Some(if a < b { i } else { i - 1 }),
+                (Some(_), None) => Some(i - 1),
+                (None, Some(_)) => Some(i),
+                (None, None) => None,
+            }
+        });
+        let Some(i) = merge else { break };
+        let next = out.remove(i + 1);
+        out[i].extend(next);
+    }
+    let sp = spans(&out, layout);
+    out.iter()
+        .zip(sp)
+        .map(|(ws, (start, end))| {
             let texts: Vec<&str> = ws.iter().map(|w| w.text.as_str()).collect();
             let text = break_lines(&texts, layout.max_line_chars);
             // The text is the words joined by a space or a line break, in order.
@@ -181,18 +266,12 @@ pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
                 .filter_map(|w| {
                     let from = at + text[at..].find(w.text.as_str())?;
                     at = from + w.text.len();
-                    Some(PhraseWord { from, to: at, start: w.start, end: w.end.max(w.start) })
+                    Some(PhraseWord { from, to: at, start: w.start, end: said_by(w).max(w.start) })
                 })
                 .collect();
-            Phrase { text, start: ws[0].start, end: ws[ws.len() - 1].end.max(ws[0].start), words: timed }
+            Phrase { text, start, end, words: timed }
         })
-        .collect();
-    for i in 0..phrases.len() {
-        let room = phrases.get(i + 1).map_or(f64::INFINITY, |n| n.start);
-        let p = &mut phrases[i];
-        p.end = (p.end + layout.hold).max(p.start + layout.min_seconds).min(room).max(p.start);
-    }
-    phrases
+        .collect()
 }
 
 #[cfg(test)]
@@ -306,9 +385,61 @@ mod tests {
         assert!((p[0].end - p[0].start - l.min_seconds).abs() < 1e-9);
         // ...but never into the next caption.
         let mut w = vec![Word::new("Yes.", 5.0, 5.1)];
-        w.extend(say("and then", 5.3, 0.2));
+        w.extend(say("and then", 5.45, 0.2));
         let p = phrases(&w, &l);
+        assert_eq!(p.len(), 2);
         assert!(p[0].end <= p[1].start + 1e-9);
+    }
+
+    /// The bug report's recording: whisper's word ends are capped for display,
+    /// but the cap must not invent pauses in continuous speech ("I've" | "been"
+    /// | "following a false prophet." came out as three captions).
+    #[test]
+    fn capped_word_ends_do_not_split_continuous_speech() {
+        let w = vec![
+            Word::new("I've", 13.02, 14.53),
+            Word::new("been", 14.53, 15.93),
+            Word::new("following", 15.93, 16.48),
+            Word::new("a", 16.48, 16.84),
+            Word::new("false", 16.84, 17.24),
+            Word::new("prophet.", 17.24, 17.84),
+        ];
+        let p = phrases(&w, &Layout::landscape());
+        let texts: Vec<_> = p.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["I've been following a false prophet."]);
+        assert!((p[0].start - 13.02).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_fragment_squeezed_by_the_next_caption_joins_its_nearest_neighbour() {
+        let l = Layout::landscape();
+        // "So." can only be shown for 0.25 s before "what now" starts.
+        let mut w = say("Okay then.", 1.0, 0.3);
+        w.push(Word::new("So.", 3.0, 3.1));
+        w.extend(say("what now", 3.25, 0.3));
+        let p = phrases(&w, &l);
+        let texts: Vec<_> = p.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["Okay then.", "So. what now"]);
+        // Nothing left on screen for less than the minimum, nothing overlaps.
+        assert!(p.iter().all(|p| p.end - p.start >= l.min_fragment - 1e-9), "{p:?}");
+        assert!(p.windows(2).all(|x| x[0].end <= x[1].start + 1e-9));
+        // A fragment that doesn't fit either neighbour stays as it is.
+        let tight = Layout { max_line_chars: 6, max_lines: 1, ..l.clone() };
+        let p = phrases(&[Word::new("abcde.", 0.0, 0.1), Word::new("fghij", 0.2, 0.5)], &tight);
+        assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn short_gaps_between_captions_close() {
+        let l = Layout::landscape();
+        let mut w = say("First sentence here.", 0.0, 0.3);
+        // Shown until about 0.94 s; the next starts 0.3 s later.
+        w.extend(say("Second one", 1.25, 0.3));
+        w.extend(say("Far away", 6.0, 0.3));
+        let p = phrases(&w, &l);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].end, p[1].start, "a short gap is closed");
+        assert!(p[2].start - p[1].end > l.close_gap, "a real pause stays");
     }
 
     #[test]

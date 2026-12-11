@@ -521,9 +521,130 @@ impl Default for TextClip {
     }
 }
 
+/// One text picture on screen, for [`unstack`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TextBox {
+    /// Where it is drawn (the clip's transform with its animations folded in).
+    pub transform: Transform,
+    /// The picture's size in canvas pixels.
+    pub size: [f32; 2],
+    /// A generated caption (`TextClip::caption_set != 0`).
+    pub caption: bool,
+}
+
+impl TextBox {
+    /// The normalised canvas rectangle `[x, y, w, h]` (as `void_render::native_rect`).
+    fn rect(&self, canvas: [u32; 2]) -> [f32; 4] {
+        let t = &self.transform;
+        let w = self.size[0] / canvas[0].max(1) as f32 * t.scale;
+        let h = self.size[1] / canvas[1].max(1) as f32 * t.scale;
+        [0.5 + t.x - w / 2.0, 0.5 + t.y - h / 2.0, w, h]
+    }
+}
+
+/// Two text pictures this close (canvas fractions) are "at the same place".
+pub const SAME_PLACE: f32 = 0.02;
+
+/// Keep text pictures that are on screen together from being drawn on top of
+/// each other. `boxes` are bottom layer first; a box that overlaps one below
+/// it is moved up until it sits just above (or, with no room above, just
+/// below) everything it overlapped. Only boxes stacked by accident move: two
+/// generated captions (one caption track per speaker), or two texts placed at
+/// the same spot. Text a user deliberately overlaps elsewhere stays put.
+///
+/// Pure, and called by both the preview (`Player::layers`) and the export, so
+/// the two agree.
+pub fn unstack(boxes: &mut [TextBox], canvas: [u32; 2]) {
+    let stacked = |a: &TextBox, b: &TextBox| {
+        (a.caption && b.caption)
+            || ((a.transform.x - b.transform.x).abs() < SAME_PLACE
+                && (a.transform.y - b.transform.y).abs() < SAME_PLACE)
+    };
+    let hits =
+        |a: [f32; 4], b: [f32; 4]| a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+    for i in 1..boxes.len() {
+        let (placed, rest) = boxes.split_at_mut(i);
+        let me = &mut rest[0];
+        let blockers: Vec<[f32; 4]> = placed
+            .iter()
+            .filter(|b| stacked(b, me))
+            .map(|b| b.rect(canvas))
+            .filter(|r| hits(*r, me.rect(canvas)))
+            .collect();
+        if blockers.is_empty() {
+            continue;
+        }
+        let h = me.rect(canvas)[3];
+        // Above everything it overlapped, if that stays on the canvas.
+        let top = blockers.iter().map(|r| r[1]).fold(f32::MAX, f32::min);
+        let mut y = top - h / 2.0 - 0.5;
+        if top - h < 0.0 {
+            let bottom = blockers.iter().map(|r| r[1] + r[3]).fold(f32::MIN, f32::max);
+            y = bottom + h / 2.0 - 0.5;
+        }
+        // Then clear of any other picture it now lands on (a third caption).
+        for _ in 0..placed.len() {
+            me.transform.y = y;
+            let r = me.rect(canvas);
+            let Some(b) = placed.iter().filter(|b| stacked(b, me)).map(|b| b.rect(canvas)).find(|b| hits(*b, r)) else {
+                break;
+            };
+            y = b[1] - h / 2.0 - 0.5;
+        }
+        me.transform.y = y;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn caption(y: f32, w: f32, h: f32) -> TextBox {
+        TextBox { transform: Transform { y, ..Transform::IDENTITY }, size: [w, h], caption: true }
+    }
+
+    #[test]
+    fn two_captions_on_screen_together_are_not_drawn_on_top_of_each_other() {
+        let canvas = [1920, 1080];
+        // Two caption tracks (one per speaker), same style and place.
+        let mut b = [caption(0.32, 800.0, 90.0), caption(0.32, 500.0, 90.0)];
+        unstack(&mut b, canvas);
+        let (r0, r1) = (b[0].rect(canvas), b[1].rect(canvas));
+        assert_eq!(b[0].transform.y, 0.32, "the lower track keeps its place");
+        assert!(r1[1] + r1[3] <= r0[1] + 1e-6, "the upper one sits above: {r0:?} {r1:?}");
+        assert!((r1[1] + r1[3] - r0[1]).abs() < 1e-4, "just above, not far away");
+        // A third goes above both.
+        let mut b = [caption(0.32, 800.0, 90.0), caption(0.32, 500.0, 90.0), caption(0.32, 300.0, 90.0)];
+        unstack(&mut b, canvas);
+        let rs: Vec<_> = b.iter().map(|b| b.rect(canvas)).collect();
+        for i in 0..3 {
+            for j in i + 1..3 {
+                let (a, c) = (rs[i], rs[j]);
+                assert!(a[1] >= c[1] + c[3] - 1e-4 || c[1] >= a[1] + a[3] - 1e-4, "{rs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn unstacking_leaves_separate_and_deliberate_text_alone() {
+        let canvas = [1920, 1080];
+        // Not overlapping: nothing moves.
+        let mut b = [caption(0.32, 800.0, 90.0), caption(-0.3, 800.0, 90.0)];
+        unstack(&mut b, canvas);
+        assert_eq!((b[0].transform.y, b[1].transform.y), (0.32, -0.3));
+        // A title partly over a caption, placed on purpose: nothing moves.
+        let title =
+            TextBox { transform: Transform { y: 0.2, ..Transform::IDENTITY }, size: [1600.0, 400.0], caption: false };
+        let mut b = [caption(0.32, 800.0, 90.0), title];
+        unstack(&mut b, canvas);
+        assert_eq!(b[1].transform.y, 0.2);
+        // Two plain texts at the same spot do move; one at the top edge goes below.
+        let at =
+            |y| TextBox { transform: Transform { y, ..Transform::IDENTITY }, size: [400.0, 100.0], caption: false };
+        let mut b = [at(-0.45), at(-0.45)];
+        unstack(&mut b, canvas);
+        assert!(b[1].transform.y > -0.45 && b[1].rect(canvas)[1] >= 0.0, "{b:?}");
+    }
 
     #[test]
     fn text_detail_follows_scale_up_in_quarters_and_is_capped() {
