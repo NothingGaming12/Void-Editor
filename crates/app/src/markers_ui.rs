@@ -65,7 +65,7 @@ pub fn save_chapters(app: &mut EditorApp) {
         .map_or("chapters".to_string(), |s| format!("{}-chapters", s.to_string_lossy()));
     let default = dir.join(format!("{name}.txt"));
     app.dialogs.show(crate::file_dialog::Purpose::Chapters, move || {
-        crate::file_dialog::save_file("Save chapters", &default).into_iter().collect()
+        crate::file_dialog::save_file("Save chapters", &default, ("Text", &["txt"])).into_iter().collect()
     });
 }
 

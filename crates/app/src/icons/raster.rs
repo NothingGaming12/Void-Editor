@@ -59,6 +59,29 @@ pub struct Mask {
     pub stroke_px: u32,
 }
 
+impl Mask {
+    /// How far the centre of the ink's bounding box (pixels at least a
+    /// quarter covered) sits from the mask's centre, px (x right, y down):
+    /// a multiple of half a pixel. `[0, 0]` for an empty mask.
+    pub fn ink_offset(&self) -> [f32; 2] {
+        let n = self.size as usize;
+        let (mut lo, mut hi) = ([n, n], [0, 0]);
+        for y in 0..n {
+            for x in 0..n {
+                if self.alpha[y * n + x] >= 64 {
+                    lo = [lo[0].min(x), lo[1].min(y)];
+                    hi = [hi[0].max(x), hi[1].max(y)];
+                }
+            }
+        }
+        if lo[0] > hi[0] {
+            return [0.0, 0.0];
+        }
+        let axis = |i: usize| (lo[i] + hi[i] + 1) as f32 / 2.0 - n as f32 / 2.0;
+        [axis(0), axis(1)]
+    }
+}
+
 /// How soft a coverage mask is: partial coverage (`4a(1-a)` per pixel: 0
 /// for fully on or off, 1 at half) per unit of ink. 0 is perfectly
 /// hard-edged; a mask of only half-covered pixels scores 2.

@@ -257,9 +257,11 @@ pub fn mark(ui: &mut Ui, focus: f32) {
 /// right-to-left layout, at the bar's right edge so close is in the corner).
 pub fn window_buttons(chrome: &Chrome, ui: &mut Ui, theme: &Theme, focus: f32) {
     let state = chrome.shown_state();
+    // A normal window has a hairline round it (`Chrome::end_frame`).
+    let outlined = chrome.custom() && !state.fills_screen();
     let ctx = ui.ctx().clone();
     ui.spacing_mut().item_spacing.x = 0.0;
-    if window_button(ui, theme, Icon::Close, "Close", true, focus).clicked() {
+    if window_button(ui, theme, Icon::Close, "Close", true, focus, outlined).clicked() {
         platform::send(&ctx, Op::Close, state);
     }
     let (icon, tip) = if state.fullscreen {
@@ -269,20 +271,59 @@ pub fn window_buttons(chrome: &Chrome, ui: &mut Ui, theme: &Theme, focus: f32) {
     } else {
         (Icon::WindowMaximize, "Maximise")
     };
-    if window_button(ui, theme, icon, tip, false, focus).clicked() {
+    if window_button(ui, theme, icon, tip, false, focus, outlined).clicked() {
         platform::send(&ctx, Op::ToggleMaximize, state);
     }
-    if window_button(ui, theme, Icon::WindowMinimize, "Minimise", false, focus).clicked() {
+    if window_button(ui, theme, Icon::WindowMinimize, "Minimise", false, focus, outlined).clicked() {
         platform::send(&ctx, Op::Minimize, state);
     }
 }
 
+/// The box a window button's glyph is centred in: what shows of the button.
+/// The bar's 1 pt separator lies under the button (which stops there), and
+/// a normal window's 1 px hairline ([`Chrome::end_frame`]) is painted over
+/// its top row and, for the close button in the corner, its last column;
+/// `window` is the window's rect, `None` when no hairline is drawn
+/// (maximised, full screen).
+pub(crate) fn glyph_box(button: Rect, window: Option<Rect>, ppp: f32) -> Rect {
+    let px = 1.0 / ppp;
+    let mut b = button;
+    if let Some(w) = window {
+        if b.min.y <= w.min.y + px / 2.0 {
+            b.min.y += px;
+        }
+        if b.max.x >= w.max.x - px / 2.0 {
+            b.max.x -= px;
+        }
+    }
+    b
+}
+
+/// `rect` with its edges moved to the nearest physical pixel edges.
+pub(crate) fn snap_to_pixels(rect: Rect, ppp: f32) -> Rect {
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    Rect::from_min_max(egui::pos2(snap(rect.min.x), snap(rect.min.y)), egui::pos2(snap(rect.max.x), snap(rect.max.y)))
+}
+
 /// One window button: the bar's full height, square edges; the fill fades
 /// in on hover (close: a deep red with light ink), darkens while pressed.
-fn window_button(ui: &mut Ui, theme: &Theme, icon: Icon, tip: &str, close: bool, focus: f32) -> Response {
+fn window_button(
+    ui: &mut Ui,
+    theme: &Theme,
+    icon: Icon,
+    tip: &str,
+    close: bool,
+    focus: f32,
+    outlined: bool,
+) -> Response {
     let r = &theme.roles;
     let size = Vec2::new(BUTTON_W, ui.max_rect().height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    // The fill on whole physical pixels (31 pt at 125 % is 38.75 px): no
+    // blurred edge. The glyph is centred in what shows of the button (the
+    // unsnapped rect: its bottom is where the separator starts).
+    let button = rect;
+    let rect = snap_to_pixels(rect, ui.ctx().pixels_per_point());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
     if ui.is_rect_visible(rect) {
         let i = motion::interact(ui.ctx(), &resp);
@@ -297,7 +338,16 @@ fn window_button(ui: &mut Ui, theme: &Theme, icon: Icon, tip: &str, close: bool,
         // The close cross is drawn a size smaller so its arms span what the
         // square and the bar span (Phosphor's X fills more of its cell).
         let glyph = if close { crate::design::tokens::icon::SM } else { crate::design::tokens::icon::MD };
-        icons::paint_sized(ui.painter(), rect.center(), glyph, icon, ink);
+        // Ink centred to the pixel in what shows of the button, at every scale
+        // (docs/design/titlebar-close).
+        let ppp = ui.ctx().pixels_per_point();
+        icons::paint_centred(
+            ui.painter(),
+            glyph_box(button, outlined.then(|| ui.ctx().content_rect()), ppp),
+            glyph,
+            icon,
+            ink,
+        );
     }
     resp.on_hover_text(tip)
 }

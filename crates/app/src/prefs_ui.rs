@@ -490,9 +490,15 @@ pub fn matches(item: &Item, query: &str) -> bool {
     query.split_whitespace().all(|w| hay.contains(w))
 }
 
+/// Whether this build offers `item` at all: the whisper GPU choice needs a
+/// build with Vulkan (`void_captions::GPU_BUILD`).
+pub fn available(item: &Item) -> bool {
+    item.key != "caption_gpu" || void_captions::GPU_BUILD
+}
+
 /// The entries the search `query` shows, in display order.
 pub fn filtered(query: &str) -> Vec<&'static Item> {
-    ITEMS.iter().filter(|i| matches(i, query)).collect()
+    ITEMS.iter().filter(|i| available(i) && matches(i, query)).collect()
 }
 
 macro_rules! plain_fields {
@@ -872,7 +878,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     }
     let theme = app.theme.clone();
     let shown: Vec<&'static Item> = if app.windows.prefs.query.trim().is_empty() {
-        ITEMS.iter().filter(|i| i.section == app.windows.prefs.section).collect()
+        ITEMS.iter().filter(|i| available(i) && i.section == app.windows.prefs.section).collect()
     } else {
         filtered(&app.windows.prefs.query)
     };
@@ -2170,10 +2176,20 @@ mod tests {
         }
     }
 
+    /// The whisper GPU choice shows only in builds with Vulkan (CI checks the
+    /// build without, `--no-default-features`).
+    #[test]
+    fn the_gpu_choice_shows_only_with_vulkan() {
+        let keys = |q: &str| filtered(q).into_iter().map(|i| i.key).collect::<Vec<_>>();
+        assert_eq!(keys("gpu").contains(&"caption_gpu"), void_captions::GPU_BUILD);
+        assert_eq!(keys("").contains(&"caption_gpu"), void_captions::GPU_BUILD);
+        assert_eq!(void_captions::GPU_BUILD, cfg!(feature = "vulkan"));
+    }
+
     #[test]
     fn search_filters_by_name_keywords_and_section() {
         let keys = |q: &str| filtered(q).into_iter().map(|i| i.key).collect::<Vec<_>>();
-        assert_eq!(filtered("").len(), ITEMS.len());
+        assert_eq!(filtered("").len(), ITEMS.iter().filter(|i| available(i)).count());
         assert!(keys("proxy").contains(&"proxy_resolution"));
         assert!(keys("PROXY").contains(&"proxy_resolution"), "case-insensitive");
         assert!(keys("vaapi").contains(&"decoder") && keys("vaapi").contains(&"export_encoder"));

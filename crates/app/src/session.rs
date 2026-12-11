@@ -358,7 +358,9 @@ impl EditorApp {
             dirs::video_dir().or_else(dirs::home_dir).unwrap_or_default().join(format!("Untitled.{}", file::EXTENSION))
         });
         self.dialogs.show(crate::file_dialog::Purpose::SaveProject(then), move || {
-            crate::file_dialog::save_file("Save project", &default).into_iter().collect()
+            crate::file_dialog::save_file("Save project", &default, crate::file_dialog::PROJECT_FILTER)
+                .into_iter()
+                .collect()
         });
     }
 
@@ -370,10 +372,7 @@ impl EditorApp {
             Purpose::Import => self.import(paths, false),
             Purpose::OpenProject => self.open_path(&first),
             Purpose::SaveProject(then) => {
-                let mut path = first;
-                if path.extension().is_none_or(|e| e != file::EXTENSION) {
-                    path.as_mut_os_string().push(format!(".{}", file::EXTENSION));
-                }
+                let path = crate::file_dialog::with_extension(first, crate::file_dialog::PROJECT_FILTER);
                 if self.save_to(&path)
                     && let Some(p) = then
                 {
@@ -484,7 +483,7 @@ impl EditorApp {
                 self.dialogs.show(crate::file_dialog::Purpose::OpenProject, move || {
                     crate::file_dialog::open_file(
                         "Open project",
-                        Some(("Void project", &[file::EXTENSION])),
+                        Some(crate::file_dialog::PROJECT_FILTER),
                         start.as_deref(),
                     )
                     .into_iter()

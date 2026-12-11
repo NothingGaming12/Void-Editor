@@ -459,3 +459,71 @@ fn a_video_stream_starting_after_the_audio_keeps_every_frame() {
         assert_eq!(got, want, "range {lo}..{hi}");
     }
 }
+
+/// An OBS-style recording whose audio runs on past its last picture: the
+/// source's duration is the container's (the audio's), a frame or more
+/// longer than the video. Reversing the whole clip asked for a frame the
+/// file doesn't have and failed at 100 % ("reversed render has 3008 frames,
+/// expected 3009"). Playback and export hold the last real frame there, so
+/// the render does too: its first picture is the last frame, held. Odd frame
+/// counts, every common rate, a range across several pieces at 120 fps.
+#[test]
+fn audio_past_the_last_frame_holds_it_in_the_render() {
+    let d = dir("tail");
+    for (fps, frames) in [(120i64, 301i64), (60, 151), (30, 75), (24, 61)] {
+        let path = d.0.join(format!("tail-{fps}.mp4"));
+        let video_secs = frames as f64 / fps as f64;
+        // Audio a frame and a half longer than the video (AAC adds its own padding).
+        let audio_secs = video_secs + 1.5 / fps as f64;
+        let ok = ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!(
+                "nullsrc=s=128x96:r={fps},trim=end_frame={frames},format=yuv420p,geq=lum='16+mod(N,15)*14':cb='16+mod(floor(N/15),15)*14':cr='16+floor(N/225)*14'"
+            ),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("sine=frequency=440:sample_rate=44100:duration={audio_secs}"),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-g",
+            "120",
+            "-bf",
+            "2",
+            "-qp",
+            "8",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            path.to_str().unwrap(),
+        ]);
+        if !ok {
+            eprintln!("skipped: ffmpeg missing");
+            return;
+        }
+        let all = ids(&path);
+        assert_eq!(all, (0..frames).collect::<Vec<i64>>(), "{fps} fps: the test clip identifies its frames");
+        let rate = Rational::new(fps, 1);
+        let src = probe_source(&path).unwrap();
+        let whole = src.duration.to_frame(rate);
+        assert!(whole > frames, "{fps} fps: the container ({whole} frames) outlasts the video ({frames})");
+        let mut p = Project::new(rate, 128, 96);
+        let s = p.add_source(src);
+        let clip = p.place_source(s, Time::ZERO)[0];
+        assert!(p.set_reverse(&[clip], true));
+        let cache = d.0.join(format!("cache-{fps}"));
+        let ready =
+            reverse::render_all_in(&cache, &p, &|| false, &|_| {}).unwrap_or_else(|e| panic!("{fps} fps: {e:#}"));
+        let got = ids(&ready.iter().find(|r| r.need.part == Part::Video).unwrap().path);
+        let mut want = vec![frames - 1; (whole - frames) as usize];
+        want.extend((0..frames).rev());
+        assert_eq!(got, want, "{fps} fps");
+    }
+}

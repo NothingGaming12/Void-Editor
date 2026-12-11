@@ -21,6 +21,6 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 | [transitions.md](transitions.md) | cut transitions, the A/B resolver, edge fades |
 | [small-tools.md](small-tools.md) | markers, freeze frame, frame to PNG, undo history window |
 | [hardware-backends.md](hardware-backends.md) | VAAPI / NVIDIA / software layer, detection, fallbacks |
-| [ui.md](ui.md) | theme, style, widgets, icons, shortcuts window, keyboard presets, guides, Preferences, UI fix rounds, design system foundation (tokens, motion, icon system; the dropped glass direction), the properties Effects grid and panel minimum, the timeline restyle (clip recipe, timeline motion, `tl-*` screenshot targets), the custom title bar (window operations, edge resize, Hyprland's tiled-is-maximised, window memory) and the motion pass |
+| [ui.md](ui.md) | theme, style, widgets, icons, shortcuts window, keyboard presets, guides, Preferences, UI fix rounds, design system foundation (tokens, motion, icon system; the dropped glass direction), the properties Effects grid and panel minimum, the timeline restyle (clip recipe, timeline motion, `tl-*` screenshot targets), the custom title bar (window operations, edge resize, Hyprland's tiled-is-maximised, window memory), the motion pass, and the close button centring, captions GPU choice and save file types |
 
 Related design docs: [../camera-follow-design.md](../camera-follow-design.md), [../keymap-presets.md](../keymap-presets.md). Audits: [../audit-bugs.md](../audit-bugs.md), [../audit-code.md](../audit-code.md).
