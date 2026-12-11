@@ -33,4 +33,4 @@
 
 Windows scales and shows icons in many places (taskbar, Explorer at several zooms, Alt+Tab), often at sizes between the stored layers, where blocky nearest-neighbour art looks broken. The hand-converted `.ico` is deliberately slightly smoothed for that and is committed as is: **do not regenerate, convert or overwrite it**; the script never reads or writes it.
 
-**Windows port TODO:** embed it in the executable from `crates/app/build.rs` when the target is Windows, e.g. with the `embed-resource` or `winresource` crate (a new build dependency, so it was not added yet) and a one-line resource script `1 ICON "../../assets/logo/void-editor-windows.ico"`; an installer (MSI / Inno Setup) takes the same file. At run time the window icon still comes from `png/void-editor-256.png`; on Windows it could use the `.ico` instead once it is embedded.
+**Windows executable:** `crates/app/build.rs` embeds it as the executable's icon (with version information) through the `winresource` build dependency, on Windows only; an installer (MSI / Inno Setup) takes the same file. At run time the window icon still comes from `png/void-editor-256.png`.
