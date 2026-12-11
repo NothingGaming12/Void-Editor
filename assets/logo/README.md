@@ -5,7 +5,7 @@
 | File | What it is | Where it is used |
 |---|---|---|
 | `logo.png` | the 32 px source | the app draws it (cropped to the 30 × 19 px artwork) in the custom title bar, on the start screen and in Preferences > About (`crates/app/src/logo.rs`) |
-| `png/void-editor-<N>.png`, N = 16, 24, 32, 48, 64, 128, 256, 512 | square icons, generated, committed | Linux: the `hicolor` icon theme for the desktop entry (`packaging/linux/void-editor.desktop`, install commands in the main README); the README header (128). The 256 px file is the runtime window icon (`ViewportBuilder::with_icon`; X11 and Windows show it, Wayland takes the icon from the desktop entry by app id `void-editor`) |
+| `png/void-editor-<N>.png`, N = 16, 24, 32, 48, 64, 128, 256, 512 | square icons, generated, committed | Linux: the `hicolor` icon theme for the desktop entry (`packaging/linux/void-editor.desktop`, install commands in `docs/guide/building.md`); the README header (128). The 256 px file is the runtime window icon (`ViewportBuilder::with_icon`; X11 and Windows show it, Wayland takes the icon from the desktop entry by app id `void-editor`) |
 | `void-editor-windows.ico` | hand-made, deliberately slightly smoothed; 16, 32, 48, 64, 128 and 256 px layers | the Windows executable / installer icon (see below) |
 
 ## Rules

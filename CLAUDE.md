@@ -60,7 +60,7 @@ CI (`.github/workflows/ci.yml`, Arch container) runs `cargo fmt --check`, `cargo
 - Before asking for a merge check every open PR's base: `gh pr list --json number,baseRefName,headRefName`; fix with `gh pr edit <n> --base main`.
 - PR description: what changed, how it was tested (commands and results), benchmark numbers for anything touching decode/render/playback, and the decisions made if you ran unattended. End with the attribution line.
 - `rustfmt.toml` sets 120 columns; run `cargo fmt` before every commit.
-- README.md, CONTRIBUTING.md and `docs/screenshot.png` are user-facing. Update the README status table when a phase lands.
+- README.md (kept short), `docs/guide/`, CONTRIBUTING.md and `docs/screenshot.png` are user-facing. Update `docs/guide/status.md` when a phase lands.
 
 ## Conventions every PR follows
 1. **fmt, clippy `-D warnings` and the full test suite pass** (both feature forms above).
@@ -100,4 +100,4 @@ Claims in earlier versions of this file that do not match the code or the repo (
 - [docs/audit-code.md](docs/audit-code.md): code health audit, oversized files, duplicated logic, test gaps, Windows blockers and the R1-R14 refactor plan; read before a refactor or when adding to `app.rs`, `timeline/`, `prefs_ui.rs` or `export/`.
 - [docs/camera-follow-design.md](docs/camera-follow-design.md): camera follow design and the decisions made autonomously.
 - [docs/keymap-presets.md](docs/keymap-presets.md): per-editor keyboard preset mappings.
-- [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md): user-facing docs.
+- [README.md](README.md), [docs/guide/](docs/guide/README.md), [CONTRIBUTING.md](CONTRIBUTING.md): user-facing docs.
