@@ -55,9 +55,9 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
       # The same shared GPL FFmpeg 9.1 build as the development machine.
       FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.7z
-      # Pin it from the first run's log ("FFmpeg archive SHA-256"); empty only
-      # warns.
-      FFMPEG_SHA256: ""
+      # From the first CI run's log ("FFmpeg archive SHA-256"); a mismatch
+      # fails the job, empty only warns.
+      FFMPEG_SHA256: 6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7
       FFMPEG_DIR: C:\ffmpeg
       VULKAN_SDK_VERSION: 1.4.363.0
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
