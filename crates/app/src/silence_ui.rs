@@ -96,6 +96,7 @@ impl EditorApp {
                 self.analyse_silence();
             }
             None => {
+                log::info!("remove silence: no audio clips selected, under the playhead or in the in/out range");
                 d.error = Some(
                     "There is no audio to analyse. Select audio clips, put the playhead on an audio track, \
                      or set an in/out range."
@@ -114,7 +115,10 @@ impl EditorApp {
         d.error = None;
         match silence::pieces(&self.project, &d.scope) {
             Ok(pieces) => d.job = Some(SilenceJob::start(pieces)),
-            Err(e) => d.error = Some(e.to_string()),
+            Err(e) => {
+                log::info!("remove silence: {e}");
+                d.error = Some(e.to_string());
+            }
         }
     }
 

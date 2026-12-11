@@ -42,8 +42,9 @@ use void_core::{
 use void_media::backend::{self as hw, Backend};
 use void_media::process::{background_command, die_with_parent};
 
-/// Bump when the render format changes, so old renders are rebuilt.
-pub const REVERSE_VERSION: u32 = 1;
+/// Bump when the render format changes, so old renders are rebuilt. 2: video
+/// pieces start at the video stream's first frame, not the container's start.
+pub const REVERSE_VERSION: u32 = 2;
 /// Synthetic source ids start here (real ids count up from 1).
 const SYNTH_BASE: SourceId = 0x8000_0000;
 /// Longest side of a reversed render, px.
@@ -691,7 +692,7 @@ pub fn render_size(w: u32, h: u32) -> (u32, u32) {
 
 fn base_command() -> Command {
     // Low CPU and idle I/O priority: playback always wins.
-    let mut cmd = background_command("ffmpeg");
+    let mut cmd = background_command(void_media::tools::ffmpeg());
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd
 }
@@ -748,6 +749,9 @@ fn build_video(
     let frames = hi - lo;
     let info = void_media::probe(&src.path)?;
     let tags = info.video_streams().next().map(|s| s.color.clone()).unwrap_or_default();
+    // Where frame 0 sits on the `ffmpeg` program's clock (audit of the
+    // Windows report "3008 frames, expected 3009").
+    let offset = info.video_streams().next().map_or(0.0, |s| s.start_offset);
     // A variable-rate source's frames aren't on the `fps` grid; its pieces
     // are resampled onto it so each holds exactly its frames (audit bug 10).
     let variable = void_media::measure_timing(&src.path).ok().flatten().is_some_and(|t| t.variable);
@@ -776,7 +780,8 @@ fn build_video(
                 bail!("cancelled");
             }
             while running.len() < PARALLEL && next < segments.len() {
-                let child = spawn_segment(src, &segments[next], fps, (w, h), &tags, (hw_decode, encode), variable)?;
+                let child =
+                    spawn_segment(src, &segments[next], fps, (w, h), &tags, (hw_decode, encode), variable, offset)?;
                 running.push((next, child, true));
                 next += 1;
             }
@@ -805,6 +810,7 @@ fn build_video(
                             &tags,
                             (Backend::Software, Backend::Software),
                             variable,
+                            offset,
                         )?;
                         running[i].2 = false;
                         i += 1;
@@ -831,7 +837,7 @@ fn build_video(
     let body: String =
         segments.iter().map(|s| format!("file '{}'\n", s.out.display().to_string().replace('\'', "'\\''"))).collect();
     std::fs::write(&list, body)?;
-    let status = Command::new("ffmpeg")
+    let status = void_media::process::command(void_media::tools::ffmpeg())
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
         .arg(&list)
         .args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
@@ -850,6 +856,7 @@ fn build_video(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_segment(
     src: &Source,
     seg: &Segment,
@@ -858,8 +865,9 @@ fn spawn_segment(
     tags: &void_media::ColorTags,
     (decode, encode): (Backend, Backend),
     variable: bool,
+    offset: f64,
 ) -> Result<Child> {
-    let mut cmd = segment_command_with(src, seg, fps, (w, h), tags, (decode, encode), variable)?;
+    let mut cmd = segment_command_with(src, seg, fps, (w, h), tags, (decode, encode), variable, offset)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     die_with_parent(&mut cmd);
     let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
@@ -875,7 +883,7 @@ fn spawn_segment(
 /// The `ffmpeg` command for one reversed piece: decode with `decode` (frames
 /// always come back to system memory for `reverse`), encode all-intra H.264
 /// with `encode` (software: x264).
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn segment_command(
     src: &Source,
     seg: &Segment,
@@ -885,12 +893,16 @@ fn segment_command(
     decode: Backend,
     encode: Backend,
 ) -> Result<Command> {
-    segment_command_with(src, seg, fps, (w, h), tags, (decode, encode), false)
+    segment_command_with(src, seg, fps, (w, h), tags, (decode, encode), false, 0.0)
 }
 
 /// [`segment_command`] for a source with a `variable` frame rate too: its
 /// frames are first resampled onto the `fps` grid (from the seek point, which
 /// is on the grid), so `trim` picks exactly `bottom..top` there as well.
+/// `offset`: seconds from the container's start to the video's first frame
+/// ([`void_media::VideoStreamInfo::start_offset`]); frame `n` sits at
+/// `n / fps + offset` on the `ffmpeg` program's clock.
+#[allow(clippy::too_many_arguments)]
 fn segment_command_with(
     src: &Source,
     seg: &Segment,
@@ -899,6 +911,7 @@ fn segment_command_with(
     tags: &void_media::ColorTags,
     (decode, encode): (Backend, Backend),
     variable: bool,
+    offset: f64,
 ) -> Result<Command> {
     let v = src.video.as_ref().context("no video stream")?;
     let d = Time::from_frame(1, fps);
@@ -909,10 +922,13 @@ fn segment_command_with(
     // the first wanted frame and the first unwanted one: far from a tie
     // whatever the time base. It sees times relative to the seek point.
     let coarse = (seg.bottom - 4).max(0);
-    let seek = (Time::from_frame(coarse, fps).as_seconds() * 1e6).round() / 1e6;
+    // The resampling grid of a variable-rate source starts at the seek point,
+    // so its frames carry no offset after it.
+    let offset = if variable { 0.0 } else { offset };
+    let seek = ((Time::from_frame(coarse, fps).as_seconds() + offset) * 1e6).round() / 1e6;
     let margin = d.as_seconds() / 4.0;
-    let start = Time::from_frame(seg.bottom, fps).as_seconds() - margin - seek;
-    let end = Time::from_frame(seg.top, fps).as_seconds() - margin - seek;
+    let start = Time::from_frame(seg.bottom, fps).as_seconds() + offset - margin - seek;
+    let end = Time::from_frame(seg.top, fps).as_seconds() + offset - margin - seek;
     let len = Time::from_frame(seg.top - coarse + 4, fps);
     let mut cmd = base_command();
     cmd.args(hw::cli_devices(decode, encode));
@@ -1011,6 +1027,7 @@ mod tests {
                 &tags,
                 (Backend::Software, Backend::Software),
                 variable,
+                0.0,
             )
             .unwrap();
             c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
@@ -1019,6 +1036,8 @@ mod tests {
         assert!(!args(false).contains("fps=fps"));
     }
 
+    /// Linux command lines (`nice`/`ionice`, VAAPI render node), pinned byte for byte.
+    #[cfg(target_os = "linux")]
     #[test]
     fn segment_commands_per_backend() {
         let (p, _) = project();

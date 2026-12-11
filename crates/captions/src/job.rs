@@ -74,28 +74,49 @@ impl CaptionJob {
             "captions",
             "auto captions",
             move || {
+                log::info!(
+                    "captions: model {}, language {}, {}",
+                    request.model.display(),
+                    request.language,
+                    if request.prefer_gpu { "GPU preferred" } else { "processor only" }
+                );
+                let t0 = std::time::Instant::now();
                 let outcome = run(&request, &p, &c);
                 let mut g = p.lock();
                 match outcome {
                     Ok(items) => {
+                        log::info!("captions: {} in {:.1} s", items.len(), t0.elapsed().as_secs_f64());
                         g.captions = items.len();
                         g.fraction = 1.0;
                         g.state = JobState::Done;
                         *r.lock() = Some(items);
                     }
-                    Err(e) if e.is::<Cancelled>() => g.state = JobState::Cancelled,
-                    Err(e) => g.state = JobState::Failed(format!("{e:#}")),
+                    Err(e) if e.is::<Cancelled>() => {
+                        log::info!("captions: cancelled");
+                        g.state = JobState::Cancelled;
+                    }
+                    Err(e) => {
+                        log::warn!("captions failed: {e:#}");
+                        g.state = JobState::Failed(format!("{e:#}"));
+                    }
                 }
             },
             // Audit bug 3: a panic ends the job as failed, not "Transcribing" forever.
-            move |e| p2.lock().state = JobState::Failed(e.to_string()),
+            move |e| {
+                log::error!("captions panicked: {e}");
+                p2.lock().state = JobState::Failed(e.to_string());
+            },
         )
         .expect("spawn captions thread");
         CaptionJob { progress, cancel, result }
     }
 
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        if !self.finished() && !self.cancel.swap(true, Ordering::SeqCst) {
+            // whisper.cpp reports a cancel mid-run as "failed to encode":
+            // this line says it was asked for.
+            log::info!("captions: cancel requested");
+        }
     }
 
     pub fn state(&self) -> JobState {

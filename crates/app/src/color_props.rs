@@ -302,7 +302,7 @@ impl EditorApp {
             .map(|_| unique_in(&dir, chosen.file_name().unwrap_or_default()))
             .filter(|dest| std::fs::copy(chosen, dest).is_ok());
         let path = copy.unwrap_or_else(|| chosen.to_path_buf());
-        let path = path.canonicalize().unwrap_or(path);
+        let path = void_core::file::canonical(&path).unwrap_or(path);
         let name = chosen.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "LUT".into());
         let fingerprint = void_core::Fingerprint::of(&path).ok();
         let ids = targets(&self.project, &self.selection);

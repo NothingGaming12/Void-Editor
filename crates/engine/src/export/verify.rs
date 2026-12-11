@@ -8,7 +8,7 @@ use super::{ExportProgress, ExportSettings, Phase, encoder_label};
 use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use void_core::{Project, Time};
@@ -151,7 +151,7 @@ fn encode_with(
 fn decode_check(path: &Path, seconds: f64) -> Result<()> {
     let span = 2.0f64.min(seconds);
     for at in [0.0, (seconds - span) / 2.0, seconds - span] {
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = void_media::process::command(void_media::tools::ffmpeg());
         cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{:.3}", at.max(0.0))]);
         cmd.arg("-i").arg(path).args(["-t", &format!("{span:.3}"), "-an", "-f", "null", "-"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());

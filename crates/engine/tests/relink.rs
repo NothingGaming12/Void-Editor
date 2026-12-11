@@ -25,7 +25,7 @@ fn fixture(name: &str) -> Fixture {
         // Distinct content; one file spans more than head + tail.
         let len = if i == 0 { 5 * 1024 * 1024 } else { 1000 + i };
         std::fs::write(&path, vec![i as u8 + 1; len]).unwrap();
-        let path = path.canonicalize().unwrap();
+        let path = void_core::file::canonical(&path).unwrap();
         ids.push(project.add_source(Source {
             id: 0,
             name: path.file_name().unwrap().to_string_lossy().into_owned(),
@@ -129,6 +129,9 @@ fn project_moved_with_its_media_uses_relative_paths() {
     let (issues, changed) = resolve_media(&mut f, Some(&project_path));
     assert!(issues.is_empty(), "{issues:?}");
     assert!(changed);
-    assert_eq!(f.project.source(fx.ids[2]).unwrap().path, new_root.canonicalize().unwrap().join("media/sub/c.mp4"));
+    assert_eq!(
+        f.project.source(fx.ids[2]).unwrap().path,
+        void_core::file::canonical(&new_root).unwrap().join("media/sub/c.mp4")
+    );
     std::fs::remove_dir_all(&new_root).unwrap();
 }

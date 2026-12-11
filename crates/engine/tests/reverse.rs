@@ -397,3 +397,65 @@ fn reversing_a_clip_that_already_played_reverses_its_audio() {
     let w2 = (0..len).step_by(89).map(|i| (again[i] - reversed[i]).abs()).fold(0.0f32, f32::max);
     assert!(w2 < 1e-3, "fresh mixer differs by {w2}");
 }
+
+/// A 120 fps recording whose video starts a little after its audio (OBS
+/// files often do: the container's start is the earliest stream's). `ffmpeg`
+/// seeks and times frames from the container's start, the editor from the
+/// video stream's own: every pick used to shift by a frame and the piece at
+/// frame 0 came out one short ("reversed render has 3008 frames, expected 3009").
+#[test]
+fn a_video_stream_starting_after_the_audio_keeps_every_frame() {
+    let d = dir("offset");
+    let path = d.0.join("late-video.mp4");
+    let ok = ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-itsoffset",
+        "0.010",
+        "-i",
+        "nullsrc=s=128x96:r=120:d=25.1,format=yuv420p,geq=lum='16+mod(N,15)*14':cb='16+mod(floor(N/15),15)*14':cr='16+floor(N/225)*14'",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=25.1",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "libx264",
+        "-g",
+        "120",
+        "-bf",
+        "2",
+        "-qp",
+        "8",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        path.to_str().unwrap(),
+    ]);
+    if !ok {
+        eprintln!("skipped: ffmpeg missing");
+        return;
+    }
+    let all = ids(&path);
+    assert_eq!(all, (0..all.len() as i64).collect::<Vec<i64>>(), "the test clip identifies its frames");
+    let fps = Rational::new(120, 1);
+    let f = |n: i64| Time::from_frame(n, fps);
+    for (lo, hi) in [(0, all.len() as i64), (500, 760)] {
+        let mut p = Project::new(fps, 128, 96);
+        let s = p.add_source(probe_source(&path).unwrap());
+        let clip = p.place_source(s, Time::ZERO)[0];
+        p.trim(clip, Edge::Start, f(lo), false);
+        p.trim(clip, Edge::End, f(hi), false);
+        assert!(p.set_reverse(&[clip], true));
+        let cache = d.0.join(format!("cache-{lo}-{hi}"));
+        let ready = reverse::render_all_in(&cache, &p, &|| false, &|_| {}).unwrap();
+        let got = ids(&ready.iter().find(|r| r.need.part == Part::Video).unwrap().path);
+        let want: Vec<i64> = (lo..hi).rev().collect();
+        assert_eq!(got.len(), want.len(), "range {lo}..{hi}: frame count");
+        assert_eq!(got, want, "range {lo}..{hi}");
+    }
+}

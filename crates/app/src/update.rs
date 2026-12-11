@@ -15,7 +15,7 @@
 //! program gains no HTTP/TLS dependency. The [`Http`] trait lets tests use a
 //! fake client.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -194,7 +194,7 @@ pub struct Curl;
 
 impl Http for Curl {
     fn get(&self, url: &str, user_agent: &str) -> Result<Response, FetchError> {
-        let out = Command::new("curl")
+        let out = void_media::process::command(void_media::tools::curl())
             .args(["-q", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https"])
             .args(["--connect-timeout", "5", "--max-time", "10", "--max-filesize", "1048576"])
             .args(["-H", "Accept: application/vnd.github+json", "-A", user_agent])

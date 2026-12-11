@@ -10,7 +10,7 @@
 use parking_lot::Mutex;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -230,7 +230,7 @@ fn run_download(model: Model, state: &Mutex<ModelState>, cancel: &AtomicBool) ->
     std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
     let target = model.path();
     let partial = dir.join(format!("{}.partial", model.file_name()));
-    let mut cmd = Command::new("curl");
+    let mut cmd = void_media::process::command(void_media::tools::curl());
     cmd.args(curl_arguments(&model.url(), &partial)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // The child dies with the app, like every other child process here.
     void_media::process::die_with_parent(&mut cmd);

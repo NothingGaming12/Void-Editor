@@ -1,13 +1,21 @@
 //! Native file dialogs with fallbacks for setups without an XDG portal.
 //!
-//! Order: the XDG desktop portal (via `rfd`) when a portal is on the session
-//! bus; otherwise `zenity` (GTK) or `kdialog`. If none is available the
-//! caller's path field is the fallback (dialogs return `None`).
+//! Linux order: the XDG desktop portal (via `rfd`) when a portal is on the
+//! session bus; otherwise `zenity` (GTK) or `kdialog`. If none is available
+//! the caller's path field is the fallback (dialogs return `None`).
+//! Windows: always `rfd` (the native `IFileDialog`).
 
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Should `rfd` show the dialog? Windows: always (native dialogs, no portal).
+#[cfg(windows)]
+fn portal_available() -> bool {
+    true
+}
+
 /// Is an XDG desktop portal on the session bus? (Plain runit/seatd setups often lack one.)
+#[cfg(not(windows))]
 fn portal_available() -> bool {
     Command::new("dbus-send")
         .args([

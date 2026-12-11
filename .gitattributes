@@ -1,0 +1,10 @@
+# Keep the repo LF on every OS (Git for Windows defaults to CRLF otherwise),
+# so include_str! assets, text comparisons and .void fixtures match Linux.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.ppm binary
+*.mp4 binary
+*.wav binary

@@ -290,7 +290,7 @@ impl RenderQueue {
             })
             .collect();
         let index = Index { next_id: self.next_id, jobs };
-        let text = match ron::ser::to_string_pretty(&index, ron::ser::PrettyConfig::default()) {
+        let text = match ron::ser::to_string_pretty(&index, ron::ser::PrettyConfig::default().new_line("\n")) {
             Ok(t) => t,
             Err(e) => return log::warn!("render queue index not saved: {e}"),
         };

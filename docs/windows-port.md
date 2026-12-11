@@ -185,7 +185,7 @@ Run in **PowerShell** unless marked. Package ids are winget's; confirm each with
 9. **vcpkg + Rubber Band**:
    `git clone https://github.com/microsoft/vcpkg C:\vcpkg`, `C:\vcpkg\bootstrap-vcpkg.bat`, `C:\vcpkg\vcpkg install rubberband:x64-windows`, then
    `setx RUBBERBAND_DIR "C:\vcpkg\installed\x64-windows"` and add `C:\vcpkg\installed\x64-windows\bin` to the user `PATH` (for `rubberband*.dll` at run time).
-   (`RUBBERBAND_DIR` is read by the `build.rs` that slice W1 adds; before W1 the link fails with "cannot open input file 'rubberband.lib'".)
+   `RUBBERBAND_DIR` is read by `crates/audio/build.rs` (Windows only; Linux prints nothing and links the system library as before): it names a prefix holding `lib\rubberband.lib` (vcpkg layout) or a folder holding `rubberband.lib` itself, and the script emits the link search path and the link library. No `$env:LIB` workaround is needed. Unset or wrong, the build prints a `cargo:warning` naming the problem and the link fails with LNK1181 "cannot open input file 'rubberband.lib'".
 10. **Vulkan SDK** (only for the default `vulkan` feature, GPU captions): `winget install --id KhronosGroup.VulkanSDK -e` (or the LunarG installer). Its installer sets `VULKAN_SDK`. Check `echo $env:VULKAN_SDK` and `glslc --version`. Without it, build with `--no-default-features`.
 11. **GitHub CLI** (PRs from Windows): `winget install --id GitHub.cli -e`, `gh auth login`.
 12. **Optional:** Python 3 + Pillow only to rerun `scripts/make-icons.py`; espeak-ng MSI only if the espeak engine is kept; a **Dev Drive** (ReFS, Settings > System > Storage > Disks & volumes) for the repo and `CARGO_HOME`, which Defender scans less aggressively, making builds noticeably faster; or a Defender exclusion for the repo's `target\` folder.
@@ -195,8 +195,14 @@ Run in **PowerShell** unless marked. Package ids are winget's; confirm each with
 15. **First build** (from a fresh terminal so every `setx` applies):
     `cargo build --release --no-default-features` first (no Vulkan SDK needed), then `cargo build --release`.
     Expect the first build to take longer than Linux's 4-5 min (whisper.cpp and Defender scanning).
+    **The default (`vulkan`) build needs a short target folder.** whisper.cpp's Vulkan shader generator is an
+    ExternalProject whose MSBuild tracker files land about 300 characters deep under
+    `target\release\build\whisper-rs-sys-<hash>\out\build\ggml\src\ggml-vulkan\vulkan-shaders-gen-prefix\...`;
+    MSBuild's FileTracker ignores the long-paths setting, so the build stops with `FTK1011` / `MSB8066`. Use
+    `setx CARGO_TARGET_DIR C:\vt` (any short path) for default-feature builds, or clone the repo to a short path.
+    `--no-default-features` builds are not affected.
 16. **Run:** `cargo run --release -- --sw testclips\<clip>.mp4`. FFmpeg DLLs must be on `PATH` (step 8) or next to the exe.
-17. **Tests:** `cargo test --locked --no-default-features` and `cargo test --locked`. Until W1 lands, expect the known Linux-only failures listed in 1.1 #39 and #14.
+17. **Tests:** `cargo test --locked --no-default-features` and `cargo test --locked`. Since W1 both pass on Windows; Linux-only tests are gated (`cfg(target_os = "linux")`) and the crash-hook test is ignored until W4's `VOID_DATA_DIR`. Run-time DLLs (FFmpeg, `rubberband.dll`) must be on `PATH` for test binaries too.
 18. **Claude Code on Windows:** install it per its docs (it needs Git Bash from step 2). It reads the same `CLAUDE.md`; tell it which slice from section 3 to do.
 
 ---
@@ -227,6 +233,23 @@ Each slice keeps Linux byte-identical (cfg gating; pinned command-line tests unc
 **Order and parallelism.** W1 first (everything needs it). W2 right after, so every later PR has a Windows check. W3, W4, W5 are independent of each other. W6 before W7 (W7's GPU proxy path uses D3D11VA). W9 can run any time after W6. W10-W13 are independent polish. W14 last; W15 only on evidence.
 
 **Can be done on Linux:** W0, W2 (authoring), W5's format half, W13, and the drafting of W1's cfg gates. `cargo check --target x86_64-pc-windows-msvc -p void-core -p void-text -p void-render` works from Linux after `rustup target add x86_64-pc-windows-msvc` (pure-Rust crates only; the FFmpeg and whisper build scripts need Windows headers and libclang targeting MSVC, so check the rest on Windows or in CI). **Needs the Windows machine:** W1 (to finish), W3, W4, W6-W12, W14, W15.
+
+### W1 results (branch `windows-w1`)
+
+Done as planned: `.gitattributes`; `audio/build.rs` (`RUBBERBAND_DIR`); `libc` under `cfg(unix)` in `void-media`; `process::command()` (`CREATE_NO_WINDOW`) and `background_command()` (`CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS`) used by every app/engine child; `tools::{ffmpeg, ffprobe, curl}` (exe folder, then `PATH`; `curl` from `System32`); `process_alive` via `OpenProcess`; `free_space` via `GetDiskFreeSpaceExW`; locks via std `File::lock`/`try_lock` (`LockFileEx`; Linux keeps `flock`); file dialogs call rfd directly; `windows_subsystem` in release builds + `process::attach_parent_console()`; Linux-only tests gated. Nothing was needed for `render_node` (it compiles everywhere; only its tests are VAAPI-specific).
+
+Pulled forward because they broke Windows use (decisions in the PR):
+- **`\\?\` paths.** `canonicalize()` on Windows returns verbatim paths (`\\?\C:\...`); they reached `.void` files, the UI and `ffmpeg` arguments, and broke relative media paths (the prefix component never equals `C:`). `void_core::file::canonical()` strips the prefix when the plain path means the same file (dunce's rules, no new dependency); every `canonicalize` that feeds a path onwards uses it, and loading a `.void` on Windows cleans paths an earlier build saved.
+- **Portable `.void` text.** Relative media paths are joined with `/` on every system (Linux output unchanged), and a `\`-separated relative path an early Windows build wrote still resolves on Linux (an extra candidate). RON's pretty printer defaults to `\r\n` on Windows; projects, the queue index and the detection cache now always write `\n`, so a project saved on Windows is what Linux would write. No `VERSION` bump: Linux writes exactly what it wrote.
+- **Reverse renders off by one** (shared code, also Linux): the `ffmpeg` program seeks and times frames from the container's start, the editor from the video stream's. When the video starts later than the audio by more than 3/4 of a frame (6.25 ms at 120 fps), every segment picked frames one early and the first segment lost one ("reversed render has 3008 frames, expected 3009"). `VideoStreamInfo::start_offset` now shifts the seek and `trim` limits; a 0 offset gives the same command line as before.
+
+First Windows numbers (software decode, RX 9070 XT, wgpu Vulkan, a generated 1080p120 H.264 40 Mbit/s clip, 60 fps timeline; `origin/main` built the same session, back to back):
+
+| Bench | `origin/main` | W1 |
+|---|---|---|
+| `--bench-play 20 --bench-start 0` (2 runs) | LATE 0/0, underruns 1/0, UI p95 10.18/10.74 ms | LATE 0/0, underruns 0/0, UI p95 10.31/10.59 ms |
+| `--bench-scrub 8` forward / backward p50 | 67 / 50 ms, UI p95 9.05 ms | 67 / 50 ms, UI p95 8.90 ms |
+| `--bench-play 15 --fps 120` (120 fps timeline) | LATE 0, 104 skipped (display ~116 Hz) | LATE 0, 130 skipped |
 
 ---
 

@@ -101,7 +101,7 @@ pub(super) fn encode_audio_only(
     if (got - seconds).abs() > 0.1 {
         bail!("exported file lasts {got:.3} s, expected {seconds:.3} s");
     }
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = void_media::process::command(void_media::tools::ffmpeg());
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"]).arg(partial).args(["-f", "null", "-"]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     die_with_parent(&mut cmd);
@@ -116,7 +116,7 @@ pub(super) fn encode_audio_only(
 
 /// `ffmpeg` command that encodes the raw f32 stereo mix to a stand-alone audio file.
 fn audio_only_command(s: &ExportSettings, mix: &Path, out: &Path) -> Command {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = void_media::process::command(void_media::tools::ffmpeg());
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
     cmd.args(["-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i"]).arg(mix);
     cmd.args(s.audio_format.encoder_args());

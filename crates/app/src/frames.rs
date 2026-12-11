@@ -428,7 +428,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("void-freeze-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let clip_path = dir.join("src.mp4");
-        let made = std::process::Command::new("ffmpeg")
+        let made = void_media::process::command(void_media::tools::ffmpeg())
             .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=4"])
             .args(["-c:v", "libx264", "-qp", "12", "-pix_fmt", "yuv420p", "-y"])
             .arg(&clip_path)

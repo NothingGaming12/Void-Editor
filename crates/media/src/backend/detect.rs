@@ -337,7 +337,7 @@ pub fn probe_decode(accel: HwAccel) -> Result<(), String> {
 /// through the `ffmpeg` program, the way exports run it.
 pub fn probe_encode(b: Backend, codec: VideoCodec, width: u32, height: u32, timeout: Duration) -> Result<(), String> {
     let be = backend(b);
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::process::command(crate::tools::ffmpeg());
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     cmd.args(be.device_args());
     cmd.args(["-f", "lavfi", "-i"]).arg(format!("color=black:s={width}x{height}:d=0.1"));
@@ -447,7 +447,7 @@ pub fn load_cache(path: &Path, fingerprint: &str) -> Option<Detection> {
 
 /// Write `d` to `path` (atomically: a temporary file, then a rename).
 pub fn save_cache(path: &Path, d: &Detection) {
-    let Ok(text) = ron::ser::to_string_pretty(d, ron::ser::PrettyConfig::default()) else { return };
+    let Ok(text) = ron::ser::to_string_pretty(d, ron::ser::PrettyConfig::default().new_line("\n")) else { return };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

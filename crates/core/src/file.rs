@@ -359,6 +359,11 @@ impl ProjectFile {
         let mut out = vec![];
         if let Some(rel) = self.media.iter().find(|m| m.source == source).and_then(|m| m.relative.as_ref()) {
             out.push(normalize(&dir.join(rel)));
+            // A project saved by an older Windows build wrote `media\a.mp4`.
+            #[cfg(not(windows))]
+            if let Some(s) = rel.to_str().filter(|s| s.contains('\\')) {
+                out.push(normalize(&dir.join(s.replace('\\', "/"))));
+            }
         }
         if let Some(s) = self.project.source(source)
             && !out.contains(&s.path)
@@ -405,7 +410,9 @@ impl From<std::io::Error> for FileError {
 
 /// Serialize to RON (with a short explanatory header).
 pub fn to_string(file: &ProjectFile) -> String {
-    let config = ron::ser::PrettyConfig::new().struct_names(false).indentor("  ".to_string());
+    // `\n` on every system (ron defaults to `\r\n` on Windows): a project
+    // saved on Windows is byte-for-byte what Linux would write.
+    let config = ron::ser::PrettyConfig::new().struct_names(false).indentor("  ".to_string()).new_line("\n");
     let body = ron::ser::to_string_pretty(file, config).expect("project serializes");
     format!("{HEADER}{body}\n")
 }
@@ -486,7 +493,79 @@ pub fn load(path: &Path) -> Result<ProjectFile, FileError> {
 
 /// Read and parse a project file, with the notes of [`from_str_notes`].
 pub fn load_notes(path: &Path) -> Result<(ProjectFile, Vec<String>), FileError> {
-    from_str_notes(&std::fs::read_to_string(path)?)
+    #[allow(unused_mut)]
+    let mut loaded = from_str_notes(&std::fs::read_to_string(path)?)?;
+    // An early Windows build saved `\\?\C:\...` paths: read them as `C:\...`.
+    #[cfg(windows)]
+    {
+        let p = &mut loaded.0.project;
+        if p.sources.iter().any(|s| plain_path(&s.path) != s.path) {
+            for s in p.sources.iter_mut() {
+                s.path = plain_path(&s.path);
+            }
+        }
+        if p.luts.iter().any(|l| plain_path(&l.path) != l.path) {
+            for l in p.luts.iter_mut() {
+                l.path = plain_path(&l.path);
+            }
+        }
+    }
+    Ok(loaded)
+}
+
+/// `path.canonicalize()`, minus Windows' `\\?\` prefix whenever the plain
+/// form names the same file ([`plain_path`]). Use this, never `canonicalize`,
+/// for any path shown, saved in a project, or passed to `ffmpeg`. On other
+/// systems it is exactly `canonicalize`.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(|p| plain_path(&p))
+}
+
+/// Windows: `\\?\C:\a\b` becomes `C:\a\b` and `\\?\UNC\srv\share\x` becomes
+/// `\\srv\share\x`, unless the plain form would mean something else (longer
+/// than `MAX_PATH`, a reserved name such as `NUL`, a trailing dot or space,
+/// characters plain paths forbid). Elsewhere `path` comes back unchanged.
+pub fn plain_path(path: &Path) -> PathBuf {
+    if cfg!(windows)
+        && let Some(s) = path.to_str()
+        && let Some(plain) = plain_windows(s)
+    {
+        return PathBuf::from(plain);
+    }
+    path.to_path_buf()
+}
+
+/// The string half of [`plain_path`] (separate so every system tests it).
+fn plain_windows(s: &str) -> Option<String> {
+    let (plain, rest) = if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        (format!(r"\\{unc}"), unc)
+    } else {
+        let rest = s.strip_prefix(r"\\?\")?;
+        let b = rest.as_bytes();
+        if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+            return None;
+        }
+        (rest.to_string(), &rest[3..])
+    };
+    if plain.len() >= 260 {
+        return None;
+    }
+    let reserved = |name: &str| {
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && stem.as_bytes()[3].is_ascii_digit()
+                && stem.as_bytes()[3] != b'0')
+    };
+    let ok = rest.split('\\').filter(|c| !c.is_empty()).all(|c| {
+        c != "."
+            && c != ".."
+            && !c.ends_with(['.', ' '])
+            && !c.chars().any(|ch| ch < ' ' || "<>:\"/|?*".contains(ch))
+            && !reserved(c)
+    });
+    ok.then_some(plain)
 }
 
 /// Write `bytes` to `path` atomically: a temp file in the same folder is
@@ -541,7 +620,9 @@ fn temp_owner_alive(suffix: &str) -> bool {
     !proc.is_dir() || proc.join(pid.to_string()).exists()
 }
 
-/// `target` relative to `base_dir` (both made absolute lexically).
+/// `target` relative to `base_dir` (both made absolute lexically). Parts are
+/// joined with `/` on every system, so a project saved on Windows opens on
+/// Linux (Windows accepts `/`; Linux output is what it always was).
 pub fn relative_path(base_dir: &Path, target: &Path) -> Option<PathBuf> {
     let abs = |p: &Path| {
         if p.is_absolute() { normalize(p) } else { normalize(&std::env::current_dir().unwrap_or_default().join(p)) }
@@ -553,14 +634,9 @@ pub fn relative_path(base_dir: &Path, target: &Path) -> Option<PathBuf> {
         return None;
     }
     let common = b.iter().zip(&t).take_while(|(x, y)| x == y).count();
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
-    }
-    for c in &t[common..] {
-        out.push(c.as_os_str());
-    }
-    Some(out)
+    let mut parts: Vec<std::borrow::Cow<str>> = vec!["..".into(); b.len() - common];
+    parts.extend(t[common..].iter().map(|c| c.as_os_str().to_string_lossy()));
+    Some(PathBuf::from(parts.join("/")))
 }
 
 /// Resolve `.` and `..` lexically (no filesystem access).
@@ -789,6 +865,56 @@ mod tests {
     }
 
     #[test]
+    fn verbatim_prefixes_are_dropped_only_when_safe() {
+        let p = |s: &str| plain_windows(s);
+        assert_eq!(p(r"\\?\C:\Users\me\clip.mp4").as_deref(), Some(r"C:\Users\me\clip.mp4"));
+        assert_eq!(p(r"\\?\UNC\nas\share\a b.mp4").as_deref(), Some(r"\\nas\share\a b.mp4"));
+        assert_eq!(p(r"C:\already\plain.mp4"), None);
+        assert_eq!(p(r"\\?\C:\x\nul.txt"), None, "reserved name");
+        assert_eq!(p(r"\\?\C:\x\com1"), None);
+        assert_eq!(p(r"\\?\C:\x\com0").as_deref(), Some(r"C:\x\com0"));
+        assert_eq!(p(r"\\?\C:\x\trailing."), None);
+        assert_eq!(p(r"\\?\C:\a/b"), None, "a slash is a literal character in a verbatim path");
+        assert_eq!(p(&format!(r"\\?\C:\{}", "a".repeat(300))), None, "longer than MAX_PATH");
+        assert_eq!(p(r"\\?\Volume{0}\x"), None);
+        // Off Windows the path is never touched.
+        if !cfg!(windows) {
+            assert_eq!(plain_path(Path::new(r"\\?\C:\a")), PathBuf::from(r"\\?\C:\a"));
+        }
+    }
+
+    #[test]
+    fn canonical_paths_are_plain() {
+        let c = canonical(&std::env::temp_dir()).unwrap();
+        assert!(!c.to_string_lossy().starts_with(r"\\?\"), "{c:?}");
+        assert!(c.is_absolute());
+    }
+
+    /// Relative media paths are `/`-separated on every system, and a
+    /// backslash path written by an older Windows build still resolves.
+    #[test]
+    fn relative_media_paths_are_portable() {
+        let mut f = ProjectFile::new(Project::default());
+        let base = if cfg!(windows) { "C:\\u\\proj" } else { "/u/proj" };
+        let clip = Path::new(base).join("media").join("a.mp4");
+        let id = f.project.add_source(crate::project::Source {
+            id: 0,
+            path: clip.clone(),
+            name: "a".into(),
+            duration: crate::Time::ZERO,
+            video: None,
+            audio: vec![],
+            fingerprint: None,
+        });
+        let proj = Path::new(base).join("p.void");
+        f.set_relative_paths(&proj);
+        assert_eq!(f.media[0].relative.as_deref(), Some(Path::new("media/a.mp4")));
+        assert!(to_string(&f).contains("\"media/a.mp4\""));
+        f.media[0].relative = Some(PathBuf::from("media\\a.mp4"));
+        assert!(f.candidates(id, &proj).contains(&clip), "{:?}", f.candidates(id, &proj));
+    }
+
+    #[test]
     fn version_peek() {
         assert_eq!(peek_version("// c\n// d\n(\n  version: 2,\n  project: ()"), Some(2));
         assert_eq!(peek_version("(project: (), version: 2)"), None);
@@ -814,6 +940,13 @@ mod tests {
         write_atomic(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        // The sweep of dead writers' temps needs `/proc` (Windows: W5 of
+        // docs/windows-port.md); elsewhere every temp counts as alive.
+        let names: Vec<_> = if Path::new("/proc").is_dir() {
+            names
+        } else {
+            names.into_iter().filter(|n| n != ".p.void.tmp-4000000000").collect()
+        };
         assert_eq!(names, vec![std::ffi::OsString::from("p.void")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

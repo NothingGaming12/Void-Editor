@@ -678,6 +678,8 @@ mod tests {
         );
         // 0.2 s of 300 Hz = 120 crossings; of 2 kHz = 800. The speech is gone.
         assert!(before_x < 140 && (700..900).contains(&inside_x), "{before_x} {inside_x}");
+        // The mixer's decoders hold the files open; Windows won't delete them until they close.
+        drop(audio);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
