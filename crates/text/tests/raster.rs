@@ -70,7 +70,14 @@ fn margins_are_symmetric_so_the_bitmap_centres_the_text() {
     let outlined = rasterize(&c, CANVAS, 1.0).unwrap();
     let [x0, y0, x1, y1] = ink_bounds(&outlined);
     assert!(x0.abs_diff(outlined.width - 1 - x1) <= 2, "centred horizontally");
-    assert!(y0.abs_diff(outlined.height - 1 - y1) <= 2, "centred vertically");
+    // Vertically the bitmap is centred on the line box, not on the ink, so
+    // where the capitals sit depends on the font's ascent and descent: 20/22
+    // px for JetBrains Mono, 26/18 for Segoe UI (the fallback on a Windows
+    // machine without it, such as the CI runner). Check it with the default
+    // font only.
+    if void_text::has_family(void_core::DEFAULT_FONT) == Some(true) {
+        assert!(y0.abs_diff(outlined.height - 1 - y1) <= 2, "centred vertically");
+    }
     // An offset shadow gets more room but must not unbalance the bitmap: the
     // words stay at the same place relative to the centre.
     c.style.shadow_distance = 20.0;
