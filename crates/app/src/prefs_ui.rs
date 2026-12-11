@@ -1666,7 +1666,7 @@ const DECODER_KEYWORDS: &str =
     "hardware software vaapi nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration";
 #[cfg(windows)]
 const DECODER_KEYWORDS: &str =
-    "hardware software d3d11va dxva direct3d nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration";
+    "hardware software d3d11va dxva direct3d vaapi nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration";
 #[cfg(not(windows))]
 const NVIDIA_HINT: &str = "NVIDIA support (NVDEC decode, NVENC encode) is experimental and untested on real NVIDIA \
                            hardware. Auto never picks it over a working VAAPI. A decoder change applies after a restart.";
