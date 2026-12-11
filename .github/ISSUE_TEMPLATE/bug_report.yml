@@ -1,0 +1,48 @@
+name: Bug report
+description: Something is broken, slow or wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Help > Report a bug** in the app fills most of this in. Check logs and screenshots for personal details before posting. Security problems go through SECURITY.md, not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Preferences > About (version and commit).
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      description: Distribution or Windows version, and the desktop / compositor on Linux.
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Media involved
+      description: Codec, resolution, frame rate and recorder (e.g. OBS H.264 1080p120), if it matters.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log or crash report
+      description: Paste the text from Help > Report a bug, the crash report, or the terminal output.
+      render: text
+    validations:
+      required: true

@@ -31,3 +31,44 @@
 *.swp
 *~
 .DS_Store
+
+# Release builds and packaging output
+/dist
+/vt
+*.pdb
+*.AppImage
+
+# Scratch files, logs and profiling output
+/scratch
+/tmp
+*.tmp
+*.bak
+*.orig
+*.rej
+*.log
+*.partial
+*.partial.*
+*.ppm
+perf.data*
+flamegraph.svg
+core.[0-9]*
+
+# Projects' autosaves, crash reports and generated media
+*.autosave
+/autosave
+/crashes
+*.wav
+*.flac
+*.cube
+
+# Downloaded models
+*.gguf
+ggml-*.bin
+
+# Other tooling and OS files
+.claude/worktrees/
+__pycache__/
+*.pyc
+*.swo
+Thumbs.db
+Desktop.ini
