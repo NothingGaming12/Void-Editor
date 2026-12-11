@@ -14,6 +14,8 @@
 //! void-bench speed <clip> --out DIR                   write speed-*.void (one clip per speed, and a mixed edit)
 //! void-bench timeline <clips...> [image] --out DIR    write timeline-showcase.void and timeline-long.void (timeline look and draw cost)
 //! void-bench all    <files...>
+//! void-bench export-project <file.void> [--out FILE] [--sw]   (--sw: decode on the CPU)
+//! void-bench decode-compare <files...> [--seconds N] [--count N]   hardware vs software frames (0 s: whole file)
 //! ```
 
 // Windows: whisper's Vulkan loader is delay-loaded; a PC without one still runs.
@@ -21,6 +23,7 @@ void_captions::vulkan_delay_load_hook!();
 
 mod captions;
 mod color;
+mod compare;
 mod export;
 mod project;
 mod timeline;
@@ -110,6 +113,13 @@ fn main() -> Result<()> {
         "project-writeloop" => return project::write_loop(&opts.files[0]),
         "project-check" => return project::check(&opts.files[0]),
         "export-project" => {
+            // `--sw`: decode on the CPU (the default is the platform's
+            // hardware decoder, as the editor's Auto; export decodes H.264 on
+            // the CPU either way).
+            if opts.accel == HwAccel::Software {
+                use void_media::backend::{Backend, Choice, configure};
+                configure(Choice::Prefer(Backend::Software), Choice::Auto);
+            }
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-export-project.mp4"));
             return project::export_project(&opts.files[0], &out);
         }
@@ -196,6 +206,7 @@ fn main() -> Result<()> {
             "proxy" => bench_proxy(file)?,
             "mix" => bench_mix(file, opts.count)?,
             "color" => color::bench_color(file, opts.frame, opts.accel, opts.reference.as_deref())?,
+            "decode-compare" => compare::run(file, opts.seconds, opts.count)?,
             "all" => {
                 print_probe(&void_media::probe(file)?);
                 for accel in [HwAccel::platform_default(), HwAccel::Software] {

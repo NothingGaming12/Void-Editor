@@ -184,7 +184,7 @@ fn detect_with_a_hung_probe(p: &Arc<dyn Prober>, hung: &Hung) -> Vec<Status> {
 fn probes_that_fail_crash_or_hang_count_as_unavailable() {
     let (p, hung) = hanging(false);
     let dec = detect_with_a_hung_probe(&p, &hung);
-    assert_eq!(dec[0], Status { backend: Backend::Vaapi, ok: true, detail: String::new() });
+    assert_eq!(dec[0], Status { backend: Backend::Vaapi, ok: true, detail: String::new(), codecs: vec![] });
     assert!(!dec[1].ok && dec[1].detail.starts_with("timed out"), "{dec:?}");
     drop(hung);
 
@@ -325,8 +325,18 @@ fn the_global_selection_follows_choice_and_detection() {
     let det = |vaapi: bool, nvidia: bool| Detection {
         fingerprint: String::new(),
         decode: vec![
-            Status { backend: Backend::Vaapi, ok: vaapi, detail: if vaapi { "" } else { "no VA" }.into() },
-            Status { backend: Backend::Nvidia, ok: nvidia, detail: if nvidia { "" } else { "no CUDA" }.into() },
+            Status {
+                backend: Backend::Vaapi,
+                ok: vaapi,
+                detail: if vaapi { "" } else { "no VA" }.into(),
+                codecs: vec![],
+            },
+            Status {
+                backend: Backend::Nvidia,
+                ok: nvidia,
+                detail: if nvidia { "" } else { "no CUDA" }.into(),
+                codecs: vec![],
+            },
         ],
         encode: [Backend::Vaapi, Backend::Nvidia, Backend::Software]
             .into_iter()
@@ -338,6 +348,7 @@ fn the_global_selection_follows_choice_and_detection() {
                         Backend::Vaapi => vaapi,
                         Backend::Nvidia => nvidia,
                         Backend::Software => true,
+                        Backend::D3d11va => false,
                     },
                     detail: "no".into(),
                 })
@@ -574,5 +585,370 @@ fn vaapi_decodes_where_there_is_a_render_node() {
         assert!(r.is_err());
     } else {
         eprintln!("VAAPI decode probe: {r:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// D3D11VA (Windows). The selection and fallback rules are pure and tested on
+// every machine with Windows' backend list; the real decode tests need
+// Windows, the `ffmpeg` program and a GPU with D3D11VA, and skip otherwise.
+
+const WINDOWS: &[Backend] = &[Backend::D3d11va, Backend::Nvidia];
+
+#[test]
+fn windows_auto_prefers_d3d11va_then_nvidia_then_software() {
+    use Backend::*;
+    assert_eq!(order(Choice::Auto, WINDOWS, true), vec![D3d11va, Nvidia, Software]);
+    let r = resolve(Choice::Auto, WINDOWS, true, "decoding", works_only(&[D3d11va, Nvidia])).unwrap();
+    assert_eq!((r.backend, r.fallback), (D3d11va, None));
+    let r = resolve(Choice::Auto, WINDOWS, true, "decoding", works_only(&[Nvidia])).unwrap();
+    assert_eq!((r.backend, r.fallback), (Nvidia, None));
+    let r = resolve(Choice::Auto, WINDOWS, true, "decoding", works_only(&[])).unwrap();
+    assert_eq!((r.backend, r.fallback), (Software, None));
+    // Software chosen: never hardware.
+    let r = resolve(Choice::Prefer(Software), WINDOWS, true, "decoding", works_only(&[D3d11va])).unwrap();
+    assert_eq!(r.backend, Software);
+    // D3D11VA chosen but broken: the next one, with a message.
+    let r = resolve(Choice::Prefer(D3d11va), WINDOWS, true, "decoding", works_only(&[])).unwrap();
+    assert_eq!(r.backend, Software);
+    assert_eq!(r.fallback.as_deref(), Some("D3D11VA decoding unavailable (d3d11va broken); using software"));
+    // A Linux setting on Windows (or the reverse) is skipped without probing.
+    let r = resolve(Choice::Prefer(Vaapi), WINDOWS, true, "decoding", works_only(&[D3d11va])).unwrap();
+    assert_eq!(r.backend, D3d11va);
+    let r = resolve(Choice::Prefer(D3d11va), LINUX, true, "decoding", works_only(&[Vaapi])).unwrap();
+    assert_eq!(r.backend, Vaapi);
+}
+
+#[test]
+fn d3d11va_decodes_only_and_each_menu_lists_what_can_do_its_job() {
+    use Backend::*;
+    assert!(!D3d11va.encodes() && Vaapi.encodes() && Nvidia.encodes() && Software.encodes());
+    assert!(!Backend::encoders().contains(&D3d11va));
+    assert!(Backend::encoders().iter().all(|b| Backend::hardware().contains(b)));
+    let p = |c: Vec<Choice>| c.iter().map(|c| c.id()).collect::<Vec<_>>().join(" ");
+    assert_eq!(p(Choice::options_for(WINDOWS, true)), "auto d3d11va nvidia software");
+    assert_eq!(p(Choice::options_for(WINDOWS, false)), "auto nvidia software");
+    // Linux menus are what they were (Choice::ALL before D3D11VA).
+    assert_eq!(p(Choice::options_for(LINUX, true)), "auto vaapi nvidia software");
+    assert_eq!(p(Choice::options_for(LINUX, false)), "auto vaapi nvidia software");
+    assert_eq!(Choice::parse("D3D11VA"), Choice::Prefer(D3d11va));
+    assert_eq!(Choice::parse("d3d11"), Choice::Prefer(D3d11va));
+    assert_eq!(Choice::Prefer(D3d11va).label(), "D3D11VA");
+    // Never an encoder, so an encoder choice of it is skipped (Windows has
+    // no hardware encoder before AMF): software, with a message.
+    let r = resolve(Choice::Prefer(D3d11va), &[Nvidia], true, "encoding", works_only(&[])).unwrap();
+    assert_eq!(r.backend, Software);
+}
+
+fn d3d11va_status(ok: bool, codecs: Vec<DecodeCodec>) -> Status {
+    Status { backend: Backend::D3d11va, ok, detail: if ok { "" } else { "no device" }.into(), codecs }
+}
+
+#[test]
+fn per_codec_decode_support_decides_which_files_use_the_gpu() {
+    use DecodeCodec::*;
+    let d = Detection {
+        fingerprint: String::new(),
+        decode: vec![
+            d3d11va_status(true, vec![H264, Hevc]),
+            Status { backend: Backend::Nvidia, ok: true, detail: String::new(), codecs: vec![] },
+        ],
+        encode: vec![],
+        encode_done: true,
+    };
+    assert!(d.decodes_codec(Backend::D3d11va, H264) && d.decodes_codec(Backend::D3d11va, Hevc));
+    assert!(!d.decodes_codec(Backend::D3d11va, Av1) && !d.decodes_codec(Backend::D3d11va, Vp9));
+    // No per-codec probe (VAAPI, NVDEC): tried on every codec, as before.
+    assert!(DecodeCodec::ALL.iter().all(|c| d.decodes_codec(Backend::Nvidia, *c)));
+    assert!(DecodeCodec::ALL.iter().all(|c| d.decodes_codec(Backend::Software, *c)));
+    // Not detected, or not working: nothing.
+    assert!(!d.decodes_codec(Backend::Vaapi, H264));
+    let broken = Detection { decode: vec![d3d11va_status(false, vec![])], ..d.clone() };
+    assert!(!broken.decodes_codec(Backend::D3d11va, H264));
+    assert_eq!(DecodeCodec::of(ffmpeg_next::codec::Id::HEVC), Some(Hevc));
+    assert_eq!(DecodeCodec::of(ffmpeg_next::codec::Id::PRORES), None);
+}
+
+/// Statuses without codecs serialize as before, so a Linux detection cache
+/// written by this build is byte for byte what the previous one wrote, and
+/// old caches load.
+#[test]
+fn the_codec_list_is_left_out_when_empty() {
+    let s = Status { backend: Backend::Vaapi, ok: true, detail: String::new(), codecs: vec![] };
+    let text = ron::to_string(&s).unwrap();
+    assert_eq!(text, r#"(backend:Vaapi,ok:true,detail:"")"#);
+    assert_eq!(ron::from_str::<Status>(&text).unwrap(), s);
+    let s = d3d11va_status(true, vec![DecodeCodec::H264, DecodeCodec::Av1]);
+    assert_eq!(ron::from_str::<Status>(&ron::to_string(&s).unwrap()).unwrap(), s);
+}
+
+/// A prober that reports codecs for the first hardware backend.
+struct PerCodec;
+
+impl Prober for PerCodec {
+    fn decode(&self, _: Backend) -> Result<(), String> {
+        Ok(())
+    }
+    fn decode_codecs(&self, b: Backend) -> Result<Vec<DecodeCodec>, String> {
+        if b == Backend::hardware()[0] { Ok(vec![DecodeCodec::H264, DecodeCodec::Vp9]) } else { Err("none".into()) }
+    }
+    fn encode(&self, _: Backend, _: VideoCodec) -> Result<(), String> {
+        Ok(())
+    }
+    fn fingerprint(&self) -> String {
+        "per-codec".into()
+    }
+}
+
+#[test]
+fn detection_records_the_codecs_each_probe_found() {
+    if Backend::hardware().is_empty() {
+        return;
+    }
+    let p: Arc<dyn Prober> = Arc::new(PerCodec);
+    let dec = detect_decode(&p, STUCK);
+    assert_eq!(dec[0].codecs, vec![DecodeCodec::H264, DecodeCodec::Vp9]);
+    assert!(dec[0].ok);
+    assert!(dec[1..].iter().all(|s| !s.ok && s.codecs.is_empty()));
+}
+
+#[test]
+#[cfg(windows)]
+fn the_windows_selection_follows_choice_and_detection() {
+    let _g = global();
+    let det = |d3d: bool, nvidia: bool| Detection {
+        fingerprint: String::new(),
+        decode: vec![
+            d3d11va_status(d3d, if d3d { DecodeCodec::ALL.to_vec() } else { vec![] }),
+            Status { backend: Backend::Nvidia, ok: nvidia, detail: "no CUDA".into(), codecs: vec![] },
+        ],
+        encode: [Backend::Nvidia, Backend::Software]
+            .into_iter()
+            .flat_map(|b| {
+                VideoCodec::ALL.into_iter().map(move |codec| EncodeStatus {
+                    backend: b,
+                    codec,
+                    ok: b == Backend::Software || nvidia,
+                    detail: "no".into(),
+                })
+            })
+            .collect(),
+        encode_done: true,
+    };
+    // No detection (tests, benches): D3D11VA, the platform default.
+    set_detection(None);
+    configure(Choice::Auto, Choice::Auto);
+    assert_eq!(decode_accel(), HwAccel::D3d11va);
+    assert_eq!(cli_decode_backend(), Backend::Software, "the ffmpeg program decodes on the CPU");
+    assert_eq!(intra_encoder(), None);
+
+    set_detection(Some(det(true, false)));
+    assert_eq!(decode_backend().backend, Backend::D3d11va);
+    assert_eq!(expected_encoder(VideoCodec::H264, true).unwrap().backend, Backend::Software);
+    assert!(detection().unwrap().summary().starts_with("D3D11VA decode yes (H.264 HEVC AV1 VP9); NVIDIA decode no"));
+
+    set_detection(Some(det(false, true)));
+    configure(Choice::Prefer(Backend::D3d11va), Choice::Auto);
+    let r = decode_backend();
+    assert_eq!(r.backend, Backend::Nvidia);
+    assert_eq!(r.fallback.as_deref(), Some("D3D11VA decoding unavailable (no device); using NVIDIA"));
+
+    configure(Choice::Prefer(Backend::Software), Choice::Auto);
+    set_detection(Some(det(true, true)));
+    assert_eq!(decode_accel(), HwAccel::Software);
+    configure(Choice::Auto, Choice::Auto);
+    set_detection(None);
+}
+
+/// Unpacked Y, U, V of a 4:2:0 frame, NV12 or planar.
+#[cfg(windows)]
+fn yuv(f: &crate::VideoFrame) -> [Vec<u8>; 3] {
+    let (w, h) = (f.width as usize, f.height as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let rows = |(d, s): &(Vec<u8>, usize), width: usize, height: usize| -> Vec<u8> {
+        (0..height).flat_map(|y| d[y * s..y * s + width].to_vec()).collect()
+    };
+    match f.layout {
+        void_core::PixelLayout::Nv12 => {
+            let uv = rows(&f.planes[1], cw * 2, ch);
+            [
+                rows(&f.planes[0], w, h),
+                uv.iter().step_by(2).copied().collect(),
+                uv.iter().skip(1).step_by(2).copied().collect(),
+            ]
+        }
+        _ => [rows(&f.planes[0], w, h), rows(&f.planes[1], cw, ch), rows(&f.planes[2], cw, ch)],
+    }
+}
+
+/// A short clip made by the `ffmpeg` program with `args` (encoder and pixel
+/// format), or `None` when that fails (no ffmpeg, or no such encoder).
+#[cfg(windows)]
+fn clip_with(name: &str, size: &str, args: &[&str]) -> Option<std::path::PathBuf> {
+    let path = std::env::temp_dir().join(format!("void-d3d11va-{}-{name}.mp4", std::process::id()));
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=s={size}:r=30:d=3"))
+        .args(args)
+        .arg(&path)
+        .status()
+        .is_ok_and(|s| s.success());
+    ok.then_some(path)
+}
+
+/// Whether this machine decodes with D3D11VA at all (else the test skips).
+#[cfg(windows)]
+fn d3d11va_here() -> bool {
+    match probe_decode(HwAccel::D3d11va) {
+        Ok(()) => true,
+        Err(why) => {
+            eprintln!("skipped: no D3D11VA decoding here ({why})");
+            false
+        }
+    }
+}
+
+/// Every frame of `clip` through D3D11VA equals software's: same count,
+/// same timestamps, same samples, same colour; seeks too, including after
+/// the end of the stream. Returns the decoder's final accel.
+#[cfg(windows)]
+fn assert_matches_software(clip: &std::path::Path) -> HwAccel {
+    let mut hw = crate::VideoDecoder::open(clip, HwAccel::D3d11va).unwrap();
+    let mut sw = crate::VideoDecoder::open(clip, HwAccel::Software).unwrap();
+    let mut n = 0;
+    loop {
+        let a = hw.next_frame().unwrap().map(|f| hw.take_frame(f).unwrap());
+        let b = sw.next_frame().unwrap().map(|f| sw.take_frame(f).unwrap());
+        match (a, b) {
+            (None, None) => break,
+            (Some(a), Some(b)) => {
+                assert_eq!(a.time, b.time, "frame {n}");
+                assert_eq!(a.color, b.color, "frame {n}");
+                assert!(yuv(&a) == yuv(&b), "frame {n} differs");
+                n += 1;
+            }
+            _ => panic!("frame {n}: one decoder ended first"),
+        }
+    }
+    assert!(n > 60, "{n} frames");
+    // After the end of the stream, then forwards and backwards.
+    for s in [1.5, 0.4, 2.9, 0.0, 1.0] {
+        let t = void_core::Time::from_seconds(s);
+        let a = hw.seek_exact(t).unwrap().map(|f| hw.take_frame(f).unwrap()).unwrap();
+        let b = sw.seek_exact(t).unwrap().map(|f| sw.take_frame(f).unwrap()).unwrap();
+        assert_eq!(a.time, b.time, "seek to {s}");
+        assert!(yuv(&a) == yuv(&b), "seek to {s}: frames differ");
+    }
+    hw.accel()
+}
+
+#[test]
+#[cfg(windows)]
+fn d3d11va_frames_equal_software_frames() {
+    let _g = global();
+    if !d3d11va_here() {
+        return;
+    }
+    set_detection(None);
+    let _ = take_notices();
+    // 8-bit H.264 with B-frames, a size that isn't a multiple of 16.
+    let Some(h264) = clip_with("h264", "1278x718", &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "3"]) else {
+        eprintln!("skipped: no ffmpeg with libx264");
+        return;
+    };
+    assert_eq!(assert_matches_software(&h264), HwAccel::D3d11va);
+    // 10-bit HEVC (P010 from the GPU, yuv420p10 from software).
+    if let Some(hevc10) = clip_with(
+        "hevc10",
+        "640x360",
+        &["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"],
+    ) {
+        if crate::backend::detect::probe_decode_codecs(HwAccel::D3d11va).is_ok_and(|c| c.contains(&DecodeCodec::Hevc)) {
+            let accel = assert_matches_software(&hevc10);
+            eprintln!("10-bit HEVC decoded with {accel:?}");
+        }
+        let _ = std::fs::remove_file(hevc10);
+    }
+    assert!(take_notices().is_empty(), "no failures to report");
+    let _ = std::fs::remove_file(h264);
+}
+
+/// A stream the GPU can't decode (H.264 4:4:4) falls back to software with
+/// every thread, quietly (logged, no status-bar notice), frames intact.
+#[test]
+#[cfg(windows)]
+fn unsupported_streams_fall_back_to_software_quietly() {
+    let _g = global();
+    if !d3d11va_here() {
+        return;
+    }
+    set_detection(None);
+    let _ = take_notices();
+    let Some(clip) = clip_with("h264-444", "320x180", &["-c:v", "libx264", "-pix_fmt", "yuv444p"]) else {
+        eprintln!("skipped: no ffmpeg with libx264");
+        return;
+    };
+    let mut dec = crate::VideoDecoder::open(&clip, HwAccel::D3d11va).unwrap();
+    let mut sw = crate::VideoDecoder::open(&clip, HwAccel::Software).unwrap();
+    for i in 0..40 {
+        let a = dec.next_frame().unwrap().unwrap();
+        let b = sw.next_frame().unwrap().unwrap();
+        assert_eq!(a.pts, b.pts, "frame {i}");
+        assert_eq!(dec.download().unwrap().data(0), sw.download().unwrap().data(0), "frame {i}");
+    }
+    assert_eq!(dec.accel(), HwAccel::Software);
+    assert!(take_notices().is_empty(), "an unsupported stream is not a failure");
+    let _ = std::fs::remove_file(clip);
+}
+
+/// A codec the detection says this GPU doesn't decode opens in software
+/// straight away; one it does opens on the GPU.
+#[test]
+#[cfg(windows)]
+fn the_detection_decides_per_codec_at_open() {
+    let _g = global();
+    if !d3d11va_here() {
+        return;
+    }
+    let Some(clip) = clip_with("h264-gate", "320x180", &["-c:v", "libx264", "-pix_fmt", "yuv420p"]) else {
+        eprintln!("skipped: no ffmpeg with libx264");
+        return;
+    };
+    let with = |codecs: Vec<DecodeCodec>| Detection {
+        fingerprint: String::new(),
+        decode: vec![d3d11va_status(true, codecs)],
+        encode: vec![],
+        encode_done: true,
+    };
+    set_detection(Some(with(vec![DecodeCodec::Hevc])));
+    assert_eq!(crate::VideoDecoder::open(&clip, HwAccel::D3d11va).unwrap().accel(), HwAccel::Software);
+    set_detection(Some(with(vec![DecodeCodec::H264])));
+    assert_eq!(crate::VideoDecoder::open(&clip, HwAccel::D3d11va).unwrap().accel(), HwAccel::D3d11va);
+    set_detection(None);
+    // Images and other codecs without D3D11VA support never get a device.
+    let png = std::env::temp_dir().join(format!("void-d3d11va-{}.png", std::process::id()));
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x64:d=1", "-frames:v", "1"])
+        .arg(&png)
+        .status()
+        .is_ok_and(|s| s.success());
+    if made {
+        assert_eq!(crate::VideoDecoder::open(&png, HwAccel::D3d11va).unwrap().accel(), HwAccel::Software);
+        let _ = std::fs::remove_file(png);
+    }
+    let _ = std::fs::remove_file(clip);
+}
+
+/// The real probe on this machine names the codecs it found.
+#[test]
+#[cfg(windows)]
+fn the_d3d11va_probe_lists_codecs() {
+    let _g = global();
+    match probe_decode_codecs(HwAccel::D3d11va) {
+        Ok(codecs) => {
+            eprintln!("D3D11VA decodes {codecs:?}");
+            assert!(!codecs.is_empty());
+        }
+        Err(why) => eprintln!("D3D11VA unavailable here: {why}"),
     }
 }

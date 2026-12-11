@@ -333,13 +333,7 @@ pub const ITEMS: &[Item] = &[
         "queue render window",
     ),
     // Hardware acceleration
-    restart(row(
-        S::Hardware,
-        "decoder",
-        "Video decoding",
-        "Auto uses VAAPI, else NVIDIA, else software, and measures hardware against software per source",
-        "hardware software vaapi nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration",
-    )),
+    restart(row(S::Hardware, "decoder", "Video decoding", DECODER_HELP, DECODER_KEYWORDS)),
     row(
         S::Hardware,
         "export_encoder",
@@ -1331,7 +1325,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "decoder" => {
-            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.decoder) {
+            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.decoder, true) {
                 change(app, &ctx, |s| s.decoder = v);
             }
         }
@@ -1462,7 +1456,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "export_encoder" => {
-            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.export_encoder) {
+            if let Some(v) = backend_choice(&app.opener, ui, theme, &s.export_encoder, false) {
                 change(app, &ctx, |s| s.export_encoder = v);
             }
         }
@@ -1660,14 +1654,41 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
     }
 }
 
+/// The decoding row's help and search words: the platform's Auto order.
+#[cfg(not(windows))]
+const DECODER_HELP: &str =
+    "Auto uses VAAPI, else NVIDIA, else software, and measures hardware against software per source";
+#[cfg(windows)]
+const DECODER_HELP: &str =
+    "Auto uses D3D11VA, else NVIDIA, else software, and measures hardware against software per source";
+#[cfg(not(windows))]
+const DECODER_KEYWORDS: &str =
+    "hardware software vaapi nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration";
+#[cfg(windows)]
+const DECODER_KEYWORDS: &str =
+    "hardware software d3d11va dxva direct3d nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration";
+#[cfg(not(windows))]
+const NVIDIA_HINT: &str = "NVIDIA support (NVDEC decode, NVENC encode) is experimental and untested on real NVIDIA \
+                           hardware. Auto never picks it over a working VAAPI. A decoder change applies after a restart.";
+#[cfg(windows)]
+const NVIDIA_HINT: &str = "NVIDIA support (NVDEC decode, NVENC encode) is experimental and untested on real NVIDIA \
+                           hardware. Auto decodes with D3D11VA first. A decoder change applies after a restart.";
+
 /// Auto / VAAPI / NVIDIA (experimental) / Software for decoding or
-/// encoding, with the experimental warning and a bug-report button when
-/// NVIDIA is picked. Returns the new settings value when changed.
-fn backend_choice(opener: &crate::opener::Opener, ui: &mut egui::Ui, theme: &Theme, current: &str) -> Option<String> {
+/// encoding (Windows: Auto / D3D11VA / NVIDIA / Software for decoding), with
+/// the experimental warning and a bug-report button when NVIDIA is picked.
+/// Returns the new settings value when changed.
+fn backend_choice(
+    opener: &crate::opener::Opener,
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    current: &str,
+    decode: bool,
+) -> Option<String> {
     use void_media::backend::{Backend, Choice, EXPERIMENTAL_NOTE};
     let r = &theme.roles;
     let mut v = Choice::parse(current);
-    let options: Vec<(Choice, &str)> = Choice::ALL.iter().map(|c| (*c, c.label())).collect();
+    let options: Vec<(Choice, &str)> = Choice::options(decode).into_iter().map(|c| (c, c.label())).collect();
     let changed = ui
         .vertical(|ui| {
             let changed = crate::widgets::segmented(ui, theme, &mut v, &options);
@@ -1701,11 +1722,20 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             for b in Backend::hardware().iter().copied().chain([Backend::Software]) {
                 ui.horizontal(|ui| {
                     crate::widgets::row_label(ui, b.label(), r.text_hint);
+                    let codecs: Vec<&str> = d
+                        .decode
+                        .iter()
+                        .find(|s| s.backend == b)
+                        .map(|s| s.codecs.iter().map(|c| c.label()).collect())
+                        .unwrap_or_default();
                     let decode = match d.decode_result(b) {
-                        Ok(()) => "decode yes".to_string(),
+                        Ok(()) if codecs.is_empty() => "decode yes".to_string(),
+                        Ok(()) => format!("decode {}", codecs.join(", ")),
                         Err(why) => format!("decode no: {why}"),
                     };
-                    let encode = if !d.encode_done {
+                    let encode = if !b.encodes() {
+                        "no encoder".to_string()
+                    } else if !d.encode_done {
                         "encode: checking…".to_string()
                     } else {
                         let ok: Vec<&str> = VideoCodec::ALL
@@ -1764,12 +1794,7 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
     });
-    crate::widgets::hint(
-        ui,
-        theme,
-        "NVIDIA support (NVDEC decode, NVENC encode) is experimental and untested on real NVIDIA hardware. \
-         Auto never picks it over a working VAAPI. A decoder change applies after a restart.",
-    );
+    crate::widgets::hint(ui, theme, NVIDIA_HINT);
 }
 
 /// Captions > Models: every model with its size, Download / Delete.

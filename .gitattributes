@@ -8,3 +8,7 @@
 *.ppm binary
 *.mp4 binary
 *.wav binary
+*.h264 binary
+*.hevc binary
+*.av1 binary
+*.vp9 binary
