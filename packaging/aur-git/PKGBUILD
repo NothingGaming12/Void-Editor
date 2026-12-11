@@ -1,0 +1,79 @@
+# Maintainer: NothingGaming12 <https://github.com/NothingGaming12>
+#
+# Development build from the latest main. See ../aur/PKGBUILD for releases.
+
+pkgname=void-editor-git
+_pkgname=void-editor
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Fast, native video editor built for smooth scrubbing and playback'
+arch=('x86_64')
+url='https://github.com/NothingGaming12/Void-Editor'
+license=('GPL-3.0-or-later')
+depends=(
+  'alsa-lib' 'curl' 'ffmpeg' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'libstdc++' 'libva'
+  'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'rubberband' 'vulkan-icd-loader' 'wayland'
+)
+makedepends=('cargo' 'clang' 'cmake' 'git' 'glslang' 'pkgconf' 'shaderc' 'spirv-headers' 'vulkan-headers')
+optdepends=(
+  'espeak-ng: text to speech'
+  'vulkan-driver: GPU rendering and auto captions'
+  'libva-driver: hardware video decoding and encoding'
+  'xdg-desktop-portal: native file dialogs'
+  'zenity: file dialogs without a portal'
+  'kdialog: file dialogs without a portal'
+)
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+# makepkg's LTO flags make the C and C++ objects unlinkable by Rust.
+options=('!lto')
+source=("$_pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_pkgname"
+  # The last release tag plus commits since it; Cargo.toml's version before the first tag.
+  local tag
+  if tag=$(git describe --long --tags --match 'v*' 2>/dev/null); then
+    sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' <<<"$tag"
+  else
+    printf '%s.r%s.g%s\n' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)" \
+      "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+# whisper.cpp picks CPU instructions from the build machine (or none at all
+# under SOURCE_DATE_EPOCH). Fix them at x86-64-v3 instead.
+_whisper_env() {
+  export GGML_NATIVE=OFF GGML_SSE42=ON GGML_AVX=ON GGML_AVX2=ON GGML_BMI2=ON GGML_FMA=ON GGML_F16C=ON
+  export CARGO_TARGET_DIR=target
+}
+
+prepare() {
+  cd "$_pkgname"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_pkgname"
+  _whisper_env
+  cargo build --frozen --release -p void-editor
+}
+
+check() {
+  cd "$_pkgname"
+  _whisper_env
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$_pkgname"
+  install -Dm755 target/release/void-editor "$pkgdir/usr/bin/void-editor"
+  install -Dm644 packaging/linux/void-editor.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 packaging/linux/io.github.nothinggaming12.voideditor.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+  local n
+  for n in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "assets/logo/png/void-editor-$n.png" "$pkgdir/usr/share/icons/hicolor/${n}x$n/apps/void-editor.png"
+  done
+  install -Dm644 LICENSE THIRD-PARTY-LICENSES.md -t "$pkgdir/usr/share/licenses/$pkgname"
+}
