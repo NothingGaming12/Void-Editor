@@ -42,3 +42,136 @@ jobs:
 
       - name: Test
         run: cargo test --locked --no-default-features
+
+  # Windows (docs/windows-port.md, section 4). Non-blocking until the Windows
+  # port's process work (W3) is in; then the owner can make it required.
+  windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # The same shared GPL FFmpeg 9.1 build as the development machine.
+      FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.7z
+      # Pin it from the first run's log ("FFmpeg archive SHA-256"); empty only
+      # warns.
+      FFMPEG_SHA256: ""
+      FFMPEG_DIR: C:\ffmpeg
+      VULKAN_SDK_VERSION: 1.4.363.0
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # lib.exe (FFmpeg import libraries), rc.exe (the exe's icon) and dumpbin.
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      # Short target folder and whisper.cpp's pinned CPU flags, from the same
+      # script the release zip uses.
+      - name: Build environment
+        run: |
+          . ./scripts/windows-env.ps1
+          foreach ($k in @('CARGO_TARGET_DIR') + @($VoidWhisperFlags.Keys)) {
+            "$k=$([Environment]::GetEnvironmentVariable($k))" | Add-Content $env:GITHUB_ENV
+          }
+          "RUBBERBAND_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" | Add-Content $env:GITHUB_ENV
+          "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin" | Add-Content $env:GITHUB_PATH
+          "C:\ffmpeg\bin" | Add-Content $env:GITHUB_PATH
+          "vcpkg_commit=$(git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD)" | Add-Content $env:GITHUB_OUTPUT
+        id: buildenv
+
+      - name: Cache FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\ffmpeg
+          key: ffmpeg-${{ env.FFMPEG_URL }}-${{ env.FFMPEG_SHA256 }}
+
+      - name: Install FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: |
+          $archive = "$env:RUNNER_TEMP\ffmpeg.7z"
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "FFmpeg archive SHA-256: $hash"
+          if ($env:FFMPEG_SHA256) {
+            if ($hash -ne $env:FFMPEG_SHA256.ToLowerInvariant()) { throw "FFmpeg archive hash mismatch" }
+          } else {
+            Write-Host "::warning::FFMPEG_SHA256 is not pinned; this run's archive hash is $hash"
+          }
+          7z x $archive "-o$env:RUNNER_TEMP\ffmpeg" -y | Out-Null
+          $root = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1
+          Move-Item $root.FullName C:\ffmpeg
+          # MSVC needs .lib import libraries; make them from the .def files
+          # when the archive only has MinGW's .dll.a.
+          foreach ($def in Get-ChildItem C:\ffmpeg\lib -Filter *.def) {
+            $lib = Join-Path C:\ffmpeg\lib (($def.BaseName -replace '-\d+$', '') + '.lib')
+            if (-not (Test-Path $lib)) { lib /nologo /def:$($def.FullName) /machine:x64 /out:$lib }
+          }
+          Get-ChildItem C:\ffmpeg\lib -Filter *.lib | ForEach-Object Name
+
+      - name: Cache vcpkg packages
+        id: vcpkg-cache
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: vcpkg-rubberband-${{ steps.buildenv.outputs.vcpkg_commit }}
+
+      - name: Install Rubber Band
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install rubberband:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg failed" }
+
+      # The Vulkan SDK builds whisper.cpp's Vulkan backend (default features);
+      # the runtime puts vulkan-1.dll in System32, which the test binaries
+      # import (the runner has no GPU driver to provide it).
+      - uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: ${{ env.VULKAN_SDK_VERSION }}
+          install_runtime: true
+          cache: true
+          stripdown: true
+
+      - name: Tool versions
+        run: |
+          rustc -vV
+          cmake --version
+          & "$env:LIBCLANG_PATH\clang.exe" --version
+          ffmpeg -hide_banner -version | Select-Object -First 1
+          Write-Host "VULKAN_SDK=$env:VULKAN_SDK CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
+          Write-Host "vulkan-1.dll in System32: $(Test-Path C:\Windows\System32\vulkan-1.dll)"
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            ~\.cargo\git\db
+            C:\vt
+          key: win-cargo-${{ hashFiles('Cargo.lock', 'scripts/windows-env.ps1', 'rust-toolchain*') }}
+          restore-keys: win-cargo-
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy (default features, Vulkan)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Clippy (no default features)
+        run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
+
+      - name: Test (default features, Vulkan)
+        run: cargo test --locked
+
+      - name: Test (no default features)
+        run: cargo test --locked --no-default-features
