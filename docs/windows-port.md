@@ -261,7 +261,7 @@ First Windows numbers (software decode, RX 9070 XT, wgpu Vulkan, a generated 108
 Done: the Windows CI job (section 4, with the changes below), the exe icon and version information, the portable zip, whisper.cpp's CPU flags on MSVC, and live caption progress (shared code).
 
 - **whisper.cpp on MSVC was unoptimised and had no AVX.** Two causes: with `GGML_NATIVE` on, ggml's MSVC branch runs `FindSIMD.cmake`, which set nothing here (`GGML_AVX2:BOOL=OFF` in the cache); and cmake-rs replaces `CMAKE_<LANG>_FLAGS_RELEASE` for MSVC with its own flags (`-nologo -MD -Brepro`), dropping CMake's `/O2 /Ob2 /DNDEBUG` (the Release configuration's `<Optimization>` was empty). `scripts/windows-env.ps1` pins the same `GGML_*` list as the Linux packages (x86-64-v3: AVX2 minimum) and sets both flag variables, which cmake-rs then leaves alone. Same mechanism as Linux (environment variables read by whisper-rs-sys), set by the package script and CI rather than `.cargo/config.toml`, whose `[env]` would change Linux builds too. whisper-rs-sys does not rebuild when they change: the package script keeps a stamp in the target folder and cleans `whisper-rs-sys` when it differs.
-- **Default features everywhere on Windows**: the zip, the release build and CI use Vulkan. The exe imports `vulkan-1.dll`, so it needs a graphics driver with Vulkan to start (all current AMD, NVIDIA and Intel drivers have it); CI installs the Vulkan runtime for the same reason.
+- **Default features everywhere on Windows**: the zip, the release build and CI use Vulkan. The exe imported `vulkan-1.dll`, so it needed a graphics driver with Vulkan to start; since W3 it delay-loads it and starts without one (see W3 results). CI installs the Vulkan runtime because the test binaries still import it normally.
 - **Icon**: `winresource` (MIT; uses toml and version_check, both already in the lock file), a Windows-host build dependency, writes the resource script itself and fills FileVersion/ProductVersion from the package version. `embed-resource` needs a hand-written `.rc` and more dependencies. A missing `rc.exe` only warns; the package script refuses an exe without version information.
 - **Zip**: `scripts/package-windows.ps1 [-Verify]`. DLLs are found by walking `dumpbin /dependents` from the shipped programs through the FFmpeg and vcpkg `bin` folders, so nothing is listed by hand; the MSVC C++ runtime is copied app-local from Visual Studio's `VC\Redist`.
 
@@ -273,6 +273,24 @@ Captions on a 6:32 speech clip (Windows SAPI voice, `void-bench captions-run <cl
 | CPU, pinned flags (`--no-default-features`) | 66 s (5.9x) | 205 s (1.9x) |
 | CPU, pinned flags, Vulkan build with `--cpu` | 65 s | |
 | GPU, Vulkan (default features) | 7.5 s (52x) | 6.8 s (58x) |
+
+### W3 results (branch `windows-w3`)
+
+One branch for W3, W4, the path and model parts of W5 and W11, W2's leftover bench helpers and a delay-loaded Vulkan loader (decisions in the PR).
+
+- **Job Object on the children, not the editor.** `process::spawn_tied` (every ffmpeg and curl child) assigns the child to a kill-on-close job right after spawning it. Putting the editor itself in the job, as 1.3 proposed, would also catch the browser or Explorer that `ShellExecuteW` starts. Suspension uses `NtSuspendProcess`; a suspended child is still killed with the job. Background threads use `THREAD_MODE_BACKGROUND_BEGIN`.
+- **pid reuse**: the export in-progress registry writes `<pid>.<creation time>` on Windows; Linux keeps bare pids (no Linux change; its `/proc` start time is still open). The autosave's pid lives in the `.void` and is unchanged.
+- **Opener**: `ShellExecuteW` for links and folders, `SHOpenFolderAndSelectItems` to show an export selected, `explorer.exe` as the fallback with its exit code ignored; clipboard through `CF_UNICODETEXT`; OS release and build from the registry.
+- **Folders**: `void_media::paths`. Models, autosaves, crash files and TTS scratch live in `%LOCALAPPDATA%` and move over from Roaming on first use. `VOID_CONFIG_DIR` / `VOID_DATA_DIR` / `VOID_CACHE_DIR` redirect them for tests. Models under a non-ASCII path load from a buffer. Saves retry the replace while another program holds the old file (Windows refuses with access denied).
+- **Vulkan delay-load**: `/DELAYLOAD:vulkan-1.dll` + `delayimp.lib` on the editor and bench. ggml creates a Vulkan instance whenever whisper starts, even for the CPU, so a failure hook (`void_captions::vulkan`) answers a missing loader with functions returning `VK_ERROR_INITIALIZATION_FAILED`; ggml catches the error and registers only the CPU backend. Checked with a fake `vulkan-1.dll` next to the exe: the editor starts (wgpu on DX12), plays, and transcribes on the CPU; the GPU choice is greyed out.
+
+Benches on `h264_120.mp4` (wgpu Vulkan, `origin/main` built the same session, back to back):
+
+| Bench | `origin/main` | `windows-w3` |
+|---|---|---|
+| `--bench-play 20 --bench-start 0` (2 runs, alternating) | LATE 0/0, underruns 0/0, UI p95 10.07/10.27 ms, 0/0 frames over 20 ms | LATE 0/0, underruns 0/0, UI p95 10.15/10.06 ms, 0/0 frames over 20 ms |
+| `--bench-scrub 8` forward / backward p50, UI p95 | 50 / 50 ms, 8.64 ms | 50 / 50 ms, 8.63 ms |
+| `--bench-play 10` with a fake `vulkan-1.dll` (wgpu on DX12) | not run (imports `vulkan-1.dll` at start, so Windows refuses to load it) | LATE 0, underruns 0, UI p95 10.53 ms |
 
 ---
 
