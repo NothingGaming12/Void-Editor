@@ -3,6 +3,7 @@
 | Page | What is in it |
 |---|---|
 | [Overview](overview.md) | what Void Editor is, with screenshots |
+| [Installing on Linux](install-linux.md) | AppImage, AUR packages, source |
 | [Building](building.md) | system packages, building, desktop entry, command-line options |
 | [Usage](usage.md) | the window and common shortcuts |
 | [Playback and scrubbing](playback.md) | decoding, proxies, colour accuracy |

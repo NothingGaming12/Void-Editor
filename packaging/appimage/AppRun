@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts Void Editor inside the AppImage. Libraries are found through each
+# file's rpath, so LD_LIBRARY_PATH is left alone (host programs the editor
+# runs, such as curl and zenity, must keep their own libraries).
+here="$(dirname "$(readlink -f "$0")")"
+# The bundled ffmpeg, ffprobe and espeak-ng come first.
+export PATH="$here/usr/bin${PATH:+:$PATH}"
+export ESPEAK_DATA_PATH="$here/usr/share"
+exec "$here/usr/bin/void-editor" "$@"
