@@ -459,10 +459,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.add_space(8.0);
             let text = match p.state {
                 JobState::Loading => "Loading the model...".to_string(),
-                // Captions are laid out once a stretch of audio is fully
-                // transcribed, so the live count is of words.
                 _ => format!(
-                    "Transcribed {} of {} on the {}: {} words so far (captions are made at the end)",
+                    "Transcribed {} of {} on the {}, {} words",
                     fmt_time(Time::from_seconds(p.done_seconds)),
                     fmt_time(Time::from_seconds(p.total_seconds)),
                     if p.gpu == Some(true) { "GPU" } else { "processor" },
@@ -470,6 +468,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ),
             };
             ui.add(crate::widgets::progress_bar(ui, &theme, p.fraction).show_percentage().text(text));
+            // Captions are laid out once a stretch of audio is fully
+            // transcribed, so the live count is of words.
+            if p.state == JobState::Transcribing {
+                ui.label(
+                    RichText::new("Words found so far; they become captions when the transcription ends.")
+                        .color(r.text_hint),
+                );
+            }
         }
         if let Some(e) = &d.error {
             ui.add_space(4.0);
