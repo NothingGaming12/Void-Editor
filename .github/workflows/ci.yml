@@ -190,9 +190,12 @@ jobs:
           Write-Host "VULKAN_SDK=$env:VULKAN_SDK CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
           Write-Host "vulkan-1.dll in System32: $(Test-Path C:\Windows\System32\vulkan-1.dll)"
 
-      # Saved at the end of the job even when a test fails (the compiled
-      # dependencies are what matters), but not after a timeout or a cancel,
-      # which could leave a half-built target under the key.
+      # Two kinds of entry. win-cargo-<hash> holds a finished build: saved at
+      # the end of the job whether the tests passed or failed (the compiled
+      # dependencies are what matters). win-cargo-<hash>-partial-<run> is
+      # saved only when the job times out or is cancelled, so a cold run that
+      # hits the 45 min limit still leaves the next run a warm start instead
+      # of claiming the finished key with a half-built target.
       - name: Restore cargo registry and target
         id: cargo-cache
         uses: actions/cache/restore@v6
@@ -203,7 +206,9 @@ jobs:
             ~\.cargo\git\db
             C:\vt
           key: win-cargo-${{ hashFiles('Cargo.lock', 'scripts/windows-env.ps1', 'rust-toolchain*') }}
-          restore-keys: win-cargo-
+          restore-keys: |
+            win-cargo-${{ hashFiles('Cargo.lock', 'scripts/windows-env.ps1', 'rust-toolchain*') }}-
+            win-cargo-
 
       - name: Format
         run: cargo fmt --check
@@ -217,8 +222,24 @@ jobs:
       - name: Test (default features, Vulkan)
         run: cargo test --locked
 
+      # Only app, bench and captions have default features (Vulkan whisper);
+      # every other crate builds and tests the same in both forms, so running
+      # the whole workspace again would repeat ~10 min of identical engine
+      # export tests. Clippy above still covers the workspace in both forms.
       - name: Test (no default features)
-        run: cargo test --locked --no-default-features
+        run: cargo test --locked --no-default-features -p void-captions -p void-editor -p void-bench
+
+      # The workspace's own crates rebuild on every change anyway; their test
+      # executables (each links FFmpeg, wgpu and whisper) are most of the
+      # target's size, and the repository has a 10 GB cache budget.
+      - name: Prune workspace crates from the target
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          foreach ($p in 'C:\vt\debug\deps\*void_*', 'C:\vt\debug\build\void-*', 'C:\vt\debug\.fingerprint\void-*') {
+            Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $gb = (Get-ChildItem C:\vt -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB
+          Write-Host ("C:\vt after pruning: {0:N2} GB" -f $gb)
 
       - name: Save cargo registry and target
         if: (success() || failure()) && steps.cargo-cache.outputs.cache-hit != 'true'
@@ -230,3 +251,14 @@ jobs:
             ~\.cargo\git\db
             C:\vt
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - name: Save partial cargo target (timeout or cancel)
+        if: cancelled() && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            ~\.cargo\git\db
+            C:\vt
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}-partial-${{ github.run_id }}
