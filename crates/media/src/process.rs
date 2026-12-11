@@ -254,6 +254,95 @@ pub fn token_alive(token: &str) -> bool {
     true
 }
 
+/// This process's memory in bytes: (resident now, peak resident). Linux:
+/// `VmRSS` / `VmHWM` of `/proc/self/status`; Windows: the working set and
+/// its peak. For benchmarks; `None` where it can't be read.
+pub fn memory_usage() -> Option<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let kb = |key: &str| {
+            status
+                .lines()
+                .find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                .map(|kb| kb * 1024)
+        };
+        Some((kb("VmRSS")?, kb("VmHWM")?))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: the pseudo-handle needs no closing; the struct is plain data.
+        unsafe {
+            let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            c.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            (GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) != 0)
+                .then_some((c.WorkingSetSize as u64, c.PeakWorkingSetSize as u64))
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    None
+}
+
+/// How many direct children of this process run the program `name`
+/// (`"ffmpeg"`; on Windows `ffmpeg.exe`, case ignored). Linux scans `/proc`,
+/// Windows takes a Toolhelp32 process snapshot. For benchmarks and tests
+/// that check nothing is left running.
+pub fn count_children_named(name: &str) -> usize {
+    let me = std::process::id();
+    #[cfg(target_os = "linux")]
+    {
+        let me = me.to_string();
+        std::fs::read_dir("/proc")
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| {
+                        let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+                        let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+                        comm.trim() == name && stat.split_whitespace().nth(3) == Some(me.as_str())
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        };
+        let want = format!("{name}.exe");
+        let mut n = 0;
+        // SAFETY: a snapshot handle we close; the entry struct is plain data.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return 0;
+            }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snap, &mut e) != 0;
+            while more {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                let exe = String::from_utf16_lossy(&e.szExeFile[..len]);
+                if e.th32ParentProcessID == me && (exe.eq_ignore_ascii_case(&want) || exe.eq_ignore_ascii_case(name)) {
+                    n += 1;
+                }
+                more = Process32NextW(snap, &mut e) != 0;
+            }
+            CloseHandle(snap);
+        }
+        n
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = (me, name);
+        0
+    }
+}
+
 /// Pause a background child (Linux: `SIGSTOP`; Windows: `NtSuspendProcess`)
 /// so it stops competing with playback for the CPU and the GPU's video
 /// engine. A paused child still dies with us ([`die_with_parent`] sends
@@ -348,6 +437,22 @@ mod tests {
         assert!(wait_for(pid, 'S'), "running (sleeping) again");
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn memory_and_children_are_measured() {
+        let (now, peak) = memory_usage().expect("memory usage");
+        assert!(now > 0 && peak >= now, "{now} / {peak}");
+        let (program, args): (&str, &[&str]) =
+            // (`sleep` would race with the suspend test, which runs one too.)
+            if cfg!(windows) { ("ping", &["-n", "30", "127.0.0.1"]) } else { ("tail", &["-f", "/dev/null"]) };
+        let before = count_children_named(program);
+        let mut child = command(program).args(args).stdout(std::process::Stdio::null()).spawn().expect("spawn");
+        assert_eq!(count_children_named(program), before + 1);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(count_children_named(program), before);
     }
 
     #[test]

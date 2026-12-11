@@ -44,6 +44,8 @@ struct Opts {
 }
 
 fn main() -> Result<()> {
+    // Windows: ffmpeg children die with the bench too.
+    void_media::process::init();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();

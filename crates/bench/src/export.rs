@@ -109,17 +109,14 @@ fn vram_used() -> Option<u64> {
         .max()
 }
 
+/// Peak resident memory in MB (`VmHWM` on Linux, the peak working set on Windows).
 fn peak_rss_mb() -> f64 {
-    rss_mb("VmHWM")
+    void_media::process::memory_usage().map_or(0.0, |(_, peak)| peak as f64 / 1_048_576.0)
 }
 
-/// A memory line of /proc/self/status (`VmRSS`, `VmHWM`), in MB.
-fn rss_mb(key: &str) -> f64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with(key)).map(str::to_owned))
-        .and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()))
-        .map_or(0.0, |kb| kb / 1024.0)
+/// Resident memory now in MB (`VmRSS` on Linux, the working set on Windows).
+fn rss_now_mb() -> f64 {
+    void_media::process::memory_usage().map_or(0.0, |(now, _)| now as f64 / 1_048_576.0)
 }
 
 pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
@@ -203,7 +200,7 @@ pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
         {
             let p = job.progress.lock();
-            let rss = rss_mb("VmRSS");
+            let rss = rss_now_mb();
             match p.phase {
                 Phase::Audio => rss_audio = rss_audio.max(rss),
                 Phase::Video => {
@@ -274,18 +271,7 @@ pub fn run(files: &[PathBuf], o: &ExportOpts, samples: usize) -> Result<()> {
 }
 
 fn count_ffmpeg_children() -> usize {
-    let me = std::process::id().to_string();
-    std::fs::read_dir("/proc")
-        .map(|d| {
-            d.flatten()
-                .filter(|e| {
-                    let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
-                    let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
-                    comm.trim() == "ffmpeg" && stat.split_whitespace().nth(3) == Some(me.as_str())
-                })
-                .count()
-        })
-        .unwrap_or(0)
+    void_media::process::count_children_named("ffmpeg")
 }
 
 fn ffprobe(out: &Path) -> Result<String> {
