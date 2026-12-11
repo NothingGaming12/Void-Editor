@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use void_media::backend::{self as hw, Backend, EncodeParams};
 use void_media::guard;
-use void_media::process::{die_with_parent, process_alive};
+use void_media::process::{spawn_tied, token_alive};
 
 /// Run `job` on the export thread and turn its outcome into the final
 /// [`Phase`]. A panic anywhere in it (audit bug 3) ends as
@@ -60,15 +60,16 @@ pub(super) fn spawn_job(
 // ---- Cleanup registry -----------------------------------------------------
 
 pub(super) fn work_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("export")
+    void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("export")
 }
 
 fn registry() -> PathBuf {
     work_dir().join("in-progress.txt")
 }
 
-/// Registry lines are `<pid>\t<partial path>`, so a second running instance's
-/// export is never mistaken for a stale one.
+/// Registry lines are `<process token>\t<partial path>` (the pid; on Windows
+/// with its start time, see `void_media::process::own_token`), so a second
+/// running instance's export is never mistaken for a stale one.
 /// Serializes the registry's read-modify-write between running windows
 /// (audit bug 9): without it two exports starting together lose an entry.
 fn registry_lock() -> Option<crate::lock::FileLock> {
@@ -87,7 +88,7 @@ pub(super) fn register(path: &Path) {
     let _lock = registry_lock();
     let _ = std::fs::create_dir_all(work_dir());
     let mut list = std::fs::read_to_string(registry()).unwrap_or_default();
-    list.push_str(&format!("{}\t{}\n", std::process::id(), path.display()));
+    list.push_str(&format!("{}\t{}\n", void_media::process::own_token(), path.display()));
     write_registry(list);
 }
 
@@ -112,7 +113,7 @@ pub(super) fn unregister(path: &Path) {
 }
 
 fn pid_alive(pid: &str) -> bool {
-    pid.parse::<u32>().is_ok_and(process_alive)
+    token_alive(pid)
 }
 
 /// Delete partial outputs and temp audio left by an export whose process
@@ -192,8 +193,7 @@ pub(super) fn spawn_ffmpeg(
 ) -> Result<Child> {
     let mut cmd = ffmpeg_command(s, audio, out, backend);
     cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-    die_with_parent(&mut cmd);
-    cmd.spawn().context("starting ffmpeg (is it installed?)")
+    spawn_tied(&mut cmd).context("starting ffmpeg (is it installed?)")
 }
 
 fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, backend: Backend) -> Command {

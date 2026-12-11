@@ -16,6 +16,9 @@
 //! void-bench all    <files...>
 //! ```
 
+// Windows: whisper's Vulkan loader is delay-loaded; a PC without one still runs.
+void_captions::vulkan_delay_load_hook!();
+
 mod captions;
 mod color;
 mod export;
@@ -44,6 +47,8 @@ struct Opts {
 }
 
 fn main() -> Result<()> {
+    // Windows: ffmpeg children die with the bench too.
+    void_media::process::init();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_default();

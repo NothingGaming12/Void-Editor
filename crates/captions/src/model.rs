@@ -121,9 +121,12 @@ pub fn models_dir() -> PathBuf {
     MODELS_DIR.read().ok().and_then(|d| d.clone()).unwrap_or_else(default_models_dir)
 }
 
-/// `~/.local/share/void-editor/models`.
+/// `~/.local/share/void-editor/models`; on Windows
+/// `%LOCALAPPDATA%\void-editor\models`, where models an earlier build put in
+/// Roaming are moved on first use (no download again).
 pub fn default_models_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("models")
+    void_media::paths::local_data_sub("models")
+        .unwrap_or_else(|| std::env::temp_dir().join("void-editor").join("models"))
 }
 
 /// Use `dir` for models from now on (`None`: the default folder). Models are
@@ -233,8 +236,8 @@ fn run_download(model: Model, state: &Mutex<ModelState>, cancel: &AtomicBool) ->
     let mut cmd = void_media::process::command(void_media::tools::curl());
     cmd.args(curl_arguments(&model.url(), &partial)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // The child dies with the app, like every other child process here.
-    void_media::process::die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("couldn't run curl ({e}); install curl to download models"))?;
+    let mut child = void_media::process::spawn_tied(&mut cmd)
+        .map_err(|e| format!("couldn't run curl ({e}); install curl to download models"))?;
     loop {
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();

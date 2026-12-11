@@ -40,7 +40,7 @@ use void_core::{
     Clip, ClipId, Project, Rational, Source, SourceAudio, SourceId, SourceVideo, StreamRef, Time, VideoKind,
 };
 use void_media::backend::{self as hw, Backend};
-use void_media::process::{background_command, die_with_parent};
+use void_media::process::{background_command, spawn_tied};
 
 /// Bump when the render format changes, so old renders are rebuilt. 2: video
 /// pieces start at the video stream's first frame, not the container's start.
@@ -465,7 +465,7 @@ impl Drop for ReverseManager {
 
 /// `~/.cache/void-editor/reverse`.
 pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("reverse")
+    void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("reverse")
 }
 
 /// Render everything `project` needs and doesn't have yet, on this thread
@@ -716,8 +716,7 @@ fn build_audio(src: &Source, need: &Need, stream: usize, out: &Path, stop: &dyn 
     cmd.args(["-af", &format!("apad=whole_dur={len:.6},atrim=end={len:.6},areverse")]);
     cmd.args(["-c:a", "flac", "-sample_fmt", "s32"]).arg(out);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
+    let mut child = spawn_tied(&mut cmd).context("starting ffmpeg (is it installed?)")?;
     let stderr = child.stderr.take().unwrap();
     let log = std::thread::spawn(move || BufReader::new(stderr).lines().map_while(Result::ok).collect::<Vec<_>>());
     let status = loop {
@@ -960,8 +959,7 @@ fn spawn_segment(
 ) -> Result<Child> {
     let mut cmd = segment_command_with(src, seg, fps, (w, h), tags, (decode, encode), variable, offset)?;
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
+    let mut child = spawn_tied(&mut cmd).context("starting ffmpeg (is it installed?)")?;
     let stderr = child.stderr.take().unwrap();
     let _ = void_media::guard::spawn("reverse-log", "an ffmpeg log reader", move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {

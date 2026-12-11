@@ -19,4 +19,6 @@
 | `~/.cache/void-editor/proxies/` | Proxy cache. Per hour of 1080p120 footage it takes about 8–13 GB at 540p, **11–17 GB at 720p** and 19–37 GB at 1080p, depending on content. Safe to delete. Right-click a media item to rebuild or delete its proxy. |
 | `~/.config/void-editor/keymap.toml` | Shortcuts, as `[bindings]` entries such as `split = ["S", "Ctrl+K"]` (written for you by the F1 window, which keeps your comments; only actions that differ from the defaults are listed). Action ids are listed in [`crates/app/src/keymap.rs`](../../crates/app/src/keymap.rs). |
 
+On Windows (preview) these live under `%APPDATA%\void-editor` (settings, keymap, theme, recent projects) and `%LOCALAPPDATA%\void-editor` (autosaves, crash files, caption models, caches); see [Installing on Windows](install-windows.md#where-files-go).
+
 Press **F5** to reload both without restarting.

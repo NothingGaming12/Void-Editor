@@ -376,11 +376,25 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         });
         // A build without Vulkan always runs on the processor: no choice to offer.
         if void_captions::GPU_BUILD {
-            ui.add_enabled_ui(!busy, |ui| {
-                crate::widgets::checkbox(ui, &mut gpu, "Use the GPU (Vulkan) when it works").on_hover_text(
-                    "Much faster. If the GPU can't be used, the processor does the work, so leaving this on is safe",
-                );
-            });
+            // Windows without a Vulkan driver: shown, greyed out, with the reason.
+            match void_captions::gpu_unavailable_reason() {
+                None => {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        crate::widgets::checkbox(ui, &mut gpu, "Use the GPU (Vulkan) when it works").on_hover_text(
+                            "Much faster. If the GPU can't be used, the processor does the work, so leaving this on is safe",
+                        );
+                    });
+                }
+                Some(why) => {
+                    ui.add_enabled_ui(false, |ui| {
+                        let mut off = false;
+                        crate::widgets::checkbox(ui, &mut off, "Use the GPU (Vulkan) when it works");
+                    })
+                    .response
+                    .on_disabled_hover_text(format!("{why}. Captions run on the processor."));
+                    ui.label(RichText::new("No Vulkan on this computer: captions run on the processor.").color(r.text_hint));
+                }
+            }
         }
 
         // The chosen model: ready, or downloadable (with its size shown first).

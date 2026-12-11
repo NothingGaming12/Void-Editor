@@ -13,6 +13,9 @@
 // parent terminal's console when there is one.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+// Windows: whisper's Vulkan loader is delay-loaded; a PC without one still runs.
+void_captions::vulkan_delay_load_hook!();
+
 mod actions;
 mod app;
 mod bench;
@@ -80,8 +83,22 @@ use anyhow::Result;
 use std::path::PathBuf;
 use void_media::HwAccel;
 
+/// A `.void` argument opens as the project. Windows file names ignore case
+/// (Explorer may pass `Show.VOID`); Linux keeps its exact match.
+fn is_project_arg(arg: &str) -> bool {
+    let ext = format!(".{}", void_core::file::EXTENSION);
+    if cfg!(windows) {
+        arg.len() >= ext.len()
+            && arg.is_char_boundary(arg.len() - ext.len())
+            && arg[arg.len() - ext.len()..].eq_ignore_ascii_case(&ext)
+    } else {
+        arg.ends_with(&ext)
+    }
+}
 fn main() -> Result<()> {
     void_media::process::attach_parent_console();
+    // Windows: the Job Object that ties ffmpeg children to the editor's life.
+    void_media::process::init();
     // The logger also keeps the last lines for bug reports; the hook writes a crash report (never sent).
     report::init_logging();
     crash::install();
@@ -135,9 +152,7 @@ fn main() -> Result<()> {
             "--bench-ui" => bench_ui = args.next(),
             "--icon-sheet" => icon_sheet = args.next().map(PathBuf::from),
             "--sheet-zoom" => sheet_zoom = args.next().and_then(|s| s.parse().ok()).unwrap_or(4),
-            _ if arg.ends_with(&format!(".{}", void_core::file::EXTENSION)) && project.is_none() => {
-                project = Some(PathBuf::from(arg))
-            }
+            _ if is_project_arg(&arg) && project.is_none() => project = Some(PathBuf::from(arg)),
             _ => files.push(PathBuf::from(arg)),
         }
     }

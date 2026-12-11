@@ -151,7 +151,7 @@ fn clip_band(kind: Color32, text: Color32) -> Color32 {
 impl Theme {
     /// `~/.config/void-editor/theme.toml`.
     pub fn user_path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("void-editor").join("theme.toml"))
+        void_media::paths::config().map(|d| d.join("theme.toml"))
     }
 
     /// Load the user theme over the built-in default. Errors are logged and the

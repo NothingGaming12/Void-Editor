@@ -209,7 +209,7 @@ struct Index {
 
 /// `~/.cache/void-editor/queue`.
 pub fn default_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("queue")
+    void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("queue")
 }
 
 impl RenderQueue {

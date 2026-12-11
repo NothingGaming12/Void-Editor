@@ -132,7 +132,8 @@ pub fn render(text: &str, voice: &str, speed: u32, pitch: u32, wav: &Path) -> Re
 pub fn media_dir(project_file: Option<&Path>) -> PathBuf {
     match project_file.and_then(Path::parent) {
         Some(dir) => dir.join("media"),
-        None => dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("void-editor").join("tts"),
+        None => void_media::paths::local_data_sub("tts")
+            .unwrap_or_else(|| std::env::temp_dir().join("void-editor").join("tts")),
     }
 }
 

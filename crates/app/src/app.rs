@@ -116,7 +116,7 @@ impl EditorApp {
         // `--sw` (`accel` = software) overrides the decoder.
         use void_media::backend as hw;
         hw::configure(hw::Choice::parse(&settings.decoder), hw::Choice::parse(&settings.export_encoder));
-        let hw_cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("void-editor");
+        let hw_cache = void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor"));
         hw::start_detection(std::sync::Arc::new(hw::SystemProber), Some(hw::cache_file(&hw_cache)), false);
         let decode = hw::decode_backend();
         if let Some(msg) = &decode.fallback {

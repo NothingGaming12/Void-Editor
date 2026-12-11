@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use void_core::{Project, Time, TrackKind};
-use void_media::process::die_with_parent;
+use void_media::process::spawn_tied;
 
 /// Mix the range to raw f32 stereo files. Mixdown: one file; separate tracks:
 /// one per audible audio track (the track soloed alone, its volume applied).
@@ -104,8 +104,7 @@ pub(super) fn encode_audio_only(
     let mut cmd = void_media::process::command(void_media::tools::ffmpeg());
     cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"]).arg(partial).args(["-f", "null", "-"]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    die_with_parent(&mut cmd);
-    let check = cmd.output().context("running ffmpeg")?;
+    let check = spawn_tied(&mut cmd).and_then(|c| c.wait_with_output()).context("running ffmpeg")?;
     let errors = String::from_utf8_lossy(&check.stderr);
     if !check.status.success() || !errors.trim().is_empty() {
         bail!("the encoded audio doesn't decode cleanly:\n{}", errors.lines().take(3).collect::<Vec<_>>().join("\n"));

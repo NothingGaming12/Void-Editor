@@ -29,7 +29,9 @@ pub mod model;
 pub mod plan;
 pub mod speech;
 pub mod transcribe;
+pub mod vulkan;
 
 pub use job::{CaptionJob, JobState, Request};
 pub use layout::{Layout, Phrase, Word};
 pub use model::{Model, ModelState};
+pub use vulkan::{gpu_available, gpu_unavailable_reason};
