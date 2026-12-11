@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest something to add or change
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do when editing, and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: Note that Void Editor has no keyframes by design.
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Alternatives and other editors
+      description: Workarounds you use now, or how another editor handles it.

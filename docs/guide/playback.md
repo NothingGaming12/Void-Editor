@@ -1,0 +1,10 @@
+# Playback and scrubbing
+
+- **Playback.** Hardware-decoded (VAAPI), with audio as the master clock and frame-accurate seeking. 60 and 120 fps sources play without late frames, even under full CPU load.
+- **Adaptive decoding.** If the hardware decoder can't keep up with a very high bitrate source, playback switches that source to software decoding automatically.
+- **Proxies.** Generated automatically in the background as all-intra H.264 (VAAPI) at 540p, 720p (default) or 1080p, with the heaviest sources first. Export always uses originals. Press **P** to toggle proxies.
+  - **Scrubbing** uses the proxy, so the picture keeps up with the mouse. When you stop on a frame, the full-quality original replaces it.
+  - **Playback** uses the **original** whenever it can sustain the timeline frame rate, so playback is full quality. Only sources that can't (e.g. very high-bitrate HEVC) play from their proxy.
+  - A **"proxy"** badge in the preview shows whenever you're not seeing full quality, and the F3 overlay says what playback is decoding and why.
+- **Scrubbing.** Latest-wins seeking with a frame cache, keyframe-aware decode-or-seek decisions, and preview frames during fast drags. With proxies the picture stays about one UI frame behind the mouse, whatever the source codec or bitrate.
+- **Colour.** Correct BT.601/709/2020 matrices, limited/full range and chroma siting. A regression test checks pixel values against FFmpeg.
