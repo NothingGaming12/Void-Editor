@@ -72,3 +72,10 @@ __pycache__/
 *.swo
 Thumbs.db
 Desktop.ini
+
+# makepkg output when building in packaging/aur*
+/packaging/aur*/src/
+/packaging/aur*/pkg/
+/packaging/aur*/void-editor/
+*.pkg.tar.*
+/packaging/aur*/*.tar.gz

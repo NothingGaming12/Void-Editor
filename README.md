@@ -19,7 +19,7 @@ A fast, native video editor written in Rust, built for smooth scrubbing and play
 
 ## Install
 
-- **Linux:** packaged downloads are coming soon (see [Links](#links)). Until then, build from source.
+- **Linux:** AppImage and AUR packaging are in the repository; published downloads are coming soon (see [Links](#links)). [How to install](docs/guide/install-linux.md).
 - **Windows:** coming soon. The port is [in progress](docs/windows-port.md).
 
 ## Build from source (Arch / Artix)

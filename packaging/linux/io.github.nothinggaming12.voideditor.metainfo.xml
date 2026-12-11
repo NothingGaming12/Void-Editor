@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nothinggaming12.voideditor</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Void Editor</name>
+  <summary>Fast, native video editor</summary>
+  <developer id="io.github.nothinggaming12">
+    <name>NothingGaming12</name>
+  </developer>
+  <description>
+    <p>
+      Void Editor is a video editor written in Rust, built for smooth scrubbing and playback.
+      It is made for editing long recordings with overlays and sound effects, and vertical shorts.
+    </p>
+    <ul>
+      <li>GPU decoding and rendering, with automatic background proxies</li>
+      <li>Multi-track timeline with ripple editing, undo history and remappable shortcuts</li>
+      <li>Text, shapes, transitions, colour correction, zoom, blur, shake and speed ramps</li>
+      <li>Offline auto captions, silence removal and text to speech</li>
+      <li>Background export queue and fit-under-a-size-limit export</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">void-editor.desktop</launchable>
+  <url type="homepage">https://void.nothing-gaming.site</url>
+  <url type="help">https://void-docs.nothing-gaming.site</url>
+  <url type="bugtracker">https://github.com/NothingGaming12/Void-Editor/issues</url>
+  <url type="vcs-browser">https://github.com/NothingGaming12/Void-Editor</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>AudioVideoEditing</category>
+  </categories>
+  <provides>
+    <binary>void-editor</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-11" type="development"/>
+  </releases>
+</component>
