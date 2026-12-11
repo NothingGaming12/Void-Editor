@@ -968,7 +968,14 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 );
             });
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Export and the window buttons, right to left from the bar's own
+        // right edge. Not after the cursor: the menu bar takes the row's
+        // whole width, which left the cursor one item spacing (6 pt) past the
+        // window's edge, so the window buttons hung 6 pt outside the window
+        // (the close button's red cut narrow, its cross off centre, its
+        // corner pixels out of reach).
+        let right = egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center));
+        ui.scope_builder(right, |ui| {
             if custom {
                 ui.scope(|ui| crate::titlebar::window_buttons(&app.view.chrome, ui, &theme, focus));
                 ui.add_space(crate::style::S8);

@@ -13,7 +13,7 @@ pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-dual`, `queue`, `export-back` (Advanced then back to Simple),
-    /// `shortcuts`, `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
+    /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window),
     /// `properties` (the first clip selected: the properties card),
@@ -140,6 +140,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.export.show_queue = true;
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
+            "captions" => app.open_captions(),
             // `prefs` (General), `prefs-<section>` (`prefs-storage`, `prefs-keyboard`, …)
             // or `prefs-search-<words>`.
             p if p == "prefs" || p.starts_with("prefs-") => {
@@ -162,9 +163,8 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                     "titlebar-unfocused" => Some(WindowState { focused: false, ..normal }),
                     _ => Some(normal),
                 };
-                if t == "titlebar-system" {
-                    app.view.chrome.shot_mode = Some(Mode::System);
-                }
+                // The custom bar whatever the settings say (a tiling setup picks System).
+                app.view.chrome.shot_mode = Some(if t == "titlebar-system" { Mode::System } else { Mode::Custom });
             }
             "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
             "bleep" => app.windows.bleep.open(),

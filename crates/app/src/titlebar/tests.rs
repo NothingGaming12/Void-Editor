@@ -276,3 +276,81 @@ fn the_window_size_is_remembered_unless_maximised() {
     run(raw(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)), true), &mut chrome);
     assert_eq!((chrome.memory.width, chrome.memory.height, chrome.memory.maximized), (1280.0, 720.0, true));
 }
+
+/// Where the ink of `icon`, drawn as the window buttons draw it, sits
+/// against the centre of `visible` (what shows of the button), physical px
+/// (x, y; + is right / down): the centre of its ink's bounding box.
+fn ink_off_centre(visible: Rect, icon: Icon, size: f32, ppp: f32) -> (f32, f32) {
+    let (glyph, px) = icons::place_centred(visible, size, ppp, |px| icon.rasterize(px).map(|m| m.ink_offset()));
+    assert!((px as f32 - size * ppp).abs() <= 1.0, "{icon:?}: {px} px for {size} pt at {ppp}x");
+    assert_eq!((glyph.width() * ppp).round() as u32, px);
+    let m = icon.rasterize(px).unwrap();
+    let n = m.size as usize;
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for y in 0..n {
+        for x in 0..n {
+            if m.alpha[y * n + x] >= 64 {
+                lo = [lo[0].min(x as f32), lo[1].min(y as f32)];
+                hi = [hi[0].max(x as f32 + 1.0), hi[1].max(y as f32 + 1.0)];
+            }
+        }
+    }
+    let origin = [glyph.min.x * ppp, glyph.min.y * ppp];
+    // The glyph's corner is on a physical pixel corner (texels map 1:1).
+    assert!(origin.iter().all(|v| (v - v.round()).abs() < 1e-3), "{icon:?} at {ppp}x: {origin:?}");
+    let centre = [visible.center().x * ppp, visible.center().y * ppp];
+    let axis = |i: usize| origin[i] + (lo[i] + hi[i]) / 2.0 - centre[i];
+    (axis(0), axis(1))
+}
+
+/// The close cross sits in the middle of what shows of its button (inside
+/// the window's hairline, above the bar's separator) at 100, 125, 150 and
+/// 200 %, in a normal or a maximised window, whatever the window's width.
+/// It used to be up to 6.5 px right of it: the buttons hung 6 pt outside
+/// the window (`panels::menu_bar`), and the cross could be half a pixel off
+/// in its own cell. Where the visible box's width and height need opposite
+/// pixel parities a square cross can't be exact on both axes: half a pixel
+/// on one axis at most, never more.
+#[test]
+fn window_button_glyphs_sit_in_the_middle_at_every_scale() {
+    use crate::design::tokens::icon::{MD, SM};
+    let mut worst = 0.0f32;
+    for ppp in [1.0f32, 1.25, 1.5, 2.0] {
+        for width_px in [1280.0f32, 1281.0, 1892.0, 1899.0, 1901.0, 1920.0] {
+            let window = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(width_px / ppp, 800.0));
+            for outlined in [true, false] {
+                let at = |k: f32| {
+                    let right = window.max.x;
+                    let r = Rect::from_min_max(
+                        egui::pos2(right - BUTTON_W * k, 0.0),
+                        egui::pos2(right - BUTTON_W * (k - 1.0), HEIGHT - 1.0),
+                    );
+                    glyph_box(r, outlined.then_some(window), ppp)
+                };
+                for (rect, icon, size) in [
+                    (at(1.0), Icon::Close, SM),
+                    (at(2.0), Icon::WindowMaximize, MD),
+                    (at(2.0), Icon::WindowRestore, MD),
+                    (at(3.0), Icon::WindowMinimize, MD),
+                ] {
+                    let (dx, dy) = ink_off_centre(rect, icon, size, ppp);
+                    if icon == Icon::Close {
+                        worst = worst.max(dx.abs()).max(dy.abs());
+                        // At most half a pixel in all (the box's edges and
+                        // parities allow no better at some scales).
+                        assert!(
+                            dx.abs() + dy.abs() <= 0.5,
+                            "{icon:?} at {ppp}x, width {width_px}, outlined {outlined}: ({dx:+.2}, {dy:+.2}) px"
+                        );
+                    } else {
+                        assert!(
+                            dx.abs() <= 0.5 && dy.abs() <= 0.5,
+                            "{icon:?} at {ppp}x, width {width_px}: ({dx:+.2}, {dy:+.2}) px"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("close cross: worst {worst:.2} px off");
+}

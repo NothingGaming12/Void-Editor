@@ -24,6 +24,8 @@ pub struct Entry {
     pub uv: Rect,
     /// Size in physical pixels.
     pub size_px: u32,
+    /// [`super::raster::Mask::ink_offset`] of the rasterized icon, px.
+    pub ink: [f32; 2],
 }
 
 /// Cache counters (tests and the playback bench).
@@ -109,6 +111,7 @@ pub fn get(ctx: &Context, icon: Icon, size_px: u32, ppp: f32) -> Option<Entry> {
     let mask = icon.rasterize(size_px)?;
     c.stats.rasterized += 1;
     let size = mask.size as usize;
+    let ink = mask.ink_offset();
     // White, premultiplied by coverage: the mesh colour tints it (hover,
     // pressed, disabled and selected inks are just vertex colours).
     let pixels = mask.alpha.iter().map(|&a| Color32::from_rgba_premultiplied(a, a, a, a)).collect();
@@ -132,7 +135,7 @@ pub fn get(ctx: &Context, icon: Icon, size_px: u32, ppp: f32) -> Option<Entry> {
         Pos2::new(at[0] as f32, at[1] as f32) / PAGE as f32,
         Vec2::splat(size as f32 / PAGE as f32),
     );
-    let entry = Entry { texture: page.texture.id(), uv, size_px };
+    let entry = Entry { texture: page.texture.id(), uv, size_px, ink };
     c.entries.insert((icon, size_px), entry);
     Some(entry)
 }

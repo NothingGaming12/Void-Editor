@@ -145,6 +145,50 @@ pub fn place(center: Pos2, size: f32, ppp: f32) -> (Rect, u32) {
     (Rect::from_min_size(min.to_pos2(), Vec2::splat(size_px / ppp)), size_px as u32)
 }
 
+/// Where an icon about `size` points square goes so that its *ink* (see
+/// [`raster::Mask::ink_offset`], given per physical size by `ink`) is centred
+/// in `rect` to the physical pixel. [`place`] centres the icon's cell, which
+/// leaves the ink half a pixel off whenever the room around it is an odd
+/// number of pixels (a 21 px close cross in a 60 x 48 px button at 150 %).
+/// The nominal size is tried first, then a pixel smaller and larger; when
+/// none centres exactly (an odd-width ink in an even-width rect at every
+/// size) the nominal one stays. Returns the rect in points and the size in physical px.
+pub fn place_centred(rect: Rect, size: f32, ppp: f32, mut ink: impl FnMut(u32) -> Option<[f32; 2]>) -> (Rect, u32) {
+    let centre = rect.center().to_vec2() * ppp;
+    let nominal = (size * ppp).round().max(1.0) as u32;
+    let mut best: Option<(f32, Vec2, u32)> = None;
+    for px in [nominal, nominal.saturating_sub(1).max(1), nominal + 1] {
+        let Some(o) = ink(px) else { continue };
+        let min = centre - Vec2::splat(px as f32 / 2.0) - Vec2::new(o[0], o[1]);
+        let err = (min.x - min.x.round()).abs() + (min.y - min.y.round()).abs();
+        if best.is_none_or(|b| err < b.0 - 1e-3) {
+            best = Some((err, min.round(), px));
+        }
+        if err < 1e-3 {
+            break;
+        }
+    }
+    match best {
+        Some((_, min, px)) => (Rect::from_min_size((min / ppp).to_pos2(), Vec2::splat(px as f32 / ppp)), px),
+        None => place(rect.center(), size, ppp),
+    }
+}
+
+/// Draw `icon` about `size` points square with its ink centred in `rect` to
+/// the physical pixel ([`place_centred`]): for glyphs alone in a button,
+/// where half a pixel shows (the title bar's window buttons).
+pub fn paint_centred(painter: &Painter, rect: Rect, size: f32, icon: Icon, color: Color32) {
+    let ppp = painter.pixels_per_point();
+    let ctx = painter.ctx();
+    let (rect, size_px) = place_centred(rect, size, ppp, |px| cache::get(ctx, icon, px, ppp).map(|e| e.ink));
+    if !painter.clip_rect().intersects(rect) {
+        return;
+    }
+    if let Some(e) = cache::get(ctx, icon, size_px, ppp) {
+        painter.image(e.texture, rect, e.uv, color);
+    }
+}
+
 /// Draw `icon` centred in `rect`, as large as its shorter side, tinted `color`.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     paint_sized(painter, rect.center(), rect.width().min(rect.height()), icon, color);
