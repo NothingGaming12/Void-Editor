@@ -974,7 +974,7 @@ fn spawn_segment(
 /// The `ffmpeg` command for one reversed piece: decode with `decode` (frames
 /// always come back to system memory for `reverse`), encode all-intra H.264
 /// with `encode` (software: x264).
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 fn segment_command(
     src: &Source,
     seg: &Segment,
