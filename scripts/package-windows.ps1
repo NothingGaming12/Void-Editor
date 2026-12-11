@@ -1,0 +1,215 @@
+# Build the portable Windows zip of Void Editor:
+#
+#     .\scripts\package-windows.ps1 [-SkipBuild] [-Verify] [-OutDir dist]
+#
+# Builds a release with the DEFAULT features (Vulkan GPU captions) in a short
+# target folder (C:\vt unless CARGO_TARGET_DIR is set) with whisper.cpp's CPU
+# flags pinned (scripts/windows-env.ps1), then writes
+# <OutDir>\void-editor-<version>-windows-x64.zip holding void-editor.exe, the
+# FFmpeg programs and DLLs it runs and links, Rubber Band and its DLLs, the
+# Microsoft C++ runtime DLLs, the licence files and a README.txt.
+#
+# Needs the setup of docs/windows-port.md section 2.2: FFMPEG_DIR (a shared
+# FFmpeg 9.1 build), RUBBERBAND_DIR (vcpkg's x64-windows prefix), VULKAN_SDK,
+# LIBCLANG_PATH and Visual Studio's C++ build tools.
+#
+# -Verify extracts the zip into an empty folder and runs it there with PATH
+# stripped of the FFmpeg and vcpkg folders, so a DLL missing from the zip
+# fails the script. Nothing is uploaded anywhere.
+
+[CmdletBinding()]
+param(
+    [switch]$SkipBuild,
+    [switch]$Verify,
+    [string]$OutDir = 'dist'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$repo = Split-Path -Parent $PSScriptRoot
+Set-Location $repo
+
+. (Join-Path $PSScriptRoot 'windows-env.ps1')
+$target = $env:CARGO_TARGET_DIR
+
+function Need-Env([string]$name) {
+    $v = [Environment]::GetEnvironmentVariable($name)
+    if (-not $v -or -not (Test-Path $v)) { throw "$name is not set or does not exist (docs/windows-port.md, 2.2)" }
+    return $v
+}
+$ffmpegDir = Need-Env 'FFMPEG_DIR'
+$rubberDir = Need-Env 'RUBBERBAND_DIR'
+
+# Version from the workspace manifest.
+$version = (Select-String -Path (Join-Path $repo 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
+    Select-Object -First 1).Matches[0].Groups[1].Value
+$name = "void-editor-$version-windows-x64"
+Write-Host "Packaging $name (target folder $target)"
+
+# --- Build -------------------------------------------------------------------
+if (-not $SkipBuild) {
+    # whisper-rs-sys does not rebuild when GGML_* / CMAKE_* change: clean it
+    # once whenever the pinned flags differ from the last packaged build.
+    $stamp = Join-Path $target 'void-whisper-flags.txt'
+    $old = if (Test-Path $stamp) { (Get-Content $stamp -Raw).Trim() } else { '' }
+    if ($old -ne $VoidWhisperStamp) {
+        Write-Host 'whisper.cpp flags changed: cleaning whisper-rs-sys'
+        cargo clean --release -p whisper-rs-sys
+        if ($LASTEXITCODE -ne 0) { throw 'cargo clean failed' }
+    }
+    cargo build --release --locked -p void-editor
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    New-Item -ItemType Directory -Force $target | Out-Null
+    Set-Content -Path $stamp -Value $VoidWhisperStamp -NoNewline
+}
+$exe = Join-Path $target 'release\void-editor.exe'
+if (-not (Test-Path $exe)) { throw "$exe is missing: build first" }
+if ((Get-Item $exe).VersionInfo.ProductName -ne 'Void Editor') {
+    throw "$exe has no version information (was the icon resource embedded? see crates/app/build.rs)"
+}
+
+# --- Find dumpbin (DLL imports) and the C++ runtime --------------------------
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path $vswhere)) { throw 'vswhere.exe not found: install the Visual Studio C++ build tools' }
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { throw 'no Visual Studio installation with the C++ tools' }
+$dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory | Sort-Object Name -Descending |
+    ForEach-Object { Join-Path $_.FullName 'bin\Hostx64\x64\dumpbin.exe' } | Where-Object { Test-Path $_ } |
+    Select-Object -First 1
+if (-not $dumpbin) { throw 'dumpbin.exe not found' }
+$crtDir = Get-ChildItem (Join-Path $vs 'VC\Redist\MSVC') -Directory -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending |
+    ForEach-Object { Get-ChildItem (Join-Path $_.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue } |
+    Select-Object -First 1
+
+function Get-Imports([string]$file) {
+    & $dumpbin /nologo /dependents $file | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' }
+}
+
+# --- Stage -------------------------------------------------------------------
+$out = Join-Path $repo $OutDir
+$stage = Join-Path $out $name
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+New-Item -ItemType Directory -Force $stage | Out-Null
+
+Copy-Item $exe $stage
+# The FFmpeg programs come from the same build as the libraries the editor
+# links (proxies, reverse renders and export run them).
+foreach ($p in 'ffmpeg.exe', 'ffprobe.exe') { Copy-Item (Join-Path $ffmpegDir "bin\$p") $stage }
+
+# Every DLL the shipped programs import, found in the FFmpeg or vcpkg folders,
+# and theirs in turn. Anything else is a Windows system DLL (or vulkan-1.dll,
+# which comes with the GPU driver) and is not shipped.
+$search = @((Join-Path $ffmpegDir 'bin'), (Join-Path $rubberDir 'bin'))
+$queue = [System.Collections.Generic.Queue[string]]::new()
+foreach ($f in Get-ChildItem $stage -Filter *.exe) { $queue.Enqueue($f.FullName) }
+$shipped = @{}
+$crtNeeded = $false
+while ($queue.Count -gt 0) {
+    foreach ($dll in Get-Imports $queue.Dequeue()) {
+        $key = $dll.ToLowerInvariant()
+        if ($shipped.ContainsKey($key)) { continue }
+        if ($key -match '^(vcruntime140(_1)?|msvcp140(_\w+)?|concrt140|vcomp140)\.dll$') { $crtNeeded = $true; continue }
+        $src = $search | ForEach-Object { Join-Path $_ $dll } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $src) { continue }
+        $shipped[$key] = $true
+        Copy-Item $src $stage
+        $queue.Enqueue((Join-Path $stage $dll))
+    }
+}
+# The C++ runtime, app-local, so the zip runs without the VC++ redistributable.
+if ($crtNeeded) {
+    if (-not $crtDir) { throw 'the program needs the C++ runtime but VC\Redist was not found' }
+    Copy-Item (Join-Path $crtDir.FullName '*.dll') $stage
+}
+
+# Licences and notes.
+$lic = Join-Path $stage 'licenses'
+New-Item -ItemType Directory -Force $lic | Out-Null
+Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $stage 'LICENSE.txt')
+Copy-Item (Join-Path $repo 'THIRD-PARTY-LICENSES.md') $stage
+foreach ($f in 'LICENSE', 'LICENSE.txt', 'README.txt') {
+    $p = Join-Path $ffmpegDir $f
+    if (Test-Path $p) { Copy-Item $p (Join-Path $lic "FFmpeg-$f") }
+}
+foreach ($port in 'rubberband', 'libsamplerate', 'sleef') {
+    $p = Join-Path $rubberDir "share\$port\copyright"
+    if (Test-Path $p) { Copy-Item $p (Join-Path $lic "$port-copyright.txt") }
+}
+$ffVersion = (& (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -version | Select-Object -First 1)
+$commit = (git rev-parse --short=10 HEAD 2>$null)
+$files = (Get-ChildItem $stage -File | Sort-Object Name | ForEach-Object { "  $($_.Name)" }) -join "`r`n"
+@"
+Void Editor $version for Windows (64-bit), portable
+Commit: $commit
+
+Run void-editor.exe. Nothing is installed: settings and caches go to your user
+profile, and deleting this folder removes the program.
+
+Needs a 64-bit processor with AVX2 (2013 or newer) and a graphics driver with
+Vulkan (vulkan-1.dll; every current AMD, NVIDIA and Intel driver installs it).
+Auto captions run on the GPU through Vulkan, or on the processor if the GPU
+cannot run them.
+
+Void Editor is free software under the GNU General Public License, version 3
+or later (LICENSE.txt). Source: https://github.com/NothingGaming12/Void-Editor
+
+Bundled third-party programs and libraries (licences in licenses\ and
+THIRD-PARTY-LICENSES.md):
+- FFmpeg ($ffVersion), GPL build. Its corresponding source is
+  available on request from the Void Editor project, and from the builder
+  named in licenses\FFmpeg-README.txt.
+- Rubber Band Library (GPL-2.0-or-later), with libsamplerate (BSD-2-Clause)
+  and SLEEF (BSL-1.0) where present, built with vcpkg.
+- Microsoft Visual C++ runtime DLLs (vcruntime/msvcp), redistributed under
+  the Visual Studio redistribution terms.
+
+Files:
+$files
+"@ -replace "(?<!`r)`n", "`r`n" | Set-Content -Path (Join-Path $stage 'README.txt') -NoNewline -Encoding utf8
+
+$zip = Join-Path $out "$name.zip"
+if (Test-Path $zip) { Remove-Item -Force $zip }
+Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+$mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+Write-Host "Wrote $zip ($mb MB)"
+Write-Host "Shipped DLLs: $(($shipped.Keys | Sort-Object) -join ', ')"
+
+# --- Verify --------------------------------------------------------------------
+if ($Verify) {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "void-zip-check-$PID"
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    Expand-Archive -Path $zip -DestinationPath $tmp
+    $dir = Join-Path $tmp $name
+    $strip = @((Join-Path $ffmpegDir 'bin'), (Join-Path $rubberDir 'bin'), $ffmpegDir, $rubberDir) |
+        ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() }
+    $savedPath = $env:Path
+    try {
+        $env:Path = (($env:Path -split ';') | Where-Object {
+                $_ -and ($strip -notcontains $_.TrimEnd('\').ToLowerInvariant()) -and ($_ -notmatch 'vcpkg|ffmpeg')
+            }) -join ';'
+        Write-Host "Verifying in $dir with PATH stripped of FFmpeg and vcpkg"
+        foreach ($p in 'ffmpeg.exe', 'ffprobe.exe') {
+            & (Join-Path $dir $p) -hide_banner -version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "$p does not start from the zip (exit $LASTEXITCODE)" }
+        }
+        # A short clip through the bundled ffmpeg, then the editor opens it,
+        # draws a frame and exits: decode (FFmpeg DLLs), Rubber Band (linked),
+        # the GPU and whisper (static) all load.
+        $clip = Join-Path $tmp 'check.mp4'
+        & (Join-Path $dir 'ffmpeg.exe') -v error -y -f lavfi -i testsrc2=s=640x360:r=30 -f lavfi -i sine=f=440 `
+            -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac $clip
+        if ($LASTEXITCODE -ne 0) { throw 'bundled ffmpeg could not encode a test clip' }
+        $shot = Join-Path $tmp 'check.ppm'
+        $p = Start-Process -FilePath (Join-Path $dir 'void-editor.exe') -ArgumentList @("`"$clip`"", '--screenshot', "`"$shot`"") `
+            -WorkingDirectory $dir -PassThru -Wait
+        if ($p.ExitCode -ne 0) {
+            throw ('void-editor.exe failed from the zip (exit 0x{0:X8}; 0xC0000135 means a missing DLL)' -f $p.ExitCode)
+        }
+        if (-not (Test-Path $shot) -or (Get-Item $shot).Length -lt 1000) { throw 'void-editor.exe wrote no screenshot' }
+        Write-Host 'Verified: the zip runs on its own.'
+    } finally {
+        $env:Path = $savedPath
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    }
+}

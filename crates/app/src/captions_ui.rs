@@ -260,11 +260,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             _ => {}
         }
     }
-    if !app.windows.captions.open {
-        return;
-    }
+    // Keep frames coming while work runs in the background, even with the
+    // window closed, so its progress is live and a finished job lands.
     if app.windows.captions.running() || app.windows.captions.download.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    if !app.windows.captions.open {
+        return;
     }
 
     let r = app.theme.roles.clone();
@@ -458,13 +460,22 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             let text = match p.state {
                 JobState::Loading => "Loading the model...".to_string(),
                 _ => format!(
-                    "Transcribing {} of audio on the {}, {} captions so far",
+                    "Transcribed {} of {} on the {}, {} words",
+                    fmt_time(Time::from_seconds(p.done_seconds)),
                     fmt_time(Time::from_seconds(p.total_seconds)),
                     if p.gpu == Some(true) { "GPU" } else { "processor" },
-                    p.captions
+                    p.words
                 ),
             };
             ui.add(crate::widgets::progress_bar(ui, &theme, p.fraction).show_percentage().text(text));
+            // Captions are laid out once a stretch of audio is fully
+            // transcribed, so the live count is of words.
+            if p.state == JobState::Transcribing {
+                ui.label(
+                    RichText::new("Words found so far; they become captions when the transcription ends.")
+                        .color(r.text_hint),
+                );
+            }
         }
         if let Some(e) = &d.error {
             ui.add_space(4.0);

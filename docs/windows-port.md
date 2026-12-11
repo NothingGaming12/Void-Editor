@@ -201,6 +201,11 @@ Run in **PowerShell** unless marked. Package ids are winget's; confirm each with
     MSBuild's FileTracker ignores the long-paths setting, so the build stops with `FTK1011` / `MSB8066`. Use
     `setx CARGO_TARGET_DIR C:\vt` (any short path) for default-feature builds, or clone the repo to a short path.
     `--no-default-features` builds are not affected.
+    **Release builds:** dot-source `scripts\windows-env.ps1` first (`. .\scripts\windows-env.ps1`). It sets
+    `CARGO_TARGET_DIR=C:\vt` (unless one is set) and pins whisper.cpp's CPU flags to AVX2 with MSVC's `/O2`, as
+    the Linux packages do; without it the CPU caption path is several times slower. After changing those
+    variables run `cargo clean --release -p whisper-rs-sys` once (whisper-rs-sys does not notice them).
+    `scripts\package-windows.ps1 -Verify` builds the portable zip and checks it runs from a clean folder.
 16. **Run:** `cargo run --release -- --sw testclips\<clip>.mp4`. FFmpeg DLLs must be on `PATH` (step 8) or next to the exe.
 17. **Tests:** `cargo test --locked --no-default-features` and `cargo test --locked`. Since W1 both pass on Windows; Linux-only tests are gated (`cfg(target_os = "linux")`) and the crash-hook test is ignored until W4's `VOID_DATA_DIR`. Run-time DLLs (FFmpeg, `rubberband.dll`) must be on `PATH` for test binaries too.
 18. **Claude Code on Windows:** install it per its docs (it needs Git Bash from step 2). It reads the same `CLAUDE.md`; tell it which slice from section 3 to do.
@@ -250,6 +255,24 @@ First Windows numbers (software decode, RX 9070 XT, wgpu Vulkan, a generated 108
 | `--bench-play 20 --bench-start 0` (2 runs) | LATE 0/0, underruns 1/0, UI p95 10.18/10.74 ms | LATE 0/0, underruns 0/0, UI p95 10.31/10.59 ms |
 | `--bench-scrub 8` forward / backward p50 | 67 / 50 ms, UI p95 9.05 ms | 67 / 50 ms, UI p95 8.90 ms |
 | `--bench-play 15 --fps 120` (120 fps timeline) | LATE 0, 104 skipped (display ~116 Hz) | LATE 0, 130 skipped |
+
+### W2 results (branch `windows-w2`)
+
+Done: the Windows CI job (section 4, with the changes below), the exe icon and version information, the portable zip, whisper.cpp's CPU flags on MSVC, and live caption progress (shared code).
+
+- **whisper.cpp on MSVC was unoptimised and had no AVX.** Two causes: with `GGML_NATIVE` on, ggml's MSVC branch runs `FindSIMD.cmake`, which set nothing here (`GGML_AVX2:BOOL=OFF` in the cache); and cmake-rs replaces `CMAKE_<LANG>_FLAGS_RELEASE` for MSVC with its own flags (`-nologo -MD -Brepro`), dropping CMake's `/O2 /Ob2 /DNDEBUG` (the Release configuration's `<Optimization>` was empty). `scripts/windows-env.ps1` pins the same `GGML_*` list as the Linux packages (x86-64-v3: AVX2 minimum) and sets both flag variables, which cmake-rs then leaves alone. Same mechanism as Linux (environment variables read by whisper-rs-sys), set by the package script and CI rather than `.cargo/config.toml`, whose `[env]` would change Linux builds too. whisper-rs-sys does not rebuild when they change: the package script keeps a stamp in the target folder and cleans `whisper-rs-sys` when it differs.
+- **Default features everywhere on Windows**: the zip, the release build and CI use Vulkan. The exe imports `vulkan-1.dll`, so it needs a graphics driver with Vulkan to start (all current AMD, NVIDIA and Intel drivers have it); CI installs the Vulkan runtime for the same reason.
+- **Icon**: `winresource` (MIT; uses toml and version_check, both already in the lock file), a Windows-host build dependency, writes the resource script itself and fills FileVersion/ProductVersion from the package version. `embed-resource` needs a hand-written `.rc` and more dependencies. A missing `rc.exe` only warns; the package script refuses an exe without version information.
+- **Zip**: `scripts/package-windows.ps1 [-Verify]`. DLLs are found by walking `dumpbin /dependents` from the shipped programs through the FFmpeg and vcpkg `bin` folders, so nothing is listed by hand; the MSVC C++ runtime is copied app-local from Visual Studio's `VC\Redist`.
+
+Captions on a 6:32 speech clip (Windows SAPI voice, `void-bench captions-run <clip>`), Ryzen 7 5800X, RX 9070 XT:
+
+| Build | `small` | `large-v3-turbo` |
+|---|---|---|
+| CPU, as on `main` (no AVX2, no `/O2`) | 459 s (0.9x realtime) | not finished: 14 % after 6 min |
+| CPU, pinned flags (`--no-default-features`) | 66 s (5.9x) | 205 s (1.9x) |
+| CPU, pinned flags, Vulkan build with `--cpu` | 65 s | |
+| GPU, Vulkan (default features) | 7.5 s (52x) | 6.8 s (58x) |
 
 ---
 

@@ -4,7 +4,7 @@
 use crate::layout::{Layout, Word};
 use crate::plan::{self, Scope};
 use crate::speech::{SpeechMap, fit_words};
-use crate::transcribe::{Cancelled, SAMPLE_RATE, Transcriber};
+use crate::transcribe::{Cancelled, Event, SAMPLE_RATE, Transcriber};
 use anyhow::{Result, anyhow};
 use parking_lot::Mutex;
 use std::path::PathBuf;
@@ -33,8 +33,9 @@ pub struct Request {
     pub prefer_gpu: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum JobState {
+    #[default]
     Loading,
     Transcribing,
     Done,
@@ -42,16 +43,46 @@ pub enum JobState {
     Failed(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Progress {
     pub state: JobState,
     /// 0–1 of the audio transcribed.
     pub fraction: f32,
     /// Seconds of audio to transcribe in all.
     pub total_seconds: f64,
+    /// Seconds of audio transcribed so far (live, never goes back).
+    pub done_seconds: f64,
+    /// Words transcribed so far (live).
+    pub words: usize,
     /// Whether the model runs on the GPU (known once loaded).
     pub gpu: Option<bool>,
+    /// Captions laid out so far. Captions are laid out once all the audio of
+    /// a stretch of the timeline is transcribed, so for a single recording
+    /// this stays 0 until the end: show [`Progress::words`] while it runs.
     pub captions: usize,
+}
+
+impl Progress {
+    /// Apply a transcriber event for the chunk that starts `offset` seconds
+    /// into the job's audio and is `chunk_seconds` long (whisper's times can
+    /// run past it into the padding).
+    pub fn apply(&mut self, offset: f64, chunk_seconds: f64, event: Event) {
+        let at = match event {
+            Event::Window(at) => at,
+            Event::Words { count, end } => {
+                self.words += count;
+                end
+            }
+        };
+        self.reached(offset + at.clamp(0.0, chunk_seconds));
+    }
+
+    /// `seconds` of audio are transcribed (never moves back).
+    pub fn reached(&mut self, seconds: f64) {
+        let total = self.total_seconds.max(1e-3);
+        self.done_seconds = seconds.clamp(self.done_seconds, total);
+        self.fraction = (self.done_seconds / total).clamp(0.0, 1.0) as f32;
+    }
 }
 
 /// A running (or finished) job.
@@ -63,13 +94,7 @@ pub struct CaptionJob {
 
 impl CaptionJob {
     pub fn start(request: Request) -> CaptionJob {
-        let progress = Arc::new(Mutex::new(Progress {
-            state: JobState::Loading,
-            fraction: 0.0,
-            total_seconds: 0.0,
-            gpu: None,
-            captions: 0,
-        }));
+        let progress = Arc::new(Mutex::new(Progress::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
         let (p, c, r) = (progress.clone(), cancel.clone(), result.clone());
@@ -91,6 +116,8 @@ impl CaptionJob {
                     Ok(items) => {
                         log::info!("captions: {} in {:.1} s", items.len(), t0.elapsed().as_secs_f64());
                         g.captions = items.len();
+                        let total = g.total_seconds;
+                        g.reached(total);
                         g.fraction = 1.0;
                         g.state = JobState::Done;
                         *r.lock() = Some(items);
@@ -227,11 +254,7 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
                 break;
             }
             let (p, offset) = (progress.clone(), done_seconds);
-            let frac = move |pct: i32| {
-                let mut g = p.lock();
-                let t = g.total_seconds.max(1e-3);
-                g.fraction = ((offset + chunk_seconds * pct as f64 / 100.0) / t).clamp(0.0, 1.0) as f32;
-            };
+            let on_event = move |e: Event| p.lock().apply(offset, chunk_seconds, e);
             // whisper.cpp stops decoding when less than a second is left past
             // its last timestamp, so speech in the final second of the audio
             // is never transcribed: give it silence to run into.
@@ -246,7 +269,7 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
             } else {
                 &pcm[..]
             };
-            let mut found = transcriber.run(&mut state, audio, &req.language, frac, cancel.clone())?;
+            let mut found = transcriber.run(&mut state, audio, &req.language, on_event, cancel.clone())?;
             // whisper's times can run past the audio it was given.
             for w in &mut found {
                 w.start = w.start.clamp(0.0, chunk_seconds);
@@ -261,6 +284,7 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
             }
             words.extend(found.into_iter().map(|w| Word { start: w.start + base, end: w.end + base, ..w }));
             done_seconds += chunk_seconds;
+            progress.lock().reached(done_seconds);
             start = base + chunk_seconds;
         }
         for &i in &span.pieces {
@@ -276,6 +300,36 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_moves_with_windows_and_words_and_never_back() {
+        let mut p = Progress { total_seconds: 400.0, ..Default::default() };
+        assert_eq!((p.fraction, p.words, p.captions), (0.0, 0, 0));
+        // First chunk: 0..300 s.
+        p.apply(0.0, 300.0, Event::Window(0.0));
+        p.apply(0.0, 300.0, Event::Words { count: 1, end: 1.2 });
+        p.apply(0.0, 300.0, Event::Words { count: 2, end: 2.0 });
+        assert_eq!(p.words, 3);
+        assert!((p.done_seconds - 2.0).abs() < 1e-9);
+        assert!((p.fraction - 0.005).abs() < 1e-6, "{}", p.fraction);
+        // The next window starts a little before the last word ended: no step back.
+        p.apply(0.0, 300.0, Event::Window(1.5));
+        assert!((p.done_seconds - 2.0).abs() < 1e-9);
+        p.apply(0.0, 300.0, Event::Window(30.0));
+        assert!((p.done_seconds - 30.0).abs() < 1e-9);
+        // A word timestamp in the tail padding stays inside the chunk.
+        p.apply(0.0, 300.0, Event::Words { count: 1, end: 301.0 });
+        assert!((p.done_seconds - 300.0).abs() < 1e-9);
+        // Second chunk, offset 300 s: positions add up across chunks.
+        p.apply(300.0, 100.0, Event::Window(50.0));
+        assert!((p.fraction - 350.0 / 400.0).abs() < 1e-6);
+        p.reached(400.0);
+        assert_eq!(p.fraction, 1.0);
+        // Never past the end.
+        p.reached(500.0);
+        assert_eq!(p.done_seconds, 400.0);
+        assert_eq!(p.words, 4);
+    }
 
     #[test]
     fn long_runs_are_cut_in_the_quietest_moment() {

@@ -109,10 +109,12 @@ pub fn project(file_path: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `void-bench captions-run <project.void> [--track A2] [--model small]
+/// `void-bench captions-run <project.void | clip> [--track A2] [--model small]
 /// [--language en] [--cpu] [--out result.void]`: transcribe one audio track,
 /// print the captions, speed (× realtime) and which device ran it, and
-/// optionally write the project with the captions added.
+/// optionally write the project with the captions added. A media file instead
+/// of a project is placed whole on a new timeline (its last audio stream's
+/// track is transcribed), which times a full recording end to end.
 pub fn run(
     project: &Path,
     track: Option<&str>,
@@ -121,8 +123,8 @@ pub fn run(
     cpu: bool,
     out: Option<&Path>,
 ) -> Result<()> {
-    let f = file::load(project)?;
-    let p = Arc::new(f.project);
+    let is_project = project.extension().is_some_and(|e| e.eq_ignore_ascii_case("void"));
+    let p = Arc::new(if is_project { file::load(project)?.project } else { whole_clip(project)? });
     let model = Model::parse(model).with_context(|| format!("unknown model {model}"))?;
     if !model.installed() {
         bail!("{} isn't downloaded: `void-bench captions-model {}`", model.label(), model.id());
@@ -145,8 +147,15 @@ pub fn run(
     let mut last = -1.0;
     while !job.finished() {
         let g = job.progress.lock().clone();
-        if (g.fraction - last).abs() > 0.1 {
-            eprintln!("  {:.0}%", g.fraction * 100.0);
+        if (g.fraction - last).abs() > 0.05 {
+            eprintln!(
+                "  {:.0}% ({:.1} of {:.1} s, {} words, {:.1} s)",
+                g.fraction * 100.0,
+                g.done_seconds,
+                g.total_seconds,
+                g.words,
+                t0.elapsed().as_secs_f64()
+            );
             last = g.fraction;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -179,6 +188,18 @@ pub fn run(
         println!("wrote {}", out.display());
     }
     Ok(())
+}
+
+/// A project holding all of `clip` at 0 on a 60 fps 1080p timeline.
+fn whole_clip(clip: &Path) -> Result<Project> {
+    let src = void_engine::probe_source(clip)?;
+    if src.audio.is_empty() {
+        bail!("{} has no audio", clip.display());
+    }
+    let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+    let id = p.add_source(src);
+    p.place_source_at(id, Time::ZERO, 0);
+    Ok(p)
 }
 
 /// The bench's stand-in for the app's default caption style.

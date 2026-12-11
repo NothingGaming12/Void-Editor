@@ -341,6 +341,13 @@ impl ProjectFile {
     /// Fill `media` with paths relative to `project_path`'s folder.
     pub fn set_relative_paths(&mut self, project_path: &Path) {
         let dir = project_path.parent().unwrap_or(Path::new(""));
+        // Windows: sources hold canonical paths, but the project's folder can
+        // arrive through another spelling of the same place (an 8.3 short
+        // name such as `C:\Users\RUNNER~1`, a junction), which shares no
+        // prefix with them and loses every relative path. Compare like with
+        // like. Linux keeps the path as given, so its output is unchanged.
+        #[cfg(windows)]
+        let dir = &canonical(dir).unwrap_or_else(|_| dir.to_path_buf());
         self.media = self
             .project
             .sources
@@ -356,6 +363,9 @@ impl ProjectFile {
     /// to the project (relative path), then the absolute path.
     pub fn candidates(&self, source: SourceId, project_path: &Path) -> Vec<PathBuf> {
         let dir = project_path.parent().unwrap_or(Path::new(""));
+        // Windows: the same spelling `set_relative_paths` used (see there).
+        #[cfg(windows)]
+        let dir = &canonical(dir).unwrap_or_else(|_| dir.to_path_buf());
         let mut out = vec![];
         if let Some(rel) = self.media.iter().find(|m| m.source == source).and_then(|m| m.relative.as_ref()) {
             out.push(normalize(&dir.join(rel)));
