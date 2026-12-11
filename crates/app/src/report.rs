@@ -134,6 +134,76 @@ impl SysInfo {
     }
 }
 
+#[cfg(windows)]
+fn os_name() -> String {
+    windows_version().0
+}
+
+#[cfg(windows)]
+fn kernel() -> String {
+    windows_version().1
+}
+
+/// ("Windows 11 Pro 25H2", "10.0.26200.7462") from the registry
+/// (HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion). ProductName still
+/// says "Windows 10" on Windows 11, so the build number decides (22000 and up
+/// is Windows 11).
+#[cfg(windows)]
+fn windows_version() -> (String, String) {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let text = |name: &str| -> Option<String> {
+        let mut buf = [0u16; 256];
+        let mut len = std::mem::size_of_val(&buf) as u32;
+        // SAFETY: the buffer and its size in bytes are passed together.
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                wide(name).as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+        (r == 0).then(|| String::from_utf16_lossy(&buf[..n])).filter(|s| !s.is_empty())
+    };
+    let number = |name: &str| -> Option<u32> {
+        let (mut v, mut len) = (0u32, 4u32);
+        // SAFETY: a DWORD out-value and its size.
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                wide(name).as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut v as *mut u32).cast(),
+                &mut len,
+            )
+        };
+        (r == 0).then_some(v)
+    };
+    let build = text("CurrentBuildNumber").or_else(|| text("CurrentBuild")).unwrap_or_default();
+    let mut product = text("ProductName").unwrap_or_else(|| "Windows".into());
+    if build.parse::<u32>().is_ok_and(|b| b >= 22000) {
+        product = product.replacen("Windows 10", "Windows 11", 1);
+    }
+    let name = match text("DisplayVersion") {
+        Some(v) => format!("{product} {v}"),
+        None => product,
+    };
+    let kernel = match number("UBR") {
+        Some(ubr) => format!("10.0.{build}.{ubr}"),
+        None => format!("10.0.{build}"),
+    };
+    (name, kernel)
+}
+
+#[cfg(not(windows))]
 fn os_name() -> String {
     std::fs::read_to_string("/etc/os-release")
         .ok()
@@ -141,6 +211,7 @@ fn os_name() -> String {
         .unwrap_or_else(|| std::env::consts::OS.to_string())
 }
 
+#[cfg(not(windows))]
 fn kernel() -> String {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .map(|s| s.trim().to_string())
@@ -383,6 +454,15 @@ pub fn issue_url_within(title: &str, body: &str, max: usize) -> IssueLink {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_reports_name_the_release_and_build() {
+        let (name, kernel) = windows_version();
+        assert!(name.starts_with("Windows "), "{name}");
+        assert!(kernel.starts_with("10.0.") && kernel.len() > 6, "{kernel}");
+        let build: u32 = kernel.split('.').nth(2).unwrap().parse().unwrap();
+        assert_eq!(name.contains("Windows 11"), build >= 22000, "{name} / {kernel}");
+    }
     fn sys() -> SysInfo {
         SysInfo {
             version: "1.2.3".into(),

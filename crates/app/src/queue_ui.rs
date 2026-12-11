@@ -126,9 +126,8 @@ pub fn show(
             }
             Act::Remove(id) => export.queue.remove(id),
             Act::Open(id) => {
-                if let Some(dir) = export.queue.job(id).and_then(|j| j.settings.path.parent().map(|p| p.to_path_buf()))
-                {
-                    opener.open_folder(&dir);
+                if let Some(job) = export.queue.job(id) {
+                    opener.show_file(&job.settings.path);
                 }
             }
         }

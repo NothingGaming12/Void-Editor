@@ -3510,6 +3510,7 @@ dependencies = [
  "void-render",
  "void-text",
  "wgpu",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
