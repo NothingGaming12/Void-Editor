@@ -34,33 +34,66 @@ fn has(tool: &str) -> bool {
     Command::new("which").arg(tool).output().is_ok_and(|o| o.status.success())
 }
 
-/// Ask for a file to save to.
-pub fn save_file(title: &str, default: &std::path::Path) -> Option<PathBuf> {
-    if portal_available() {
-        let mut d = rfd::FileDialog::new().set_title(title);
+/// A file type a dialog offers: its name and extensions (lower case, no dot),
+/// e.g. `("Void project", &["void"])`.
+pub type Filter<'a> = (&'a str, &'a [&'a str]);
+
+/// The project file type.
+pub const PROJECT_FILTER: Filter<'static> = ("Void project", &[void_core::file::EXTENSION]);
+
+/// Ask for a file to save to, of the type `filter` (the dialog lists it as
+/// the file type, and the answer ends in its first extension).
+pub fn save_file(title: &str, default: &std::path::Path, filter: Filter) -> Option<PathBuf> {
+    let answer = if portal_available() {
+        // Windows: without a filter `IFileDialog` lists only "All Files";
+        // `rfd` also takes the first extension as the default one. The
+        // portal shows it as the file type too.
+        let mut d = rfd::FileDialog::new().set_title(title).add_filter(filter.0, filter.1);
         if let Some(dir) = default.parent() {
             d = d.set_directory(dir);
         }
         if let Some(name) = default.file_name() {
             d = d.set_file_name(name.to_string_lossy());
         }
-        return d.save_file();
+        d.save_file()
+    } else if has("zenity") {
+        run(Command::new("zenity").args(zenity_save_args(title, default, filter)))
+    } else if has("kdialog") {
+        run(Command::new("kdialog").args(kdialog_save_args(title, default, filter)))
+    } else {
+        None
+    };
+    answer.map(|p| with_extension(p, filter))
+}
+
+/// `zenity` arguments of [`save_file`]: the one file type, and the
+/// overwrite question (the portal and Windows dialogs ask it themselves).
+fn zenity_save_args(title: &str, default: &std::path::Path, (name, exts): Filter) -> Vec<String> {
+    let globs = exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(" ");
+    let mut args: Vec<String> =
+        ["--file-selection", "--save", "--confirm-overwrite", "--title", title, "--filename"].map(String::from).into();
+    args.push(default.display().to_string());
+    args.push(format!("--file-filter={name} | {globs}"));
+    args
+}
+
+/// `kdialog` arguments of [`save_file`]: its filter is `Name (*.ext)`.
+fn kdialog_save_args(title: &str, default: &std::path::Path, (name, exts): Filter) -> Vec<String> {
+    let globs = exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(" ");
+    let mut args: Vec<String> = ["--title", title, "--getsavefilename"].map(String::from).into();
+    args.push(default.display().to_string());
+    args.push(format!("{name} ({globs})"));
+    args
+}
+
+/// `path` with the filter's first extension added when it has none of its
+/// extensions (any case): `zenity` and `kdialog` return what was typed.
+pub fn with_extension(mut path: PathBuf, (_, exts): Filter) -> PathBuf {
+    let has = path.extension().is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)));
+    if let Some(first) = exts.first().filter(|_| !has) {
+        path.as_mut_os_string().push(format!(".{first}"));
     }
-    let default = default.display().to_string();
-    if has("zenity") {
-        return run(Command::new("zenity").args([
-            "--file-selection",
-            "--save",
-            "--title",
-            title,
-            "--filename",
-            &default,
-        ]));
-    }
-    if has("kdialog") {
-        return run(Command::new("kdialog").args(["--title", title, "--getsavefilename", &default]));
-    }
-    None
+    path
 }
 
 /// Importable file extensions (lower case).
@@ -286,6 +319,27 @@ impl Dialogs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every save dialog path offers the one file type: Windows and the portal
+    /// through `rfd`'s filter (else "All Files"), `zenity` and `kdialog`
+    /// through their own flags; the answer gets its extension.
+    #[test]
+    fn save_dialogs_offer_the_file_type() {
+        let default = std::path::Path::new("/v/Untitled.void");
+        let z = zenity_save_args("Save project", default, PROJECT_FILTER);
+        assert!(z.contains(&"--file-filter=Void project | *.void".to_string()), "{z:?}");
+        assert!(z.contains(&"--confirm-overwrite".to_string()));
+        assert!(z.contains(&"/v/Untitled.void".to_string()));
+        let k = kdialog_save_args("Save project", default, PROJECT_FILTER);
+        assert_eq!(k.last().unwrap(), "Void project (*.void)");
+        assert_eq!(k[k.len() - 2], "/v/Untitled.void");
+        let png = ("PNG image", &["png"][..]);
+        assert_eq!(with_extension("/v/a".into(), PROJECT_FILTER), PathBuf::from("/v/a.void"));
+        assert_eq!(with_extension("/v/a.void".into(), PROJECT_FILTER), PathBuf::from("/v/a.void"));
+        assert_eq!(with_extension("/v/a.VOID".into(), PROJECT_FILTER), PathBuf::from("/v/a.VOID"));
+        assert_eq!(with_extension("/v/a.b".into(), PROJECT_FILTER), PathBuf::from("/v/a.b.void"));
+        assert_eq!(with_extension("/v/shot".into(), png), PathBuf::from("/v/shot.png"));
+    }
 
     /// Audit bug 14: an answer for a project that was closed meanwhile is
     /// dropped; folder choices and Open Project still count.

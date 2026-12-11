@@ -285,7 +285,7 @@ pub fn save_frame(app: &mut EditorApp) {
         .map_or("frame".to_string(), |s| slug(&s.to_string_lossy()));
     let default = unique_path(&dir, &format!("{name}-frame-{}", at.to_frame(app.project.frame_rate)), "png");
     app.dialogs.show(crate::file_dialog::Purpose::FramePng(at), move || {
-        crate::file_dialog::save_file("Save frame as PNG", &default).into_iter().collect()
+        crate::file_dialog::save_file("Save frame as PNG", &default, ("PNG image", &["png"])).into_iter().collect()
     });
 }
 
