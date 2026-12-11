@@ -1516,7 +1516,15 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 change(app, &ctx, |s| s.caption_language = v);
             }
         }
-        "caption_gpu" => toggle(app, ui, &ctx, s.caption_gpu, "Vulkan when available", |s, v| s.caption_gpu = v),
+        "caption_gpu" => match void_captions::gpu_unavailable_reason() {
+            None => toggle(app, ui, &ctx, s.caption_gpu, "Vulkan when available", |s, v| s.caption_gpu = v),
+            // Windows without a Vulkan driver: greyed out, with the reason.
+            Some(why) => {
+                ui.add_enabled_ui(false, |ui| toggle(app, ui, &ctx, false, "Not available", |_, _| {}))
+                    .response
+                    .on_disabled_hover_text(format!("{why}. Captions run on the processor."));
+            }
+        },
         "sounds_folder" => {
             let (choose, open) = folder_row(ui, theme, s.sounds_folder.as_deref(), "Not set");
             if choose {

@@ -16,6 +16,9 @@
 //! void-bench all    <files...>
 //! ```
 
+// Windows: whisper's Vulkan loader is delay-loaded; a PC without one still runs.
+void_captions::vulkan_delay_load_hook!();
+
 mod captions;
 mod color;
 mod export;

@@ -57,7 +57,7 @@ impl Transcriber {
             Some(b) => WhisperContext::new_from_buffer_with_params(b, params),
             None => WhisperContext::new_with_params(path, params),
         };
-        if prefer_gpu && cfg!(feature = "vulkan") {
+        if prefer_gpu && crate::gpu_available() {
             let mut params = WhisperContextParameters::default();
             params.use_gpu(true);
             match open(params) {

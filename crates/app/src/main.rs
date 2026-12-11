@@ -13,6 +13,9 @@
 // parent terminal's console when there is one.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+// Windows: whisper's Vulkan loader is delay-loaded; a PC without one still runs.
+void_captions::vulkan_delay_load_hook!();
+
 mod actions;
 mod app;
 mod bench;
