@@ -22,6 +22,15 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+/// Live progress from inside one [`Transcriber::run`], on the calling thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// whisper started its next 30 s window at this many seconds into the audio.
+    Window(f64),
+    /// whisper finished `count` words; the last ends this many seconds in.
+    Words { count: usize, end: f64 },
+}
+
 /// A loaded model.
 pub struct Transcriber {
     ctx: WhisperContext,
@@ -54,13 +63,14 @@ impl Transcriber {
     }
 
     /// Transcribe 16 kHz mono `pcm`; word times are seconds from its start.
-    /// `language` is a code (`en`) or `auto`. `progress` gets 0–100.
+    /// `language` is a code (`en`) or `auto`. `progress` gets [`Event`]s as
+    /// whisper moves through the audio and finds words.
     pub fn run(
         &self,
         state: &mut WhisperState,
         pcm: &[f32],
         language: &str,
-        progress: impl FnMut(i32) + 'static,
+        progress: impl Fn(Event) + Clone + 'static,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<Word>> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -81,7 +91,17 @@ impl Transcriber {
         params.set_suppress_blank(true);
         params.set_suppress_nst(true);
         params.set_no_speech_thold(0.6);
-        params.set_progress_callback_safe(progress);
+        // whisper's percentage moves once per 30 s window; each word segment
+        // in between moves the position and the word count (both are called
+        // on this thread, from inside `full`).
+        let seconds = pcm.len() as f64 / SAMPLE_RATE as f64;
+        let on_window = progress.clone();
+        params.set_progress_callback_safe(move |pct: i32| on_window(Event::Window(seconds * pct as f64 / 100.0)));
+        params.set_segment_callback_safe_lossy(move |seg: whisper_rs::SegmentCallbackData| {
+            let count = seg.text.split_whitespace().count();
+            // Timestamps are in 10 ms units.
+            progress(Event::Words { count, end: seg.end_timestamp as f64 / 100.0 });
+        });
         // whisper-rs 0.16 boxes the abort closure twice but reads it back as the
         // closure type itself, which is only sound when that type is already a
         // `Box<dyn FnMut>`: hand it exactly that.

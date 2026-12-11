@@ -84,7 +84,12 @@ fn run(p: &Project, track: TrackId, model: &Path) -> (Vec<CaptionItem>, Option<b
     }
     let g = job.progress.lock().clone();
     assert_eq!(g.state, JobState::Done, "{:?}", g.state);
-    (job.take_result().unwrap(), g.gpu)
+    let items = job.take_result().unwrap();
+    // The live counters reached the end: every word in a caption was counted
+    // as it was transcribed, and all the audio is marked done.
+    assert!(g.words >= words(&items).len(), "{} words counted, {} in captions", g.words, words(&items).len());
+    assert!((g.done_seconds - g.total_seconds).abs() < 1e-6 && g.fraction == 1.0, "{g:?}");
+    (items, g.gpu)
 }
 
 fn words(items: &[CaptionItem]) -> Vec<String> {
