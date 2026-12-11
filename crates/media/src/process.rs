@@ -2,9 +2,10 @@
 //! surface the rest of the editor shares.
 //!
 //! Everything that differs between Linux and Windows lives in this file
-//! (`nice`/`ionice`, `PR_SET_PDEATHSIG`, `/proc`, `setpriority`), so a Windows
-//! port adds its own `cfg` implementations here (job objects, priority
-//! classes, `OpenProcess`) and no call site changes.
+//! (Linux: `nice`/`ionice`, `PR_SET_PDEATHSIG`, `/proc`, `setpriority`,
+//! signals; Windows: a kill-on-close Job Object, priority classes,
+//! `OpenProcess`, `NtSuspendProcess`, thread background mode), so call sites
+//! never name a platform.
 
 use std::ffi::OsStr;
 use std::process::Command;
@@ -68,10 +69,133 @@ pub fn die_with_parent(cmd: &mut Command) {
     }
 }
 
-/// Make a child process die with us (not implemented off Linux; Windows gets
-/// a Job Object in slice W3 of docs/windows-port.md).
+/// Make a child process die with us. Windows: nothing to set before the
+/// spawn; [`spawn_tied`] puts the child into the editor's kill-on-close Job
+/// Object right after it. Elsewhere: not implemented.
 #[cfg(not(target_os = "linux"))]
 pub fn die_with_parent(_cmd: &mut Command) {}
+
+/// Spawn `cmd` so the child dies with the editor, even when the editor is
+/// killed: [`die_with_parent`], then (Windows) the child joins the Job
+/// Object made by [`init`], whose last handle closes when the editor's
+/// process ends and so kills every process in it (suspended ones too).
+///
+/// Only the children given to this join the job, not the editor itself, so a
+/// browser or Explorer window the editor opens never closes with it. On
+/// Windows there is a moment between the spawn and the assignment in which a
+/// kill of the editor would leave the child running; it is microseconds long.
+pub fn spawn_tied(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    die_with_parent(cmd);
+    let child = cmd.spawn()?;
+    #[cfg(windows)]
+    win::adopt(&child);
+    Ok(child)
+}
+
+/// Call once at start (before any child is spawned). Windows: creates the
+/// Job Object [`spawn_tied`] uses (a failure is logged and children are then
+/// simply not tied). Elsewhere it does nothing.
+pub fn init() {
+    #[cfg(windows)]
+    let _ = win::job();
+}
+
+#[cfg(windows)]
+mod win {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+
+    /// The editor's kill-on-close job, as an integer (a raw `HANDLE` is not
+    /// `Send`). Never closed: the system closes it when the process ends.
+    pub(super) fn job() -> Option<HANDLE> {
+        static JOB: OnceLock<Option<usize>> = OnceLock::new();
+        JOB.get_or_init(|| {
+            // SAFETY: plain Win32 calls; the struct is plain data and sized right.
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if h.is_null() {
+                    log::warn!("couldn't create a job object: {}", std::io::Error::last_os_error());
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    h,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    log::warn!("couldn't set up the job object: {}", std::io::Error::last_os_error());
+                    CloseHandle(h);
+                    return None;
+                }
+                Some(h as usize)
+            }
+        })
+        .map(|h| h as HANDLE)
+    }
+
+    /// Put a freshly spawned child into the job (failure is logged).
+    pub(super) fn adopt(child: &std::process::Child) {
+        use std::os::windows::io::AsRawHandle;
+        let Some(job) = job() else { return };
+        // SAFETY: both handles are valid for the duration of the call.
+        if unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) } == 0 {
+            log::warn!("couldn't tie child {} to the editor: {}", child.id(), std::io::Error::last_os_error());
+        }
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        /// Undocumented but stable since Windows XP (Process Explorer and
+        /// Resource Monitor's "Suspend process" use it): suspends every
+        /// thread of the process at once, unlike a `SuspendThread` loop that
+        /// races with threads created meanwhile. `NtResumeProcess` undoes it.
+        fn NtSuspendProcess(process: HANDLE) -> i32;
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+
+    /// Process `pid`'s creation time (100 ns units since 1601), `None` when
+    /// it can't be opened.
+    pub(super) fn start_time(pid: u32) -> Option<u64> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: a handle we open and close; the out-structs are plain data.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut t: [FILETIME; 4] = std::mem::zeroed();
+            let [created, exited, kernel, user] = &mut t;
+            let ok = GetProcessTimes(h, created, exited, kernel, user) != 0;
+            CloseHandle(h);
+            ok.then(|| (u64::from(t[0].dwHighDateTime) << 32) | u64::from(t[0].dwLowDateTime))
+        }
+    }
+
+    /// Suspend (`true`) or resume (`false`) process `pid`; failure (it exited) is harmless.
+    pub(super) fn set_suspended(pid: u32, suspended: bool) {
+        // SAFETY: a handle we open and close; the nt calls only take it.
+        unsafe {
+            let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+            if h.is_null() {
+                return;
+            }
+            let status = if suspended { NtSuspendProcess(h) } else { NtResumeProcess(h) };
+            if status < 0 {
+                log::debug!("suspend({suspended}) of {pid} failed: NTSTATUS {status:#x}");
+            }
+            CloseHandle(h);
+        }
+    }
+}
 
 /// Whether a process with this id exists. Linux: `/proc/<pid>`. Windows:
 /// `OpenProcess` + `GetExitCodeProcess` (a pid we may not open, such as
@@ -99,18 +223,52 @@ pub fn process_alive(pid: u32) -> bool {
     }
 }
 
-/// Pause a background child (Linux: `SIGSTOP`) so it stops competing with
-/// playback for the CPU and the GPU's video engine. A paused child still dies
-/// with us ([`die_with_parent`] sends `SIGKILL`, which a stopped process
-/// takes). Failure (the child already exited) is harmless.
+/// How a registry names this process (the export in-progress list). Linux:
+/// the pid. Windows: `<pid>.<creation time>`, because Windows reuses pids
+/// quickly and a dead editor's pid taken by another program would keep its
+/// partial exports from being cleaned up (audit bug 17).
+pub fn own_token() -> String {
+    #[cfg(windows)]
+    if let Some(t) = win::start_time(std::process::id()) {
+        return format!("{}.{t}", std::process::id());
+    }
+    std::process::id().to_string()
+}
+
+/// Whether the process an [`own_token`] names still runs. A bare pid (all
+/// Linux tokens, and lines older Windows builds wrote) checks the pid only.
+pub fn token_alive(token: &str) -> bool {
+    let (pid, start) = match token.split_once('.') {
+        Some((pid, start)) => (pid, start.parse::<u64>().ok()),
+        None => (token, None),
+    };
+    let Ok(pid) = pid.parse::<u32>() else { return false };
+    if !process_alive(pid) {
+        return false;
+    }
+    #[cfg(windows)]
+    if let (Some(want), Some(now)) = (start, win::start_time(pid)) {
+        return want == now;
+    }
+    let _ = start;
+    true
+}
+
+/// Pause a background child (Linux: `SIGSTOP`; Windows: `NtSuspendProcess`)
+/// so it stops competing with playback for the CPU and the GPU's video
+/// engine. A paused child still dies with us ([`die_with_parent`] sends
+/// `SIGKILL`, which a stopped process takes; a Job Object kills suspended
+/// processes too). Failure (the child already exited) is harmless.
 pub fn suspend_process(pid: u32) {
     #[cfg(target_os = "linux")]
     // SAFETY: kill only sends a signal; a stale pid is reported as an error.
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGSTOP);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = pid; // Windows: NtSuspendProcess (Phase 9).
+    #[cfg(windows)]
+    win::set_suspended(pid, true);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = pid;
 }
 
 /// Resume a child paused by [`suspend_process`] (Linux: `SIGCONT`).
@@ -120,8 +278,10 @@ pub fn resume_process(pid: u32) {
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGCONT);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = pid; // Windows: NtResumeProcess (Phase 9).
+    #[cfg(windows)]
+    win::set_suspended(pid, false);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = pid;
 }
 
 /// Windows release builds are GUI-subsystem exes (no console window opens
@@ -143,13 +303,22 @@ pub fn attach_parent_console() {
 }
 
 /// Background work: lower the calling thread's CPU priority (Linux:
-/// per-thread nice 10). Failure is harmless.
+/// per-thread nice 10; Windows: background mode, which also lowers the
+/// thread's I/O and memory priority). Failure is harmless.
 pub fn lower_thread_priority() {
     #[cfg(target_os = "linux")]
     // SAFETY: setpriority on the calling thread's id; failure is harmless.
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+    }
+    #[cfg(windows)]
+    // SAFETY: the pseudo-handle of the calling thread needs no closing.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     }
 }
 
@@ -195,6 +364,80 @@ mod tests {
         // exited process answers with its exit code, not STILL_ACTIVE.
         child.wait().unwrap();
         assert!(!process_alive(pid));
+    }
+
+    /// CPU time (kernel + user, 100 ns units) a process has used so far.
+    #[cfg(windows)]
+    fn cpu_time(child: &std::process::Child) -> u64 {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetProcessTimes;
+        let mut t: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+        let [c, e, k, u] = &mut t;
+        // SAFETY: the child's handle is valid while we hold `child`.
+        assert!(unsafe { GetProcessTimes(child.as_raw_handle(), c, e, k, u) } != 0);
+        let ft = |f: &FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+        ft(&t[2]) + ft(&t[3])
+    }
+
+    /// Windows twin of `a_suspended_child_stops_until_resumed`: a busy child
+    /// uses no CPU while suspended and does again once resumed.
+    #[cfg(windows)]
+    #[test]
+    fn a_suspended_child_stops_until_resumed_windows() {
+        use std::os::windows::process::CommandExt;
+        use std::time::Duration;
+        // cmd's endless `for /L` loop keeps one core busy.
+        let mut child = command("cmd").raw_arg("/D /C \"for /L %i in (0,0,1) do @rem\"").spawn().expect("spawn cmd");
+        std::thread::sleep(Duration::from_millis(300));
+        let pid = child.id();
+        suspend_process(pid);
+        std::thread::sleep(Duration::from_millis(100)); // in-flight work settles
+        let a = cpu_time(&child);
+        std::thread::sleep(Duration::from_millis(400));
+        let b = cpu_time(&child);
+        assert!(b - a < 10_000, "suspended child used {} ms of CPU", (b - a) / 10_000);
+        resume_process(pid);
+        std::thread::sleep(Duration::from_millis(400));
+        let c = cpu_time(&child);
+        assert!(c - b > 1_000_000, "resumed child used only {} ms of CPU", (c - b) / 10_000);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// A tied child is in the editor's kill-on-close job (so it dies with us).
+    #[cfg(windows)]
+    #[test]
+    fn tied_children_join_the_kill_on_close_job() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        init();
+        let job = win::job().expect("job object");
+        let mut child = spawn_tied(command("cmd").args(["/C", "ping -n 3 127.0.0.1 >NUL"])).expect("spawn");
+        let mut inside = 0;
+        // SAFETY: valid handles for the call.
+        assert!(unsafe { IsProcessInJob(child.as_raw_handle(), job, &mut inside) } != 0);
+        assert!(inside != 0, "the child is in the job");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn tokens_name_this_process_and_reject_dead_or_reused_ones() {
+        let me = own_token();
+        assert!(token_alive(&me), "{me}");
+        assert!(token_alive(&std::process::id().to_string()), "a bare pid still works");
+        assert!(!token_alive("not-a-pid"));
+        #[cfg(target_os = "linux")]
+        assert_eq!(me, std::process::id().to_string(), "Linux registries keep plain pids");
+        #[cfg(windows)]
+        {
+            let (pid, start) = me.split_once('.').expect("pid.start");
+            assert_eq!(pid, std::process::id().to_string());
+            // Same pid, different start time: another process took the pid.
+            let other = start.parse::<u64>().unwrap() + 1;
+            assert!(!token_alive(&format!("{pid}.{other}")));
+        }
     }
 
     #[cfg(target_os = "linux")]

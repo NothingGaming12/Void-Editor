@@ -233,8 +233,8 @@ fn run_download(model: Model, state: &Mutex<ModelState>, cancel: &AtomicBool) ->
     let mut cmd = void_media::process::command(void_media::tools::curl());
     cmd.args(curl_arguments(&model.url(), &partial)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // The child dies with the app, like every other child process here.
-    void_media::process::die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("couldn't run curl ({e}); install curl to download models"))?;
+    let mut child = void_media::process::spawn_tied(&mut cmd)
+        .map_err(|e| format!("couldn't run curl ({e}); install curl to download models"))?;
     loop {
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();

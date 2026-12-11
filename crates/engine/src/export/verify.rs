@@ -14,7 +14,7 @@ use std::time::Instant;
 use void_core::{Project, Time};
 use void_media::backend::{self as hw, Backend};
 use void_media::guard;
-use void_media::process::die_with_parent;
+use void_media::process::spawn_tied;
 
 /// Encode the video into `partial` with the chosen encoder: the user's
 /// choice, another working hardware encoder, then software (see
@@ -155,8 +155,7 @@ fn decode_check(path: &Path, seconds: f64) -> Result<()> {
         cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{:.3}", at.max(0.0))]);
         cmd.arg("-i").arg(path).args(["-t", &format!("{span:.3}"), "-an", "-f", "null", "-"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-        die_with_parent(&mut cmd);
-        let out = cmd.output().context("running ffmpeg")?;
+        let out = spawn_tied(&mut cmd).and_then(|c| c.wait_with_output()).context("running ffmpeg")?;
         let errors = String::from_utf8_lossy(&out.stderr);
         if !out.status.success() || !errors.trim().is_empty() {
             let first: Vec<&str> = errors.lines().take(3).collect();

@@ -82,6 +82,8 @@ use void_media::HwAccel;
 
 fn main() -> Result<()> {
     void_media::process::attach_parent_console();
+    // Windows: the Job Object that ties ffmpeg children to the editor's life.
+    void_media::process::init();
     // The logger also keeps the last lines for bug reports; the hook writes a crash report (never sent).
     report::init_logging();
     crash::install();

@@ -34,7 +34,7 @@ use std::time::Instant;
 use void_core::file::Fnv64;
 use void_core::{Fingerprint, Source, SourceId, Time};
 use void_media::backend::{self as hw, Backend};
-use void_media::process::{background_command, die_with_parent, resume_process, suspend_process};
+use void_media::process::{background_command, resume_process, spawn_tied, suspend_process};
 
 /// Bump when the proxy format changes, so old proxies are regenerated.
 /// v2: resolution became a setting and part of the cache key.
@@ -868,8 +868,7 @@ fn spawn_segment(
 ) -> Result<(Child, std::thread::JoinHandle<()>)> {
     let mut cmd = segment_command(src, seg, decode, w, h, tags, encode);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    die_with_parent(&mut cmd);
-    let mut child = cmd.spawn().context("starting ffmpeg (is it installed?)")?;
+    let mut child = spawn_tied(&mut cmd).context("starting ffmpeg (is it installed?)")?;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let reader = std::thread::spawn(move || {
