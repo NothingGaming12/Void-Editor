@@ -225,7 +225,7 @@ Each slice keeps Linux byte-identical (cfg gating; pinned command-line tests unc
 | W4 | `feat-windows-desktop` | Opener via `ShellExecuteW` (no `cmd`, no explorer exit-code trap), Windows clipboard, OS/GPU info in reports, `VOID_*_DIR` overrides for tests | Low | **Windows** | About links, "Show in folder" for exports, Copy YouTube chapters with non-ASCII titles, a URL with `&` in it, crash report text | Sonnet |
 | W5 | `feat-portable-paths` | `/`-separated relative paths in `.void` (load both), case-insensitive extensions, data-local dir for models / autosave / crashes / TTS on Windows, atomic save retry on sharing violations, deletes tolerant of in-use files, symlink/junction scan test | Low-medium (file format: Linux output must stay identical, check with the project round-trip bench and fixtures) | Linux for the format half (+ a Windows-style path unit test), **Windows** to verify | save a project on Windows, reboot to Linux, open it: media relinks by relative path; and the reverse; Clear cache while a proxy is playing | **Opus** (format), Sonnet (rest) |
 | W6 | `feat-d3d11va-decode` | `HwAccel::D3d11va`, `Backend::Amf` (decode half), detection probe, Windows fingerprint, `platform_default()` = D3D11VA on Windows, Preferences shows only Windows backends | Medium-high (top-priority path: playback) | **Windows** | `--bench-play 20 --bench-start 0` on the CBR 80 clip and 1080p120 HEVC, `--bench-scrub 8`, against W1's software baseline, back to back; colour test (`known_colors`) with hardware frames; a mid-file decode failure falls back | **Opus** |
-| W7 | `feat-amf-encode` | AMF `HwBackend` (export, intra proxies, reverse, GPU-only proxy path if a D3D11 scaler exists), pinned argument tests, `fit_params` measured, `hardware_encoder_works` replacing `vaapi_works`, pipe throughput check | Medium-high (export correctness) | **Windows** | `void-bench export-project` speed vs libx264, frame count + `decode_check`, size-fit accuracy table like VAAPI's, `ffprobe` of proxies (all intra), export of 1080p120 and 1080x1920 shorts, HEVC played back in another player | **Opus** |
+| W7 | `feat-amf-encode` | **Export half done as `windows-w5-amf-encode` (W5 results below); proxies and reverse still open.** AMF `HwBackend` (export, intra proxies, reverse, GPU-only proxy path if a D3D11 scaler exists), pinned argument tests, `fit_params` measured, `hardware_encoder_works` replacing `vaapi_works`, pipe throughput check | Medium-high (export correctness) | **Windows** | `void-bench export-project` speed vs libx264, frame count + `decode_check`, size-fit accuracy table like VAAPI's, `ffprobe` of proxies (all intra), export of 1080p120 and 1080x1920 shorts, HEVC played back in another player | **Opus** |
 | W8 | `feat-windows-nvidia-qsv` | Enable `Nvidia` on Windows (exists; check the CUDA device opens) and add `Qsv` (experimental) | Low code, **untestable here** (no NVIDIA or Intel GPU) | Windows (builds and detection-says-unavailable only) | detection reports both unavailable with clear reasons on the AMD machine; argument tests pinned from FFmpeg docs; marked experimental | Sonnet |
 | W9 | `perf-windows-gpu` | wgpu DX12 vs Vulkan measured and pinned for Windows; sleep/timer resolution check (`timeBeginPeriod` if needed); WASAPI clock check; surface format non-sRGB check | Medium (performance) | **Windows** | both backends with every bench, 0 UI frames over 20 ms, LATE 0, underruns 0; colours match Linux screenshots | **Opus** |
 | W10 | `feat-windows-tts` | Windows speech engine behind `tts.rs`; espeak-ng discovery in Program Files | Low | **Windows** | Shift+T at the playhead with a few voices; WAV lands in `<project>\media` | Sonnet |
@@ -304,7 +304,7 @@ The decode half of slice W6, done as W4 (AMF encoding stays for W7). Details of 
 
 | Clip | Decoder used | Result | decode+download fps, D3D11VA / software (16 threads) |
 |---|---|---|---|
-| `h264_120.mp4` (1080p120 H.264, real footage) | D3D11VA | exact | 632 / 2039 |
+| `h264_120.mp4` (1080p120 H.264, a synthetic test pattern; earlier called real footage by mistake) | D3D11VA | exact | 632 / 2039 |
 | `hevc_120.mp4` (1080p120 HEVC) | D3D11VA | exact | 637 / 1803 |
 | `120fps blur test.mp4` (1080p120 H.264, real) | D3D11VA | exact | 591 / 1849 |
 | 1080p120 H.264 / HEVC / AV1, AMF-encoded `testsrc2` | D3D11VA | exact | 302 / 294 / 291 (synthetic content) |
@@ -338,7 +338,68 @@ The decode-only throughput is lower than software's on this 16-thread CPU: one D
 
 **Export.** Export already decodes H.264 sources on the CPU and other codecs with the chosen hardware backend (`export/video.rs`); on Windows that is now D3D11VA for HEVC and AV1. Decoded frames are bit-exact (above), and a 3-layer export (`void-bench layers` with `hevc_120.mp4`, the 10-bit HEVC and the AV1 clip, `export-project`, x264) confirms it: x264 isn't deterministic here, so two software-decoded exports differ from each other, and hardware-decoded exports differ from them by exactly as much. Software vs software: 1584 of 1800 frames identical, the rest mean PSNR 71.8 dB (min 55.8); hardware vs software: 1579 and 1578 identical, mean 71.4 / 72.9 dB (min 55.4). Hardware decoding made the export 2.02-2.08× realtime instead of 1.87-1.92× and cut the editor process's CPU time from 30-31 s to 13-13.5 s (the x264 child not counted). So export keeps the existing rule; nothing export-specific changed. H.264 sources stay on the CPU in export (the rule from VAAPI times); whether D3D11VA should take them on Windows, where x264 competes for the same cores, is a question for W7 once AMF encodes.
 
-**Still open:** AMF encoding (W7), so proxies and reversed renders on Windows still encode and decode on the CPU (`cli_decode_backend()` maps D3D11VA to software); zero-copy (W15); `d3d12va` (not needed so far); choosing among several GPUs (D3D11VA uses the default adapter).
+**Still open:** (AMF encoding for exports: done in W5, below) proxies and reversed renders on Windows still encode and decode on the CPU (`cli_decode_backend()` maps D3D11VA to software); zero-copy (W15); `d3d12va` (not needed so far); choosing among several GPUs (D3D11VA uses the default adapter).
+
+### W5 results (branch `windows-w5-amf-encode`): AMD AMF export encoding
+
+The export half of slice W7, done as W5. Design: [history/hardware-backends.md](history/hardware-backends.md#amf-encoding-on-windows-windows-w5-amf-encode). Machine: Ryzen 7 5800X, RX 9070 XT.
+
+**What works.** Exports encode with `h264_amf`, `hevc_amf` and `av1_amf`, picked by Auto, with the software encoders as the fallback. The log line reads `AMD AMF encode H.264 HEVC AV1`. Windows NVENC goes through the same layer, runs only when chosen, and is **untested** (no NVIDIA GPU here). No QSV.
+
+**Parameters.**
+
+| Parameter | Value | Why |
+|---|---|---|
+| `-usage` | `transcoding` | AMF's offline use case; the others trade quality for latency |
+| `-quality` | `quality` | `high_quality` gained about 0.1 dB on HEVC and AV1 at about half the speed, and was identical on H.264 |
+| `-rc` | `vbr_peak` / `cbr` | The dialog's Variable / Constant. Size-limited exports always use CBR |
+| `-maxrate` | 1.25× (VBR), 1× (CBR) | The VBR peak the other encoders use |
+| `-bufsize` | one second at the average | With the usual 2.5 seconds, H.264 spent only about 30 of 40 Mbit/s on hard footage |
+| frame skipping | off | A skipped frame would fail the export's frame count |
+| HEVC tag | `hvc1` | AMF's parameter sets never change within a stream, unlike `hevc_vaapi`'s |
+| keyframes, pixel format | every 2 s, 8-bit NV12 | As on every encoder. The dialog has neither a keyframe nor a 10-bit option, so 10-bit was not added |
+
+**Speed and quality.** `void-bench export-project`, same project, same bitrate setting, software then AMF. Time is × realtime; cores are the average busy out of 16 threads, for the whole PC. PSNR and SSIM are luma, every frame, against a near-lossless (400 Mbit/s x264) render of the same timeline. The last column compares the AMF file with the software file directly.
+
+| Clip | Codec | Speed | Cores | Size (MB) | PSNR (dB) | SSIM | AMF vs software |
+|---|---|---|---|---|---|---|---|
+| OBS gameplay, 1080p120, 20 s | H.264 | 0.60 / **1.54** | 14.2 / 6.3 | 74.4 / 93.4 | 39.59 / 40.75 | .9716 / .9737 | 39.43 dB, .9709 |
+| | HEVC | 0.32 / **1.40** | 11.5 / 5.7 | 51.2 / 66.8 | 37.87 / 39.37 | .9583 / .9645 | 38.69 dB, .9657 |
+| | AV1 | 0.53 / **1.18** | 12.4 / 5.0 | 69.1 / 63.9 | 38.04 / 39.27 | .9576 / .9634 | 38.79 dB, .9649 |
+| `120fps blur test.mp4`, 1080p120 | H.264 | 0.53 / **1.31** | 15.0 / 8.3 | 122.4 / 126.0 | 42.77 / 43.30 | .9854 / .9842 | 42.09 dB, .9840 |
+| | HEVC | 0.24 / **1.17** | 10.9 / 7.6 | 83.4 / 85.8 | 42.11 / 42.20 | .9816 / .9812 | 42.01 dB, .9837 |
+| | AV1 | 0.56 / **1.11** | 13.1 / 7.2 | 84.4 / 85.3 | 41.76 / 42.40 | .9801 / .9815 | 41.87 dB, .9834 |
+| OBS gameplay upscaled to 4K60 | H.264 | 0.20 / **0.56** | 14.4 / 7.8 | 113.7 / 118.0 | 41.97 / 42.66 | .9778 / .9785 | 41.34 dB, .9752 |
+| | HEVC | 0.12 / **0.50** | 13.6 / 7.1 | 74.8 / 84.1 | 40.70 / 41.63 | .9695 / .9740 | 40.88 dB, .9720 |
+| | AV1 | 0.24 / **0.39** | 12.5 / 5.7 | 81.3 / 83.3 | 40.41 / 41.75 | .9659 / .9745 | 40.67 dB, .9696 |
+| 4K60 test pattern | H.264 | 0.40 / **0.77** | 13.2 / 5.5 | 240.5 / 252.0 | 55.31 / 56.26 | .9993 / .9992 | 53.33 dB, .9989 |
+| | HEVC | 0.24 / **0.72** | 13.4 / 5.0 | 161.7 / 175.2 | 49.11 / 52.12 | .9978 / .9986 | 48.22 dB, .9977 |
+| | AV1 | 0.35 / **0.70** | 12.1 / 4.7 | 167.3 / 175.7 | 46.50 / 52.39 | .9955 / .9986 | 46.09 dB, .9953 |
+
+How to read it:
+
+- **AMF is 1.6× to 4.9× faster** (least for 4K AV1, most for 1080p HEVC) and leaves roughly half of the CPU free.
+- **AMF files are often bigger.** x264 and x265 stop below the requested bitrate when they think the picture is good enough; AMF spends it. On the gameplay clip its H.264 file is 26% and its HEVC file 30% larger, so part of its lead there is simply more data.
+- **At equal size the lead mostly goes.** AMF re-run at a lower bitrate on the gameplay clip: H.264 73.1 MB, 39.56 dB / .9663 against x264's 74.4 MB, 39.59 / .9716; HEVC 53.0 MB, 38.49 / .9574 against x265's 51.2 MB, 37.87 / .9583. PSNR is equal or better, SSIM slightly lower.
+- **At low bitrates SVT-AV1 can be better**: 37.72 against 37.06 dB on the blur clip at 8 Mbit/s.
+- **Visible difference:** none found, but that rests on one enlarged HEVC crop looked at side by side, not a blind comparison. For the smallest file at a given quality, software is still the safer choice.
+- There is no real 4K60 recording on this PC: the 4K60 clips are upscaled 1080p gameplay and a synthetic pattern. `testclips/h264_120.mp4` is a synthetic pattern too.
+
+**Correctness.** All 24 files had the right frame count, frame rate, BT.709 tags, start time and matching audio and video durations. A 45 s edit with cuts of the OBS recording (1080p120) came out at 5400 of 5400 frames, 0 timestamp mismatches and 0.00 ms audio lag in each codec. Five AMF exports played in the editor with LATE 0, underruns 0 and A/V offset within 6 ms. A 1.5 MB size limit gave 1.49 / 1.42 / 1.44 MB (H.264 / HEVC / AV1; HEVC needed its second attempt).
+
+**Fallback.** Killing the AMF `ffmpeg` mid-export showed the notice, restarted in x265 and finished with all 2401 frames and no partial file. Sizes AMF can't write go to software up front with a notice. `av1_amf` pads a width that isn't a multiple of 8 **without an error** (1918 became 1920), so those are refused before probing and the finished file's dimensions are checked.
+
+**Limits on the RX 9070 XT** (found by encoding):
+
+| | Smallest accepted in the tests | Largest |
+|---|---|---|
+| H.264 | 96×128, 384×64 (64×64 fails) | 4096×4096 |
+| HEVC | 384×128 | 8192×4352 |
+| AV1 | 320×128, width a multiple of 8 | 8192×4352 |
+
+**GPU decoding for H.264 sources in export** (the question W4 left): with AMF, D3D11VA decoding gave 1.34× instead of 1.43× at 1080p120 and 0.61× instead of 0.51× at 4K60. Mixed, so H.264 sources stay on the CPU.
+
+**Left:** AMF for proxies and reversed clips (still x264), 10-bit export (needs a dialog option and a 10-bit pipe on every platform), D3D11VA for 4K H.264 sources in export, NVENC on real hardware, and other AMD generations.
 
 ---
 

@@ -20,7 +20,19 @@ On Windows, videos decode on the GPU through **D3D11VA** (Direct3D 11 video acce
 - **Same pictures as software.** GPU-decoded frames are copied to system memory and are bit-identical to software decoding (checked frame by frame, seeks included, on H.264, HEVC 8- and 10-bit, AV1, VP9, odd sizes and variable frame rate).
 - **Less CPU.** Playing a 1080p120 H.264 original takes about 0.4 CPU cores instead of 2.6 with software decoding, and 4K60 about 0.6 instead of 2.5, with no late frames (measurements in `docs/windows-port.md`, W4 results).
 - **Choosing.** Preferences → Hardware acceleration → Decoding: **Auto** (D3D11VA, then NVIDIA, then software), D3D11VA, NVIDIA (experimental), Software. `--sw` on the command line forces software decoding for one run. The status bar's playback source says "original (hardware decode)" or "(software decode)", and Detected hardware shows "Decoding now".
-- **Not yet on Windows:** hardware encoding (AMF) for exports, proxies and reversed clips; they encode with x264 / x265 / SVT-AV1 on the CPU. Proxies and reversed renders also decode on the CPU (the `ffmpeg` program).
+- **Not yet on Windows:** proxies and reversed clips still decode and encode on the CPU (x264). Exports encode on the GPU, below.
+
+## Windows: AMD AMF encoding
+
+On Windows, exports encode on AMD GPUs through **AMF** (`h264_amf`, `hevc_amf`, `av1_amf`). Tested on the RX 9070 XT. Nothing to install: the AMF runtime comes with the Adrenalin driver.
+
+- **Detection.** At start-up each codec is really encoded for a moment (once; cached until the driver, the GPU or FFmpeg changes). The log line says `AMD AMF encode H.264 HEVC AV1`, and Preferences → Hardware acceleration → Detected hardware shows the same. AV1 needs an RX 7000 or newer.
+- **Choosing.** Preferences → Hardware acceleration → Encoding: **Auto** (AMF, else software), AMD AMF, NVIDIA (experimental), Software. The export dialog's Encoder row shows which one an export will use. On Windows, NVENC runs only if you pick it.
+- **Same dialog.** Size, frame rate up to 120 fps, bitrate, VBR or CBR, size limit and the 2-second keyframe interval all apply as with the software encoders. Exports are 8-bit on every encoder; there is no 10-bit option.
+- **Limits.** H.264 up to 4096×4096; HEVC and AV1 up to 8192×4352. AV1 needs a width that is a multiple of 8 (it would otherwise pad the picture). On the RX 9070 XT, HEVC needs at least 384×128 and AV1 at least 320×128. Anything outside these exports in software, and the status bar says why.
+- **Fallback.** If AMF fails part way, the unfinished file is deleted and the export starts over in software, with a notice (when "Fall back to software" is on, the default).
+- **Speed.** On the RX 9070 XT, 1.6 to 4.9 times as fast as software at the same settings, with roughly half the CPU left free: 1080p120 gameplay exports at 1.54× (H.264), 1.40× (HEVC) and 1.18× (AV1) realtime, against 0.60×, 0.32× and 0.53×.
+- **Quality.** Close to software at the bitrates the presets use. AMF files can be up to 30% bigger, because x264 and x265 often stop below the bitrate you asked for. For the smallest file at low bitrates, pick Software. Full numbers: [windows-port.md](../windows-port.md#w5-results-branch-windows-w5-amf-encode-amd-amf-export-encoding).
 
 ## Experimental NVIDIA support
 
@@ -30,7 +42,7 @@ Void Editor can decode with NVIDIA's NVDEC (through FFmpeg's CUDA hwaccel) and e
 
 - It needs the NVIDIA driver (`libcuda`, `libnvidia-encode`) and an FFmpeg built with `--enable-ffnvcodec` (`--enable-cuda`, `--enable-nvdec`, `--enable-nvenc`); Arch's `ffmpeg` package is. Nothing extra is needed to build Void Editor, and without the driver or those FFmpeg parts NVIDIA simply shows as unavailable.
 - Frames go through system memory (downloaded after decoding, uploaded by NVENC), like VAAPI's: simple and robust rather than fastest.
-- Preferences → **Hardware acceleration** chooses the backend for decoding and for encoding separately: **Auto** (default), VAAPI, NVIDIA (experimental), Software (on Windows: D3D11VA instead of VAAPI, for decoding only). Auto uses the first backend that works in the order VAAPI, NVIDIA, software, so it never picks NVIDIA over a working VAAPI; on an NVIDIA-only machine it uses NVIDIA. (Windows: D3D11VA, NVIDIA, software.) The section shows what was detected and has **Re-detect**.
+- Preferences → **Hardware acceleration** chooses the backend for decoding and for encoding separately: **Auto** (default), VAAPI, NVIDIA (experimental), Software (on Windows: D3D11VA for decoding and AMD AMF for encoding instead of VAAPI). Auto uses the first backend that works in the order VAAPI, NVIDIA, software, so it never picks NVIDIA over a working VAAPI; on an NVIDIA-only machine it uses NVIDIA. (Windows: D3D11VA, NVIDIA, software for decoding; AMD AMF, software for encoding, and NVENC only when you choose it.) The section shows what was detected and has **Re-detect**.
 - Detection really opens each backend (a tiny decode and encode, each with a timeout) once, and caches the answer per machine (`~/.cache/void-editor/hw-detect.ron`; Windows: `%LOCALAPPDATA%\void-editor\hw-detect.ron`), so start-up isn't slowed down. A machine without an NVIDIA driver, without VAAPI, or without either starts normally.
 - If the chosen backend doesn't work, the next one is used and the status bar says so. If a hardware decoder fails in the middle of a file, that file continues in software; if a hardware encoder fails during an export, the export restarts in software (when "Fall back to software" is on, the default).
 - NVENC exports use preset p5 with high-quality tuning, two-pass (quarter resolution), spatial AQ, and VBR or CBR at the dialog's bitrate. H.264 on NVENC is limited to 4096 px per side; the export dialog says so instead of failing.

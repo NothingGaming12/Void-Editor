@@ -24,12 +24,12 @@ pub const DECODE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest an encoder probe (one `ffmpeg` run) may take.
 pub const ENCODE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Bump when the probes change meaning, so old caches are ignored. (Windows
-/// is at 2 since D3D11VA joined: its version-1 caches have no D3D11VA entry.
+/// is at 3: 2 added D3D11VA, 3 added AMF, so older caches lack an entry.
 /// Linux stays at 1, so its caches stay valid.)
 #[cfg(not(windows))]
 const DETECT_VERSION: u32 = 1;
 #[cfg(windows)]
-const DETECT_VERSION: u32 = 2;
+const DETECT_VERSION: u32 = 3;
 /// Size of the detection's encoder probes (hardware encoders have minimum
 /// sizes; HEVC VAAPI on RDNA4 needs a width of at least 384).
 const PROBE_SIZE: (u32, u32) = (1280, 720);
@@ -73,7 +73,7 @@ pub struct EncodeStatus {
 pub struct Detection {
     /// The machine state it was made for ([`Prober::fingerprint`]).
     pub fingerprint: String,
-    /// One entry per hardware backend of the platform.
+    /// One entry per hardware backend of the platform that decodes.
     pub decode: Vec<Status>,
     /// One entry per backend (software included) and codec, once
     /// `encode_done`.
@@ -113,7 +113,8 @@ impl Detection {
     }
 
     /// One line for the log: "VAAPI decode yes, encode H.264 HEVC AV1; NVIDIA no (…)";
-    /// on Windows "D3D11VA decode yes (H.264 HEVC AV1 VP9); NVIDIA …".
+    /// on Windows "D3D11VA decode yes (H.264 HEVC AV1 VP9); AMD AMF encode
+    /// H.264 HEVC AV1; NVIDIA …".
     pub fn summary(&self) -> String {
         let mut parts = vec![];
         for b in Backend::hardware().iter().copied().chain([Backend::Software]) {
@@ -136,6 +137,10 @@ impl Detection {
             } else {
                 format!("encode {}", enc.join(" "))
             };
+            if !b.decodes() {
+                parts.push(format!("{} {enc}", b.label()));
+                continue;
+            }
             parts.push(format!("{} {dec}, {enc}", b.label()));
         }
         parts.join("; ")
@@ -206,8 +211,9 @@ pub(super) fn detect_decode_until(
     timeout: Duration,
     mut next: impl FnMut(&Receiver<DecodeAnswer>) -> Option<DecodeAnswer>,
 ) -> Vec<Status> {
+    let backends = Backend::decoders();
     let (tx, rx) = channel();
-    for &b in Backend::hardware() {
+    for &b in &backends {
         let (thread_tx, prober) = (tx.clone(), prober.clone());
         let spawned = std::thread::Builder::new().name(format!("probe-{}", b.id())).spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prober.decode_codecs(b)))
@@ -220,17 +226,17 @@ pub(super) fn detect_decode_until(
     }
     drop(tx);
     let mut got = vec![];
-    while got.len() < Backend::hardware().len() {
+    while got.len() < backends.len() {
         match next(&rx) {
             Some(r) => got.push(r),
             None => break,
         }
     }
-    if got.len() < Backend::hardware().len() {
+    if got.len() < backends.len() {
         // The probes still running are the abandoned ones.
         QuietLog::abandon();
     }
-    Backend::hardware()
+    backends
         .iter()
         .map(|&b| match got.iter().find(|(g, _)| *g == b) {
             Some((_, Ok(codecs))) => Status { backend: b, ok: true, detail: String::new(), codecs: codecs.clone() },
@@ -559,7 +565,7 @@ pub fn system_fingerprint() -> String {
 }
 
 /// Windows half of [`system_fingerprint`]: the `ffmpeg.exe` that runs, the
-/// FFmpeg DLLs next to it, the OS build and every display adapter's driver
+/// FFmpeg DLLs next to it, AMD's AMF runtime, the OS build and every display adapter's driver
 /// (description and version from the registry: a driver update changes it).
 #[cfg(windows)]
 fn windows_fingerprint(mtime: &dyn Fn(&Path) -> u64) -> String {
@@ -584,6 +590,9 @@ fn windows_fingerprint(mtime: &dyn Fn(&Path) -> u64) -> String {
         dlls.sort();
         parts.push(dlls.join(","));
     }
+    // The AMF runtime comes with the AMD driver (and goes with it).
+    let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), std::path::PathBuf::from);
+    parts.push(mtime(&system.join(r"System32\amfrt64.dll")).to_string());
     let os = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     parts.push(registry_text(os, "CurrentBuildNumber").unwrap_or_default());
     parts.push(registry_number(os, "UBR").map_or(String::new(), |n| n.to_string()));

@@ -14,7 +14,8 @@
 //! void-bench speed <clip> --out DIR                   write speed-*.void (one clip per speed, and a mixed edit)
 //! void-bench timeline <clips...> [image] --out DIR    write timeline-showcase.void and timeline-long.void (timeline look and draw cost)
 //! void-bench all    <files...>
-//! void-bench export-project <file.void> [--out FILE] [--sw]   (--sw: decode on the CPU)
+//! void-bench export-project <file.void|clip> [--out FILE] [--sw] [--codec h264|hevc|av1] [--software] [--cbr] [--kbps N]
+//!                                         (--sw: decode on the CPU; --software: encode on the CPU)
 //! void-bench decode-compare <files...> [--seconds N] [--count N]   hardware vs software frames (0 s: whole file)
 //! ```
 
@@ -89,6 +90,7 @@ fn main() -> Result<()> {
             "--audio-codec" => opts.export.audio_codec = args.next(),
             "--mkv" => opts.export.mkv = true,
             "--cbr" => opts.export.cbr = true,
+            "--kbps" => opts.export.kbps = Some(args.next().context("--kbps N")?.parse()?),
             "--size-mb" => opts.export.size_mb = Some(args.next().context("--size-mb MB")?.parse()?),
             "--size" => opts.export.size = args.next(),
             "--fps" => {
@@ -121,7 +123,7 @@ fn main() -> Result<()> {
                 configure(Choice::Prefer(Backend::Software), Choice::Auto);
             }
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-export-project.mp4"));
-            return project::export_project(&opts.files[0], &out);
+            return project::export_project(&opts.files[0], &out, &opts.export);
         }
         "speed" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-speed"));

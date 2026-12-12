@@ -161,10 +161,11 @@ pub(super) fn with_cleanup(partial: &Path, tmp: &Path, body: impl FnOnce() -> Re
     result
 }
 
-/// "VAAPI H.264", "x264 (software)", "NVIDIA NVENC HEVC (experimental)".
+/// "VAAPI H.264", "AMD AMF H.264", "x264 (software)", "NVIDIA NVENC HEVC (experimental)".
 pub fn encoder_label(backend: Backend, codec: Codec) -> String {
     match backend {
         Backend::Vaapi => format!("VAAPI {}", codec.label()),
+        Backend::Amf => format!("AMD AMF {}", codec.label()),
         Backend::Nvidia => format!("NVIDIA NVENC {} (experimental)", codec.label()),
         // D3D11VA has no encoder (never chosen for one); software encodes.
         Backend::Software | Backend::D3d11va => software_name(codec).to_string(),
@@ -184,6 +185,17 @@ pub(super) fn software_name(codec: Codec) -> &'static str {
 /// HEVC: width ≥ 384), so a tiny probe frame would give the wrong answer.
 pub fn vaapi_works(codec: Codec, width: u32, height: u32) -> bool {
     hw::detect::probe_encode(Backend::Vaapi, codec, width, height, hw::detect::ENCODE_TIMEOUT).is_ok()
+}
+
+/// The hardware encoder exports of `codec` at `width`×`height` use on this
+/// platform by default (VAAPI on Linux, AMF on Windows), or `None` where it
+/// doesn't work. For tests and benches.
+pub fn hardware_encoder_here(codec: Codec, width: u32, height: u32) -> Option<Backend> {
+    let b = if cfg!(windows) { Backend::Amf } else { Backend::Vaapi };
+    if b == Backend::Amf && hw::backend(b).size_note(codec, width, height).is_some() {
+        return None;
+    }
+    hw::detect::probe_encode(b, codec, width, height, hw::detect::ENCODE_TIMEOUT).is_ok().then_some(b)
 }
 
 pub(super) fn spawn_ffmpeg(
@@ -224,7 +236,7 @@ fn ffmpeg_command(s: &ExportSettings, audio: &[(PathBuf, String)], out: &Path, b
     let params = EncodeParams { codec: s.codec, cbr: s.rate_mode == RateMode::Cbr };
     if s.size_limit.is_some() {
         // Under a size limit: the backend's most predictable rate control
-        // (VAAPI CBR, else VBR with the peak at the average).
+        // (VAAPI and AMF CBR, else VBR with the peak at the average).
         let params = be.fit_params(&params);
         cmd.args(be.export_args(&params));
         cmd.args(be.fit_rate_args(&params, kbps));
@@ -406,6 +418,41 @@ mod tests {
         assert_eq!(encoder_label(Backend::Nvidia, Codec::H264), "NVIDIA NVENC H.264 (experimental)");
         assert_eq!(encoder_label(Backend::Vaapi, Codec::Hevc), "VAAPI HEVC");
         assert_eq!(Preset::YOUTUBE_1080P60.default_kbps(Codec::Av1), Preset::YOUTUBE_1080P60.default_kbps(Codec::Hevc));
+    }
+
+    /// The dialog's settings (size, rate, bitrate, rate mode, 2 s keyframe
+    /// interval) reach AMF unchanged.
+    #[test]
+    fn amf_command_lines() {
+        let audio = [(PathBuf::from("mix.f32"), "Mix".to_string())];
+        let out = Path::new("x.partial.mp4");
+        let mut s = ExportSettings { preset: Preset::P1080_120, bitrate_kbps: 40_000, ..Default::default() };
+        let a = args_of(&ffmpeg_command(&s, &audio, out, Backend::Amf));
+        for pair in [
+            ["-c:v", "h264_amf"],
+            ["-rc", "vbr_peak"],
+            ["-b:v", "40000k"],
+            ["-maxrate", "50000k"],
+            ["-bufsize", "40000k"],
+            ["-g", "240"],
+            ["-r", "120"],
+            ["-s", "1920x1080"],
+            ["-pix_fmt", "nv12"],
+            ["-colorspace", "bt709"],
+            ["-movflags", "+faststart"],
+        ] {
+            assert!(has(&a, pair), "missing {pair:?}: {a:?}");
+        }
+        assert!(!a.iter().any(|x| x == "-init_hw_device" || x == "-vf"), "{a:?}");
+        s.rate_mode = RateMode::Cbr;
+        s.codec = Codec::Av1;
+        let a = args_of(&ffmpeg_command(&s, &audio, out, Backend::Amf));
+        assert!(has(&a, ["-c:v", "av1_amf"]) && has(&a, ["-rc", "cbr"]) && has(&a, ["-maxrate", "40000k"]), "{a:?}");
+        // A size limit uses CBR.
+        let s = ExportSettings { bitrate_kbps: 900, size_limit: Some(10_000_000), codec: Codec::Hevc, ..s };
+        let a = args_of(&ffmpeg_command(&s, &audio, out, Backend::Amf));
+        assert!(has(&a, ["-rc", "cbr"]) && has(&a, ["-maxrate", "900k"]) && has(&a, ["-tag:v", "hvc1"]), "{a:?}");
+        assert_eq!(encoder_label(Backend::Amf, Codec::Av1), "AMD AMF AV1");
     }
 
     #[test]

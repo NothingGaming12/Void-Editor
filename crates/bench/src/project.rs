@@ -518,26 +518,38 @@ pub fn ramps(file: &Path, out: &Path) -> Result<()> {
 
 /// Export a saved project (whole timeline, project size and rate) and report
 /// the speed: `void-bench export-project file.void --out out.mp4`.
-pub fn export_project(path: &Path, out: &Path) -> Result<()> {
-    let mut f = file::load(path)?;
-    let (issues, _) = void_engine::media_link::resolve_media(&mut f, Some(path));
-    if !issues.is_empty() {
-        bail!("media missing: {issues:?}");
-    }
-    let p = f.project;
+pub fn export_project(path: &Path, out: &Path, o: &crate::export::ExportOpts) -> Result<()> {
+    let p = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("void")) {
+        let mut f = file::load(path)?;
+        let (issues, _) = void_engine::media_link::resolve_media(&mut f, Some(path));
+        if !issues.is_empty() {
+            bail!("media missing: {issues:?}");
+        }
+        f.project
+    } else {
+        // A clip: the whole of it, in a project of its own size and rate.
+        let src = void_engine::probe_source(path)?;
+        let v = src.video.clone().context("no video in this file")?;
+        let mut p = Project::new(v.frame_rate, v.width, v.height);
+        let id = p.add_source(src);
+        p.append_source(id);
+        p
+    };
+    let codec = Codec::parse(o.codec.as_deref().unwrap_or("h264"));
     let fps = (p.frame_rate.num as f64 / p.frame_rate.den as f64).round() as i64;
     let preset = Preset::matching(p.width, p.height, fps);
     let _ = std::fs::remove_file(out);
     let settings = ExportSettings {
         path: out.to_path_buf(),
         preset,
-        codec: Codec::H264,
-        bitrate_kbps: preset.default_kbps(Codec::H264),
+        codec,
+        bitrate_kbps: o.kbps.unwrap_or_else(|| preset.default_kbps(codec)),
         range: None,
         separate_audio: false,
         framing: Framing::Fit,
         software_fallback: true,
-        force_software: false,
+        force_software: o.software,
+        rate_mode: if o.cbr { void_engine::export::RateMode::Cbr } else { Default::default() },
         ..Default::default()
     };
     let layers = p.tracks_of(void_core::TrackKind::Video).filter(|t| !t.clips.is_empty()).count();

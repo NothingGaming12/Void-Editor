@@ -78,6 +78,7 @@ pub fn backend(b: Backend) -> &'static dyn HwBackend {
     match b {
         Backend::Vaapi => &Vaapi,
         Backend::Nvidia => &Nvidia,
+        Backend::Amf => &Amf,
         Backend::Software => &Software,
         // Decodes in process only: no encoder, and the `ffmpeg` program
         // decodes on the CPU for it ([`super::cli_decode_backend`]).
@@ -235,6 +236,93 @@ impl HwBackend for Nvidia {
         (width > max || height > max).then(|| {
             format!("NVENC {} is limited to {max} px per side; choose a smaller size or another codec", codec.label())
         })
+    }
+}
+
+/// AMD AMF (Windows): `*_amf` encoders fed with system-memory NV12 (AMF
+/// uploads it itself). Exports only. The settings were chosen by encoding
+/// real 1080p120 footage against x264 / x265 / SVT-AV1 at the same bitrate
+/// on an RX 9070 XT (`docs/windows-port.md`, W5 results).
+struct Amf;
+
+/// Widest and tallest picture AMD's encoders take, per codec (VCN limits).
+fn amf_max_size(codec: VideoCodec) -> (u32, u32) {
+    if codec == VideoCodec::H264 { (4096, 4096) } else { (8192, 4352) }
+}
+
+impl HwBackend for Amf {
+    fn id(&self) -> Backend {
+        Backend::Amf
+    }
+
+    fn encoder(&self, codec: VideoCodec) -> &'static str {
+        match codec {
+            VideoCodec::H264 => "h264_amf",
+            VideoCodec::Hevc => "hevc_amf",
+            VideoCodec::Av1 => "av1_amf",
+        }
+    }
+
+    fn device_args(&self) -> Vec<String> {
+        // AMF opens its own Direct3D device for system-memory input.
+        vec![]
+    }
+
+    fn upload_filter(&self) -> &'static str {
+        "format=nv12"
+    }
+
+    fn export_args(&self, p: &EncodeParams) -> Vec<String> {
+        // `transcoding` is AMF's use case for offline encodes; the others
+        // trade quality for latency. Frame skipping is off in it already,
+        // but a skipped frame would fail the export's frame count, so it is
+        // pinned (it has another name on H.264).
+        let mut a = strings(&["-c:v", self.encoder(p.codec), "-usage", "transcoding", "-quality", "quality"]);
+        match p.codec {
+            VideoCodec::H264 => a.extend(strings(&["-profile:v", "high", "-frame_skipping", "0"])),
+            // The parameter sets never change within a stream (unlike
+            // hevc_vaapi's), so the `hvc1` tag Apple's players need is safe,
+            // as for x265.
+            VideoCodec::Hevc => a.extend(strings(&["-profile:v", "main", "-skip_frame", "0", "-tag:v", "hvc1"])),
+            VideoCodec::Av1 => a.extend(strings(&["-skip_frame", "0"])),
+        }
+        a.extend(strings(&["-rc", if p.cbr { "cbr" } else { "vbr_peak" }]));
+        a
+    }
+
+    /// VBR keeps the usual 1.25× peak, with a buffer of one second at the
+    /// average instead of 2.5: with the larger one AMF's H.264 spent only
+    /// 30 of 40 Mbit/s on hard footage. CBR also gets one second.
+    fn rate_args(&self, p: &EncodeParams, kbps: u32) -> Vec<String> {
+        let k = |v: u32| format!("{v}k");
+        let peak = if p.cbr { kbps } else { kbps + kbps / 4 };
+        vec!["-b:v".into(), k(kbps), "-maxrate".into(), k(peak), "-bufsize".into(), k(kbps)]
+    }
+
+    /// AMF's CBR is its most predictable mode, as VAAPI's is.
+    fn fit_params(&self, p: &EncodeParams) -> EncodeParams {
+        EncodeParams { cbr: true, ..*p }
+    }
+
+    fn intra_args(&self, _qp: u32) -> Option<Vec<String>> {
+        // Exports only: proxies and reversed renders stay on x264.
+        None
+    }
+
+    fn cli_decode_args(&self, _keep_on_gpu: bool) -> Vec<String> {
+        vec![]
+    }
+
+    /// Unlike the other backends' notes, these decide: `av1_amf` accepts a
+    /// width it can't write and pads the picture to the next multiple of 8,
+    /// so the probe passes and the file has the wrong size.
+    fn size_note(&self, codec: VideoCodec, width: u32, height: u32) -> Option<String> {
+        let (w, h) = amf_max_size(codec);
+        if width > w || height > h {
+            return Some(format!("AMD's {} encoder is limited to {w}×{h}", codec.label()));
+        }
+        (codec == VideoCodec::Av1 && !width.is_multiple_of(8))
+            .then(|| format!("AMD's AV1 encoder needs a width that is a multiple of 8, not {width}"))
     }
 }
 

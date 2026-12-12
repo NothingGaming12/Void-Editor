@@ -1,14 +1,14 @@
 //! "Fit under a size limit", end to end: a noisy 720p60 clip (hard to
 //! compress) exported under a small limit comes out under it, as an MP4 at
 //! the frame rate and size the plan chose, with every frame. Software x264
-//! always; VAAPI H.264, HEVC and AV1 where this machine has them. Skips
+//! always; hardware (VAAPI, AMF) H.264, HEVC and AV1 where this machine has them. Skips
 //! itself without ffmpeg or a GPU.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use void_core::{Project, Rational};
-use void_engine::export::{Codec, ExportSettings, Phase, Preset, fit_plan, start_export, vaapi_works};
+use void_engine::export::{Codec, ExportSettings, Phase, Preset, fit_plan, hardware_encoder_here, start_export};
 use void_engine::probe_source;
 
 struct Dir(PathBuf);
@@ -69,10 +69,10 @@ fn exports_fit_under_the_limit_on_every_encoder_here() {
     const LIMIT: u64 = 1_500_000;
     let mut cases = vec![(Codec::H264, true)];
     for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
-        if vaapi_works(codec, 1280, 720) {
+        if hardware_encoder_here(codec, 1280, 720).is_some() {
             cases.push((codec, false));
         } else {
-            eprintln!("no VAAPI {codec:?} here: not tested");
+            eprintln!("no hardware {codec:?} encoder here: not tested");
         }
     }
     for (codec, software) in cases {

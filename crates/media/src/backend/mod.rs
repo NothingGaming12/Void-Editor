@@ -23,8 +23,11 @@
 //!   message is queued for the status bar and logged.
 //!
 //! Windows decodes through [`Backend::D3d11va`] (vendor-neutral, decode
-//! only: it has no encoder, so the encode side never lists it). Adding a
-//! backend means a variant of [`Backend`] (and of [`HwAccel`] if it decodes),
+//! only) and encodes through [`Backend::Amf`] (AMD, encode only): each side
+//! lists only the backends that can do its job ([`Backend::decoders`],
+//! [`Backend::encoders`]). On Windows the experimental NVENC encoder is used
+//! only when the user picks it ([`encoder_candidates`]). Adding a backend
+//! means a variant of [`Backend`] (and of [`HwAccel`] if it decodes),
 //! an [`HwBackend`] implementation, its probes and its place in
 //! [`Backend::hardware`]; nothing in the engine changes.
 
@@ -51,26 +54,40 @@ pub enum Backend {
     /// The CPU: FFmpeg's software decoders, x264 / x265 / SVT-AV1.
     Software,
     /// Direct3D 11 video decoding (Windows, any GPU vendor). Decode only:
-    /// encoding on Windows is a separate backend (AMF, later).
+    /// encoding on Windows is a separate backend ([`Backend::Amf`]).
     D3d11va,
+    /// AMD's Advanced Media Framework (Windows): `*_amf` encoders for
+    /// exports. Encode only: AMD GPUs decode through D3D11VA.
+    Amf,
 }
 
 impl Backend {
     /// Hardware backends this platform can have, in Auto's order of
     /// preference. VAAPI comes first: Auto never picks NVIDIA over a working
-    /// VAAPI. Windows: D3D11VA (vendor-neutral) before NVIDIA's NVDEC.
+    /// VAAPI. Windows: D3D11VA (decode, vendor-neutral) and AMF (encode)
+    /// before NVIDIA.
     pub fn hardware() -> &'static [Backend] {
         #[cfg(target_os = "linux")]
         return &[Backend::Vaapi, Backend::Nvidia];
         #[cfg(target_os = "windows")]
-        return &[Backend::D3d11va, Backend::Nvidia];
+        return &[Backend::D3d11va, Backend::Amf, Backend::Nvidia];
         #[allow(unreachable_code)]
         &[]
+    }
+
+    /// The hardware backends that can decode, in Auto's order.
+    pub fn decoders() -> Vec<Backend> {
+        Self::hardware().iter().copied().filter(|b| b.decodes()).collect()
     }
 
     /// The hardware backends that can encode, in Auto's order.
     pub fn encoders() -> Vec<Backend> {
         Self::hardware().iter().copied().filter(|b| b.encodes()).collect()
+    }
+
+    /// Whether this backend decodes (AMF encodes only).
+    pub fn decodes(self) -> bool {
+        self != Backend::Amf
     }
 
     /// Whether this backend has encoders (D3D11VA decodes only).
@@ -85,6 +102,7 @@ impl Backend {
             Backend::Nvidia => "nvidia",
             Backend::Software => "software",
             Backend::D3d11va => "d3d11va",
+            Backend::Amf => "amf",
         }
     }
 
@@ -94,6 +112,7 @@ impl Backend {
             Backend::Nvidia => "NVIDIA",
             Backend::Software => "Software",
             Backend::D3d11va => "D3D11VA",
+            Backend::Amf => "AMD AMF",
         }
     }
 
@@ -115,6 +134,8 @@ impl Backend {
             Backend::D3d11va => HwAccel::D3d11va,
             #[cfg(not(windows))]
             Backend::D3d11va => HwAccel::Software,
+            // Encode only.
+            Backend::Amf => HwAccel::Software,
         }
     }
 
@@ -185,11 +206,12 @@ pub enum Choice {
 
 impl Choice {
     /// Every choice on any platform.
-    pub const ALL: [Choice; 5] = [
+    pub const ALL: [Choice; 6] = [
         Choice::Auto,
         Choice::Prefer(Backend::Vaapi),
         Choice::Prefer(Backend::Nvidia),
         Choice::Prefer(Backend::D3d11va),
+        Choice::Prefer(Backend::Amf),
         Choice::Prefer(Backend::Software),
     ];
 
@@ -198,7 +220,9 @@ impl Choice {
     /// do it, Software. (Linux: Auto, VAAPI, NVIDIA, Software for both.)
     pub fn options_for(hardware: &[Backend], decode: bool) -> Vec<Choice> {
         std::iter::once(Choice::Auto)
-            .chain(hardware.iter().copied().filter(|b| decode || b.encodes()).map(Choice::Prefer))
+            .chain(
+                hardware.iter().copied().filter(|b| if decode { b.decodes() } else { b.encodes() }).map(Choice::Prefer),
+            )
             .chain([Choice::Prefer(Backend::Software)])
             .collect()
     }
@@ -208,7 +232,8 @@ impl Choice {
         Self::options_for(Backend::hardware(), decode)
     }
 
-    /// The settings value ("auto", "vaapi", "nvidia", "d3d11va", "software").
+    /// The settings value ("auto", "vaapi", "nvidia", "d3d11va", "amf",
+    /// "software").
     pub fn id(self) -> &'static str {
         match self {
             Choice::Auto => "auto",
@@ -223,6 +248,7 @@ impl Choice {
             "nvidia" | "nvdec" | "nvenc" | "cuda" => Choice::Prefer(Backend::Nvidia),
             "software" | "cpu" => Choice::Prefer(Backend::Software),
             "d3d11va" | "d3d11" | "dxva" => Choice::Prefer(Backend::D3d11va),
+            "amf" | "amd" => Choice::Prefer(Backend::Amf),
             _ => Choice::Auto,
         }
     }
@@ -234,6 +260,7 @@ impl Choice {
             Choice::Prefer(Backend::Nvidia) => "NVIDIA (experimental)",
             Choice::Prefer(Backend::Software) => "Software",
             Choice::Prefer(Backend::D3d11va) => "D3D11VA",
+            Choice::Prefer(Backend::Amf) => "AMD AMF",
         }
     }
 }
@@ -486,7 +513,7 @@ pub fn decode_backend() -> Resolved {
         let s = state();
         (s.decode, s.detection.clone())
     };
-    resolve(choice, Backend::hardware(), true, "decoding", |b| decode_works(det.as_ref(), b)).unwrap_or(Resolved {
+    resolve(choice, &Backend::decoders(), true, "decoding", |b| decode_works(det.as_ref(), b)).unwrap_or(Resolved {
         backend: Backend::Software,
         fallback: None,
         skipped: vec![],
@@ -508,19 +535,77 @@ pub fn decode_accel() -> HwAccel {
     decode_backend().backend.decode_accel()
 }
 
+/// The encoders to try for `choice` out of `encoders` (Auto's order).
+/// `experimental_on_request` (Windows): experimental backends (NVENC) are
+/// left out unless `choice` names them, so neither Auto nor the fallback
+/// from another backend ends up on an encoder nobody has tested. Linux
+/// passes false and keeps every backend.
+pub fn encoder_candidates(choice: Choice, encoders: &[Backend], experimental_on_request: bool) -> Vec<Backend> {
+    encoders
+        .iter()
+        .copied()
+        .filter(|b| !experimental_on_request || !b.experimental() || choice == Choice::Prefer(*b))
+        .collect()
+}
+
+/// [`encoder_candidates`] on this platform.
+fn platform_encoders(choice: Choice) -> Vec<Backend> {
+    encoder_candidates(choice, &Backend::encoders(), cfg!(windows))
+}
+
+/// The hardware encoder assumed (and probed) when no detection has run:
+/// VAAPI on Linux, AMF on Windows.
+fn default_encoder() -> Backend {
+    if cfg!(windows) { Backend::Amf } else { Backend::Vaapi }
+}
+
 /// The encoder backend for an export of `codec` at `width`×`height`.
 /// Hardware candidates are probed at the real size (hardware encoders have
 /// size limits) unless the detection already says they can't encode
 /// `codec`; software is tried last when `software` is allowed. Without a
-/// detection only the platform default (VAAPI) is tried, as before.
+/// detection only the platform default (VAAPI, AMF) is tried.
 pub fn choose_encoder(codec: VideoCodec, width: u32, height: u32, software: bool) -> Result<Resolved, String> {
     let (choice, det) = {
         let s = state();
         (s.encode, s.detection.clone())
     };
-    resolve(choice, &Backend::encoders(), software, "encoding", |b| {
-        encode_works(det.as_ref(), b, codec, || detect::probe_encode(b, codec, width, height, detect::ENCODE_TIMEOUT))
-    })
+    let r = resolve(choice, &platform_encoders(choice), software, "encoding", |b| {
+        encode_works(det.as_ref(), b, codec, || {
+            // Sizes AMF is known to refuse, or to get wrong without an error.
+            if b == Backend::Amf
+                && let Some(why) = backend(b).size_note(codec, width, height)
+            {
+                return Err(why);
+            }
+            detect::probe_encode(b, codec, width, height, detect::ENCODE_TIMEOUT)
+                .map_err(|why| rejection(b, codec, width, height, why))
+        })
+    })?;
+    Ok(note_rejected_export(r, det.as_ref(), codec))
+}
+
+/// Why `b`'s probe failed, for people: AMF only answers "Init() failed with
+/// error 5", so the size it was asked for is named. Other backends' messages
+/// are unchanged.
+fn rejection(b: Backend, codec: VideoCodec, width: u32, height: u32, why: String) -> String {
+    if b != Backend::Amf {
+        return why;
+    }
+    format!("{} at {width}x{height} was rejected: {why}", codec.label())
+}
+
+/// With AMF working here but refusing this very export (its size), Auto's
+/// software export gets a notice too: the detection and the preferences say
+/// AMF, so a silent switch would look like a fault. A machine without AMF
+/// stays quiet, as Auto always has.
+fn note_rejected_export(mut r: Resolved, det: Option<&Detection>, codec: VideoCodec) -> Resolved {
+    if r.fallback.is_none()
+        && det.and_then(|d| d.encode_result(Backend::Amf, codec)) == Some(Ok(()))
+        && let Some((_, why)) = r.skipped.iter().find(|(b, _)| *b == Backend::Amf)
+    {
+        r.fallback = Some(format!("AMD AMF can't encode this export ({why}); using software"));
+    }
+    r
 }
 
 /// The detection's answer, else `probe` (hardware), else assumed (software).
@@ -534,7 +619,7 @@ fn encode_works(
     match (b, known) {
         (_, Some(Err(why))) => Err(why),
         (Backend::Software, _) => Ok(()),
-        (_, _) if det.is_none() && b.decode_accel() != HwAccel::platform_default() => Err("not detected".into()),
+        (_, _) if det.is_none() && b != default_encoder() => Err("not detected".into()),
         _ => probe(),
     }
 }
@@ -547,7 +632,7 @@ pub fn expected_encoder(codec: VideoCodec, software: bool) -> Option<Resolved> {
         let s = state();
         (s.encode, s.detection.clone())
     };
-    resolve(choice, &Backend::encoders(), software, "encoding", |b| {
+    resolve(choice, &platform_encoders(choice), software, "encoding", |b| {
         // Not probed yet: assume yes; the export probes at its size anyway.
         encode_works(det.as_ref(), b, codec, || Ok(()))
     })
@@ -557,13 +642,17 @@ pub fn expected_encoder(codec: VideoCodec, software: bool) -> Option<Resolved> {
 /// The hardware backend for all-intra H.264 background renders (proxies,
 /// reversed clips), or `None` for software (x264). No probe at size: these
 /// renders retry in software when the hardware encode fails, as they always
-/// have. Without a detection: VAAPI on Linux, as before.
+/// have. Without a detection: VAAPI on Linux, as before. AMF has no
+/// all-intra mode here ([`HwBackend::intra_args`]), so on Windows these
+/// renders stay on x264 unless NVENC is chosen.
 pub fn intra_encoder() -> Option<Backend> {
     let (choice, det) = {
         let s = state();
         (s.encode, s.detection.clone())
     };
-    resolve(choice, &Backend::encoders(), true, "encoding", |b| {
+    let encoders: Vec<Backend> =
+        platform_encoders(choice).into_iter().filter(|b| backend(*b).intra_args(0).is_some()).collect();
+    resolve(choice, &encoders, true, "encoding", |b| {
         encode_works(det.as_ref(), b, VideoCodec::H264, || match &det {
             Some(d) => d.encode_result(b, VideoCodec::H264).unwrap_or(Ok(())),
             None => Ok(()),

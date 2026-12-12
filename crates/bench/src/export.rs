@@ -37,6 +37,8 @@ pub struct ExportOpts {
     pub mkv: bool,
     /// Constant bitrate.
     pub cbr: bool,
+    /// Video bitrate of `export-project` (default: the size's own).
+    pub kbps: Option<u32>,
     /// Output size `WxH` and frame rate overriding the preset.
     pub size: Option<String>,
     /// (rate, NTSC): `--fps 60`, `--fps 29.97`, `--fps 30000/1001`.

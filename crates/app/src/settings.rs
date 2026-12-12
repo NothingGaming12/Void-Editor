@@ -127,8 +127,8 @@ pub struct Settings {
     /// Delete closes the gap (ripple delete); Shift+Delete then leaves it.
     pub delete_ripples: bool,
     /// Encoding backend (exports, proxies, reversed renders): "auto" (the
-    /// first working hardware encoder, VAAPI before NVIDIA), "vaapi",
-    /// "nvidia" (experimental) or "software" (x264 / x265 / SVT-AV1). A
+    /// first working hardware encoder, VAAPI before NVIDIA; on Windows AMF,
+    /// for exports), "vaapi", "amf", "nvidia" (experimental) or "software" (x264 / x265 / SVT-AV1). A
     /// chosen backend that doesn't work falls back to another one, then to
     /// software if the export allows it.
     pub export_encoder: String,
@@ -608,6 +608,9 @@ list = [1, 2, 3]
         // Windows' decoder.
         let win = Settings::from_toml("decoder = \"d3d11va\"").unwrap();
         assert_eq!(Choice::parse(&win.decoder), Choice::Prefer(Backend::D3d11va));
+        // Windows' encoder.
+        let win = Settings::from_toml("export_encoder = \"amf\"").unwrap();
+        assert_eq!(Choice::parse(&win.export_encoder), Choice::Prefer(Backend::Amf));
         // A value from a newer build reads as Auto rather than failing.
         let new = Settings::from_toml("decoder = \"some-future-backend\"").unwrap();
         assert_eq!(Choice::parse(&new.decoder), Choice::Auto);

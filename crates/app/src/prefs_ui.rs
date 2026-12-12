@@ -334,19 +334,13 @@ pub const ITEMS: &[Item] = &[
     ),
     // Hardware acceleration
     restart(row(S::Hardware, "decoder", "Video decoding", DECODER_HELP, DECODER_KEYWORDS)),
-    row(
-        S::Hardware,
-        "export_encoder",
-        "Video encoding",
-        "Exports, proxies and reversed clips. A choice that doesn't work falls back to another encoder, then software",
-        "encoder vaapi nvidia nvenc gpu hardware software x264 x265 av1 export acceleration",
-    ),
+    row(S::Hardware, "export_encoder", "Video encoding", ENCODER_HELP, ENCODER_KEYWORDS),
     block(row(
         S::Hardware,
         "hw_detect",
         "Detected hardware",
         "",
-        "detect redetect re-detect vaapi nvidia nvdec nvenc cuda gpu hardware experimental bug report",
+        "detect redetect re-detect vaapi amd amf nvidia nvdec nvenc cuda gpu hardware experimental bug report",
     )),
     // Captions
     row(
@@ -1667,16 +1661,29 @@ const DECODER_KEYWORDS: &str =
 #[cfg(windows)]
 const DECODER_KEYWORDS: &str =
     "hardware software d3d11va dxva direct3d vaapi nvidia nvdec cuda gpu cpu decoder hwaccel playback acceleration";
+/// The encoding row's. On Windows only exports encode on the GPU with AMF.
+#[cfg(not(windows))]
+const ENCODER_HELP: &str =
+    "Exports, proxies and reversed clips. A choice that doesn't work falls back to another encoder, then software";
+#[cfg(windows)]
+const ENCODER_HELP: &str =
+    "Exports. Auto uses AMD AMF, else software. A choice that doesn't work falls back to software";
+#[cfg(not(windows))]
+const ENCODER_KEYWORDS: &str = "encoder vaapi nvidia nvenc gpu hardware software x264 x265 av1 export acceleration";
+#[cfg(windows)]
+const ENCODER_KEYWORDS: &str =
+    "encoder amd amf vaapi nvidia nvenc gpu hardware software x264 x265 av1 export acceleration";
 #[cfg(not(windows))]
 const NVIDIA_HINT: &str = "NVIDIA support (NVDEC decode, NVENC encode) is experimental and untested on real NVIDIA \
                            hardware. Auto never picks it over a working VAAPI. A decoder change applies after a restart.";
 #[cfg(windows)]
 const NVIDIA_HINT: &str = "NVIDIA support (NVDEC decode, NVENC encode) is experimental and untested on real NVIDIA \
-                           hardware. Auto decodes with D3D11VA first. A decoder change applies after a restart.";
+                           hardware. Auto decodes with D3D11VA first and encodes with AMD AMF or software; NVENC is \
+                           used only when you pick it. A decoder change applies after a restart.";
 
 /// Auto / VAAPI / NVIDIA (experimental) / Software for decoding or
-/// encoding (Windows: Auto / D3D11VA / NVIDIA / Software for decoding), with
-/// the experimental warning and a bug-report button when NVIDIA is picked.
+/// encoding (Windows: D3D11VA for decoding and AMD AMF for encoding instead
+/// of VAAPI), with the experimental warning and a bug-report button when NVIDIA is picked.
 /// Returns the new settings value when changed.
 fn backend_choice(
     opener: &crate::opener::Opener,
@@ -1729,6 +1736,7 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
                         .map(|s| s.codecs.iter().map(|c| c.label()).collect())
                         .unwrap_or_default();
                     let decode = match d.decode_result(b) {
+                        _ if !b.decodes() => "no decoder".to_string(),
                         Ok(()) if codecs.is_empty() => "decode yes".to_string(),
                         Ok(()) => format!("decode {}", codecs.join(", ")),
                         Err(why) => format!("decode no: {why}"),

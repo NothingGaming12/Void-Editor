@@ -170,7 +170,7 @@ impl Prober for Hanging {
 fn detect_with_a_hung_probe(p: &Arc<dyn Prober>, hung: &Hung) -> Vec<Status> {
     let mut answered = 0;
     detect_decode_until(p, Duration::from_secs(2), |rx| {
-        if answered + 1 < Backend::hardware().len() {
+        if answered + 1 < Backend::decoders().len() {
             answered += 1;
             return rx.recv_timeout(STUCK).ok();
         }
@@ -348,7 +348,7 @@ fn the_global_selection_follows_choice_and_detection() {
                         Backend::Vaapi => vaapi,
                         Backend::Nvidia => nvidia,
                         Backend::Software => true,
-                        Backend::D3d11va => false,
+                        Backend::D3d11va | Backend::Amf => false,
                     },
                     detail: "no".into(),
                 })
@@ -593,27 +593,28 @@ fn vaapi_decodes_where_there_is_a_render_node() {
 // every machine with Windows' backend list; the real decode tests need
 // Windows, the `ffmpeg` program and a GPU with D3D11VA, and skip otherwise.
 
-const WINDOWS: &[Backend] = &[Backend::D3d11va, Backend::Nvidia];
+const WINDOWS: &[Backend] = &[Backend::D3d11va, Backend::Amf, Backend::Nvidia];
+const WINDOWS_DECODERS: &[Backend] = &[Backend::D3d11va, Backend::Nvidia];
 
 #[test]
 fn windows_auto_prefers_d3d11va_then_nvidia_then_software() {
     use Backend::*;
-    assert_eq!(order(Choice::Auto, WINDOWS, true), vec![D3d11va, Nvidia, Software]);
-    let r = resolve(Choice::Auto, WINDOWS, true, "decoding", works_only(&[D3d11va, Nvidia])).unwrap();
+    assert_eq!(order(Choice::Auto, WINDOWS_DECODERS, true), vec![D3d11va, Nvidia, Software]);
+    let r = resolve(Choice::Auto, WINDOWS_DECODERS, true, "decoding", works_only(&[D3d11va, Nvidia])).unwrap();
     assert_eq!((r.backend, r.fallback), (D3d11va, None));
-    let r = resolve(Choice::Auto, WINDOWS, true, "decoding", works_only(&[Nvidia])).unwrap();
+    let r = resolve(Choice::Auto, WINDOWS_DECODERS, true, "decoding", works_only(&[Nvidia])).unwrap();
     assert_eq!((r.backend, r.fallback), (Nvidia, None));
-    let r = resolve(Choice::Auto, WINDOWS, true, "decoding", works_only(&[])).unwrap();
+    let r = resolve(Choice::Auto, WINDOWS_DECODERS, true, "decoding", works_only(&[])).unwrap();
     assert_eq!((r.backend, r.fallback), (Software, None));
     // Software chosen: never hardware.
-    let r = resolve(Choice::Prefer(Software), WINDOWS, true, "decoding", works_only(&[D3d11va])).unwrap();
+    let r = resolve(Choice::Prefer(Software), WINDOWS_DECODERS, true, "decoding", works_only(&[D3d11va])).unwrap();
     assert_eq!(r.backend, Software);
     // D3D11VA chosen but broken: the next one, with a message.
-    let r = resolve(Choice::Prefer(D3d11va), WINDOWS, true, "decoding", works_only(&[])).unwrap();
+    let r = resolve(Choice::Prefer(D3d11va), WINDOWS_DECODERS, true, "decoding", works_only(&[])).unwrap();
     assert_eq!(r.backend, Software);
     assert_eq!(r.fallback.as_deref(), Some("D3D11VA decoding unavailable (d3d11va broken); using software"));
     // A Linux setting on Windows (or the reverse) is skipped without probing.
-    let r = resolve(Choice::Prefer(Vaapi), WINDOWS, true, "decoding", works_only(&[D3d11va])).unwrap();
+    let r = resolve(Choice::Prefer(Vaapi), WINDOWS_DECODERS, true, "decoding", works_only(&[D3d11va])).unwrap();
     assert_eq!(r.backend, D3d11va);
     let r = resolve(Choice::Prefer(D3d11va), LINUX, true, "decoding", works_only(&[Vaapi])).unwrap();
     assert_eq!(r.backend, Vaapi);
@@ -623,19 +624,23 @@ fn windows_auto_prefers_d3d11va_then_nvidia_then_software() {
 fn d3d11va_decodes_only_and_each_menu_lists_what_can_do_its_job() {
     use Backend::*;
     assert!(!D3d11va.encodes() && Vaapi.encodes() && Nvidia.encodes() && Software.encodes());
-    assert!(!Backend::encoders().contains(&D3d11va));
-    assert!(Backend::encoders().iter().all(|b| Backend::hardware().contains(b)));
+    assert!(!Amf.decodes() && Amf.encodes() && Vaapi.decodes() && Nvidia.decodes() && D3d11va.decodes());
+    assert!(!Backend::encoders().contains(&D3d11va) && !Backend::decoders().contains(&Amf));
+    for list in [Backend::encoders(), Backend::decoders()] {
+        assert!(list.iter().all(|b| Backend::hardware().contains(b)));
+    }
     let p = |c: Vec<Choice>| c.iter().map(|c| c.id()).collect::<Vec<_>>().join(" ");
     assert_eq!(p(Choice::options_for(WINDOWS, true)), "auto d3d11va nvidia software");
-    assert_eq!(p(Choice::options_for(WINDOWS, false)), "auto nvidia software");
+    assert_eq!(p(Choice::options_for(WINDOWS, false)), "auto amf nvidia software");
     // Linux menus are what they were (Choice::ALL before D3D11VA).
     assert_eq!(p(Choice::options_for(LINUX, true)), "auto vaapi nvidia software");
     assert_eq!(p(Choice::options_for(LINUX, false)), "auto vaapi nvidia software");
     assert_eq!(Choice::parse("D3D11VA"), Choice::Prefer(D3d11va));
     assert_eq!(Choice::parse("d3d11"), Choice::Prefer(D3d11va));
     assert_eq!(Choice::Prefer(D3d11va).label(), "D3D11VA");
-    // Never an encoder, so an encoder choice of it is skipped (Windows has
-    // no hardware encoder before AMF): software, with a message.
+    assert_eq!(Choice::parse("AMF"), Choice::Prefer(Amf));
+    assert_eq!(Choice::Prefer(Amf).label(), "AMD AMF");
+    // Never an encoder, so an encoder choice of it is skipped.
     let r = resolve(Choice::Prefer(D3d11va), &[Nvidia], true, "encoding", works_only(&[])).unwrap();
     assert_eq!(r.backend, Software);
 }
@@ -722,13 +727,13 @@ fn the_windows_selection_follows_choice_and_detection() {
             d3d11va_status(d3d, if d3d { DecodeCodec::ALL.to_vec() } else { vec![] }),
             Status { backend: Backend::Nvidia, ok: nvidia, detail: "no CUDA".into(), codecs: vec![] },
         ],
-        encode: [Backend::Nvidia, Backend::Software]
+        encode: [Backend::Amf, Backend::Nvidia, Backend::Software]
             .into_iter()
             .flat_map(|b| {
                 VideoCodec::ALL.into_iter().map(move |codec| EncodeStatus {
                     backend: b,
                     codec,
-                    ok: b == Backend::Software || nvidia,
+                    ok: b == Backend::Software || b == Backend::Nvidia && nvidia,
                     detail: "no".into(),
                 })
             })
@@ -745,7 +750,12 @@ fn the_windows_selection_follows_choice_and_detection() {
     set_detection(Some(det(true, false)));
     assert_eq!(decode_backend().backend, Backend::D3d11va);
     assert_eq!(expected_encoder(VideoCodec::H264, true).unwrap().backend, Backend::Software);
-    assert!(detection().unwrap().summary().starts_with("D3D11VA decode yes (H.264 HEVC AV1 VP9); NVIDIA decode no"));
+    assert!(
+        detection()
+            .unwrap()
+            .summary()
+            .starts_with("D3D11VA decode yes (H.264 HEVC AV1 VP9); AMD AMF encode none; NVIDIA decode no")
+    );
 
     set_detection(Some(det(false, true)));
     configure(Choice::Prefer(Backend::D3d11va), Choice::Auto);
@@ -950,5 +960,220 @@ fn the_d3d11va_probe_lists_codecs() {
             assert!(!codecs.is_empty());
         }
         Err(why) => eprintln!("D3D11VA unavailable here: {why}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AMF encoding (Windows). Selection, arguments and limits are pure and tested
+// on every machine; the real encodes skip without AMF.
+
+/// An encode detection: `amf` / `nvidia` work for every codec, software too.
+fn encode_detection(amf: bool, nvidia: bool) -> Detection {
+    Detection {
+        fingerprint: String::new(),
+        decode: vec![],
+        encode: [(Backend::Amf, amf), (Backend::Nvidia, nvidia), (Backend::Software, true)]
+            .into_iter()
+            .flat_map(|(backend, ok)| {
+                VideoCodec::ALL.into_iter().map(move |codec| EncodeStatus {
+                    backend,
+                    codec,
+                    ok,
+                    detail: if ok { String::new() } else { "no driver".into() },
+                })
+            })
+            .collect(),
+        encode_done: true,
+    }
+}
+
+#[test]
+fn windows_encodes_with_amf_then_software_and_nvenc_only_on_request() {
+    use Backend::*;
+    let encoders = &[Amf, Nvidia];
+    let list = |c| encoder_candidates(c, encoders, true);
+    assert_eq!(list(Choice::Auto), [Amf]);
+    assert_eq!(list(Choice::Prefer(Amf)), [Amf]);
+    assert_eq!(list(Choice::Prefer(Nvidia)), [Amf, Nvidia]);
+    // Linux keeps every backend for every choice, as before.
+    for c in Choice::ALL {
+        assert_eq!(encoder_candidates(c, LINUX, false), LINUX);
+    }
+    let pick = |c, ok| resolve(c, &list(c), true, "encoding", works_only(ok)).unwrap();
+    assert_eq!(pick(Choice::Auto, &[Amf, Nvidia]).backend, Amf);
+    // No AMF: software even where NVENC would work, quietly.
+    let r = pick(Choice::Auto, &[Nvidia]);
+    assert_eq!((r.backend, r.fallback), (Software, None));
+    let r = pick(Choice::Prefer(Amf), &[Nvidia]);
+    assert_eq!(r.backend, Software);
+    assert_eq!(r.fallback.as_deref(), Some("AMD AMF encoding unavailable (amf broken); using software"));
+    // NVENC when asked for; AMF stands in for it.
+    assert_eq!(pick(Choice::Prefer(Nvidia), &[Amf, Nvidia]).backend, Nvidia);
+    let r = pick(Choice::Prefer(Nvidia), &[Amf]);
+    assert_eq!(r.backend, Amf);
+    assert_eq!(r.fallback.as_deref(), Some("NVIDIA encoding unavailable (nvidia broken); using AMD AMF"));
+    assert_eq!(pick(Choice::Prefer(Software), &[Amf, Nvidia]).backend, Software);
+}
+
+#[test]
+fn an_export_amf_refuses_is_announced_and_a_machine_without_it_is_not() {
+    let skipped = |why: &str| Resolved {
+        backend: Backend::Software,
+        fallback: None,
+        skipped: vec![(Backend::Amf, why.to_string())],
+    };
+    let r = note_rejected_export(skipped("too wide"), Some(&encode_detection(true, false)), VideoCodec::H264);
+    assert_eq!(r.fallback.as_deref(), Some("AMD AMF can't encode this export (too wide); using software"));
+    let r = note_rejected_export(skipped("no driver"), Some(&encode_detection(false, false)), VideoCodec::H264);
+    assert_eq!(r.fallback, None);
+    let why = rejection(Backend::Amf, VideoCodec::Hevc, 320, 180, "Init() failed".into());
+    assert_eq!(why, "HEVC at 320x180 was rejected: Init() failed");
+    assert_eq!(rejection(Backend::Vaapi, VideoCodec::Hevc, 320, 180, "as it was".into()), "as it was");
+}
+
+#[test]
+fn amf_arguments() {
+    let s = |v: Vec<String>| v.join(" ");
+    let amf = backend(Backend::Amf);
+    let p = |codec, cbr| EncodeParams { codec, cbr };
+    assert_eq!(
+        s(amf.export_args(&p(VideoCodec::H264, false))),
+        "-c:v h264_amf -usage transcoding -quality quality -profile:v high -frame_skipping 0 -rc vbr_peak"
+    );
+    assert_eq!(
+        s(amf.export_args(&p(VideoCodec::Hevc, true))),
+        "-c:v hevc_amf -usage transcoding -quality quality -profile:v main -skip_frame 0 -tag:v hvc1 -rc cbr"
+    );
+    assert_eq!(
+        s(amf.export_args(&p(VideoCodec::Av1, false))),
+        "-c:v av1_amf -usage transcoding -quality quality -skip_frame 0 -rc vbr_peak"
+    );
+    assert_eq!(s(amf.rate_args(&p(VideoCodec::H264, false), 8000)), "-b:v 8000k -maxrate 10000k -bufsize 8000k");
+    assert_eq!(s(amf.rate_args(&p(VideoCodec::H264, true), 8000)), "-b:v 8000k -maxrate 8000k -bufsize 8000k");
+    assert_eq!(amf.fit_params(&p(VideoCodec::Av1, false)), p(VideoCodec::Av1, true));
+    // Exports only, and nothing for the `ffmpeg` program to open first.
+    assert!(amf.intra_args(30).is_none() && amf.device_args().is_empty() && amf.cli_decode_args(true).is_empty());
+}
+
+#[test]
+fn amf_sizes_it_cannot_write_are_named() {
+    let note = |c, w, h| backend(Backend::Amf).size_note(c, w, h);
+    for c in VideoCodec::ALL {
+        for (w, h) in [(1920, 1080), (1080, 1920), (3840, 2160), (608, 1080)] {
+            assert_eq!(note(c, w, h), None, "{c:?} {w}x{h}");
+        }
+    }
+    assert!(note(VideoCodec::H264, 7680, 4320).unwrap().contains("4096×4096"));
+    assert_eq!(note(VideoCodec::Hevc, 7680, 4320), None);
+    assert!(note(VideoCodec::Hevc, 4320, 7680).unwrap().contains("8192×4352"));
+    // av1_amf pads such widths without an error.
+    assert!(note(VideoCodec::Av1, 1918, 1080).unwrap().contains("multiple of 8"));
+    assert_eq!(note(VideoCodec::Av1, 1920, 1078), None);
+    assert_eq!(note(VideoCodec::Hevc, 1918, 1078), None);
+}
+
+/// The selection with AMF detected, a size it can't do, and a stale cache.
+#[test]
+#[cfg(windows)]
+fn the_windows_encoder_follows_choice_and_detection() {
+    let _g = global();
+    let expected = |c| expected_encoder(c, true).unwrap().backend;
+    configure(Choice::Auto, Choice::Auto);
+    set_detection(Some(encode_detection(true, true)));
+    for c in VideoCodec::ALL {
+        assert_eq!(expected(c), Backend::Amf);
+    }
+    assert_eq!(detection().unwrap().summary().split("; ").nth(1), Some("AMD AMF encode H.264 HEVC AV1"));
+    // Proxies and reversed renders stay on x264.
+    assert_eq!(intra_encoder(), None);
+    // Refused before any probe: software with the reason, or an error.
+    let r = choose_encoder(VideoCodec::Av1, 1918, 1080, true).unwrap();
+    assert_eq!(r.backend, Backend::Software);
+    assert!(r.fallback.unwrap().contains("multiple of 8"));
+    assert!(choose_encoder(VideoCodec::H264, 8192, 4096, false).unwrap_err().contains("limited to"));
+    // NVENC only when chosen.
+    set_detection(Some(encode_detection(false, true)));
+    assert_eq!(expected(VideoCodec::H264), Backend::Software);
+    configure(Choice::Auto, Choice::Prefer(Backend::Nvidia));
+    assert_eq!(expected(VideoCodec::H264), Backend::Nvidia);
+    assert_eq!(intra_encoder(), Some(Backend::Nvidia));
+    configure(Choice::Auto, Choice::Prefer(Backend::Software));
+    set_detection(Some(encode_detection(true, false)));
+    assert_eq!(expected(VideoCodec::H264), Backend::Software);
+    configure(Choice::Auto, Choice::Auto);
+    set_detection(None);
+}
+
+#[test]
+#[cfg(windows)]
+fn the_windows_detection_probes_amf_and_its_cache_follows_the_machine() {
+    let _g = global();
+    let dir = std::env::temp_dir().join(format!("void-hw-cache-amf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = cache_file(&dir);
+    let encode: fn(Backend, VideoCodec) -> Result<(), String> = |b, c| match (b, c) {
+        (Backend::Amf, VideoCodec::Av1) | (Backend::Nvidia, _) => Err("no".into()),
+        _ => Ok(()),
+    };
+    let p = fake(|_| Ok(()), encode);
+    start_detection(p.clone(), Some(cache.clone()), false);
+    wait_for_encoders();
+    let d = detection().unwrap();
+    assert_eq!(p.calls.load(Ordering::SeqCst), 2 + 9, "two decoders (not AMF), three encoders × three codecs");
+    assert!(d.decode.iter().all(|s| s.backend != Backend::Amf));
+    assert!(d.summary().contains("; AMD AMF encode H.264 HEVC; "), "{}", d.summary());
+    start_detection(p.clone(), Some(cache.clone()), false);
+    assert_eq!(p.calls.load(Ordering::SeqCst), 11, "cached");
+    // Another driver or GPU: probed again.
+    let other = Arc::new(Fake {
+        decode: |_| Ok(()),
+        encode: |_, _| Ok(()),
+        fingerprint: "machine-2".into(),
+        calls: AtomicUsize::new(0),
+    });
+    start_detection(other.clone(), Some(cache), false);
+    wait_for_encoders();
+    assert_eq!(other.calls.load(Ordering::SeqCst), 11);
+    // The real fingerprint names the display driver's version.
+    assert!(system_fingerprint().starts_with("v3|"));
+    let _ = std::fs::remove_dir_all(&dir);
+    set_detection(None);
+}
+
+/// Every AMF argument list really encodes: the right codec, size and frame
+/// count, and a stream that decodes.
+#[test]
+fn amf_encodes_every_codec_and_rate_mode() {
+    let amf = backend(Backend::Amf);
+    for codec in VideoCodec::ALL {
+        if let Err(why) = probe_encode(Backend::Amf, codec, 1280, 720, ENCODE_TIMEOUT) {
+            eprintln!("skipped: no AMF {} here ({why})", codec.label());
+            continue;
+        }
+        for cbr in [false, true] {
+            let p = EncodeParams { codec, cbr };
+            let out = std::env::temp_dir().join(format!("void-amf-{}-{codec:?}-{cbr}.mp4", std::process::id()));
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1278x718:r=120:d=1"])
+                .args(["-vf", if codec == VideoCodec::Av1 { "scale=1280:718,format=nv12" } else { "format=nv12" }])
+                .args(amf.export_args(&p))
+                .args(amf.rate_args(&p, 8000))
+                .args(["-g", "240"])
+                .arg(&out)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{codec:?} cbr={cbr}: {}", String::from_utf8_lossy(&made.stderr));
+            assert!(made.stderr.is_empty(), "{codec:?}: {}", String::from_utf8_lossy(&made.stderr));
+            let mut dec = crate::VideoDecoder::open(&out, HwAccel::Software).unwrap();
+            let mut n = 0;
+            while let Some(f) = dec.next_frame().unwrap() {
+                let f = dec.take_frame(f).unwrap();
+                let width = if codec == VideoCodec::Av1 { 1280 } else { 1278 };
+                assert_eq!((f.width, f.height), (width, 718), "{codec:?}");
+                n += 1;
+            }
+            assert_eq!(n, 120, "{codec:?} cbr={cbr}");
+            let _ = std::fs::remove_file(out);
+        }
     }
 }

@@ -37,7 +37,12 @@ pub(super) fn encode_video_file(
     notify: &dyn Fn(),
 ) -> Result<()> {
     let software = s.software_fallback || s.force_software;
-    let mut chosen = match *backend {
+    // A size fit's next attempt can be smaller: AMF refuses some sizes, so a
+    // remembered AMF is only kept where it can write this one.
+    let remembered = backend.filter(|b| {
+        *b != Backend::Amf || hw::backend(*b).size_note(s.codec, s.preset.width, s.preset.height).is_none()
+    });
+    let chosen = match remembered {
         Some(b) => b,
         None if s.force_software => Backend::Software,
         None => match hw::choose_encoder(s.codec, s.preset.width, s.preset.height, software) {
@@ -50,9 +55,25 @@ pub(super) fn encode_video_file(
             Err(why) => bail!("no {} encoder works here ({why}) and software fallback is off", s.codec.label()),
         },
     };
+    with_software_retry(s, partial, software, chosen, cancel, |b| {
+        *backend = Some(b);
+        encode_with(project, s, audio, partial, start, end, total, b, progress, cancel, notify)
+    })
+}
+
+/// Run `attempt` with the `chosen` encoder; when a hardware encoder fails
+/// and `software` is allowed, say so, delete what it wrote and run it again
+/// with the software encoder. Cancelling and internal errors don't retry.
+fn with_software_retry(
+    s: &ExportSettings,
+    partial: &Path,
+    software: bool,
+    mut chosen: Backend,
+    cancel: &AtomicBool,
+    mut attempt: impl FnMut(Backend) -> Result<()>,
+) -> Result<()> {
     loop {
-        *backend = Some(chosen);
-        match encode_with(project, s, audio, partial, start, end, total, chosen, progress, cancel, notify) {
+        match attempt(chosen) {
             // An internal error is not the encoder's fault: no retry.
             Err(e)
                 if chosen != Backend::Software
@@ -140,7 +161,22 @@ fn encode_with(
     if frames != total {
         bail!("exported file has {frames} frames, expected {total}");
     }
+    // `av1_amf` pads widths it can't write without an error (the widths known
+    // here are refused before the encode; other AMD GPUs may have more).
+    if backend == Backend::Amf {
+        let info = void_media::probe(partial).context("checking the exported file")?;
+        let got = info.video_streams().next().map_or((0, 0), |v| (v.width, v.height));
+        check_size(got, (s.preset.width, s.preset.height))?;
+    }
     decode_check(partial, (end - start).as_seconds()).context("checking the exported file")?;
+    Ok(())
+}
+
+/// Fail when the file's picture isn't the size that was asked for.
+fn check_size(got: (u32, u32), want: (u32, u32)) -> Result<()> {
+    if got != want {
+        bail!("exported file is {}x{}, expected {}x{}", got.0, got.1, want.0, want.1);
+    }
     Ok(())
 }
 
@@ -163,4 +199,72 @@ fn decode_check(path: &Path, seconds: f64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Codec;
+    use super::super::test_util::scratch;
+    use super::*;
+
+    fn run(
+        chosen: Backend,
+        software: bool,
+        cancelled: bool,
+        mut result: impl FnMut(Backend) -> Result<()>,
+    ) -> (Result<()>, Vec<Backend>, bool) {
+        let d = scratch(&format!("retry-{chosen:?}-{software}-{cancelled}"));
+        let partial = d.join("x.partial.mp4");
+        let s = ExportSettings { codec: Codec::Hevc, ..Default::default() };
+        let mut tried = vec![];
+        let r = with_software_retry(&s, &partial, software, chosen, &AtomicBool::new(cancelled), |b| {
+            assert!(!partial.exists(), "each attempt starts without the last one's file");
+            tried.push(b);
+            std::fs::write(&partial, b"half a file").unwrap();
+            result(b)
+        });
+        let left = partial.exists();
+        let _ = std::fs::remove_dir_all(&d);
+        (r, tried, left)
+    }
+
+    /// The only test that looks at the notices of this module's retries.
+    #[test]
+    fn a_failing_amf_export_starts_over_in_software_with_a_notice() {
+        let _ = hw::take_notices();
+        let (r, tried, left) = run(Backend::Amf, true, false, |b| {
+            if b == Backend::Amf { Err(anyhow::anyhow!("driver reset\nmore")) } else { Ok(()) }
+        });
+        assert!(r.is_ok() && left, "{r:?}");
+        assert_eq!(tried, [Backend::Amf, Backend::Software]);
+        let notes = hw::take_notices();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n
+                    == "Export: the AMD AMF HEVC encoder failed (driver reset); exporting again with x265 (software)"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn the_software_retry_needs_permission_and_an_encoder_to_blame() {
+        let fail = |_| Err(anyhow::anyhow!("broken"));
+        // Software fallback off: the error is the export's.
+        assert_eq!(run(Backend::Amf, false, false, fail).1, [Backend::Amf]);
+        // Cancelled, or an internal error: no second run.
+        assert_eq!(run(Backend::Amf, true, true, fail).1, [Backend::Amf]);
+        let panicked = |_| Err(guard::Panicked { what: "x".into(), message: "y".into() }.into());
+        assert_eq!(run(Backend::Amf, true, false, panicked).1, [Backend::Amf]);
+        // Software itself failing ends it.
+        let (r, tried, _) = run(Backend::Software, true, false, fail);
+        assert!(r.is_err() && tried == [Backend::Software]);
+    }
+
+    #[test]
+    fn a_padded_picture_is_not_accepted() {
+        assert!(check_size((1920, 1080), (1920, 1080)).is_ok());
+        let e = check_size((1920, 1078), (1918, 1078)).unwrap_err().to_string();
+        assert_eq!(e, "exported file is 1920x1078, expected 1918x1078");
+    }
 }
