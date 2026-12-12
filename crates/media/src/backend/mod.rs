@@ -22,9 +22,11 @@
 //!   can't be honoured, or a hardware decode fails mid-file, a one-line
 //!   message is queued for the status bar and logged.
 //!
-//! Adding a Windows backend (D3D11VA decode, AMF encode) means a variant of
-//! [`Backend`] and of [`HwAccel`], an [`HwBackend`] implementation, its probes
-//! and its place in [`Backend::hardware`]; nothing in the engine changes.
+//! Windows decodes through [`Backend::D3d11va`] (vendor-neutral, decode
+//! only: it has no encoder, so the encode side never lists it). Adding a
+//! backend means a variant of [`Backend`] (and of [`HwAccel`] if it decodes),
+//! an [`HwBackend`] implementation, its probes and its place in
+//! [`Backend::hardware`]; nothing in the engine changes.
 
 mod args;
 pub mod detect;
@@ -48,19 +50,32 @@ pub enum Backend {
     Nvidia,
     /// The CPU: FFmpeg's software decoders, x264 / x265 / SVT-AV1.
     Software,
+    /// Direct3D 11 video decoding (Windows, any GPU vendor). Decode only:
+    /// encoding on Windows is a separate backend (AMF, later).
+    D3d11va,
 }
 
 impl Backend {
     /// Hardware backends this platform can have, in Auto's order of
     /// preference. VAAPI comes first: Auto never picks NVIDIA over a working
-    /// VAAPI. (Windows: D3D11VA / AMF slot in here later.)
+    /// VAAPI. Windows: D3D11VA (vendor-neutral) before NVIDIA's NVDEC.
     pub fn hardware() -> &'static [Backend] {
         #[cfg(target_os = "linux")]
         return &[Backend::Vaapi, Backend::Nvidia];
         #[cfg(target_os = "windows")]
-        return &[Backend::Nvidia];
+        return &[Backend::D3d11va, Backend::Nvidia];
         #[allow(unreachable_code)]
         &[]
+    }
+
+    /// The hardware backends that can encode, in Auto's order.
+    pub fn encoders() -> Vec<Backend> {
+        Self::hardware().iter().copied().filter(|b| b.encodes()).collect()
+    }
+
+    /// Whether this backend has encoders (D3D11VA decodes only).
+    pub fn encodes(self) -> bool {
+        self != Backend::D3d11va
     }
 
     /// Settings / cache identifier.
@@ -69,6 +84,7 @@ impl Backend {
             Backend::Vaapi => "vaapi",
             Backend::Nvidia => "nvidia",
             Backend::Software => "software",
+            Backend::D3d11va => "d3d11va",
         }
     }
 
@@ -77,6 +93,7 @@ impl Backend {
             Backend::Vaapi => "VAAPI",
             Backend::Nvidia => "NVIDIA",
             Backend::Software => "Software",
+            Backend::D3d11va => "D3D11VA",
         }
     }
 
@@ -94,6 +111,10 @@ impl Backend {
             Backend::Vaapi => HwAccel::Software,
             Backend::Nvidia => HwAccel::Nvdec,
             Backend::Software => HwAccel::Software,
+            #[cfg(windows)]
+            Backend::D3d11va => HwAccel::D3d11va,
+            #[cfg(not(windows))]
+            Backend::D3d11va => HwAccel::Software,
         }
     }
 
@@ -104,6 +125,43 @@ impl Backend {
             #[cfg(target_os = "linux")]
             HwAccel::Vaapi => Backend::Vaapi,
             HwAccel::Nvdec => Backend::Nvidia,
+            #[cfg(windows)]
+            HwAccel::D3d11va => Backend::D3d11va,
+        }
+    }
+}
+
+/// A codec the decoder probes check one by one (D3D11VA reports which of
+/// these the GPU decodes; a file in any other codec decodes in software).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DecodeCodec {
+    H264,
+    Hevc,
+    Av1,
+    Vp9,
+}
+
+impl DecodeCodec {
+    pub const ALL: [DecodeCodec; 4] = [DecodeCodec::H264, DecodeCodec::Hevc, DecodeCodec::Av1, DecodeCodec::Vp9];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DecodeCodec::H264 => "H.264",
+            DecodeCodec::Hevc => "HEVC",
+            DecodeCodec::Av1 => "AV1",
+            DecodeCodec::Vp9 => "VP9",
+        }
+    }
+
+    /// The probe codec for an FFmpeg codec id, if it is one.
+    pub fn of(id: ffmpeg_next::codec::Id) -> Option<DecodeCodec> {
+        use ffmpeg_next::codec::Id;
+        match id {
+            Id::H264 => Some(DecodeCodec::H264),
+            Id::HEVC => Some(DecodeCodec::Hevc),
+            Id::AV1 => Some(DecodeCodec::Av1),
+            Id::VP9 => Some(DecodeCodec::Vp9),
+            _ => None,
         }
     }
 }
@@ -126,15 +184,31 @@ pub enum Choice {
 }
 
 impl Choice {
-    /// Every choice, in menu order.
-    pub const ALL: [Choice; 4] = [
+    /// Every choice on any platform.
+    pub const ALL: [Choice; 5] = [
         Choice::Auto,
         Choice::Prefer(Backend::Vaapi),
         Choice::Prefer(Backend::Nvidia),
+        Choice::Prefer(Backend::D3d11va),
         Choice::Prefer(Backend::Software),
     ];
 
-    /// The settings value ("auto", "vaapi", "nvidia", "software").
+    /// The choices for decoding (`decode`) or encoding offered on a platform
+    /// with `hardware` backends, in menu order: Auto, the backends that can
+    /// do it, Software. (Linux: Auto, VAAPI, NVIDIA, Software for both.)
+    pub fn options_for(hardware: &[Backend], decode: bool) -> Vec<Choice> {
+        std::iter::once(Choice::Auto)
+            .chain(hardware.iter().copied().filter(|b| decode || b.encodes()).map(Choice::Prefer))
+            .chain([Choice::Prefer(Backend::Software)])
+            .collect()
+    }
+
+    /// [`Self::options_for`] this platform.
+    pub fn options(decode: bool) -> Vec<Choice> {
+        Self::options_for(Backend::hardware(), decode)
+    }
+
+    /// The settings value ("auto", "vaapi", "nvidia", "d3d11va", "software").
     pub fn id(self) -> &'static str {
         match self {
             Choice::Auto => "auto",
@@ -148,6 +222,7 @@ impl Choice {
             "vaapi" => Choice::Prefer(Backend::Vaapi),
             "nvidia" | "nvdec" | "nvenc" | "cuda" => Choice::Prefer(Backend::Nvidia),
             "software" | "cpu" => Choice::Prefer(Backend::Software),
+            "d3d11va" | "d3d11" | "dxva" => Choice::Prefer(Backend::D3d11va),
             _ => Choice::Auto,
         }
     }
@@ -158,6 +233,7 @@ impl Choice {
             Choice::Prefer(Backend::Vaapi) => "VAAPI",
             Choice::Prefer(Backend::Nvidia) => "NVIDIA (experimental)",
             Choice::Prefer(Backend::Software) => "Software",
+            Choice::Prefer(Backend::D3d11va) => "D3D11VA",
         }
     }
 }
@@ -417,6 +493,16 @@ pub fn decode_backend() -> Resolved {
     })
 }
 
+/// The backend the `ffmpeg` program decodes with in proxy and reverse
+/// renders: [`decode_backend`]'s, except for backends that decode in
+/// process only (D3D11VA), which the `ffmpeg` program leaves to the CPU.
+pub fn cli_decode_backend() -> Backend {
+    match decode_backend().backend {
+        Backend::D3d11va => Backend::Software,
+        b => b,
+    }
+}
+
 /// The in-process decoder to open by default ([`decode_backend`]'s).
 pub fn decode_accel() -> HwAccel {
     decode_backend().backend.decode_accel()
@@ -432,7 +518,7 @@ pub fn choose_encoder(codec: VideoCodec, width: u32, height: u32, software: bool
         let s = state();
         (s.encode, s.detection.clone())
     };
-    resolve(choice, Backend::hardware(), software, "encoding", |b| {
+    resolve(choice, &Backend::encoders(), software, "encoding", |b| {
         encode_works(det.as_ref(), b, codec, || detect::probe_encode(b, codec, width, height, detect::ENCODE_TIMEOUT))
     })
 }
@@ -461,7 +547,7 @@ pub fn expected_encoder(codec: VideoCodec, software: bool) -> Option<Resolved> {
         let s = state();
         (s.encode, s.detection.clone())
     };
-    resolve(choice, Backend::hardware(), software, "encoding", |b| {
+    resolve(choice, &Backend::encoders(), software, "encoding", |b| {
         // Not probed yet: assume yes; the export probes at its size anyway.
         encode_works(det.as_ref(), b, codec, || Ok(()))
     })
@@ -477,7 +563,7 @@ pub fn intra_encoder() -> Option<Backend> {
         let s = state();
         (s.encode, s.detection.clone())
     };
-    resolve(choice, Backend::hardware(), true, "encoding", |b| {
+    resolve(choice, &Backend::encoders(), true, "encoding", |b| {
         encode_works(det.as_ref(), b, VideoCodec::H264, || match &det {
             Some(d) => d.encode_result(b, VideoCodec::H264).unwrap_or(Ok(())),
             None => Ok(()),

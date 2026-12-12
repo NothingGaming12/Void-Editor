@@ -636,7 +636,7 @@ fn build(job: &Job, cache_dir: &Path, hold: &Hold, stop: &dyn Fn() -> bool, prog
                     Segment {
                         start: None,
                         len: Some(cut),
-                        decode: hw::decode_backend().backend,
+                        decode: hw::cli_decode_backend(),
                         out: partial.with_extension("seg0.mp4"),
                     },
                     Segment {
@@ -650,7 +650,7 @@ fn build(job: &Job, cache_dir: &Path, hold: &Hold, stop: &dyn Fn() -> bool, prog
             None => vec![Segment { start: None, len: None, decode: Backend::Software, out: partial.clone() }],
         }
     } else {
-        let decode = if job.codec == "h264" { Backend::Software } else { hw::decode_backend().backend };
+        let decode = if job.codec == "h264" { Backend::Software } else { hw::cli_decode_backend() };
         vec![Segment { start: None, len: None, decode, out: partial.clone() }]
     };
 

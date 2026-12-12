@@ -605,8 +605,11 @@ list = [1, 2, 3]
         assert_eq!(Choice::parse(&old.decoder), Choice::Prefer(Backend::Software));
         assert_eq!(Choice::parse(&old.export_encoder), Choice::Prefer(Backend::Vaapi));
         assert_eq!(Choice::parse(&Settings::default().decoder), Choice::Auto);
+        // Windows' decoder.
+        let win = Settings::from_toml("decoder = \"d3d11va\"").unwrap();
+        assert_eq!(Choice::parse(&win.decoder), Choice::Prefer(Backend::D3d11va));
         // A value from a newer build reads as Auto rather than failing.
-        let new = Settings::from_toml("decoder = \"d3d11va\"").unwrap();
+        let new = Settings::from_toml("decoder = \"some-future-backend\"").unwrap();
         assert_eq!(Choice::parse(&new.decoder), Choice::Auto);
     }
 

@@ -461,7 +461,11 @@ mod tests {
         assert!(name.starts_with("Windows "), "{name}");
         assert!(kernel.starts_with("10.0.") && kernel.len() > 6, "{kernel}");
         let build: u32 = kernel.split('.').nth(2).unwrap().parse().unwrap();
-        assert_eq!(name.contains("Windows 11"), build >= 22000, "{name} / {kernel}");
+        // Client editions: build 22000 and up is Windows 11. Server editions
+        // (CI runners: Windows Server 2025 is build 26100) keep their name.
+        if !name.contains("Server") {
+            assert_eq!(name.contains("Windows 11"), build >= 22000, "{name} / {kernel}");
+        }
     }
     fn sys() -> SysInfo {
         SysInfo {

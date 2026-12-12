@@ -79,6 +79,9 @@ pub fn backend(b: Backend) -> &'static dyn HwBackend {
         Backend::Vaapi => &Vaapi,
         Backend::Nvidia => &Nvidia,
         Backend::Software => &Software,
+        // Decodes in process only: no encoder, and the `ffmpeg` program
+        // decodes on the CPU for it ([`super::cli_decode_backend`]).
+        Backend::D3d11va => &Software,
     }
 }
 

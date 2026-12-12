@@ -19,7 +19,7 @@ Audited at `862b679` (main, 2026-12-10). Line numbers are from that commit. Wher
 
 | # | Area | Today (Linux) | Where | Windows replacement | Slice |
 |---|---|---|---|---|---|
-| 1 | In-process hardware decode | VAAPI `AVHWDeviceType` / `AV_PIX_FMT_VAAPI`, cfg-gated | `media/src/hwaccel.rs:18-50` | `HwAccel::D3d11va` (`AV_HWDEVICE_TYPE_D3D11VA`, `AV_PIX_FMT_D3D11`); NVDEC (`CUDA`) already exists and works on Windows | W6 |
+| 1 | In-process hardware decode | VAAPI `AVHWDeviceType` / `AV_PIX_FMT_VAAPI`, cfg-gated | `media/src/hwaccel.rs:18-50` | `HwAccel::D3d11va` (`AV_HWDEVICE_TYPE_D3D11VA`, `AV_PIX_FMT_D3D11`); NVDEC (`CUDA`) already exists and works on Windows | W6 (**done in W4**) |
 | 2 | Backend list | `Backend { Vaapi, Nvidia, Software }`; Windows order `[Nvidia]` | `media/src/backend/mod.rs:42-110` | Add `Amf` (AMD: D3D11VA decode + AMF encode) and `Qsv` (Intel: D3D11VA/QSV decode + QSV encode); Windows order `[Amf, Nvidia, Qsv]`, filtered by detection | W6, W7, W8 |
 | 3 | `ffmpeg` CLI devices / encoders | `-init_hw_device vaapi=va:/dev/dri/renderD128`, `*_vaapi`, `scale_vaapi`, `hwupload` | `media/src/backend/args.rs:94-160` | AMF: no device needed for system-memory input (`-c:v h264_amf`), GPU path `-hwaccel d3d11va -hwaccel_output_format d3d11` + a D3D11 scaler; see 1.2 | W7 |
 | 4 | Render node | `/dev/dri/renderD128..135` | `backend/args.rs:94-100` | Not needed. `cfg(target_os = "linux")` it | W1 |
@@ -67,7 +67,7 @@ Audited at `862b679` (main, 2026-12-10). Line numbers are from that commit. Wher
 | 46 | Permissions | no `PermissionsExt`/`set_mode` anywhere (checked) | — | Nothing to do | — |
 | 47 | `.desktop` file | `packaging/linux/void-editor.desktop` | — | Start-menu shortcut and `.void` file association from the installer | W14 |
 | 48 | `libc` dependency | unconditional in `void-media` | `media/Cargo.toml` | `libc` builds on Windows (mostly empty); move it under `[target.'cfg(unix)'.dependencies]` for clarity. `void-engine` already does this | W1 |
-| 49 | `HwAccel::platform_default()` | VAAPI on Linux, Software elsewhere | `hwaccel.rs:27-33`, used by `main.rs`, `hw_decode_available` | Becomes `D3d11va` on Windows once W6 lands | W6 |
+| 49 | `HwAccel::platform_default()` | VAAPI on Linux, Software elsewhere | `hwaccel.rs:27-33`, used by `main.rs`, `hw_decode_available` | Becomes `D3d11va` on Windows once W6 lands | W6 (**done in W4**) |
 | 50 | `vaapi_works` public API | export tests ask for VAAPI by name | `export/process.rs:183`, `engine/tests/size_fit.rs`, `containers.rs` | Rename to `hardware_encoder_works(codec, w, h) -> Option<Backend>` (keeps Linux behaviour) so the same tests exercise AMF on Windows | W7 |
 
 ### 1.2 Hardware backend layer on Windows
@@ -291,6 +291,54 @@ Benches on `h264_120.mp4` (wgpu Vulkan, `origin/main` built the same session, ba
 | `--bench-play 20 --bench-start 0` (2 runs, alternating) | LATE 0/0, underruns 0/0, UI p95 10.07/10.27 ms, 0/0 frames over 20 ms | LATE 0/0, underruns 0/0, UI p95 10.15/10.06 ms, 0/0 frames over 20 ms |
 | `--bench-scrub 8` forward / backward p50, UI p95 | 50 / 50 ms, 8.64 ms | 50 / 50 ms, 8.63 ms |
 | `--bench-play 10` with a fake `vulkan-1.dll` (wgpu on DX12) | not run (imports `vulkan-1.dll` at start, so Windows refuses to load it) | LATE 0, underruns 0, UI p95 10.53 ms |
+
+### W4 results (branch `windows-w4-hwdecode`): D3D11VA decoding
+
+The decode half of slice W6, done as W4 (AMF encoding stays for W7). Details of the design: [history/hardware-backends.md](history/hardware-backends.md#d3d11va-decoding-on-windows-windows-w4-hwdecode).
+
+- **`Backend::D3d11va`, decode only**, instead of the `Amf`/`Qsv` pair §1.2 proposed: decoding stays vendor-neutral, and AMF can arrive as an encode-only backend without touching it. Windows' Auto order is D3D11VA, NVIDIA, software; `HwAccel::platform_default()` is D3D11VA. Preferences offer Auto / D3D11VA / NVIDIA / Software for decoding and Auto / NVIDIA / Software for encoding (VAAPI is no longer offered on Windows).
+- **Detection** decodes one embedded frame per codec on one D3D11VA device: `hardware backends (cached): D3D11VA decode yes (H.264 HEVC AV1 VP9); NVIDIA decode no (no NVIDIA driver or GPU), encode none; Software decode yes, encode H.264 HEVC AV1` on the RX 9070 XT (88 ms on a cold start). The Windows fingerprint now has the FFmpeg exe and DLLs, the OS build and each display driver's version, and Windows caches are versioned apart from Linux's.
+- **Per-file fallback**, never breaking playback or export: codecs the detection didn't find, or with no D3D11VA support in FFmpeg (images, ProRes), open in software; a stream FFmpeg's hwaccel rejects (H.264 4:4:4, unsupported profile or size) is reopened in software with every thread from that frame, logged without a notice; a mid-file failure continues in software with a status-bar notice (unchanged).
+- **Frame path: CPU copy** (`av_hwframe_transfer_data` to NV12 / P010, as VAAPI). Zero-copy into wgpu was not attempted: the copy already gives LATE 0 at 4K60 with a quarter of software's CPU, and wgpu runs on Vulkan here, so D3D11/D3D12 texture sharing would need either the DX12 backend (W9 decides that) or external-memory interop, plus unsafe hal access. Not worth the risk without a bench that shows the copy costing frames (W15).
+- **Exact frames.** `void-bench decode-compare` (new) on every clip below: same frame count, same timestamps, same colour tags, **max error 0 / mean 0.0000 on Y, U and V** for sequential decode, 40 shuffled `seek_exact`s and 30 frames stepped backwards. Three D3D11VA-only fixes were needed to get there (VAAPI/NVDEC unchanged): seeks after end of stream reopen the decoder (FFmpeg's HEVC hwaccel returned the file's last frame for the first seek after a drain: 10-bit x265 clip), P010 is unpacked losslessly to planar 10-bit before the shared 10-to-8-bit conversion (swscale's P010 path was off by up to 1 on V, mean 0.26), and `get_format`'s fallback picks a software format.
+
+| Clip | Decoder used | Result | decode+download fps, D3D11VA / software (16 threads) |
+|---|---|---|---|
+| `h264_120.mp4` (1080p120 H.264, real footage) | D3D11VA | exact | 632 / 2039 |
+| `hevc_120.mp4` (1080p120 HEVC) | D3D11VA | exact | 637 / 1803 |
+| `120fps blur test.mp4` (1080p120 H.264, real) | D3D11VA | exact | 591 / 1849 |
+| 1080p120 H.264 / HEVC / AV1, AMF-encoded `testsrc2` | D3D11VA | exact | 302 / 294 / 291 (synthetic content) |
+| 4K60 H.264 / HEVC (AMF) | D3D11VA | exact | 93 / 87 |
+| 1080p60 HEVC Main 10 (x265, B-frames) | D3D11VA (P010) | exact | 144 / 426 |
+| 1278×718 H.264 and HEVC; 1279×719 VP9 | D3D11VA | exact | |
+| VFR H.264 (60/30 fps mix, dropped frames) | D3D11VA | exact | |
+| 1080p VP9 | D3D11VA | exact | |
+| H.264 High 4:4:4 | software (rejected by the GPU, reopened) | exact | |
+
+The decode-only throughput is lower than software's on this 16-thread CPU: one D3D11VA session decodes a frame at a time and the copy waits for it. That doesn't matter for playback (each track has its own decoder, and 4K60 needs 60 fps); the playback policy still switches to software for a source where hardware can't keep up (unchanged).
+
+**Playback** (`--bench-play 20 --bench-start 0`, 60 fps timeline, two alternating rounds per row, `origin/main` and this branch built the same session; CPU = editor process CPU time over wall time, all threads, on 16 logical CPUs):
+
+| Clip | `main` (software) | branch, D3D11VA | branch, `--sw` |
+|---|---|---|---|
+| `h264_120.mp4` | LATE 0/0, underruns 0/0, UI p95 10.20/10.80 ms, >20 ms 0/1, **2.50/2.63 cores** | LATE 0/0, underruns 0/1, UI p95 8.52/8.64 ms, >20 ms 0/0, **0.39/0.41 cores** | LATE 0/0, UI p95 9.93/10.51 ms, 2.55/2.65 cores |
+| `hevc_120.mp4` | LATE 0/0, UI p95 8.70/8.67 ms, 1.14/1.08 cores | LATE 0/0, UI p95 8.66/8.52 ms, **0.35/0.30 cores** | LATE 0/0, UI p95 8.63/8.75 ms, 1.08/1.15 cores |
+| 4K60 H.264 (80 Mbit/s) | LATE 0/0, UI p95 8.77/8.59 ms, **>20 ms 20/8**, 2.53/2.21 cores | LATE 0/0, UI p95 8.69/8.69 ms, >20 ms 0/0, **0.62/0.58 cores** | LATE 0/0, >20 ms 14/26, 2.30/2.42 cores |
+| 4K60 HEVC (80 Mbit/s) | LATE 0/0, UI p95 8.71/8.69 ms, >20 ms 0/0, 2.42/2.44 cores | LATE 0/0, UI p95 8.95/9.03 ms, >20 ms 0/0, **0.66/0.59 cores** | **LATE 0/14**, >20 ms 1/34, 2.69/2.85 cores |
+
+**Scrubbing** (`--bench-scrub 8`, two rounds; picture behind the playhead p50/p95):
+
+| Clip | `main` (software) | branch, D3D11VA | branch, `--sw` |
+|---|---|---|---|
+| `h264_120.mp4` forward | 67/417, 67/317 ms; UI p95 13.3/13.5 ms, >20 ms 3/8; 2.75/2.93 cores | **50/100, 50/100 ms**; UI p95 8.45/8.47 ms, >20 ms 0/0; **0.67/0.63 cores** | 83/317, 83/300 ms; >20 ms 5/4; 2.75/2.76 cores |
+| `h264_120.mp4` backward | 50/100 ms both | 50/100 ms both | 50/100 ms both |
+| 4K60 HEVC, no proxy yet | forward p50 5000/4250 ms, backward 1100/917 ms, 4.4/4.0 cores | forward **1400/1300 ms**, backward **167/200 ms**, 1.36/1.35 cores | forward 5167/4900 ms, 4.3/4.5 cores |
+
+(A fresh 4K clip scrubs from the original until its proxy exists; both decoders lag there, D3D11VA much less.)
+
+**Export.** Export already decodes H.264 sources on the CPU and other codecs with the chosen hardware backend (`export/video.rs`); on Windows that is now D3D11VA for HEVC and AV1. Decoded frames are bit-exact (above), and a 3-layer export (`void-bench layers` with `hevc_120.mp4`, the 10-bit HEVC and the AV1 clip, `export-project`, x264) confirms it: x264 isn't deterministic here, so two software-decoded exports differ from each other, and hardware-decoded exports differ from them by exactly as much. Software vs software: 1584 of 1800 frames identical, the rest mean PSNR 71.8 dB (min 55.8); hardware vs software: 1579 and 1578 identical, mean 71.4 / 72.9 dB (min 55.4). Hardware decoding made the export 2.02-2.08× realtime instead of 1.87-1.92× and cut the editor process's CPU time from 30-31 s to 13-13.5 s (the x264 child not counted). So export keeps the existing rule; nothing export-specific changed. H.264 sources stay on the CPU in export (the rule from VAAPI times); whether D3D11VA should take them on Windows, where x264 competes for the same cores, is a question for W7 once AMF encodes.
+
+**Still open:** AMF encoding (W7), so proxies and reversed renders on Windows still encode and decode on the CPU (`cli_decode_backend()` maps D3D11VA to software); zero-copy (W15); `d3d12va` (not needed so far); choosing among several GPUs (D3D11VA uses the default adapter).
 
 ---
 

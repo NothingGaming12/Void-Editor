@@ -166,7 +166,8 @@ pub fn encoder_label(backend: Backend, codec: Codec) -> String {
     match backend {
         Backend::Vaapi => format!("VAAPI {}", codec.label()),
         Backend::Nvidia => format!("NVIDIA NVENC {} (experimental)", codec.label()),
-        Backend::Software => software_name(codec).to_string(),
+        // D3D11VA has no encoder (never chosen for one); software encodes.
+        Backend::Software | Backend::D3d11va => software_name(codec).to_string(),
     }
 }
 

@@ -843,7 +843,7 @@ fn build_video(
     }
     let cleanup = |segments: &[Segment]| segments.iter().for_each(|s| drop(std::fs::remove_file(&s.out)));
 
-    let hw_decode = if v.codec == "h264" { Backend::Software } else { hw::decode_backend().backend };
+    let hw_decode = if v.codec == "h264" { Backend::Software } else { hw::cli_decode_backend() };
     let encode = hw::intra_encoder().unwrap_or(Backend::Software);
     let mut running: Vec<(usize, Child, bool)> = vec![];
     let mut next = 0;

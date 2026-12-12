@@ -2,13 +2,14 @@
 //!
 //! Every probe really opens the hardware: a decoder probe creates the device
 //! and decodes one embedded 256×144 H.264 frame on it, downloading it to
-//! system memory as playback does; an encoder probe runs the `ffmpeg`
+//! system memory as playback does (D3D11VA also decodes one embedded HEVC,
+//! AV1 and VP9 frame, to report which codecs the GPU decodes); an encoder probe runs the `ffmpeg`
 //! program on 0.1 s of black. Each probe has a timeout, FFmpeg's own logging
 //! is silenced while a decoder probe runs (a missing driver is an expected
 //! answer, not an error to print), and every failure becomes an
 //! "unavailable" with the reason, never a panic.
 
-use super::{Backend, VideoCodec, args::backend};
+use super::{Backend, DecodeCodec, VideoCodec, args::backend};
 use crate::HwAccel;
 use crate::hwaccel::HwDevice;
 use serde::{Deserialize, Serialize};
@@ -22,13 +23,27 @@ use std::time::{Duration, Instant};
 pub const DECODE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest an encoder probe (one `ffmpeg` run) may take.
 pub const ENCODE_TIMEOUT: Duration = Duration::from_secs(8);
-/// Bump when the probes change meaning, so old caches are ignored.
+/// Bump when the probes change meaning, so old caches are ignored. (Windows
+/// is at 2 since D3D11VA joined: its version-1 caches have no D3D11VA entry.
+/// Linux stays at 1, so its caches stay valid.)
+#[cfg(not(windows))]
 const DETECT_VERSION: u32 = 1;
+#[cfg(windows)]
+const DETECT_VERSION: u32 = 2;
 /// Size of the detection's encoder probes (hardware encoders have minimum
 /// sizes; HEVC VAAPI on RDNA4 needs a width of at least 384).
 const PROBE_SIZE: (u32, u32) = (1280, 720);
 /// One 256×144 H.264 High intra frame (Annex B), for the decoder probe.
 const PROBE_H264: &[u8] = include_bytes!("../../assets/probe.h264");
+/// One frame of each other codec the D3D11VA probe checks: HEVC Main
+/// 512×288 (Annex B), AV1 Main 256×144 (low-overhead OBUs), VP9 profile 0
+/// 256×144 (one raw frame). Sizes are checked after the download.
+#[cfg_attr(not(windows), allow(dead_code))]
+const PROBE_OTHERS: [(DecodeCodec, &[u8], (u32, u32)); 3] = [
+    (DecodeCodec::Hevc, include_bytes!("../../assets/probe.hevc"), (512, 288)),
+    (DecodeCodec::Av1, include_bytes!("../../assets/probe.av1"), (256, 144)),
+    (DecodeCodec::Vp9, include_bytes!("../../assets/probe.vp9"), (256, 144)),
+];
 
 /// Whether one backend decodes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +52,11 @@ pub struct Status {
     pub ok: bool,
     /// Why not (or a note when it works).
     pub detail: String,
+    /// The codecs it decodes, for backends probed codec by codec (D3D11VA);
+    /// empty for the others (their probe is H.264 only, and they are tried
+    /// on every codec).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codecs: Vec<DecodeCodec>,
 }
 
 /// Whether one backend encodes one codec.
@@ -74,20 +94,39 @@ impl Detection {
         }
     }
 
+    /// Whether `b` decodes `codec`: it decodes at all, and its probe found the
+    /// codec (backends without a per-codec probe are tried on every codec).
+    pub fn decodes_codec(&self, b: Backend, codec: DecodeCodec) -> bool {
+        if b == Backend::Software {
+            return true;
+        }
+        self.decode
+            .iter()
+            .find(|s| s.backend == b)
+            .is_some_and(|s| s.ok && (s.codecs.is_empty() || s.codecs.contains(&codec)))
+    }
+
     /// The probe's answer for `b` encoding `codec`, `None` if not probed yet.
     pub fn encode_result(&self, b: Backend, codec: VideoCodec) -> Option<Result<(), String>> {
         let s = self.encode.iter().find(|s| s.backend == b && s.codec == codec)?;
         Some(if s.ok { Ok(()) } else { Err(s.detail.clone()) })
     }
 
-    /// One line for the log: "VAAPI decode yes, encode H.264 HEVC AV1; NVIDIA no (…)".
+    /// One line for the log: "VAAPI decode yes, encode H.264 HEVC AV1; NVIDIA no (…)";
+    /// on Windows "D3D11VA decode yes (H.264 HEVC AV1 VP9); NVIDIA …".
     pub fn summary(&self) -> String {
         let mut parts = vec![];
         for b in Backend::hardware().iter().copied().chain([Backend::Software]) {
+            let codecs = self.decode.iter().find(|s| s.backend == b).map_or(&[][..], |s| &s.codecs[..]);
             let dec = match self.decode_result(b) {
-                Ok(()) => "decode yes".to_string(),
+                Ok(()) if codecs.is_empty() => "decode yes".to_string(),
+                Ok(()) => format!("decode yes ({})", codecs.iter().map(|c| c.label()).collect::<Vec<_>>().join(" ")),
                 Err(why) => format!("decode no ({why})"),
             };
+            if !b.encodes() {
+                parts.push(format!("{} {dec}", b.label()));
+                continue;
+            }
             let enc: Vec<&str> =
                 self.encode.iter().filter(|e| e.backend == b && e.ok).map(|e| e.codec.label()).collect();
             let enc = if !self.encode_done {
@@ -107,6 +146,11 @@ impl Detection {
 pub trait Prober: Send + Sync + 'static {
     /// Open the backend's decoder and decode a frame.
     fn decode(&self, b: Backend) -> Result<(), String>;
+    /// Like [`Self::decode`], also naming the codecs that decode, for
+    /// backends probed codec by codec (empty: not probed per codec).
+    fn decode_codecs(&self, b: Backend) -> Result<Vec<DecodeCodec>, String> {
+        self.decode(b).map(|()| vec![])
+    }
     /// Encode a moment of video with the backend's encoder for `codec`.
     fn encode(&self, b: Backend, codec: VideoCodec) -> Result<(), String>;
     /// Identifies the machine state (FFmpeg build, drivers): a cached
@@ -120,6 +164,14 @@ pub struct SystemProber;
 impl Prober for SystemProber {
     fn decode(&self, b: Backend) -> Result<(), String> {
         probe_decode(b.decode_accel())
+    }
+
+    fn decode_codecs(&self, b: Backend) -> Result<Vec<DecodeCodec>, String> {
+        #[cfg(windows)]
+        if b == Backend::D3d11va {
+            return probe_decode_codecs(b.decode_accel());
+        }
+        self.decode(b).map(|()| vec![])
     }
 
     fn encode(&self, b: Backend, codec: VideoCodec) -> Result<(), String> {
@@ -144,7 +196,7 @@ pub fn detect_decode(prober: &Arc<dyn Prober>, timeout: Duration) -> Vec<Status>
 }
 
 /// One decoder probe's answer.
-pub(super) type DecodeAnswer = (Backend, Result<(), String>);
+pub(super) type DecodeAnswer = (Backend, Result<Vec<DecodeCodec>, String>);
 
 /// [`detect_decode`] with the waiting left to the caller: `next` returns the
 /// next answer, or `None` once the time is up (`timeout` is then only named
@@ -158,7 +210,7 @@ pub(super) fn detect_decode_until(
     for &b in Backend::hardware() {
         let (thread_tx, prober) = (tx.clone(), prober.clone());
         let spawned = std::thread::Builder::new().name(format!("probe-{}", b.id())).spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prober.decode(b)))
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prober.decode_codecs(b)))
                 .unwrap_or_else(|_| Err("the probe crashed".into()));
             let _ = thread_tx.send((b, r));
         });
@@ -181,17 +233,23 @@ pub(super) fn detect_decode_until(
     Backend::hardware()
         .iter()
         .map(|&b| match got.iter().find(|(g, _)| *g == b) {
-            Some((_, Ok(()))) => Status { backend: b, ok: true, detail: String::new() },
-            Some((_, Err(why))) => Status { backend: b, ok: false, detail: why.clone() },
-            None => Status { backend: b, ok: false, detail: format!("timed out after {:.0} s", timeout.as_secs_f32()) },
+            Some((_, Ok(codecs))) => Status { backend: b, ok: true, detail: String::new(), codecs: codecs.clone() },
+            Some((_, Err(why))) => Status { backend: b, ok: false, detail: why.clone(), codecs: vec![] },
+            None => Status {
+                backend: b,
+                ok: false,
+                detail: format!("timed out after {:.0} s", timeout.as_secs_f32()),
+                codecs: vec![],
+            },
         })
         .collect()
 }
 
 /// Probe every backend's encoders (hardware and software), one thread per
-/// backend, codecs one after another. `timeout` bounds each probe.
+/// backend, codecs one after another. `timeout` bounds each probe. Backends
+/// without encoders (D3D11VA) aren't probed.
 pub fn detect_encode(prober: &Arc<dyn Prober>, timeout: Duration) -> Vec<EncodeStatus> {
-    let backends: Vec<Backend> = Backend::hardware().iter().copied().chain([Backend::Software]).collect();
+    let backends: Vec<Backend> = Backend::encoders().into_iter().chain([Backend::Software]).collect();
     let (tx, rx) = channel();
     for &b in &backends {
         let (tx, prober) = (tx.clone(), prober.clone());
@@ -288,12 +346,53 @@ impl Drop for QuietLog {
 /// Open `accel`'s device, decode one H.264 frame on it and download it to
 /// system memory, the way playback uses it.
 pub fn probe_decode(accel: HwAccel) -> Result<(), String> {
-    use ffmpeg_next::{Packet, codec, decoder, frame};
-    use ffmpeg_sys_next as sys;
     crate::init();
     let _quiet = QuietLog::new();
-    let Some(fmt) = accel.pixel_format() else { return Ok(()) };
-    let device = HwDevice::create(accel).map_err(|e| {
+    if accel.pixel_format().is_none() {
+        return Ok(());
+    }
+    let device = open_probe_device(accel)?;
+    probe_one(&device, accel, ffmpeg_next::codec::Id::H264, PROBE_H264, (256, 144))
+}
+
+/// [`probe_decode`] for every codec in [`DecodeCodec::ALL`] on one device:
+/// the codecs that decode, or why none does (H.264's error first).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn probe_decode_codecs(accel: HwAccel) -> Result<Vec<DecodeCodec>, String> {
+    use ffmpeg_next::codec::Id;
+    crate::init();
+    let _quiet = QuietLog::new();
+    if accel.pixel_format().is_none() {
+        return Ok(vec![]);
+    }
+    let device = open_probe_device(accel)?;
+    let mut ok = vec![];
+    let mut first_err = None;
+    let samples = std::iter::once((DecodeCodec::H264, PROBE_H264, (256, 144)))
+        .chain(PROBE_OTHERS.iter().map(|&(c, d, s)| (c, d, s)));
+    for (codec, data, size) in samples {
+        let id = match codec {
+            DecodeCodec::H264 => Id::H264,
+            DecodeCodec::Hevc => Id::HEVC,
+            DecodeCodec::Av1 => Id::AV1,
+            DecodeCodec::Vp9 => Id::VP9,
+        };
+        match probe_one(&device, accel, id, data, size) {
+            Ok(()) => ok.push(codec),
+            Err(e) => {
+                log::debug!("{accel:?} {} probe: {e}", codec.label());
+                first_err.get_or_insert(format!("{}: {e}", codec.label()));
+            }
+        }
+    }
+    if ok.is_empty() {
+        return Err(first_err.unwrap_or_else(|| "no codec decodes".into()));
+    }
+    Ok(ok)
+}
+
+fn open_probe_device(accel: HwAccel) -> Result<HwDevice, String> {
+    HwDevice::create(accel).map_err(|e| {
         let e = format!("{e:#}");
         match accel {
             HwAccel::Nvdec => {
@@ -302,9 +401,28 @@ pub fn probe_decode(accel: HwAccel) -> Result<(), String> {
             }
             _ => e,
         }
-    })?;
-    let h264 = decoder::find(codec::Id::H264).ok_or("FFmpeg has no H.264 decoder")?;
-    let mut ctx = codec::context::Context::new_with_codec(h264);
+    })
+}
+
+/// Decode one frame (`data`, a whole packet of codec `id`) on `device` and
+/// download it; it must come out `size`.
+fn probe_one(
+    device: &HwDevice,
+    accel: HwAccel,
+    id: ffmpeg_next::codec::Id,
+    data: &[u8],
+    size: (u32, u32),
+) -> Result<(), String> {
+    use ffmpeg_next::{Packet, codec, decoder, frame};
+    use ffmpeg_sys_next as sys;
+    let Some(fmt) = accel.pixel_format() else { return Ok(()) };
+    // AV1: FFmpeg's own decoder is the one with hardware acceleration.
+    let dec = match id {
+        codec::Id::AV1 => decoder::find_by_name("av1"),
+        _ => decoder::find(id),
+    };
+    let dec = dec.ok_or_else(|| format!("FFmpeg has no {id:?} decoder"))?;
+    let mut ctx = codec::context::Context::new_with_codec(dec);
     // SAFETY: the context is fresh and owned here; the device outlives it.
     unsafe {
         let raw = ctx.as_mut_ptr();
@@ -313,7 +431,7 @@ pub fn probe_decode(accel: HwAccel) -> Result<(), String> {
         (*raw).get_format = Some(crate::decode::get_hw_format);
     }
     let mut dec = ctx.decoder().video().map_err(|e| format!("opening the decoder: {e}"))?;
-    let packet = Packet::copy(PROBE_H264);
+    let packet = Packet::copy(data);
     dec.send_packet(&packet).map_err(|e| format!("decoding: {e}"))?;
     dec.send_eof().map_err(|e| format!("decoding: {e}"))?;
     let mut f = frame::Video::empty();
@@ -327,8 +445,8 @@ pub fn probe_decode(accel: HwAccel) -> Result<(), String> {
     if ret < 0 {
         return Err(format!("downloading the frame: {}", ffmpeg_next::Error::from(ret)));
     }
-    if (sw.width(), sw.height()) != (256, 144) {
-        return Err(format!("decoded frame is {}x{}, expected 256x144", sw.width(), sw.height()));
+    if (sw.width(), sw.height()) != size {
+        return Err(format!("decoded frame is {}x{}, expected {}x{}", sw.width(), sw.height(), size.0, size.1));
     }
     Ok(())
 }
@@ -435,7 +553,96 @@ pub fn system_fingerprint() -> String {
     let ffmpeg = std::env::var_os("PATH")
         .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join("ffmpeg")).find(|p| p.is_file()));
     parts.push(ffmpeg.map_or(0, |p| mtime(&p)).to_string());
+    #[cfg(windows)]
+    parts.push(windows_fingerprint(&mtime));
     parts.join("|")
+}
+
+/// Windows half of [`system_fingerprint`]: the `ffmpeg.exe` that runs, the
+/// FFmpeg DLLs next to it, the OS build and every display adapter's driver
+/// (description and version from the registry: a driver update changes it).
+#[cfg(windows)]
+fn windows_fingerprint(mtime: &dyn Fn(&Path) -> u64) -> String {
+    let mut parts = vec![];
+    let ffmpeg = std::path::PathBuf::from(crate::tools::ffmpeg());
+    let ffmpeg = if ffmpeg.is_file() {
+        Some(ffmpeg)
+    } else {
+        std::env::var_os("PATH")
+            .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join("ffmpeg.exe")).find(|p| p.is_file()))
+    };
+    parts.push(ffmpeg.as_deref().map_or(0, mtime).to_string());
+    if let Some(dir) = ffmpeg.as_deref().and_then(Path::parent) {
+        let mut dlls: Vec<String> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("avcodec"))
+                    .map(|e| format!("{}@{}", e.file_name().to_string_lossy(), mtime(&e.path())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        dlls.sort();
+        parts.push(dlls.join(","));
+    }
+    let os = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    parts.push(registry_text(os, "CurrentBuildNumber").unwrap_or_default());
+    parts.push(registry_number(os, "UBR").map_or(String::new(), |n| n.to_string()));
+    // Display adapters: {4d36e968-...} is the display device class.
+    let class = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    for i in 0..16 {
+        let key = format!(r"{class}\{i:04}");
+        let Some(desc) = registry_text(&key, "DriverDesc") else { continue };
+        let version = registry_text(&key, "DriverVersion").unwrap_or_default();
+        parts.push(format!("{desc}@{version}"));
+    }
+    parts.join("|")
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A string value under HKEY_LOCAL_MACHINE.
+#[cfg(windows)]
+fn registry_text(key: &str, name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let mut buf = [0u16; 512];
+    let mut len = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: the buffer and its size in bytes are passed together.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    let n = (len as usize / 2).saturating_sub(1).min(buf.len());
+    (r == 0).then(|| String::from_utf16_lossy(&buf[..n])).filter(|s| !s.is_empty())
+}
+
+/// A DWORD value under HKEY_LOCAL_MACHINE.
+#[cfg(windows)]
+fn registry_number(key: &str, name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    let (mut v, mut len) = (0u32, 4u32);
+    // SAFETY: a DWORD out-value and its size.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut v as *mut u32).cast(),
+            &mut len,
+        )
+    };
+    (r == 0).then_some(v)
 }
 
 /// A cached detection for `fingerprint`, if the file holds a complete one.

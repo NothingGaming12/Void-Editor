@@ -72,12 +72,13 @@ pub(crate) fn prune_selection(project: &Project, selection: &mut std::collection
 }
 
 impl EditorApp {
-    /// "VAAPI (hardware)", "NVIDIA NVDEC (experimental)" or "Software": the
+    /// "VAAPI (hardware)", "D3D11VA (hardware)", "NVIDIA NVDEC (experimental)" or "Software": the
     /// decoder the player started with.
     pub fn player_accel_label(&self) -> String {
         match void_media::backend::Backend::of_accel(self.player.accel()) {
             void_media::backend::Backend::Vaapi => "VAAPI (hardware)".into(),
             void_media::backend::Backend::Nvidia => "NVIDIA NVDEC (experimental)".into(),
+            void_media::backend::Backend::D3d11va => "D3D11VA (hardware)".into(),
             void_media::backend::Backend::Software => "Software".into(),
         }
     }

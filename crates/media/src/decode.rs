@@ -29,6 +29,9 @@ pub struct VideoDecoder {
     accel: HwAccel,
     // Keeps the device alive for the decoder's lifetime.
     _device: Option<HwDevice>,
+    /// The specific decoder the hardware path opened (AV1's `av1`), for a
+    /// reopen on the same device.
+    hw_codec: Option<ffmpeg_next::Codec>,
     frame: frame::Video,
     sw_frame: frame::Video,
     sent_eof: bool,
@@ -49,6 +52,8 @@ pub struct VideoDecoder {
     /// After a switch to software: drop frames before this PTS (they were
     /// already returned by the hardware decoder).
     skip_before: Option<i64>,
+    /// Frames the hardware decoder has returned (0: it never produced one).
+    hw_frames: u64,
     /// Tests: fail like a broken hardware decoder after this many frames.
     #[cfg(test)]
     pub(crate) fail_after: Option<u32>,
@@ -84,6 +89,15 @@ impl VideoDecoder {
 
         let stream_color = StreamColor::from_parameters(unsafe { &*stream.parameters().as_ptr() });
         let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
+        // D3D11VA: only codecs it can decode here get a device; the rest
+        // open in software straight away (logged, no notice: expected).
+        let (accel, hw_codec) = match hw_decoder_for(accel, stream.parameters().id()) {
+            Ok(c) => (accel, c),
+            Err(why) => {
+                log::info!("{}: {why}; decoding in software", path.display());
+                (HwAccel::Software, None)
+            }
+        };
         let (device, accel) = match accel {
             HwAccel::Software => (None, HwAccel::Software),
             hw => match HwDevice::create(hw) {
@@ -111,7 +125,10 @@ impl VideoDecoder {
             }
         }
 
-        let decoder = ctx.decoder().video()?;
+        let decoder = match hw_codec {
+            Some(c) if device.is_some() => ctx.decoder().open_as(c)?.video()?,
+            _ => ctx.decoder().video()?,
+        };
         Ok(Self {
             input,
             stream_index,
@@ -121,6 +138,7 @@ impl VideoDecoder {
             start_pts,
             accel,
             _device: device,
+            hw_codec,
             frame: frame::Video::empty(),
             sw_frame: frame::Video::empty(),
             sent_eof: false,
@@ -133,6 +151,7 @@ impl VideoDecoder {
             last_pts: None,
             seek_target: None,
             skip_before: None,
+            hw_frames: 0,
             #[cfg(test)]
             fail_after: None,
         })
@@ -167,8 +186,26 @@ impl VideoDecoder {
         match self.next_frame_inner() {
             Err(e) if self.accel != HwAccel::Software || self.pretends_hw() => {
                 let resume = self.last_pts.map(|p| p + 1);
-                self.fail_over(&e, resume)?;
+                // Failing before its first frame means the hardware can't
+                // decode this stream (D3D11VA rejects a profile when the
+                // decoder starts): expected, so logged without a notice.
+                let quiet = self.accel.strict() && self.hw_frames == 0;
+                self.fail_over_inner(&e, resume, !quiet)?;
                 self.next_frame_inner()
+            }
+            // The hardware decoder handed back a CPU frame: FFmpeg found the
+            // stream unsupported (profile, bit depth, size) and decodes it in
+            // software inside the hardware decoder, on one thread. Reopen in
+            // software with every thread, from this frame on.
+            Ok(Some(f)) if !f.is_hw && self.accel.strict() => {
+                let err = anyhow::anyhow!("the GPU can't decode this stream (FFmpeg fell back to software)");
+                // Resume at this very frame: frames before it were returned.
+                self.fail_over_inner(&err, Some(f.pts), false)?;
+                self.next_frame_inner()
+            }
+            Ok(Some(f)) => {
+                self.hw_frames += u64::from(f.is_hw);
+                Ok(Some(f))
             }
             r => r,
         }
@@ -245,7 +282,12 @@ impl VideoDecoder {
         if ret < 0 {
             bail!("seek to {time} failed: {}", ffmpeg_next::Error::from(ret));
         }
-        self.decoder.flush();
+        if self.sent_eof && self.accel.strict() {
+            // A drained hardware decoder isn't reliably reset by a flush.
+            self.decoder = self.reopen_hw()?;
+        } else {
+            self.decoder.flush();
+        }
         self.sent_eof = false;
         self.position = None;
         self.last_pts = None;
@@ -259,12 +301,22 @@ impl VideoDecoder {
     /// drop frames before `resume` (a PTS; `None`: the last seek's target,
     /// or the start of the file).
     fn fail_over(&mut self, err: &anyhow::Error, resume: Option<i64>) -> Result<()> {
+        self.fail_over_inner(err, resume, true)
+    }
+
+    /// [`Self::fail_over`]; `notice`: also tell the user (a failure), else
+    /// only log it (a stream the hardware can't decode, which is expected).
+    fn fail_over_inner(&mut self, err: &anyhow::Error, resume: Option<i64>, notice: bool) -> Result<()> {
         let name =
             self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into());
-        crate::backend::push_notice(format!(
-            "{} hardware decoding failed in {name} ({err:#}); continuing in software",
-            crate::backend::Backend::of_accel(self.accel).label()
-        ));
+        let label = crate::backend::Backend::of_accel(self.accel).label();
+        if notice {
+            crate::backend::push_notice(format!(
+                "{label} hardware decoding failed in {name} ({err:#}); continuing in software"
+            ));
+        } else {
+            log::info!("{label} can't decode {name} ({err:#}); decoding in software");
+        }
         let stream = self.input.stream(self.stream_index).context("no video stream")?;
         let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
         // SAFETY: fresh context owned here.
@@ -288,6 +340,26 @@ impl VideoDecoder {
         self.seek_keyframe(at)?;
         self.skip_before = resume;
         Ok(())
+    }
+
+    /// A fresh hardware decoder for the stream on the same device.
+    fn reopen_hw(&self) -> Result<decoder::Video> {
+        let stream = self.input.stream(self.stream_index).context("no video stream")?;
+        let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
+        let (Some(dev), Some(fmt)) = (&self._device, self.accel.pixel_format()) else {
+            bail!("no hardware device to reopen on");
+        };
+        // SAFETY: fresh context owned here; the device outlives the decoder.
+        unsafe {
+            let raw = ctx.as_mut_ptr();
+            (*raw).hw_device_ctx = sys::av_buffer_ref(dev.ctx);
+            (*raw).opaque = fmt as i32 as isize as *mut _;
+            (*raw).get_format = Some(get_hw_format);
+        }
+        Ok(match self.hw_codec {
+            Some(c) => ctx.decoder().open_as(c)?.video()?,
+            None => ctx.decoder().video()?,
+        })
     }
 
     /// Time of the last keyframe at or before `time`, from the container index
@@ -480,13 +552,22 @@ impl VideoDecoder {
     pub fn take_frame(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
         let time = decoded.time;
         let stream_tags = self.stream_color;
-        let f = self.download()?;
+        self.download()?;
+        let f = if is_hw_format(self.frame.format()) { &self.sw_frame } else { &self.frame };
         if let Some(vf) = VideoFrame::from_ffmpeg(f, time, stream_tags) {
             return Ok(vf);
         }
+        // D3D11VA's 10-bit frames: unpacked exactly to the planar layout the
+        // software decoder gives, so both take the same conversion below.
+        let unpacked = (self.accel.strict() && f.format() == format::Pixel::P010LE).then(|| p010_to_planar(f));
         // Fallback: convert anything else on the CPU: RGB, palette and alpha
         // formats (images) to RGBA, which keeps transparency; other YUV
         // (P010, 4:2:2, ...) to YUV420P.
+        let f = match &unpacked {
+            Some(u) => u,
+            None if is_hw_format(self.frame.format()) => &self.sw_frame,
+            None => &self.frame,
+        };
         let (fmt, w, h) = (f.format(), f.width(), f.height());
         let target = if needs_rgba(fmt) { format::Pixel::RGBA } else { format::Pixel::YUV420P };
         let scaler = match &mut self.scaler {
@@ -501,7 +582,11 @@ impl VideoDecoder {
             _ => self.scaler.insert(scaling::Context::get(fmt, w, h, target, w, h, scaling::Flags::POINT)?),
         };
         let mut out = frame::Video::empty();
-        let src = if is_hw_format(self.frame.format()) { &self.sw_frame } else { &self.frame };
+        let src = match &unpacked {
+            Some(u) => u,
+            None if is_hw_format(self.frame.format()) => &self.sw_frame,
+            None => &self.frame,
+        };
         scaler.run(src, &mut out)?;
         out.set_color_space(src.color_space());
         out.set_color_range(src.color_range());
@@ -541,6 +626,73 @@ impl VideoDecoder {
     }
 }
 
+/// The decoder to open for a `codec` stream with `accel`: `Ok(None)` for
+/// FFmpeg's default decoder, `Ok(Some(..))` for a specific one, `Err(why)`
+/// when `accel` can't decode it here (then the file opens in software).
+///
+/// Only D3D11VA is checked (VAAPI and NVDEC keep their behaviour): the codec
+/// must be one the detection found working on this GPU, and FFmpeg's decoder
+/// must support the device. AV1 uses FFmpeg's own `av1` decoder, which is
+/// the one with hardware acceleration (the default, libdav1d, is CPU-only).
+fn hw_decoder_for(accel: HwAccel, codec: codec::Id) -> std::result::Result<Option<ffmpeg_next::Codec>, String> {
+    if !accel.strict() {
+        return Ok(None);
+    }
+    let backend = crate::backend::Backend::of_accel(accel);
+    let name = crate::backend::DecodeCodec::of(codec);
+    if let Some(det) = crate::backend::detection() {
+        let ok = name.is_some_and(|c| det.decodes_codec(backend, c));
+        if !ok {
+            let what = name.map_or_else(|| format!("{codec:?}"), |c| c.label().to_string());
+            return Err(format!("{} doesn't decode {what} on this GPU", backend.label()));
+        }
+    }
+    let dec = match codec {
+        codec::Id::AV1 => decoder::find_by_name("av1"),
+        _ => decoder::find(codec),
+    };
+    let Some(dec) = dec else { return Err(format!("FFmpeg has no {codec:?} decoder")) };
+    // SAFETY: the pointer comes from FFmpeg's static decoder registry.
+    if !crate::hwaccel::codec_supports(unsafe { dec.as_ptr() }, accel) {
+        return Err(format!("FFmpeg can't decode {codec:?} with {}", backend.label()));
+    }
+    Ok((codec == codec::Id::AV1).then_some(dec))
+}
+
+/// P010 (10 bits in the high bits of 16, chroma interleaved) to planar
+/// 10-bit 4:2:0 (`YUV420P10LE`), losslessly, with the frame's properties.
+fn p010_to_planar(f: &frame::Video) -> frame::Video {
+    let (w, h) = (f.width() as usize, f.height() as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = frame::Video::new(format::Pixel::YUV420P10LE, w as u32, h as u32);
+    let shift = |v: [u8; 2]| (u16::from_le_bytes(v) >> 6).to_le_bytes();
+    let (ys, uvs) = (f.stride(0), f.stride(1));
+    let ds = out.stride(0);
+    for y in 0..h {
+        let src = &f.data(0)[y * ys..][..w * 2];
+        let dst = &mut out.data_mut(0)[y * ds..][..w * 2];
+        for (d, s) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+            *d = shift(*s);
+        }
+    }
+    let (us, vs) = (out.stride(1), out.stride(2));
+    for y in 0..ch {
+        let src = &f.data(1)[y * uvs..][..cw * 4];
+        let mut u = vec![0u8; cw * 2];
+        let mut v = vec![0u8; cw * 2];
+        let (u2, v2) = (u.as_chunks_mut::<2>().0, v.as_chunks_mut::<2>().0);
+        for ((s, du), dv) in src.as_chunks::<4>().0.iter().zip(u2.iter_mut()).zip(v2.iter_mut()) {
+            *du = shift([s[0], s[1]]);
+            *dv = shift([s[2], s[3]]);
+        }
+        out.data_mut(1)[y * us..][..cw * 2].copy_from_slice(&u);
+        out.data_mut(2)[y * vs..][..cw * 2].copy_from_slice(&v);
+    }
+    // SAFETY: both frames are valid; this copies tags, timestamps and the like.
+    unsafe { sys::av_frame_copy_props(out.as_mut_ptr(), f.as_ptr()) };
+    out
+}
+
 /// FFmpeg `get_format` callback: pick the hardware pixel format stored in
 /// `opaque`, or fall back to the first (software) format offered.
 pub(crate) unsafe extern "C" fn get_hw_format(
@@ -557,6 +709,19 @@ pub(crate) unsafe extern "C" fn get_hw_format(
             p = p.add(1);
         }
         log::warn!("hardware pixel format not offered; decoding in software");
+        // D3D11VA: the first software format. (The list can start with other
+        // hardware formats, Vulkan or CUDA, which FFmpeg would then try and
+        // reject one by one, logging an error each time.)
+        #[cfg(windows)]
+        if wanted == sys::AVPixelFormat::AV_PIX_FMT_D3D11 as i32 {
+            let mut p = formats;
+            while *p != sys::AVPixelFormat::AV_PIX_FMT_NONE {
+                if !crate::hwaccel::is_hw_format((*p).into()) {
+                    return *p;
+                }
+                p = p.add(1);
+            }
+        }
         *formats
     }
 }
