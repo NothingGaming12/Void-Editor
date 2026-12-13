@@ -2,13 +2,13 @@
 //! every container (audit bug 23: Matroska stores no frame count, and the
 //! estimate from the container duration counted the AAC padding as one more
 //! frame, so MKV exports failed and wrote nothing). Software x264 always,
-//! VAAPI H.264 where this machine has it. Skips itself without ffmpeg or a GPU.
+//! hardware (VAAPI, AMF) H.264 where this machine has it. Skips itself without ffmpeg or a GPU.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use void_core::{Project, Rational};
-use void_engine::export::{Codec, Container, ExportSettings, Phase, Preset, start_export, vaapi_works};
+use void_engine::export::{Codec, Container, ExportSettings, Phase, Preset, hardware_encoder_here, start_export};
 use void_engine::probe_source;
 
 struct Dir(PathBuf);
@@ -60,10 +60,10 @@ fn aac_video_exports_pass_the_frame_check_in_every_container() {
     p.append_source(s);
 
     let mut encoders = vec![true];
-    if vaapi_works(Codec::H264, 640, 360) {
+    if hardware_encoder_here(Codec::H264, 640, 360).is_some() {
         encoders.push(false);
     } else {
-        eprintln!("no VAAPI H.264 here: software only");
+        eprintln!("no hardware H.264 encoder here: software only");
     }
     for software in encoders {
         for container in Container::ALL {
@@ -128,7 +128,7 @@ fn an_ntsc_project_exports_at_its_exact_rate() {
     let (start, end) = (void_core::Time::ZERO, void_core::Time::from_seconds(3.0));
     let frames = (end - start).to_frame(rate); // 89 whole frames of 33.37 ms
     let mut encoders = vec![true];
-    if vaapi_works(Codec::H264, 640, 360) {
+    if hardware_encoder_here(Codec::H264, 640, 360).is_some() {
         encoders.push(false);
     }
     for software in encoders {

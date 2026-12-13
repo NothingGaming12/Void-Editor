@@ -1,7 +1,7 @@
 # Export
 
 - **Export** (Ctrl+M, the **Export** button at the top right, or File → Export…).
-  - **Simple / Advanced** toggle. Simple names quality by file size: *Small file*, *Balanced*, *High quality* (H.264 in an MP4, no numbers to pick). Advanced exposes container (MP4, MKV, MOV), video codec (H.264, HEVC or AV1, on the GPU with VAAPI or NVIDIA NVENC (experimental) and x264/x265/SVT-AV1 as a fallback; the dialog shows which encoder will run), variable or constant bitrate and its value, audio codec (AAC, MP3, Opus, FLAC where the container allows) and its bitrate, and keeping audio tracks separate.
+  - **Simple / Advanced** toggle. Simple names quality by file size: *Small file*, *Balanced*, *High quality* (H.264 in an MP4, no numbers to pick). Advanced exposes container (MP4, MKV, MOV), video codec (H.264, HEVC or AV1, on the GPU with VAAPI, AMD AMF (Windows) or NVIDIA NVENC (experimental) and x264/x265/SVT-AV1 as a fallback; the dialog shows which encoder will run), variable or constant bitrate and its value, audio codec (AAC, MP3, Opus, FLAC where the container allows) and its bitrate, and keeping audio tracks separate.
   - **Resolution** and **Frame rate** are plain dropdowns: *Match project* (the default), 4K down to 480p, vertical 1080×1920 / 720×1280 and square, and 24–120 fps. There are no presets.
   - **Audio only**: MP3, Opus, WAV (24-bit), FLAC or AAC (`.m4a`), from the same offline mixer as the preview.
   - A separate **Folder** (with Browse…) and **File name** field. The folder, name and every option are remembered across restarts in `settings.toml` (and per project in the `.void` file), so the dialog never resets to a default path. Nothing is overwritten without asking.

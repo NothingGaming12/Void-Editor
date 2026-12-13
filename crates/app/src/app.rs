@@ -79,7 +79,8 @@ impl EditorApp {
             void_media::backend::Backend::Vaapi => "VAAPI (hardware)".into(),
             void_media::backend::Backend::Nvidia => "NVIDIA NVDEC (experimental)".into(),
             void_media::backend::Backend::D3d11va => "D3D11VA (hardware)".into(),
-            void_media::backend::Backend::Software => "Software".into(),
+            // AMF only encodes: never a decoder.
+            void_media::backend::Backend::Software | void_media::backend::Backend::Amf => "Software".into(),
         }
     }
 

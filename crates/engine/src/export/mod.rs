@@ -9,8 +9,8 @@
 //!    thread per video track, a few frames ahead), the layers are composited by
 //!    the preview's [`Compositor`](void_render::Compositor) (with crop/fit for other aspect ratios), and
 //!    converted to NV12 BT.709 limited range on the GPU ([`Nv12Converter`](void_render::Nv12Converter)).
-//! 3. Frames are piped to an `ffmpeg` child that encodes (VAAPI H.264/HEVC,
-//!    or x264/x265), adds the audio as AAC 48 kHz and muxes with
+//! 3. Frames are piped to an `ffmpeg` child that encodes (VAAPI or AMF,
+//!    or x264/x265/SVT-AV1), adds the audio as AAC 48 kHz and muxes with
 //!    `+faststart`. The output is tagged BT.709 / limited range.
 //!
 //! The file is written as `<name>.partial.<ext>` and renamed only on success;
@@ -34,7 +34,7 @@ mod verify;
 mod video;
 
 pub use plan::{apply_fit, audio_stream_count, estimate_size, export_range, fit_input, fit_plan, framing_rect};
-pub use process::{cleanup_stale, encoder_label, partial_path, vaapi_works};
+pub use process::{cleanup_stale, encoder_label, hardware_encoder_here, partial_path, vaapi_works};
 pub use settings::{
     AUDIO_RATE, AudioFormat, Codec, Container, ExportSettings, Framing, Preset, Quality, RateMode, even_dim,
     parse_rate, rate_label, rate_of, split_rate,
