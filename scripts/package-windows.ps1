@@ -1,6 +1,6 @@
-# Build the portable Windows zip of Void Editor:
+# Build the portable Windows zip of Void Editor, and its installer:
 #
-#     .\scripts\package-windows.ps1 [-SkipBuild] [-Verify] [-OutDir dist]
+#     .\scripts\package-windows.ps1 [-Installer] [-SkipBuild] [-Verify] [-OutDir dist]
 #
 # Builds a release with the DEFAULT features (Vulkan GPU captions) in a short
 # target folder (C:\vt unless CARGO_TARGET_DIR is set) with whisper.cpp's CPU
@@ -8,6 +8,15 @@
 # <OutDir>\void-editor-<version>-windows-x64.zip holding void-editor.exe, the
 # FFmpeg programs and DLLs it runs and links, Rubber Band and its DLLs, the
 # Microsoft C++ runtime DLLs, the licence files and a README.txt.
+#
+# -Installer then packs the same staging folder into
+# <OutDir>\void-editor-<version>-windows-x64-setup.exe with the pinned Inno
+# Setup (scripts/installer/; fetched once into <target folder>\tools, or taken
+# from INNO_SETUP_DIR). Each artifact gets a <name>.sha256 next to it
+# (sha256sum format).
+#
+# The network is used only to fetch what is pinned: Inno Setup (by SHA-256)
+# and crates missing from Cargo's cache (by Cargo.lock). Nothing is signed.
 #
 # Needs the setup of docs/windows-port.md section 2.2: FFMPEG_DIR (a shared
 # FFmpeg 9.1 build), RUBBERBAND_DIR (vcpkg's x64-windows prefix), VULKAN_SDK,
@@ -19,6 +28,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Installer,
     [switch]$SkipBuild,
     [switch]$Verify,
     [string]$OutDir = 'dist'
@@ -137,28 +147,52 @@ foreach ($port in 'rubberband', 'libsamplerate', 'sleef') {
     if (Test-Path $p) { Copy-Item $p (Join-Path $lic "$port-copyright.txt") }
 }
 $ffVersion = (& (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -version | Select-Object -First 1)
+$ffSource = (Select-String -Path (Join-Path $ffmpegDir 'README.txt') -Pattern '^Source Code:\s*(\S+)' -ErrorAction SilentlyContinue |
+    Select-Object -First 1)
+$ffSource = if ($ffSource) { $ffSource.Matches[0].Groups[1].Value } else { 'https://ffmpeg.org/download.html' }
+@"
+FFmpeg source code
+==================
+
+void-editor.exe uses FFmpeg's libraries (the av*.dll and sw*.dll files) and
+runs ffmpeg.exe and ffprobe.exe. They are covered by the GNU General Public
+License, version 3 (FFmpeg-LICENSE), and are shipped unmodified, exactly as
+their builder published them:
+
+  Version: $ffVersion
+  Source:  $ffSource
+  Builder: see FFmpeg-README.txt, which lists the build's configuration and
+           the exact versions of the libraries inside it (x264, x265, ...)
+
+Offer: for at least three years after this copy of Void Editor was released,
+the Void Editor project will give anyone who asks the complete corresponding
+source code of these files, for no more than the cost of sending it. Ask at
+https://github.com/NothingGaming12/Void-Editor/issues and name the version
+above. Void Editor's own source is at the same address.
+"@ -replace "(?<!`r)`n", "`r`n" | Set-Content -Path (Join-Path $lic 'FFmpeg-SOURCE-OFFER.txt') -Encoding utf8
 $commit = (git rev-parse --short=10 HEAD 2>$null)
 $files = (Get-ChildItem $stage -File | Sort-Object Name | ForEach-Object { "  $($_.Name)" }) -join "`r`n"
 @"
-Void Editor $version for Windows (64-bit), portable
+Void Editor $version for Windows (64-bit)
 Commit: $commit
 
-Run void-editor.exe. Nothing is installed: settings and caches go to your user
-profile, and deleting this folder removes the program.
+Run void-editor.exe. Settings, caches and caption models go to
+%APPDATA%\void-editor and %LOCALAPPDATA%\void-editor, not into this folder.
 
-Needs a 64-bit processor with AVX2 (2013 or newer) and a graphics driver with
-Vulkan (vulkan-1.dll; every current AMD, NVIDIA and Intel driver installs it).
-Auto captions run on the GPU through Vulkan, or on the processor if the GPU
-cannot run them.
+From the zip: nothing is installed; delete this folder to remove the program.
+From the installer: remove it in Windows Settings > Apps > Installed apps.
+
+Needs 64-bit Windows 10 or 11, a processor with AVX2 (2013 or newer) and a
+current graphics driver. Vulkan is optional: with it, auto captions run on
+the GPU, otherwise on the processor.
 
 Void Editor is free software under the GNU General Public License, version 3
 or later (LICENSE.txt). Source: https://github.com/NothingGaming12/Void-Editor
 
 Bundled third-party programs and libraries (licences in licenses\ and
 THIRD-PARTY-LICENSES.md):
-- FFmpeg ($ffVersion), GPL build. Its corresponding source is
-  available on request from the Void Editor project, and from the builder
-  named in licenses\FFmpeg-README.txt.
+- FFmpeg ($ffVersion), GPL build. How to get its
+  source code: licenses\FFmpeg-SOURCE-OFFER.txt.
 - Rubber Band Library (GPL-2.0-or-later), with libsamplerate (BSD-2-Clause)
   and SLEEF (BSL-1.0) where present, built with vcpkg.
 - Microsoft Visual C++ runtime DLLs (vcruntime/msvcp), redistributed under
@@ -168,11 +202,19 @@ Files:
 $files
 "@ -replace "(?<!`r)`n", "`r`n" | Set-Content -Path (Join-Path $stage 'README.txt') -NoNewline -Encoding utf8
 
+# sha256sum's format, so `sha256sum -c` and Get-FileHash can both check it.
+function Write-Checksum([string]$file) {
+    $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$file.sha256", "$hash *$(Split-Path -Leaf $file)`n")
+    Write-Host "SHA-256 $hash"
+}
+
 $zip = Join-Path $out "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
 $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host "Wrote $zip ($mb MB)"
+Write-Checksum $zip
 Write-Host "Shipped DLLs: $(($shipped.Keys | Sort-Object) -join ', ')"
 
 # --- Verify --------------------------------------------------------------------
@@ -212,4 +254,19 @@ if ($Verify) {
         $env:Path = $savedPath
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
+}
+
+# --- Installer -----------------------------------------------------------------
+# Last, so with -Verify nothing is packed from a staging folder that doesn't run.
+if ($Installer) {
+    . (Join-Path $PSScriptRoot 'installer\inno-setup.ps1')
+    $iscc = Get-InnoSetup (Join-Path $target 'tools')
+    $setup = Join-Path $out "$name-setup.exe"
+    if (Test-Path $setup) { Remove-Item -Force $setup }
+    & $iscc /Q "/DAppVersion=$version" "/DStageDir=$stage" "/DOutputDir=$out" "/DOutputName=$name-setup" "/DInnoVersion=$InnoVersion" `
+        (Join-Path $PSScriptRoot 'installer\void-editor.iss')
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit $LASTEXITCODE)" }
+    $mb = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+    Write-Host "Wrote $setup ($mb MB)"
+    Write-Checksum $setup
 }
