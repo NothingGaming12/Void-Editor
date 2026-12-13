@@ -232,7 +232,7 @@ Each slice keeps Linux byte-identical (cfg gating; pinned command-line tests unc
 | W11 | `feat-windows-captions` | GPU captions (Vulkan feature) on Windows; non-ASCII model path; model download via `curl.exe` | Low-medium | **Windows** | auto captions on a 1-min clip, GPU and CPU; a user folder with `ö` | Sonnet |
 | W12 | `feat-windows-window` | `build.rs` icon + version info + manifest (DPI, long paths, UTF-8 code page, Common Controls 6); custom title bar polish (shadow, corners, Aero snap, Alt+Space); IME; 125/150 % scaling; default title-bar mode on Windows decided | Low-medium | **Windows** | `--screenshot` at `--zoom 1.25/1.5`; drag to screen edges; two monitors with different scales; Japanese IME in a text clip | Sonnet (Opus if winit needs patches) |
 | W13 | `feat-text-font-fallback` | Load the embedded JetBrains Mono into cosmic-text when the system lacks it, so text clips export the same on both OSes | Low (Linux unchanged if it has the font) | Linux (+ Windows check) | export a text-clip project on both OSes; compare frames visually / with a tolerance | Sonnet |
-| W14 | `feat-windows-package` | Release layout (`void-editor.exe`, FFmpeg DLLs + `ffmpeg.exe`, `rubberband.dll`, licences, FFmpeg source offer), portable zip, then an installer (Inno Setup per-user, see 5), `.void` association, Start menu entry, release workflow on tags | Low-medium | **Windows** (+ CI) | install on a clean Windows user account (or a VM without dev tools): starts, plays, exports; uninstall keeps user data | Sonnet |
+| W14 | `feat-windows-package` | **Zip done in W2, installer done as `windows-w6-installer` (W6 results below); the release workflow is still open.** Release layout (`void-editor.exe`, FFmpeg DLLs + `ffmpeg.exe`, `rubberband.dll`, licences, FFmpeg source offer), portable zip, then an installer (Inno Setup per-user, see 5), `.void` association, Start menu entry, release workflow on tags | Low-medium | **Windows** (+ CI) | install on a clean Windows user account (or a VM without dev tools): starts, plays, exports; uninstall keeps user data | Sonnet |
 | W15 | `perf-d3d12-zero-copy` (optional) | Decode on wgpu's own D3D12 device, no CPU copy | High | **Windows** | only if W6/W9 benches show the download costing frames | **Opus** |
 
 **Order and parallelism.** W1 first (everything needs it). W2 right after, so every later PR has a Windows check. W3, W4, W5 are independent of each other. W6 before W7 (W7's GPU proxy path uses D3D11VA). W9 can run any time after W6. W10-W13 are independent polish. W14 last; W15 only on evidence.
@@ -401,6 +401,46 @@ How to read it:
 
 **Left:** AMF for proxies and reversed clips (still x264), 10-bit export (needs a dialog option and a 10-bit pipe on every platform), D3D11VA for 4K H.264 sources in export, NVENC on real hardware, and other AMD generations.
 
+### W6 results (branch `windows-w6-installer`): the installer
+
+The installer half of slice W14. `scripts\package-windows.ps1 -Installer` builds the zip, then `void-editor-<version>-windows-x64-setup.exe` from the same staging folder, with a `.sha256` next to each. No application code changed: the `.VOID` argument handling from W3 already works through the shell.
+
+| File in `scripts/installer/` | What it is |
+|---|---|
+| `void-editor.iss` | the installer; the version comes from `Cargo.toml` through the package script, the files from the staging folder |
+| `versions.pas` | version comparison (Semantic Versioning order, so `1.0.0-rc.1` is older than `1.0.0`) |
+| `inno-setup.ps1` | fetches Inno Setup **6.7.3**, pinned by SHA-256, into `<target>\tools` with `/PORTABLE=1`: no admin rights, no registry entries. `INNO_SETUP_DIR` points at another copy of the same version |
+| `test-installer.ps1` | the tests below, for real, in the current user's profile |
+
+**What it writes**, all per user: the install folder, the Start menu shortcut (and a desktop one if ticked), its Apps & features entry, and under `HKCU\Software\Classes` `.void`, `VoidEditor.Project` and `Applications\void-editor.exe`. If another program already owns `.void`, its default stays and the editor is only added to "Open with".
+
+**Choices worth knowing**
+- **Setup and the uninstaller refuse while the editor is open**, and ask the user to save and close it (a silent run stops with exit code 1 and changes nothing). Letting Windows' Restart Manager close it was tried and dropped: it couldn't close the editor, and unsaved work shouldn't depend on it.
+- **No `.void` file is ever deleted**, even with "remove my data": the data folder's `autosave` can hold the only copy of a project that was never saved. Links inside the data folders are removed, not followed.
+- The uninstaller reads the same `VOID_*_DIR` overrides as `void_media::paths`, only when they end in `void-editor`. The tests depend on this: the real folders are never touched.
+- Windows notes file types and programs by itself once they are used (`FileExts`, `ApplicationAssociationToasts`, `MuiCache`). The uninstaller removes the entries that name Void Editor. A choice made with "Open with > Always" is protected by Windows and can stay behind.
+- An upgrade deletes the old version's DLLs first, since FFmpeg's DLL names change with its version.
+
+**Test results** (`test-installer.ps1`, Windows 11 26200, RX 9070 XT, run from an ordinary terminal): all checks pass.
+
+| Step | Result |
+|---|---|
+| Silent install to a throwaway folder | 33 of 33 files identical to the zip's; shortcuts, Apps & features entry and association correct |
+| Play a 1080p120 clip, PATH without FFmpeg and vcpkg | LATE 0, 0 skipped, underruns 0 (1 in an earlier run), its own `ffmpeg.exe`, D3D11VA |
+| Open `My project.void` and `UPPER CASE.VOID` with the shell's open verb | the installed editor opens the project |
+| Upgrade to a test build numbered 999.0.0-rc.2 | in place, one uninstaller, a stale DLL removed |
+| Upgrade or uninstall while the editor runs | refused, nothing changed |
+| Downgrade | refused, exit code 1 |
+| Uninstall | everything gone, settings, models and projects kept |
+| Uninstall with `/REMOVEDATA=1` | data gone, autosaved project kept, content behind a junction untouched |
+| Snapshot of HKCU (classes, uninstall, Explorer file types, Run, App Paths), Start menu, desktop and the real data folders | 27307 lines before and after, 0 different |
+
+The first run found a real bug: the downgrade was let through, because Inno's Pascal returns strings by reference and `A := NextPart(A, '.')` emptied `A`. The version comparison now has its own test table. The wizard and uninstaller were also clicked through by hand (dark mode, icon, licence, folder, shortcut, finish and the two uninstall questions).
+
+**Not tested:** a PC without developer tools, Windows 10, a standard (non-administrator) account, the SmartScreen prompt (the file has to be downloaded for Windows to show it), an antivirus scan, and a literal double click (the test uses the open verb a double click runs).
+
+**Left:** a release workflow, code signing (owner's decision, section 5), archiving the FFmpeg sources, a winget manifest.
+
 ---
 
 ## 4. CI: a Windows job
@@ -430,13 +470,13 @@ Expected Windows CI time: probably 20-30 min cold (whisper.cpp + FFmpeg bindgen)
 
 | Topic | Risk / question | Recommendation / how to find out |
 |---|---|---|
-| **FFmpeg licensing** | Shipping FFmpeg DLLs + `ffmpeg.exe` means distributing GPL binaries: the release must include (or offer for 3 years in writing) the exact corresponding source and build scripts of that FFmpeg, x264, x265, SVT-AV1 and the other bundled libraries | Ship a `licenses\` folder with every licence and a `SOURCES.txt` naming the FFmpeg build's tag/commit and its build-script repository; also attach the source archives to the GitHub release. Never use a nonfree build |
+| **FFmpeg licensing** | Shipping FFmpeg DLLs + `ffmpeg.exe` means distributing GPL binaries: the release must include (or offer for 3 years in writing) the exact corresponding source and build scripts of that FFmpeg, x264, x265, SVT-AV1 and the other bundled libraries | Since W6 both packages carry `licenses\FFmpeg-SOURCE-OFFER.txt`, a three-year written offer naming the version, source commit and builder. **The project must be able to honour it: before the first public release, archive the sources of FFmpeg and the libraries in that build.** Original plan: ship a `licenses\` folder with every licence and a `SOURCES.txt` naming the FFmpeg build's tag/commit and its build-script repository; also attach the source archives to the GitHub release. Never use a nonfree build |
 | **Codec patents** | H.264/HEVC/AAC are patent-encumbered; AV1 is royalty-free by design. Hardware encoders/decoders are licensed by the GPU vendor for their silicon; x264/x265 software encoding in a free distributed binary is a grey area that most open-source editors (Shotcut, Kdenlive) accept | Not legal advice. If it matters for 1.0, ask a lawyer; otherwise do what Shotcut/Kdenlive do. Decoding through FFmpeg does not need Microsoft's paid "HEVC Video Extensions" (that's for Media Foundation): **verify** on a clean Windows install that D3D11VA HEVC decode works without it |
 | **Hardware encoder availability** | AMF needs an AMD driver; RDNA1/2 have no AV1 encode; NVENC session limits on consumer NVIDIA cards; QSV/NVIDIA untestable on the owner's machine | Detection already handles absence. Mark NVIDIA and QSV experimental on Windows as on Linux. Ask testers with NVIDIA/Intel for reports |
 | **Code signing / SmartScreen** | An unsigned `.exe`/installer shows "Windows protected your PC" until it gains reputation. Since 2024 EV certificates no longer bypass this instantly. Options: Azure Trusted Signing (Microsoft's service, low monthly cost; eligibility for individuals is region-limited: check current rules), an OV certificate (now issued on a hardware token / cloud HSM, ~$200-400 a year), SignPath Foundation (free signing for open-source projects that qualify) | Ship 1.0 unsigned with a README note if needed; apply for SignPath or Trusted Signing in parallel. **Owner's decision** (cost, identity verification) |
 | **Antivirus false positives** | Unsigned Rust binaries that spawn processes, suspend them (`NtSuspendProcess`), use Job Objects and call `curl` can trip heuristics | Sign (above); never pack with UPX; submit false positives to Microsoft's Defender submission portal; keep `curl` the only network use |
-| **Installer format** | Portable zip: no admin, simplest, no file association. **Inno Setup** (free, permissive licence, per-user install to `%LOCALAPPDATA%\Programs`, file association, uninstaller). **NSIS** (zlib licence, similar, more scripting). **WiX/MSI** (enterprise-friendly, more complex, per-machine by default). **MSIX** (requires signing; app container quirks with spawning `ffmpeg.exe` and file access are manageable but add work) | Portable zip for betas, then **Inno Setup per-user** for 1.0 (no admin prompt, associates `.void`, keeps user data on uninstall). winget manifest after 1.0 |
-| **Download size** | A full GPL FFmpeg shared build is large (on the order of 100+ MB unpacked; **measure** the chosen build) | Accept for 1.0; later a slim custom FFmpeg build (only the codecs/formats used) cuts it a lot |
+| **Installer format** | Portable zip: no admin, simplest, no file association. **Inno Setup** (free, permissive licence, per-user install to `%LOCALAPPDATA%\Programs`, file association, uninstaller). **NSIS** (zlib licence, similar, more scripting). **WiX/MSI** (enterprise-friendly, more complex, per-machine by default). **MSIX** (requires signing; app container quirks with spawning `ffmpeg.exe` and file access are manageable but add work) | **Done** (W6 results): portable zip and Inno Setup per-user (no admin prompt, associates `.void`, keeps user data on uninstall). winget manifest after 1.0 |
+| **Download size** | A full GPL FFmpeg shared build is large (on the order of 100+ MB unpacked; **measure** the chosen build) | Measured: zip 125 MB, installer 80.5 MB, 327 MB installed. Accept for 1.0; later a slim custom FFmpeg build (only the codecs/formats used) cuts it a lot |
 | **Default title bar on Windows** | The custom bar may lack the Windows 11 shadow/corners/Snap Layouts | Decide in W12 after seeing it; System mode is a one-setting fallback |
 | **wgpu backend** | DX12 vs Vulkan unknown on this machine | Decided by W9's benches |
 | **Bench comparability** | Linux and Windows numbers on the same hardware are not directly comparable (different drivers, schedulers, timers) | Compare within one Windows boot, back to back, as on Linux; record the Windows targets as the same (LATE 0, underruns 0, 0 UI frames over 20 ms) |

@@ -14,4 +14,4 @@ First release candidate.
 - **Export:** H.264, HEVC and AV1 (hardware or software), audio only, render queue, 16:9 and 9:16 together, fit under a size limit.
 - **Projects:** readable `.void` files, autosave, crash recovery and media relinking.
 - **App:** preferences window, welcome tour, local bug reports, an optional daily update check and no telemetry.
-- **Platforms:** Linux (AppImage and AUR packaging). Windows builds and runs with D3D11VA decoding and AMD AMF export encoding (port in progress).
+- **Platforms:** Linux (AppImage and AUR packaging). Windows builds and runs with D3D11VA decoding and AMD AMF export encoding, with a per-user installer and a portable zip (port in progress).
