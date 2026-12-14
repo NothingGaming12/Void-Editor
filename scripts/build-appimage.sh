@@ -6,8 +6,12 @@
 # Needs the build dependencies (docs/guide/building.md) plus espeak-ng, curl
 # and sha256sum. Downloads linuxdeploy, appimagetool and the AppImage runtime
 # once into target/appimage/tools, each pinned by checksum. The result needs a
-# glibc at least as new as this machine's: build on the oldest distribution it
-# should run on.
+# glibc at least as new as this machine's: the release AppImage is built by
+# scripts/build-appimage-portable.sh, which runs this in an old distribution.
+#
+# APPIMAGE_DEPS   prefix holding FFmpeg, Rubber Band and espeak-ng, when they
+#                 are not the system's (with their licence files in licenses/)
+# MAX_GLIBC       fail if the result needs a newer glibc than this
 #
 # Bundled: FFmpeg (libraries and the ffmpeg/ffprobe programs), Rubber Band,
 # espeak-ng with its voices, and what those need. NOT bundled: anything that
@@ -55,7 +59,8 @@ CARGO_TARGET_DIR="$work/cargo" cargo build --release --locked -p void-editor
 
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/metainfo" "$appdir/usr/share/licenses/void-editor"
-cp -r /usr/share/espeak-ng-data "$appdir/usr/share/"
+deps="${APPIMAGE_DEPS:-}"
+cp -r "${deps:-/usr}/share/espeak-ng-data" "$appdir/usr/share/"
 cp packaging/linux/*.metainfo.xml "$appdir/usr/share/metainfo/"
 cp LICENSE THIRD-PARTY-LICENSES.md "$appdir/usr/share/licenses/void-editor/"
 icons=()
@@ -84,8 +89,19 @@ for f in "$appdir"/usr/lib/libleancrypto.so*; do
 done
 strip --strip-debug "$appdir/usr/bin/void-editor"
 
-# The license files and versions of everything bundled (Arch / Artix).
-if command -v pacman >/dev/null; then
+# The license files and versions of everything bundled.
+if [[ -n $deps ]]; then
+  # Built from packaging/appimage/sources.txt. Anything else would be a library
+  # of the build system that nobody listed.
+  for f in "$appdir"/usr/lib/*.so*; do
+    [[ -e $deps/lib/${f##*/} ]] || { echo "bundled, but not built from a listed source: ${f##*/}" >&2; exit 1; }
+  done
+  awk '!/^#/ && $4 == "bundled" {print $1, $2, $3}' packaging/appimage/sources.txt \
+    >"$appdir/usr/share/licenses/bundled.txt"
+  while read -r name _; do
+    cp -r "$deps/licenses/$name" "$appdir/usr/share/licenses/"
+  done <"$appdir/usr/share/licenses/bundled.txt"
+elif command -v pacman >/dev/null; then
   manifest="$appdir/usr/share/licenses/bundled.txt"
   {
     for f in "$appdir"/usr/lib/*.so* "$appdir"/usr/bin/{ffmpeg,espeak-ng}; do
@@ -115,5 +131,14 @@ rm -f "$out"
 ARCH=x86_64 "$tools/appimagetool" --appimage-extract-and-run --no-appstream \
   --runtime-file "$tools/runtime" "$appdir" "$out"
 echo "built $out ($(du -h "$out" | cut -f1))"
-echo "needs glibc >= $(find "$appdir/usr" -type f -exec objdump -T {} + 2>/dev/null |
-  grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | cut -d_ -f2)"
+# What the host must provide: the newest symbol versions anything in it asks for.
+newest() {
+  find "$appdir/usr" -type f -exec objdump -T {} + 2>/dev/null | grep -oE "\b$1_[0-9.]+" | sort -uV | tail -1 | cut -d_ -f2
+}
+glibc="$(newest GLIBC)"
+echo "needs glibc >= $glibc and libstdc++ with GLIBCXX_$(newest GLIBCXX)"
+echo "$glibc" >"$work/min-glibc"
+if [[ -n ${MAX_GLIBC:-} && $(printf '%s\n' "$glibc" "$MAX_GLIBC" | sort -V | tail -1) != "$MAX_GLIBC" ]]; then
+  echo "that is newer than glibc $MAX_GLIBC" >&2
+  exit 1
+fi
