@@ -33,3 +33,4 @@ Early development. It plays, scrubs, cuts and exports footage, and saves project
 | 9 | Windows hardware decoding: D3D11VA (any GPU vendor) for H.264, HEVC (8- and 10-bit), AV1 and VP9, detected per codec, with software fallback per file; frames identical to software decoding ([hardware notes](hardware.md#windows-d3d11va-decoding)) | in review |
 | 9 | Windows hardware encoding: exports through AMD AMF in H.264, HEVC and AV1, with software fallback ([hardware notes](hardware.md#windows-amd-amf-encoding)) | in review |
 | 9 | Linux packaging: AppImage (`scripts/build-appimage.sh`) and AUR packages `void-editor` and `void-editor-git` ([install](install-linux.md)) | in review |
+| 9 | Windows installer: per user, no administrator rights, `.void` files open with a double click, upgrades in place, and an uninstaller that keeps your data unless told otherwise ([install](install-windows.md)) | in review |

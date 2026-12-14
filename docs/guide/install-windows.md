@@ -1,17 +1,44 @@
-# Installing on Windows (preview)
+# Installing on Windows
 
-The Windows port is [in progress](../windows-port.md): there is no installer or release download yet. Today you build the portable zip yourself. Void Editor needs 64-bit Windows 10 or 11 and a processor with AVX2 (2013 or newer).
+Void Editor needs 64-bit Windows 10 or 11, a processor with AVX2 (2013 or newer) and a current graphics driver. There are no published downloads yet: for now, [build the installer and the zip yourself](#building-them).
 
-## Portable zip
+## Installer or portable zip
 
-On a Windows machine set up as in [the port plan's checklist](../windows-port.md#22-windows-setup-checklist-fresh-windows-11), in PowerShell:
+Both hold the same files: the editor, FFmpeg, Rubber Band, the C++ runtime and the licences. Neither needs anything else installed.
+
+| | Installer (`void-editor-<version>-windows-x64-setup.exe`) | Portable zip (`void-editor-<version>-windows-x64.zip`) |
+|---|---|---|
+| Administrator rights | not needed, installs for you only | not needed |
+| Goes to | `%LOCALAPPDATA%\Programs\Void Editor` (you can change it) | wherever you unzip it |
+| Start menu | yes, and a desktop shortcut if you tick it | no |
+| Double-click a `.void` project | opens in Void Editor | no |
+| Update | run the newer installer | replace the folder |
+| Remove | Settings > Apps > Installed apps | delete the folder |
+
+Settings, caches and caption models are in the same place for both ([below](#where-files-go)), so you can switch from one to the other.
+
+## Using the installer
+
+1. Run the setup program. Windows will probably [warn you about it](#windows-protected-your-pc).
+2. Accept the licence (GPL-3.0), keep or change the folder, tick the desktop shortcut if you want one, and choose Install.
+
+**Updating:** close the editor and run the newer installer; it replaces the old version in the same folder. An older installer refuses to run over a newer version: uninstall first if you really want to go back.
+
+**Uninstalling** asks whether to also remove your settings, caches and downloaded caption models. The default is No. Your projects are never deleted, and neither are autosaves: any `.void` file in the data folder stays even if you choose Yes.
+
+From a script: `/VERYSILENT` installs without questions (`/DIR="C:\path"` and `/TASKS=desktopicon` are optional). `unins000.exe /VERYSILENT` in the install folder uninstalls and keeps your data; add `/REMOVEDATA=1` to remove it.
+
+## "Windows protected your PC"
+
+The installer and the editor are not code-signed, so Microsoft SmartScreen doesn't know the publisher. If you trust where you got the file, choose **More info**, then **Run anyway**. A browser may also hold the download back; choose to keep the file. On PCs with Windows 11's Smart App Control turned on, unsigned programs are blocked with no such choice.
+
+To check that a download is intact, compare this with the `.sha256` file next to it:
 
 ```powershell
-. .\scripts\windows-env.ps1
-.\scripts\package-windows.ps1 -Verify
+Get-FileHash .\void-editor-0.1.0-windows-x64-setup.exe
 ```
 
-Unzip the result anywhere and run `void-editor.exe`. The zip carries FFmpeg (libraries, `ffmpeg.exe`, `ffprobe.exe`), Rubber Band and the C++ runtime; nothing is installed or written outside the folders listed below.
+**Antivirus programs** sometimes flag new unsigned programs by mistake, especially ones that run other programs, as the editor does with FFmpeg. If yours does, check the hash, then report the false positive to the antivirus maker and [open an issue](https://github.com/NothingGaming12/Void-Editor/issues). Don't turn the antivirus off.
 
 ## Graphics drivers and Vulkan
 
@@ -19,6 +46,16 @@ Unzip the result anywhere and run `void-editor.exe`. The zip carries FFmpeg (lib
 - **Vulkan is optional.** It only makes auto captions faster (whisper on the GPU). `vulkan-1.dll` comes with the graphics driver and is loaded the first time captions start, not when the editor starts, so the editor runs on a PC without it. There, Preferences > Captions and the Generate captions dialog show "Use the GPU" greyed out, and captions run on the processor (slower, same result).
 - If captions should run on the GPU but the option is greyed out, update the graphics driver from AMD, NVIDIA or Intel (Windows Update's generic drivers sometimes lack Vulkan).
 - A `vulkan-1.dll` placed next to `void-editor.exe` is loaded first. Don't copy one there: a wrong or broken copy makes Vulkan unavailable (the editor still runs, on the processor).
+
+## Building them
+
+On a Windows machine set up as in [the port plan's checklist](../windows-port.md#22-windows-setup-checklist-fresh-windows-11), in PowerShell:
+
+```powershell
+.\scripts\package-windows.ps1 -Installer -Verify
+```
+
+This writes the zip, the installer and a `.sha256` file for each into `dist\`. Without `-Installer` it builds only the zip. The first run downloads Inno Setup 6.7.3, checks its hash and unpacks it into the build folder; nothing is installed on your system.
 
 ## Where files go
 
