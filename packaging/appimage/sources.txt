@@ -4,6 +4,11 @@
 #
 # libva is 2.14 on purpose: the host's libva is used at run time, and FFmpeg built
 # against 2.21 or newer calls vaMapBuffer2, which older hosts do not have.
+#
+# shaderc is 2026.4, the one in the Vulkan SDK of the Windows build, with the
+# glslang and SPIRV revisions its DEPS file names. SPIRV-Tools 2026.5 rejects
+# whisper.cpp's set_rows shaders ("RoundingModeRTE ... multiple times"), and the
+# only sign of it is undefined *_rte_data symbols when the editor is linked.
 ffmpeg 9.1 GPL-3.0-or-later bundled 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
 x264 b35605ace3dd GPL-2.0-or-later bundled 6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224 https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2
 x265 4.2 GPL-2.0-or-later bundled 40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210 https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz
@@ -19,7 +24,7 @@ espeak-ng 1.52.0 GPL-3.0-or-later bundled bb4338102ff3b49a81423da8a1a158b420124b
 libva 2.14.0 MIT build 511e9a74d1ccfb548bc192290603082c11074ac59b17aadfd5d56a3f93e58454 https://github.com/intel/libva/releases/download/2.14.0/libva-2.14.0.tar.bz2
 nv-codec-headers 13.0.19.1 MIT build c293161bd92dac53f2f8fab08abcd4f96773c3644a57b23c2260b4be2311ab2f https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.0.19.1.tar.gz
 vulkan-headers 1.4.363.0 Apache-2.0 build 4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
-shaderc 2026.5 Apache-2.0 build 3fc77a44b18ab866009575675fb0cfd0c2953677d78d78e99b787f898c8b0d4b https://github.com/google/shaderc/archive/refs/tags/v2026.5.tar.gz
-glslang d1af4663be4a BSD-3-Clause build 74806a9792383a064bff66be49fa205aaef241a13b4fb517ccb3a41b0a089413 https://github.com/KhronosGroup/glslang/archive/d1af4663be4afac702c852479b233a93272165b9.tar.gz
-spirv-headers fb1379425b16 MIT build 392a1bdee677e72186fa1bebca50231bc66a3c266ea3288a8aec5f2ff61e0074 https://github.com/KhronosGroup/SPIRV-Headers/archive/fb1379425b16e58dcbdda7be0f8604a7f5cdce78.tar.gz
-spirv-tools bae21b0eccf2 Apache-2.0 build a8dc95612d2d8f75b3b5a71030043f3bfb72e5038c446d6ca49a997b50482521 https://github.com/KhronosGroup/SPIRV-Tools/archive/bae21b0eccf2959ae63addd37723403a30eb1070.tar.gz
+shaderc 2026.4 Apache-2.0 build f06ce5bcca94e5df7f34e115743597d0ad2e13c5fe9213c67dc8c76031241947 https://github.com/google/shaderc/archive/refs/tags/v2026.4.tar.gz
+glslang e1b562a8bed2 BSD-3-Clause build 907174a24713c6202c146f164bf81783f1fbc79c8cb821a30f18f159eb980312 https://github.com/KhronosGroup/glslang/archive/e1b562a8bed273a02f30b59b66a5d499793cede5.tar.gz
+spirv-headers 04fd3caa1e82 MIT build 392f4801409aad9c4f1b77745f179952fd6264e4c8bd0fc1bc45dfa6807bf6d0 https://github.com/KhronosGroup/SPIRV-Headers/archive/04fd3caa1e8267e4d95c806cad901181728e1006.tar.gz
+spirv-tools ef96ed763b43 Apache-2.0 build 82c62146083fd558735a3171cf97cfc47903ca7d368482e87f94bd44883c0f00 https://github.com/KhronosGroup/SPIRV-Tools/archive/ef96ed763b43b59b33b31b362f09a02b729fa1c9.tar.gz

@@ -174,7 +174,19 @@ fi
 git config --global --add safe.directory "$root"
 # whisper.cpp's CMake looks for the headers, the loader and glslc here.
 export VULKAN_SDK="$prefix" LIBCLANG_PATH=/usr/lib64
-MAX_GLIBC=2.28 "$root/scripts/build-appimage.sh"
+# Cargo does not see a change of the shader compiler or of whisper.cpp's CPU flags.
+target="$root/target/appimage/cargo"
+want="$(cat "$prefix/done/shaderc") $(grep '^export GGML_' "$root/scripts/build-appimage.sh")"
+if [[ ! -f $target/whisper-built-with || $(<"$target/whisper-built-with") != "$want" ]]; then
+  mkdir -p "$target"
+  CARGO_TARGET_DIR="$target" cargo clean --release -p whisper-rs-sys
+  echo "$want" >"$target/whisper-built-with"
+fi
+MAX_GLIBC=2.28 "$root/scripts/build-appimage.sh" || {
+  # whisper.cpp's shader generator carries on after an error, which Cargo hides.
+  grep -rhs -A8 'cannot compile' "$target"/release/build/whisper-rs-sys*/ --include=stderr --include=output | cut -c1-400 | head -30 || true
+  exit 1
+}
 
 # The sources of what was bundled, and how it was built.
 src="$root/target/appimage/sources"
