@@ -12,6 +12,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [release-ci] # TEMPORARY: registers the workflow so it can be dispatched
   workflow_dispatch:
     inputs:
       dry_run:
@@ -38,6 +39,7 @@ env:
 jobs:
   check:
     name: Version and notes
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' # TEMPORARY
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

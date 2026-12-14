@@ -5,6 +5,8 @@ name: Release scripts
 
 on:
   workflow_dispatch:
+  push:
+    branches: [release-ci] # TEMPORARY
   pull_request:
     paths:
       - '.github/**'
