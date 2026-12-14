@@ -1,8 +1,12 @@
 //! The update checker. **The only automatic network request in the program.**
 //!
 //! At most once a day (and on "Check now"), a background thread makes one
-//! HTTPS GET to GitHub's "latest release" endpoint for this repository and
-//! compares the tag with the running version. Nothing about the user or the
+//! HTTPS GET to GitHub's releases API for this repository and compares the
+//! tag with the running version. A stable version asks for the latest stable
+//! release and is never offered a pre-release; a pre-release (`1.0.0-rc.1`)
+//! asks for the list, so it also hears of the next pre-release. Drafts are
+//! never offered (GitHub does not show them to the public, and they are
+//! skipped here too). Nothing about the user or the
 //! machine is sent (no id, no system information; the `User-Agent` is the
 //! program name and version, which GitHub requires). It never downloads or
 //! installs anything: a newer release only shows a notice with a link that
@@ -19,8 +23,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The endpoint: the latest published, non-draft, non-prerelease release.
+/// What a stable version asks: the latest published, non-draft, non-prerelease release.
 pub const API_URL: &str = "https://api.github.com/repos/NothingGaming12/Void-Editor/releases/latest";
+/// What a pre-release asks: the newest releases, pre-releases included. Ten
+/// stay far below [`Curl`]'s size limit.
+pub const API_LIST_URL: &str = "https://api.github.com/repos/NothingGaming12/Void-Editor/releases?per_page=10";
 /// Where release pages live; links from the API are only opened under it.
 pub const RELEASES_URL: &str = "https://github.com/NothingGaming12/Void-Editor/releases";
 /// Seconds between automatic checks.
@@ -96,6 +103,11 @@ impl Version {
         };
         Some(Self { core: nums, pre })
     }
+
+    /// `1.0.0-rc.1`, not `1.0.0`.
+    pub fn is_prerelease(&self) -> bool {
+        !self.pre.is_empty()
+    }
 }
 
 impl Ord for Version {
@@ -122,6 +134,16 @@ pub fn is_newer(latest: &str, running: &str) -> bool {
         (Some(l), Some(r)) => l > r,
         _ => false,
     }
+}
+
+/// `version` is a pre-release. Anything unparsable is "no".
+pub fn is_prerelease(version: &str) -> bool {
+    Version::parse(version).is_some_and(|v| v.is_prerelease())
+}
+
+/// The one address a check by version `running` requests.
+pub fn api_url(running: &str) -> &'static str {
+    if is_prerelease(running) { API_LIST_URL } else { API_URL }
 }
 
 // ----------------------------------------------------------------- throttle
@@ -257,35 +279,57 @@ impl std::fmt::Display for CheckError {
     }
 }
 
-/// Ask GitHub for the latest release and compare with `running`.
+/// Ask GitHub for the newest release `running` should hear of, and compare.
 pub fn check(http: &dyn Http, running: &str) -> Result<Found, CheckError> {
     let ua = format!("void-editor/{running}");
-    let resp = http.get(API_URL, &ua).map_err(CheckError::Fetch)?;
+    let resp = http.get(api_url(running), &ua).map_err(CheckError::Fetch)?;
     match resp.status {
         200 => {}
         404 => return Ok(Found::NoReleases),
         403 | 429 => return Err(CheckError::RateLimited),
         s => return Err(CheckError::Unexpected(format!("HTTP {s}"))),
     }
-    let fields = json_fields(&resp.body);
+    let newest = if is_prerelease(running) {
+        let list = json_objects(&resp.body).ok_or_else(|| CheckError::Unexpected("not a list of releases".into()))?;
+        if list.is_empty() {
+            return Ok(Found::NoReleases);
+        }
+        // An entry that can't be read must not hide the others.
+        list.iter().filter_map(|f| candidate(f, true).ok().flatten()).max_by(|a, b| a.0.cmp(&b.0))
+    } else {
+        candidate(&json_fields(&resp.body), false)?
+    };
+    Ok(match newest {
+        Some((_, release)) if is_newer(&release.tag, running) => Found::Newer(release),
+        _ => Found::UpToDate,
+    })
+}
+
+/// The release described by the API's `fields`: `None` for a draft, and for a
+/// pre-release unless `prereleases` (a `-rc.1` tag counts as one even when the
+/// release was not marked as such). An error without a readable tag.
+fn candidate(fields: &[(String, Json)], prereleases: bool) -> Result<Option<(Version, Release)>, CheckError> {
     let text = |k: &str| match fields.iter().find(|(n, _)| n == k) {
         Some((_, Json::Str(s))) => Some(s.clone()),
         _ => None,
     };
     let flag = |k: &str| matches!(fields.iter().find(|(n, _)| n == k), Some((_, Json::Bool(true))));
-    if flag("draft") || flag("prerelease") {
-        return Ok(Found::UpToDate);
+    if flag("draft") || (flag("prerelease") && !prereleases) {
+        return Ok(None);
     }
     let tag = text("tag_name").ok_or_else(|| CheckError::Unexpected("no tag_name".into()))?;
-    if Version::parse(&tag).is_none() {
-        return Err(CheckError::Unexpected(format!("unreadable tag {tag:?}")));
+    let version = Version::parse(&tag).ok_or_else(|| CheckError::Unexpected(format!("unreadable tag {tag:?}")))?;
+    if version.is_prerelease() && !prereleases {
+        return Ok(None);
     }
-    if !is_newer(&tag, running) {
-        return Ok(Found::UpToDate);
-    }
-    let url =
-        text("html_url").filter(|u| u.starts_with(RELEASES_URL)).unwrap_or_else(|| format!("{RELEASES_URL}/latest"));
-    Ok(Found::Newer(Release { tag, url }))
+    let url = text("html_url").filter(|u| u.starts_with(RELEASES_URL)).unwrap_or_else(|| fallback_url(&tag));
+    Ok(Some((version, Release { tag, url })))
+}
+
+/// Where to send the user when the stored or received link can't be trusted.
+/// GitHub's `/latest` page skips pre-releases, so those get the whole list.
+fn fallback_url(tag: &str) -> String {
+    if is_prerelease(tag) { RELEASES_URL.into() } else { format!("{RELEASES_URL}/latest") }
 }
 
 // -------------------------------------------------------------- JSON fields
@@ -302,80 +346,101 @@ enum Json {
 /// everything else (numbers, nulls, nested objects and arrays) as `Other`.
 /// Tolerant: stops at the first thing it cannot read.
 fn json_fields(text: &str) -> Vec<(String, Json)> {
-    let b: Vec<char> = text.chars().collect();
-    let mut i = 0;
+    let b: Vec<char> = text.trim_start().chars().collect();
     let mut out = vec![];
+    let _ = json_object(&b, &mut 0, &mut out);
+    out
+}
+
+/// The objects of a top-level JSON array, each as [`json_fields`] gives them;
+/// `None` when the text is not an array. Stops at the first thing that is not
+/// a complete object, keeping the ones before it.
+fn json_objects(text: &str) -> Option<Vec<Vec<(String, Json)>>> {
+    let b: Vec<char> = text.trim_start().chars().collect();
+    if b.first() != Some(&'[') {
+        return None;
+    }
+    let mut i = 1;
+    let mut out = vec![];
+    loop {
+        while b.get(i).is_some_and(|c| c.is_whitespace() || *c == ',') {
+            i += 1;
+        }
+        let mut fields = vec![];
+        if json_object(&b, &mut i, &mut fields).is_none() {
+            return Some(out);
+        }
+        out.push(fields);
+    }
+}
+
+/// Read the object starting at `b[*i] == '{'` into `out`, leaving `*i` after
+/// its `}`. `None` when it is broken or cut off; `out` then has what came before.
+fn json_object(b: &[char], i: &mut usize, out: &mut Vec<(String, Json)>) -> Option<()> {
     let ws = |i: &mut usize| {
         while *i < b.len() && b[*i].is_whitespace() {
             *i += 1;
         }
     };
-    ws(&mut i);
-    if b.get(i) != Some(&'{') {
-        return out;
+    if b.get(*i) != Some(&'{') {
+        return None;
     }
-    i += 1;
+    *i += 1;
     loop {
-        ws(&mut i);
-        if b.get(i) == Some(&',') {
-            i += 1;
-            continue;
+        ws(i);
+        match b.get(*i) {
+            Some(',') => {
+                *i += 1;
+                continue;
+            }
+            Some('}') => {
+                *i += 1;
+                return Some(());
+            }
+            _ => {}
         }
-        let Some(key) = json_string(&b, &mut i) else { return out };
-        ws(&mut i);
-        if b.get(i) != Some(&':') {
-            return out;
+        let key = json_string(b, i)?;
+        ws(i);
+        if b.get(*i) != Some(&':') {
+            return None;
         }
-        i += 1;
-        ws(&mut i);
-        let value = match b.get(i) {
-            Some('"') => match json_string(&b, &mut i) {
-                Some(s) => Json::Str(s),
-                None => return out,
-            },
-            Some('{') | Some('[') => {
+        *i += 1;
+        ws(i);
+        let value = match b.get(*i)? {
+            '"' => Json::Str(json_string(b, i)?),
+            '{' | '[' => {
                 // Skip the balanced value, honouring strings.
                 let mut depth = 0;
-                while i < b.len() {
-                    match b[i] {
+                loop {
+                    match b.get(*i)? {
                         '"' => {
-                            if json_string(&b, &mut i).is_none() {
-                                return out;
-                            }
+                            json_string(b, i)?;
                             continue;
                         }
                         '{' | '[' => depth += 1,
-                        '}' | ']' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                i += 1;
-                                break;
-                            }
-                        }
+                        '}' | ']' => depth -= 1,
                         _ => {}
                     }
-                    i += 1;
+                    *i += 1;
+                    if depth == 0 {
+                        break;
+                    }
                 }
                 Json::Other
             }
-            Some(_) => {
-                let start = i;
-                while i < b.len() && !matches!(b[i], ',' | '}') && !b[i].is_whitespace() {
-                    i += 1;
+            _ => {
+                let start = *i;
+                while *i < b.len() && !matches!(b[*i], ',' | '}') && !b[*i].is_whitespace() {
+                    *i += 1;
                 }
-                match b[start..i].iter().collect::<String>().as_str() {
+                match b[start..*i].iter().collect::<String>().as_str() {
                     "true" => Json::Bool(true),
                     "false" => Json::Bool(false),
                     _ => Json::Other,
                 }
             }
-            None => return out,
         };
         out.push((key, value));
-        ws(&mut i);
-        if b.get(i) == Some(&'}') || i >= b.len() {
-            return out;
-        }
     }
 }
 
@@ -548,16 +613,24 @@ pub fn describe(found: &Result<Found, CheckError>) -> String {
 }
 
 /// The notice to show: a newer release is known and not dismissed. Checked
-/// against the *running* version, so a notice goes away after updating.
+/// against the *running* version, so a notice goes away after updating, and a
+/// pre-release found by an earlier pre-release is not shown to a stable version.
 pub fn notice(settings: &crate::settings::Settings) -> Option<Release> {
+    notice_for(settings, env!("CARGO_PKG_VERSION"))
+}
+
+fn notice_for(settings: &crate::settings::Settings, running: &str) -> Option<Release> {
     let tag = &settings.update_latest;
-    if tag.is_empty() || *tag == settings.update_dismissed || !is_newer(tag, env!("CARGO_PKG_VERSION")) {
+    if tag.is_empty() || *tag == settings.update_dismissed || !is_newer(tag, running) {
+        return None;
+    }
+    if is_prerelease(tag) && !is_prerelease(running) {
         return None;
     }
     let url = if settings.update_latest_url.starts_with(RELEASES_URL) {
         settings.update_latest_url.clone()
     } else {
-        format!("{RELEASES_URL}/latest")
+        fallback_url(tag)
     };
     Some(Release { tag: tag.clone(), url })
 }
@@ -588,6 +661,20 @@ mod tests {
             assert!(!newer("9.9.9", junk), "{junk:?}");
         }
         assert_eq!(Version::parse(" v1.2.3-rc.1+b5 ").unwrap().core, [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_first_release_candidate_sits_between_the_old_version_and_the_release() {
+        assert!(is_newer("v1.0.0", "1.0.0-rc.1") && !is_newer("v1.0.0-rc.1", "1.0.0"));
+        assert!(is_newer("v1.0.0-rc.1", "0.1.0") && !is_newer("v0.1.0", "1.0.0-rc.1"));
+        assert!(is_newer("v1.0.0-rc.2", "1.0.0-rc.1") && is_newer("v1.0.0-rc.10", "1.0.0-rc.9"));
+        assert!(!is_newer("v1.0.0-rc.1", "1.0.0-rc.1"));
+        assert!(is_prerelease("v1.0.0-rc.1") && !is_prerelease("v1.0.0") && !is_prerelease("junk"));
+    }
+
+    #[test]
+    fn this_build_has_a_version_the_checker_can_compare() {
+        assert!(Version::parse(env!("CARGO_PKG_VERSION")).is_some());
     }
 
     #[test]
@@ -651,6 +738,95 @@ mod tests {
         // Same or older: up to date.
         assert_eq!(check(Fake::new(ok(RELEASE)).as_ref(), "0.3.0").unwrap(), Found::UpToDate);
         assert_eq!(check(Fake::new(ok(RELEASE)).as_ref(), "1.0.0").unwrap(), Found::UpToDate);
+    }
+
+    /// One entry of GitHub's list of releases.
+    fn entry(tag: &str, draft: bool, pre: bool) -> String {
+        format!(
+            r#"{{"id":1,"tag_name":"{tag}","draft":{draft},"prerelease":{pre},"author":{{"login":"x"}},
+            "assets":[{{"name":"a","size":3}}],"html_url":"{RELEASES_URL}/tag/{tag}","body":"[x] {{y}} \"z\""}}"#
+        )
+    }
+
+    /// The tag a check by `running` offers, given a list of releases.
+    fn offered(running: &str, entries: &[String]) -> Option<String> {
+        let fake = Fake::new(ok(&format!("[{}]", entries.join(",\n"))));
+        let found = check(fake.as_ref(), running).unwrap();
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(*calls, [(API_LIST_URL.to_string(), format!("void-editor/{running}"))], "one request, nothing else");
+        match found {
+            Found::Newer(r) => {
+                assert_eq!(r.url, format!("{RELEASES_URL}/tag/{}", r.tag));
+                Some(r.tag)
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_prerelease_hears_of_newer_prereleases_and_of_the_release() {
+        let rc = |n: u32| entry(&format!("v1.0.0-rc.{n}"), false, true);
+        let old = entry("v0.1.0", false, false);
+        assert_eq!(offered("1.0.0-rc.1", &[rc(1), old.clone()]), None);
+        assert_eq!(offered("1.0.0-rc.1", &[rc(2), rc(1), old.clone()]).unwrap(), "v1.0.0-rc.2");
+        // The release wins over its own pre-releases, wherever it is in the list.
+        let done = entry("v1.0.0", false, false);
+        assert_eq!(offered("1.0.0-rc.1", &[rc(3), done.clone(), rc(2), rc(1)]).unwrap(), "v1.0.0");
+        assert_eq!(offered("1.0.0-rc.1", &[old, done, rc(1)]).unwrap(), "v1.0.0");
+        // One unreadable entry does not hide the rest.
+        assert_eq!(offered("1.0.0-rc.1", &[entry("nightly", false, true), rc(2)]).unwrap(), "v1.0.0-rc.2");
+        assert_eq!(offered("1.0.0-rc.1", &["{}".into(), rc(2)]).unwrap(), "v1.0.0-rc.2");
+        // No releases at all, and a body that isn't a list.
+        assert_eq!(check(Fake::new(ok("[]")).as_ref(), "1.0.0-rc.1").unwrap(), Found::NoReleases);
+        for body in ["", "{}", "not json", RELEASE] {
+            assert!(check(Fake::new(ok(body)).as_ref(), "1.0.0-rc.1").is_err(), "{body:?}");
+        }
+        // A list cut off in the middle keeps its complete entries.
+        let cut = format!("[{}, {}", rc(2), &rc(3)[..60]);
+        assert!(
+            matches!(check(Fake::new(ok(&cut)).as_ref(), "1.0.0-rc.1"), Ok(Found::Newer(r)) if r.tag == "v1.0.0-rc.2")
+        );
+    }
+
+    #[test]
+    fn a_draft_is_never_offered() {
+        // To a pre-release, marked as a pre-release or not.
+        let drafts = [entry("v1.0.0", true, false), entry("v1.0.0-rc.2", true, true)];
+        assert_eq!(offered("1.0.0-rc.1", &drafts), None);
+        let with_rc3 = [drafts[0].clone(), entry("v1.0.0-rc.3", false, true)];
+        assert_eq!(offered("1.0.0-rc.1", &with_rc3).unwrap(), "v1.0.0-rc.3");
+        // To a stable version.
+        for tag in ["v1.0.1", "v1.0.1-rc.1"] {
+            let draft = Fake::new(ok(&entry(tag, true, false)));
+            assert_eq!(check(draft.as_ref(), "1.0.0").unwrap(), Found::UpToDate);
+        }
+    }
+
+    #[test]
+    fn a_stable_version_is_never_offered_a_prerelease() {
+        assert_eq!(api_url("1.0.0"), API_URL);
+        assert_eq!(api_url("1.0.0-rc.1"), API_LIST_URL);
+        // Even when the release was published without the pre-release mark.
+        for marked in [true, false] {
+            let rc = Fake::new(ok(&entry("v1.1.0-rc.1", false, marked)));
+            assert_eq!(check(rc.as_ref(), "1.0.0").unwrap(), Found::UpToDate);
+        }
+        // Nor one that a pre-release found before the update to the stable version.
+        let s = Settings { update_latest: "v1.1.0-rc.1".into(), ..Settings::default() };
+        assert!(notice_for(&s, "1.0.0").is_none());
+        let n = notice_for(&s, "1.1.0-beta.1").unwrap();
+        assert_eq!(n.url, RELEASES_URL, "GitHub's /latest page would not show it");
+    }
+
+    /// The real client, against a port nothing listens on: quiet, no panic.
+    #[test]
+    fn without_a_network_the_real_client_reports_offline() {
+        match Curl.get("https://127.0.0.1:9/", "void-editor/test") {
+            Err(FetchError::Offline(_) | FetchError::Timeout) => {}
+            Err(FetchError::Other(e)) if e.starts_with("cannot run curl") => eprintln!("skipped: {e}"),
+            r => panic!("{r:?}"),
+        }
+        assert!(Curl.get("http://127.0.0.1:9/", "void-editor/test").is_err(), "HTTPS only");
     }
 
     #[test]

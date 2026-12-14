@@ -4,7 +4,7 @@ Void Editor collects nothing about you. There is no analytics, no telemetry, no 
 
 **The one automatic network request** is the update check, on by default:
 
-- At most once a day, in the background, it makes **one HTTPS GET** to `https://api.github.com/repos/NothingGaming12/Void-Editor/releases/latest` (done with the system `curl`) and compares the release tag with the running version.
+- At most once a day, in the background, it makes **one HTTPS GET** to `https://api.github.com/repos/NothingGaming12/Void-Editor/releases/latest` (done with the system `curl`) and compares the release tag with the running version. A pre-release version (such as `1.0.0-rc.1`) asks `https://api.github.com/repos/NothingGaming12/Void-Editor/releases?per_page=10` instead, so it also hears of the next pre-release. A stable version is never offered a pre-release.
 - It sends **no id and no system information**. The `User-Agent` is `void-editor/<version>`, which GitHub requires. Like any web request, it shows your **IP address to GitHub**.
 - It **never downloads or installs anything**. If a newer release exists, the status bar shows a small notice with the version; clicking it opens the release page in your browser.
 - Being offline, a repository with no releases (404), rate limits and timeouts are ignored silently.
