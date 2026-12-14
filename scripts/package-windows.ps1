@@ -184,8 +184,9 @@ this version of Void Editor, next to the installer and the zip:
   Configuration: $assetUrl/$ffConfig
 
 The same source archive is at $($ffmpegPin.source_url).
-FFmpeg-README.txt, next to this file, also lists the build's configuration and
-the versions of the libraries inside it (x264, x265, ...).
+It is FFmpeg's own source, not that of the libraries compiled into this build
+(x264, x265, ...). FFmpeg-README.txt, next to this file, lists those with their
+versions; the offer below covers them too.
 
 Offer: for at least three years after this copy of Void Editor was released,
 the Void Editor project will give anyone who asks the complete corresponding

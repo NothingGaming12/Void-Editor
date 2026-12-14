@@ -4,20 +4,20 @@ Two packages, or build it yourself. Void Editor needs a 64-bit x86 processor, a 
 
 ## AppImage
 
-One file, nothing to install. Download `void-editor-x86_64.AppImage` from the releases page, then:
+One file, nothing to install. Download `void-editor-<version>-x86_64.AppImage` from the releases page, then:
 
 ```sh
-chmod +x void-editor-x86_64.AppImage
-./void-editor-x86_64.AppImage
+chmod +x void-editor-*-x86_64.AppImage
+./void-editor-*-x86_64.AppImage
 ```
 
 - It carries its own FFmpeg (libraries, `ffmpeg`, `ffprobe`), Rubber Band and espeak-ng.
 - Graphics and video drivers come from your system: Vulkan or OpenGL, and `libva` with your VAAPI driver.
 - `curl` (update check, caption models) and, for file dialogs, an XDG desktop portal, `zenity` or `kdialog` also come from your system.
-- It needs a glibc at least as new as the machine that built it. A build made on Arch or Artix runs only on up-to-date rolling distributions.
-- Running an AppImage needs FUSE (`fuse3`). Without it, use `./void-editor-x86_64.AppImage --appimage-extract-and-run`.
+- The released AppImage needs glibc 2.28 or newer: Debian 10, Ubuntu 20.04, Fedora 29, RHEL 8 and everything later. One you build yourself needs a glibc at least as new as the machine that built it.
+- Running an AppImage needs FUSE (`fuse3`). Without it, add `--appimage-extract-and-run` to the command.
 
-Build it yourself with `scripts/build-appimage.sh` (needs the [build dependencies](building.md) and `espeak-ng`). The result is in `dist/`.
+Build it yourself with `scripts/build-appimage.sh` (needs the [build dependencies](building.md) and `espeak-ng`), or the portable one with `scripts/build-appimage-portable.sh` in a container (the command is at the top of the script). The result is in `dist/`.
 
 ## AUR (Arch, Artix and derivatives)
 

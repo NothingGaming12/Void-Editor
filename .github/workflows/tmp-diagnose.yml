@@ -1,0 +1,34 @@
+# TEMPORARY
+name: tmp-diagnose
+on:
+  push:
+    branches: [release-ci]
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64:2026.12.11-1
+    timeout-minutes: 10
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: dnf -y -q install zstd
+      - uses: actions/cache/restore@v6
+        with:
+          path: /opt/void-deps
+          key: none
+          restore-keys: appimage-deps-
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            /opt/cargo/registry/index
+            /opt/cargo/registry/cache
+            target/appimage/cargo
+            target/appimage/tools
+          key: none
+          restore-keys: appimage-cargo-
+      - run: |
+          /opt/void-deps/bin/glslc --version
+          cd target/appimage/cargo/release/build
+          f=$(grep -rl 'cannot compile\|Generate vulkan' --include='output' --include='stdout' --include='stderr' . | head -5); echo "$f"
+          grep -h -c 'cannot compile' $f || true
+          grep -h 'cannot compile' $f | sort | uniq -c | head -80 || true
+          grep -h -A8 'cannot compile' $f | cut -c1-400 | head -40 || true

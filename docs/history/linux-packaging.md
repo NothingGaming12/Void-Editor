@@ -14,8 +14,26 @@ AUR packages (`packaging/aur`, `packaging/aur-git`) and an AppImage (`scripts/bu
 
 ## Limits
 
-- The AppImage needs the build machine's glibc or newer (2.44 when built on Artix, December 2026). A portable build needs an older build system with FFmpeg 9.1 built for it.
+- An AppImage built with `scripts/build-appimage.sh` alone needs the build machine's glibc or newer (2.44 when built on Artix, December 2026). The released one is built differently: see below.
 - A published AppImage carries GPL binaries, so the release must offer their corresponding source; license files and a version list are in `usr/share/licenses/` inside the image.
+
+## The release AppImage (`scripts/build-appimage-portable.sh`)
+
+Built by [release.yml](../../.github/workflows/release.yml) in the `manylinux_2_28` container: **AlmaLinux 8, glibc 2.28, gcc 14**. How to release: [RELEASING.md](../RELEASING.md).
+
+**Why this base.**
+
+| Base | glibc | Verdict |
+|---|---|---|
+| Arch, as in CI | 2.44 | runs on rolling distributions only |
+| ubuntu-22.04 runner | 2.35 | leaves out Debian 11 and RHEL 9; its SVT-AV1 and Vulkan headers are too old and it has no FFmpeg 9.1 or `glslc`, so nearly everything has to be built from source anyway |
+| Debian 11, Ubuntu 20.04 | 2.31 | no longer supported, gcc 10 or older |
+| **AlmaLinux 8** | **2.28** | supported until 2029, a current gcc that links what its old libstdc++ lacks statically, and the lowest glibc that GitHub's Node 24 actions run on in a container |
+| CentOS 7 | 2.17 | end of life, and the actions do not start in it |
+
+**What is built from source** is in [packaging/appimage/sources.txt](../../packaging/appimage/sources.txt), each with its SHA-256: FFmpeg 9.1 with x264, x265, SVT-AV1, dav1d, Opus and LAME; Rubber Band with FFTW and libsamplerate (the same FFT and resampler as Arch's package); espeak-ng with pcaudiolib. The build fails if any other library of the build system ends up in the AppImage, or if anything asks for a glibc above 2.28.
+
+**Differences from the Arch-built AppImage.** Its FFmpeg has the codecs the editor uses, not everything Arch enables: no JPEG XL, no `https` input, no 10-bit x265. Text-to-speech previews play through ALSA, like the editor's own sound, not directly through PulseAudio. libva is compiled against 2.14, because FFmpeg built against 2.21 or newer needs a function (`vaMapBuffer2`) older hosts lack.
 
 ## Test results (2026-12-11, 5800X, RX 9070 XT, `env -i`)
 

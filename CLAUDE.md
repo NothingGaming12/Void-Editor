@@ -99,5 +99,6 @@ Claims in earlier versions of this file that do not match the code or the repo (
 - [docs/audit-bugs.md](docs/audit-bugs.md): ranked list of 24 known bugs with repro and suggested fixes; read before touching `repair()`, workers, caches, history gestures, queue, or time maths.
 - [docs/audit-code.md](docs/audit-code.md): code health audit, oversized files, duplicated logic, test gaps, Windows blockers and the R1-R14 refactor plan; read before a refactor or when adding to `app.rs`, `timeline/`, `prefs_ui.rs` or `export/`.
 - [docs/camera-follow-design.md](docs/camera-follow-design.md): camera follow design and the decisions made autonomously.
+- [docs/RELEASING.md](docs/RELEASING.md): how to release; `scripts/release.py set <version>` is the only way to change the version, and `packaging/ffmpeg-windows.json` / `packaging/appimage/sources.txt` pin the bundled FFmpeg.
 - [docs/keymap-presets.md](docs/keymap-presets.md): per-editor keyboard preset mappings.
 - [README.md](README.md), [docs/guide/](docs/guide/README.md), [CONTRIBUTING.md](CONTRIBUTING.md): user-facing docs.

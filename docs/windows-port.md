@@ -232,7 +232,7 @@ Each slice keeps Linux byte-identical (cfg gating; pinned command-line tests unc
 | W11 | `feat-windows-captions` | GPU captions (Vulkan feature) on Windows; non-ASCII model path; model download via `curl.exe` | Low-medium | **Windows** | auto captions on a 1-min clip, GPU and CPU; a user folder with `ö` | Sonnet |
 | W12 | `feat-windows-window` | `build.rs` icon + version info + manifest (DPI, long paths, UTF-8 code page, Common Controls 6); custom title bar polish (shadow, corners, Aero snap, Alt+Space); IME; 125/150 % scaling; default title-bar mode on Windows decided | Low-medium | **Windows** | `--screenshot` at `--zoom 1.25/1.5`; drag to screen edges; two monitors with different scales; Japanese IME in a text clip | Sonnet (Opus if winit needs patches) |
 | W13 | `feat-text-font-fallback` | Load the embedded JetBrains Mono into cosmic-text when the system lacks it, so text clips export the same on both OSes | Low (Linux unchanged if it has the font) | Linux (+ Windows check) | export a text-clip project on both OSes; compare frames visually / with a tolerance | Sonnet |
-| W14 | `feat-windows-package` | **Zip done in W2, installer done as `windows-w6-installer` (W6 results below); the release workflow is still open.** Release layout (`void-editor.exe`, FFmpeg DLLs + `ffmpeg.exe`, `rubberband.dll`, licences, FFmpeg source offer), portable zip, then an installer (Inno Setup per-user, see 5), `.void` association, Start menu entry, release workflow on tags | Low-medium | **Windows** (+ CI) | install on a clean Windows user account (or a VM without dev tools): starts, plays, exports; uninstall keeps user data | Sonnet |
+| W14 | `feat-windows-package` | **Zip done in W2, installer done as `windows-w6-installer` (W6 results below), release workflow in [RELEASING.md](RELEASING.md).** Release layout (`void-editor.exe`, FFmpeg DLLs + `ffmpeg.exe`, `rubberband.dll`, licences, FFmpeg source offer), portable zip, then an installer (Inno Setup per-user, see 5), `.void` association, Start menu entry, release workflow on tags | Low-medium | **Windows** (+ CI) | install on a clean Windows user account (or a VM without dev tools): starts, plays, exports; uninstall keeps user data | Sonnet |
 | W15 | `perf-d3d12-zero-copy` (optional) | Decode on wgpu's own D3D12 device, no CPU copy | High | **Windows** | only if W6/W9 benches show the download costing frames | **Opus** |
 
 **Order and parallelism.** W1 first (everything needs it). W2 right after, so every later PR has a Windows check. W3, W4, W5 are independent of each other. W6 before W7 (W7's GPU proxy path uses D3D11VA). W9 can run any time after W6. W10-W13 are independent polish. W14 last; W15 only on evidence.
@@ -439,7 +439,7 @@ The first run found a real bug: the downgrade was let through, because Inno's Pa
 
 **Not tested:** a PC without developer tools, Windows 10, a standard (non-administrator) account, the SmartScreen prompt (the file has to be downloaded for Windows to show it), an antivirus scan, and a literal double click (the test uses the open verb a double click runs).
 
-**Left:** a release workflow, code signing (owner's decision, section 5), archiving the FFmpeg sources, a winget manifest.
+**Left:** code signing (owner's decision, section 5), a winget manifest. The release workflow and the FFmpeg source that goes with each release are in [RELEASING.md](RELEASING.md); the sources of the libraries compiled into that FFmpeg are still not archived.
 
 ---
 
