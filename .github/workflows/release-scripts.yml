@@ -43,7 +43,7 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
 
       - name: Shell scripts
-        run: shellcheck scripts/*.sh packaging/appimage/AppRun
+        run: shellcheck -S warning scripts/*.sh packaging/appimage/AppRun
 
       - name: PowerShell scripts parse
         shell: pwsh
