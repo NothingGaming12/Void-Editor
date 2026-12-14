@@ -18,8 +18,9 @@
 # The network is used only to fetch what is pinned: Inno Setup (by SHA-256)
 # and crates missing from Cargo's cache (by Cargo.lock). Nothing is signed.
 #
-# Needs the setup of docs/windows-port.md section 2.2: FFMPEG_DIR (a shared
-# FFmpeg 9.1 build), RUBBERBAND_DIR (vcpkg's x64-windows prefix), VULKAN_SDK,
+# Needs the setup of docs/windows-port.md section 2.2: FFMPEG_DIR (the shared
+# FFmpeg build that packaging/ffmpeg-windows.json names: the source offer in the
+# package describes that one, so any other is refused), RUBBERBAND_DIR (vcpkg's x64-windows prefix), VULKAN_SDK,
 # LIBCLANG_PATH and Visual Studio's C++ build tools.
 #
 # -Verify extracts the zip into an empty folder and runs it there with PATH
@@ -53,6 +54,13 @@ $rubberDir = Need-Env 'RUBBERBAND_DIR'
 # Version from the workspace manifest.
 $version = (Select-String -Path (Join-Path $repo 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
+
+# The FFmpeg to ship must be the one whose source the release publishes.
+$ffmpegPin = Get-Content (Join-Path $repo 'packaging\ffmpeg-windows.json') -Raw | ConvertFrom-Json
+$ffVersion = (& (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -version | Select-Object -First 1)
+if ($ffVersion -notlike "ffmpeg version $($ffmpegPin.build) *") {
+    throw "FFMPEG_DIR holds '$ffVersion', expected $($ffmpegPin.build) (packaging\ffmpeg-windows.json)"
+}
 $name = "void-editor-$version-windows-x64"
 Write-Host "Packaging $name (target folder $target)"
 
@@ -74,9 +82,11 @@ if (-not $SkipBuild) {
 }
 $exe = Join-Path $target 'release\void-editor.exe'
 if (-not (Test-Path $exe)) { throw "$exe is missing: build first" }
-if ((Get-Item $exe).VersionInfo.ProductName -ne 'Void Editor') {
+$info = (Get-Item $exe).VersionInfo
+if ($info.ProductName -ne 'Void Editor') {
     throw "$exe has no version information (was the icon resource embedded? see crates/app/build.rs)"
 }
+if ($info.ProductVersion -ne $version) { throw "$exe is version $($info.ProductVersion), not $($version): build again" }
 
 # --- Find dumpbin (DLL imports) and the C++ runtime --------------------------
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -146,10 +156,12 @@ foreach ($port in 'rubberband', 'libsamplerate', 'sleef') {
     $p = Join-Path $rubberDir "share\$port\copyright"
     if (Test-Path $p) { Copy-Item $p (Join-Path $lic "$port-copyright.txt") }
 }
-$ffVersion = (& (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -version | Select-Object -First 1)
-$ffSource = (Select-String -Path (Join-Path $ffmpegDir 'README.txt') -Pattern '^Source Code:\s*(\S+)' -ErrorAction SilentlyContinue |
-    Select-Object -First 1)
-$ffSource = if ($ffSource) { $ffSource.Matches[0].Groups[1].Value } else { 'https://ffmpeg.org/download.html' }
+# Where the release workflow publishes the source and the build configuration.
+$repoUrl = 'https://github.com/NothingGaming12/Void-Editor'
+$releaseUrl = "$repoUrl/releases/tag/v$version"
+$assetUrl = "$repoUrl/releases/download/v$version"
+$ffSource = Split-Path -Leaf $ffmpegPin.source_url
+$ffConfig = "ffmpeg-$($ffmpegPin.version)-windows-build-configuration.txt"
 @"
 FFmpeg source code
 ==================
@@ -160,16 +172,44 @@ License, version 3 (FFmpeg-LICENSE), and are shipped unmodified, exactly as
 their builder published them:
 
   Version: $ffVersion
-  Source:  $ffSource
-  Builder: see FFmpeg-README.txt, which lists the build's configuration and
-           the exact versions of the libraries inside it (x264, x265, ...)
+  Commit:  $($ffmpegPin.commit)
+  Builder: $($ffmpegPin.binary_url)
+
+The source code of this FFmpeg, and how it was configured, are published with
+this version of Void Editor, next to the installer and the zip:
+
+  Release page:  $releaseUrl
+  Source:        $assetUrl/$ffSource
+                 SHA-256 $($ffmpegPin.source_sha256)
+  Configuration: $assetUrl/$ffConfig
+
+The same source archive is at $($ffmpegPin.source_url).
+FFmpeg-README.txt, next to this file, also lists the build's configuration and
+the versions of the libraries inside it (x264, x265, ...).
 
 Offer: for at least three years after this copy of Void Editor was released,
 the Void Editor project will give anyone who asks the complete corresponding
 source code of these files, for no more than the cost of sending it. Ask at
-https://github.com/NothingGaming12/Void-Editor/issues and name the version
-above. Void Editor's own source is at the same address.
+$repoUrl/issues and name the version
+above. Void Editor's own source is at $repoUrl.
 "@ -replace "(?<!`r)`n", "`r`n" | Set-Content -Path (Join-Path $lic 'FFmpeg-SOURCE-OFFER.txt') -Encoding utf8
+# The same configuration as a file of its own, for the release.
+$config = @(
+    'The FFmpeg in the Windows packages of Void Editor', ''
+    "Build:         $($ffmpegPin.build)"
+    "Archive:       $($ffmpegPin.binary_url)"
+    "               SHA-256 $($ffmpegPin.binary_sha256)"
+    "Source commit: $($ffmpegPin.commit)"
+    "Source:        $($ffmpegPin.source_url)"
+    "               SHA-256 $($ffmpegPin.source_sha256)"
+    '', '--- ffmpeg -version ---', ''
+    & (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -version
+    '', '--- ffmpeg -buildconf ---', ''
+    & (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -buildconf
+    '', "--- the builder's README.txt ---", ''
+    Get-Content (Join-Path $ffmpegDir 'README.txt')
+)
+[IO.File]::WriteAllText((Join-Path $out $ffConfig), (($config -join "`n") + "`n"))
 $commit = (git rev-parse --short=10 HEAD 2>$null)
 $files = (Get-ChildItem $stage -File | Sort-Object Name | ForEach-Object { "  $($_.Name)" }) -join "`r`n"
 @"
