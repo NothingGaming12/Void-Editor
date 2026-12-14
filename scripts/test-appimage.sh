@@ -23,12 +23,13 @@ echo "host: $(. /etc/os-release && echo "$PRETTY_NAME"), $(ldd --version | head 
 missing="$(find "$app/usr" -type f \( -name '*.so*' -o -path '*/bin/*' \) -exec ldd {} + 2>/dev/null | grep 'not found' | sort -u || true)"
 [[ -z $missing ]] || { echo "libraries or symbols this system lacks:" >&2; echo "$missing" >&2; exit 1; }
 
-"$bin/ffmpeg" -hide_banner -version | head -1
+"$bin/ffmpeg" -hide_banner -version | sed -n 1p
 "$bin/ffmpeg" -hide_banner -encoders 2>/dev/null >encoders
 for e in h264_vaapi hevc_vaapi av1_vaapi h264_nvenc hevc_nvenc av1_nvenc libx264 libx265 libsvtav1 aac libmp3lame libopus flac; do
   grep -qw "$e" encoders || { echo "the bundled ffmpeg has no $e encoder" >&2; exit 1; }
 done
-"$bin/ffmpeg" -hide_banner -decoders 2>/dev/null | grep -qw libdav1d || { echo "no libdav1d decoder" >&2; exit 1; }
+"$bin/ffmpeg" -hide_banner -decoders 2>/dev/null >decoders
+grep -qw libdav1d decoders || { echo "no libdav1d decoder" >&2; exit 1; }
 
 src=(-f lavfi -i 'testsrc2=s=640x360:r=30' -f lavfi -i 'sine=f=440' -t 1 -pix_fmt yuv420p)
 encode() { # name codecs...

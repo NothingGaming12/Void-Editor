@@ -81,7 +81,8 @@ NO_STRIP=1 "$tools/linuxdeploy" --appimage-extract-and-run --appdir "$appdir" \
   --custom-apprun packaging/appimage/AppRun \
   --exclude-library 'libva.so*' --exclude-library 'libva-*' --exclude-library 'libvdpau*' \
   --exclude-library 'libdrm*' --exclude-library 'libvulkan*' --exclude-library 'libOpenCL*' \
-  --exclude-library 'libwayland-*' --exclude-library 'libxkbcommon*'
+  --exclude-library 'libwayland-*' --exclude-library 'libxkbcommon*' \
+  --exclude-library 'libXau*' --exclude-library 'libXdmcp*'
 # libleancrypto checks its own code and crashes at load once linuxdeploy has
 # rewritten its rpath. It needs only glibc, so ship the original file.
 for f in "$appdir"/usr/lib/libleancrypto.so*; do
@@ -133,7 +134,8 @@ ARCH=x86_64 "$tools/appimagetool" --appimage-extract-and-run --no-appstream \
 echo "built $out ($(du -h "$out" | cut -f1))"
 # What the host must provide: the newest symbol versions anything in it asks for.
 newest() {
-  find "$appdir/usr" -type f -exec objdump -T {} + 2>/dev/null | grep -oE "\b$1_[0-9.]+" | sort -uV | tail -1 | cut -d_ -f2
+  # objdump fails on the files that are not programs.
+  { find "$appdir/usr" -type f -exec objdump -T {} + 2>/dev/null || true; } | grep -oE "\b$1_[0-9.]+" | sort -uV | tail -1 | cut -d_ -f2
 }
 glibc="$(newest GLIBC)"
 echo "needs glibc >= $glibc and libstdc++ with GLIBCXX_$(newest GLIBCXX)"
