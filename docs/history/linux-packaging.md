@@ -41,3 +41,32 @@ Built by [release.yml](../../.github/workflows/release.yml) in the `manylinux_2_
 - App: VAAPI decode selected; proxy made by the bundled `ffmpeg` with `h264_vaapi`; export of an 8 s clip complete (480 frames, VAAPI H.264).
 - `--bench-play 20` on the CBR 80 clip: LATE 0, underruns 0, 0 UI frames over 20 ms.
 - The portal's file chooser opens; the captions window finds an installed model and offers the download without one.
+
+## Release builds in Actions
+
+Dry runs of `release.yml` on 2026-12-14, private repository, standard runners:
+
+| Job | Time | Notes |
+|---|---|---|
+| Version and notes | 6 s | |
+| AppImage, no caches | 64 min to the link step | 45 min of it are the libraries: FFmpeg 12, FFTW 11, shaderc 10, SVT-AV1 5, x265 3 |
+| AppImage, libraries cached | 22 min | |
+| AppImage, everything cached | 4-5 min | |
+| Test the AppImage | 1 min | |
+| Windows zip and installer, no Cargo cache | 20 min | FFmpeg, Rubber Band and the Vulkan SDK came from CI's caches |
+| Draft release (gathering only) | 12 s | |
+
+| File | Size |
+|---|---|
+| AppImage | 55.0 MB (needs glibc 2.28, GLIBCXX_3.4.22) |
+| Windows installer | 80.5 MiB |
+| Windows zip | 125.3 MiB |
+| AppImage sources | 61.8 MB |
+| FFmpeg source | 12.6 MB |
+| Licence texts | 1 MB or less |
+
+A run with warm caches on the Linux side costs about 50 billed minutes while the repository is private (Windows counts double).
+
+`scripts/test-appimage.sh` passed on Ubuntu 26.04 (glibc 2.43) with software Vulkan: all software encoders, speech, and the editor opening H.264 and AV1 clips. Hardware video and real sound output are not covered by it.
+
+**whisper.cpp and new shader compilers.** With shaderc 2026.5 the editor does not link: `undefined symbol: set_rows_f32_i32_rte_data` and 15 more of that family. SPIRV-Tools 2026.5 refuses those shaders because they set `RoundingModeRTE` twice; whisper.cpp's shader generator prints that, leaves the shader out and carries on, and Cargo hides the message. The release build pins shaderc 2026.4. Expect the same on Arch when it ships SPIRV-Tools 2026.5, for local and AUR builds with the default features.
