@@ -32,10 +32,10 @@ From a script: `/VERYSILENT` installs without questions (`/DIR="C:\path"` and `/
 
 The installer and the editor are not code-signed, so Microsoft SmartScreen doesn't know the publisher. If you trust where you got the file, choose **More info**, then **Run anyway**. A browser may also hold the download back; choose to keep the file. On PCs with Windows 11's Smart App Control turned on, unsigned programs are blocked with no such choice.
 
-To check that a download is intact, compare this with the `.sha256` file next to it:
+To check that a download is intact, compare this with its line in the release's `SHA256SUMS`:
 
 ```powershell
-Get-FileHash .\void-editor-0.1.0-windows-x64-setup.exe
+Get-FileHash .\void-editor-*-windows-x64-setup.exe
 ```
 
 **Antivirus programs** sometimes flag new unsigned programs by mistake, especially ones that run other programs, as the editor does with FFmpeg. If yours does, check the hash, then report the false positive to the antivirus maker and [open an issue](https://github.com/NothingGaming12/Void-Editor/issues). Don't turn the antivirus off.

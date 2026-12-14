@@ -1,0 +1,30 @@
+# Everything the release AppImage builds from source, for scripts/build-appimage-portable.sh.
+# One per line: name, version, licence, use, SHA-256, address. "bundled" ends up in the
+# AppImage (its source is attached to the release); "build" is only needed to compile.
+#
+# libva is 2.14 on purpose: the host's libva is used at run time, and FFmpeg built
+# against 2.21 or newer calls vaMapBuffer2, which older hosts do not have.
+#
+# shaderc is 2026.4, the one in the Vulkan SDK of the Windows build, with the
+# glslang and SPIRV revisions its DEPS file names. SPIRV-Tools 2026.5 rejects
+# whisper.cpp's set_rows shaders ("RoundingModeRTE ... multiple times"), and the
+# only sign of it is undefined *_rte_data symbols when the editor is linked.
+ffmpeg 9.1 GPL-3.0-or-later bundled 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+x264 b35605ace3dd GPL-2.0-or-later bundled 6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224 https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2
+x265 4.2 GPL-2.0-or-later bundled 40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210 https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz
+svt-av1 4.3.0 BSD-3-Clause-Clear bundled 9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b8955d https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.3.0/SVT-AV1-v4.3.0.tar.bz2
+dav1d 1.5.5 BSD-2-Clause bundled ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz
+opus 1.5.2 BSD-3-Clause bundled 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1 https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+lame 3.100 LGPL-2.0-or-later bundled ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz
+rubberband 4.0.0 GPL-2.0-or-later bundled af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9 https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2
+fftw 3.3.11 GPL-2.0-or-later bundled 5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1 https://www.fftw.org/fftw-3.3.11.tar.gz
+libsamplerate 0.2.2 BSD-2-Clause bundled 3258da280511d24b49d6b08615bbe824d0cacc9842b0e4caf11c52cf2b043893 https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2.tar.xz
+pcaudiolib 1.3 GPL-3.0-or-later bundled 86edb75048eec7fcd8d74f9568f051d50b4781982215095b96ba9c2c9c7c159b https://github.com/espeak-ng/pcaudiolib/archive/refs/tags/1.3.tar.gz
+espeak-ng 1.52.0 GPL-3.0-or-later bundled bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23 https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz
+libva 2.14.0 MIT build 511e9a74d1ccfb548bc192290603082c11074ac59b17aadfd5d56a3f93e58454 https://github.com/intel/libva/releases/download/2.14.0/libva-2.14.0.tar.bz2
+nv-codec-headers 13.0.19.1 MIT build c293161bd92dac53f2f8fab08abcd4f96773c3644a57b23c2260b4be2311ab2f https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.0.19.1.tar.gz
+vulkan-headers 1.4.363.0 Apache-2.0 build 4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+shaderc 2026.4 Apache-2.0 build f06ce5bcca94e5df7f34e115743597d0ad2e13c5fe9213c67dc8c76031241947 https://github.com/google/shaderc/archive/refs/tags/v2026.4.tar.gz
+glslang e1b562a8bed2 BSD-3-Clause build 907174a24713c6202c146f164bf81783f1fbc79c8cb821a30f18f159eb980312 https://github.com/KhronosGroup/glslang/archive/e1b562a8bed273a02f30b59b66a5d499793cede5.tar.gz
+spirv-headers 04fd3caa1e82 MIT build 392f4801409aad9c4f1b77745f179952fd6264e4c8bd0fc1bc45dfa6807bf6d0 https://github.com/KhronosGroup/SPIRV-Headers/archive/04fd3caa1e8267e4d95c806cad901181728e1006.tar.gz
+spirv-tools ef96ed763b43 Apache-2.0 build 82c62146083fd558735a3171cf97cfc47903ca7d368482e87f94bd44883c0f00 https://github.com/KhronosGroup/SPIRV-Tools/archive/ef96ed763b43b59b33b31b362f09a02b729fa1c9.tar.gz

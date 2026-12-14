@@ -1,0 +1,334 @@
+# Builds every release file and ends in a DRAFT release; publishing it is a
+# manual step (docs/RELEASING.md).
+#
+#   a tag v1.2.3 or v1.2.3-rc.1   builds everything, then creates the draft
+#   "Run workflow" (dry run)      builds and uploads the files as workflow
+#                                 artifacts, creates nothing
+#
+# A run takes long, and Windows minutes count double on a private repository:
+# a dry run can build one system only.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only build; create no release (must stay ticked unless run on a tag)
+        type: boolean
+        default: true
+      build:
+        description: What to build (a release needs all)
+        type: choice
+        options: [all, linux, windows]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  # Empty inputs (a tag push) mean: everything, for real.
+  BUILD: ${{ inputs.build || 'all' }}
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+
+jobs:
+  check:
+    name: Version and notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ env.BUILD }}
+      dry_run: ${{ env.DRY_RUN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: The tag, the Cargo version and its copies agree
+        id: version
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            python3 scripts/release.py check --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/release.py check
+          fi
+          if [[ $DRY_RUN != true ]]; then
+            [[ $GITHUB_REF_TYPE == tag ]] || { echo "::error::a release needs a tag: run this on one, or keep dry_run"; exit 1; }
+            [[ $BUILD == all ]] || { echo "::error::a release needs build = all"; exit 1; }
+          fi
+          echo "version=$(python3 scripts/release.py version)" >>"$GITHUB_OUTPUT"
+
+      - name: Release notes
+        run: python3 scripts/release.py notes | tee -a "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    name: AppImage
+    needs: check
+    if: needs.check.outputs.build != 'windows'
+    runs-on: ubuntu-latest
+    # AlmaLinux 8, glibc 2.28: see scripts/build-appimage-portable.sh and
+    # docs/history/linux-packaging.md.
+    container: quay.io/pypa/manylinux_2_28_x86_64:2026.12.11-1
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      CARGO_INCREMENTAL: 0
+      CARGO_HOME: /opt/cargo
+      RUSTUP_HOME: /opt/rustup
+      APPIMAGE_DEPS: /opt/void-deps
+    outputs:
+      min_glibc: ${{ steps.build.outputs.min_glibc }}
+    steps:
+      # actions/cache compresses with zstd when it finds it.
+      - run: dnf -y -q install zstd
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Restore FFmpeg and the other libraries
+        id: deps-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: /opt/void-deps
+          key: appimage-deps-${{ hashFiles('scripts/build-appimage-portable.sh', 'packaging/appimage/sources.txt') }}
+          restore-keys: appimage-deps-
+
+      - name: Build FFmpeg and the other libraries
+        run: scripts/build-appimage-portable.sh --deps-only
+
+      # Each library is kept once built, so a failed run's are worth keeping too.
+      - name: Save the libraries
+        if: (success() || failure()) && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /opt/void-deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}${{ job.status != 'success' && format('-partial-{0}', github.run_id) || '' }}
+
+      - name: Restore cargo registry and target
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            /opt/cargo/registry/index
+            /opt/cargo/registry/cache
+            target/appimage/cargo
+            target/appimage/tools
+          key: appimage-cargo-${{ hashFiles('Cargo.lock', 'scripts/build-appimage.sh') }}
+          restore-keys: appimage-cargo-
+
+      - name: Build the AppImage
+        id: build
+        run: |
+          scripts/build-appimage-portable.sh
+          mv dist/void-editor-x86_64.AppImage "dist/void-editor-$VERSION-x86_64.AppImage"
+          mv dist/void-editor-appimage-sources.tar "dist/void-editor-$VERSION-appimage-sources.tar"
+          echo "min_glibc=$(cat target/appimage/min-glibc)" >>"$GITHUB_OUTPUT"
+          { echo "### AppImage"; echo "Needs glibc $(cat target/appimage/min-glibc) or newer."; echo '```'
+            du -h --apparent-size dist/*; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+      # The workspace's own crates rebuild on every run anyway.
+      - name: Prune workspace crates from the target
+        if: (success() || failure()) && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          cd target/appimage/cargo/release || exit 0
+          rm -rf void-editor deps/*void_* build/void-* .fingerprint/void-*
+          du -sh .
+
+      - name: Save cargo registry and target
+        if: (success() || failure()) && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            /opt/cargo/registry/index
+            /opt/cargo/registry/cache
+            target/appimage/cargo
+            target/appimage/tools
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}${{ job.status != 'success' && format('-partial-{0}', github.run_id) || '' }}
+
+      - name: Licence texts
+        run: |
+          export PATH="/opt/cargo/bin:$PATH"
+          /opt/python/cp312-cp312/bin/python3 scripts/release.py licenses dist/licenses/crates
+          cp -r target/appimage/AppDir/usr/share/licenses dist/licenses/appimage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            dist/*.AppImage
+            dist/*.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-licenses
+          path: dist/licenses
+          if-no-files-found: error
+          retention-days: 7
+
+  # On another distribution than it was built on, with nothing of it installed.
+  appimage-test:
+    name: Test the AppImage (Ubuntu)
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: dist
+      - name: The drivers a desktop has (software Vulkan, a virtual screen)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1 libva2 libva-drm2 \
+            libdrm2 libasound2t64 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libegl1 libgl1 libwayland-client0
+      - name: Test
+        run: xvfb-run -a -s '-screen 0 1600x900x24' scripts/test-appimage.sh dist/*.AppImage
+
+  windows:
+    name: Windows zip and installer
+    needs: check
+    if: needs.check.outputs.build != 'linux'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: ./.github/actions/windows-setup
+
+      # As in ci.yml: saved whether or not the build passed, and under another
+      # key when it was cut short. CI's own entry is a debug build.
+      - name: Restore cargo registry and target
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            C:\vt
+          key: win-release-${{ hashFiles('Cargo.lock', 'scripts/windows-env.ps1') }}
+          restore-keys: win-release-
+
+      - name: Build, package and verify
+        run: ./scripts/package-windows.ps1 -Installer -Verify
+
+      - name: Prune workspace crates from the target
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          foreach ($p in 'C:\vt\release\void*', 'C:\vt\release\deps\*void_*', 'C:\vt\release\build\void-*', 'C:\vt\release\.fingerprint\void-*') {
+            Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $gb = (Get-ChildItem C:\vt -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB
+          Write-Host ("C:\vt after pruning: {0:N2} GB" -f $gb)
+
+      - name: Save cargo registry and target
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            C:\vt
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}${{ job.status != 'success' && format('-partial-{0}', github.run_id) || '' }}
+
+      - name: Sizes and licence texts
+        run: |
+          $stage = Get-ChildItem dist -Directory | Where-Object Name -like 'void-editor-*-windows-x64' | Select-Object -First 1
+          Copy-Item (Join-Path $stage.FullName 'licenses') dist\licenses -Recurse
+          $rows = Get-ChildItem dist -File | ForEach-Object { '{0,7:N1} MB  {1}' -f ($_.Length / 1MB), $_.Name }
+          @('### Windows', '```') + $rows + '```' | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/ffmpeg-*-windows-build-configuration.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-licenses
+          path: dist/licenses
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Draft release
+    needs: [check, linux, appimage-test, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # creates the draft and uploads its files; nothing else
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      MIN_GLIBC: ${{ needs.linux.outputs.min_glibc }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: Gather the files
+        run: |
+          scripts/gather-release.sh artifacts files notes.md "$MIN_GLIBC"
+          { echo '### Release files'; echo '```'; du -h --apparent-size files/*; echo '```'; cat notes.md; } >>"$GITHUB_STEP_SUMMARY"
+
+      # The installer, zip and AppImage are artifacts of their own jobs already.
+      - name: Upload the rest (dry run)
+        if: env.DRY_RUN == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-extras
+          path: |
+            notes.md
+            files/SHA256SUMS
+            files/*-licenses.tar.gz
+            files/ffmpeg-*
+          retention-days: 7
+
+      - name: Create the draft release
+        if: env.DRY_RUN != 'true' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if state="$(gh release view "$tag" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null)"; then
+            echo "::error::there is already a $state release for $tag (docs/RELEASING.md, Roll back)"
+            exit 1
+          fi
+          args=(--draft --verify-tag --title "Void Editor $VERSION" --notes-file notes.md)
+          [[ $tag == *-* ]] && args+=(--prerelease)
+          gh release create "$tag" "${args[@]}" files/*
+          gh release view "$tag" --json isDraft,isPrerelease,assets \
+            --jq '"draft: \(.isDraft), pre-release: \(.isPrerelease), files: \(.assets | length)"' | tee -a "$GITHUB_STEP_SUMMARY"

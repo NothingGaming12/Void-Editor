@@ -1,0 +1,71 @@
+# The quick half of the release pipeline (under two minutes): the workflow
+# files, the shell scripts, the version's copies, the notes and the checksums.
+# release.yml itself is long and only runs on a tag or by hand.
+name: Release scripts
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/**'
+      - 'packaging/**'
+      - 'scripts/**'
+      - 'CHANGELOG.md'
+      - 'Cargo.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ACTIONLINT: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Version, notes and checksums
+        run: |
+          python3 scripts/release.py check
+          python3 scripts/test_release.py
+
+      - name: Workflows and their run blocks (actionlint, shellcheck)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tgz" "$ACTIONLINT"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      - name: Shell scripts
+        run: shellcheck -S warning scripts/*.sh packaging/appimage/AppRun
+
+      - name: PowerShell scripts parse
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem scripts -Recurse -Filter *.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { $errors; throw "$($f.Name) does not parse" }
+          }
+
+      - name: Gather a release from stand-in files
+        run: |
+          v="$(python3 scripts/release.py version)"
+          mkdir -p a/linux a/windows a/linux-licenses/crates a/windows-licenses
+          for f in linux/void-editor-$v-x86_64.AppImage linux/void-editor-$v-appimage-sources.tar \
+            windows/void-editor-$v-windows-x64.zip windows/void-editor-$v-windows-x64-setup.exe \
+            windows/ffmpeg-9.1-windows-build-configuration.txt linux-licenses/crates/INDEX.txt windows-licenses/x.txt; do
+            echo "stand-in for $f" >"a/$f"
+          done
+          scripts/gather-release.sh a files notes.md 2.28
+          tar -tzf "files/void-editor-$v-licenses.tar.gz"
+          cat notes.md >>"$GITHUB_STEP_SUMMARY"
+
+      - name: AppStream metainfo
+        run: |
+          sudo apt-get install -yq --no-install-recommends appstream >/dev/null
+          appstreamcli validate --no-net packaging/linux/*.metainfo.xml
