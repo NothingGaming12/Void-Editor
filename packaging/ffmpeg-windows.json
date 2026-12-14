@@ -1,0 +1,10 @@
+{
+  "about": "The FFmpeg build bundled with the Windows packages, and the source it was built from. Read by ci.yml and release.yml (through .github/actions/windows-setup), scripts/package-windows.ps1 and scripts/release.py. Change all values together.",
+  "version": "9.1",
+  "build": "9.1-full_build-www.gyan.dev",
+  "binary_url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.7z",
+  "binary_sha256": "6bc6f09cd4379ed914489728044c1e0115861a9d47f7a1c07d71b8bec02708d7",
+  "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
+  "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+  "source_sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+}

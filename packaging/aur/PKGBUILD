@@ -1,11 +1,13 @@
 # Maintainer: NothingGaming12 <https://github.com/NothingGaming12>
 #
 # Release build from a git tag. For the development build see
-# ../aur-git/PKGBUILD. On a new release: set pkgver, reset pkgrel to 1, run
-# `updpkgsums`, then `makepkg --printsrcinfo > .SRCINFO`.
+# ../aur-git/PKGBUILD. `scripts/release.py set` writes both versions; the
+# checksum needs the published tag (docs/RELEASING.md).
 
 pkgname=void-editor
-pkgver=0.1.0
+pkgver=1.0.0rc1
+# The version as tagged: pacman allows no "-" in pkgver (1.0.0-rc.1 is 1.0.0rc1).
+_version=1.0.0-rc.1
 pkgrel=1
 pkgdesc='Fast, native video editor built for smooth scrubbing and playback'
 arch=('x86_64')
@@ -26,7 +28,7 @@ optdepends=(
 )
 # makepkg's LTO flags make the C and C++ objects unlinkable by Rust.
 options=('!lto')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$_version.tar.gz")
 # Filled in with `updpkgsums` once the tag exists.
 sha256sums=('SKIP')
 
@@ -41,24 +43,24 @@ _build_env() {
 }
 
 prepare() {
-  cd "Void-Editor-$pkgver"
+  cd "Void-Editor-$_version"
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "Void-Editor-$pkgver"
+  cd "Void-Editor-$_version"
   _build_env
   cargo build --frozen --release -p void-editor
 }
 
 check() {
-  cd "Void-Editor-$pkgver"
+  cd "Void-Editor-$_version"
   _build_env
   cargo test --frozen --release
 }
 
 package() {
-  cd "Void-Editor-$pkgver"
+  cd "Void-Editor-$_version"
   install -Dm755 target/release/void-editor "$pkgdir/usr/bin/void-editor"
   install -Dm644 packaging/linux/void-editor.desktop -t "$pkgdir/usr/share/applications"
   install -Dm644 packaging/linux/io.github.nothinggaming12.voideditor.metainfo.xml -t "$pkgdir/usr/share/metainfo"

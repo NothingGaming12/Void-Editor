@@ -35,9 +35,10 @@ pkgver() {
   # The last release tag plus commits since it; Cargo.toml's version before the first tag.
   local tag
   if tag=$(git describe --long --tags --match 'v*' 2>/dev/null); then
-    sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' <<<"$tag"
+    # 1.0.0-rc.1 becomes 1.0.0rc1, which pacman orders before 1.0.0.
+    sed -E 's/^v//;s/-(alpha|beta|rc)\./\1/;s/([^-]*-g)/r\1/;s/-/./g' <<<"$tag"
   else
-    printf '%s.r%s.g%s\n' "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)" \
+    printf '%s.r%s.g%s\n' "$(sed -nE '/^version = /{s/^version = "(.*)"/\1/;s/-(alpha|beta|rc)\./\1/;p}' Cargo.toml)" \
       "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
   fi
 }
