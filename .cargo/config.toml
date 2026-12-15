@@ -1,0 +1,6 @@
+[env]
+# whisper.cpp's Vulkan shaders include rte.glsl twice; SPIRV-Tools 2026.5 rejects
+# the duplicated execution mode and the editor no longer links. This CMake file
+# adds the missing include guard during whisper-rs-sys's build. See the file for
+# why and when to remove it (docs/history/linux-packaging.md has the details).
+CMAKE_PROJECT_ggml_INCLUDE = { value = "packaging/whisper/ggml-vulkan-shaders.cmake", relative = true }

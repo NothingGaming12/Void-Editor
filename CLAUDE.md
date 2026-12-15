@@ -35,7 +35,7 @@ The full per-module list is in [docs/history/architecture-and-keys.md](docs/hist
 
 ## Build / test / bench
 Arch/Artix deps: `rust ffmpeg rubberband libva mesa clang cmake vulkan-headers shaderc spirv-headers glslang` (bindgen needs clang; rubberband is linked directly; the last five build whisper.cpp with Vulkan; `curl` fetches models and does the update check). Optional: `espeak-ng` (text to speech).
-**FFmpeg**: the system FFmpeg is linked; **9.1** is tested (Arch since 2026-12), 9.0 headers also build. Bindings: `ffmpeg-next` 9.1 / `ffmpeg-sys-next` 9.1.1 (the 9.0.x crates fail on 9.1 headers: `CUarray` in `hwcontext_cuda.h`, then non-exhaustive enum matches). No bindgen workaround or `.cargo/config.toml` is needed; when Arch moves FFmpeg again, bump these crates rather than shimming headers, and re-check `crates/engine/tests/silence.rs` and the export comparisons (decoder timestamp details change between releases). A clean `cargo build --release` takes about 4-5 min on the 5800X.
+**FFmpeg**: the system FFmpeg is linked; **9.1** is tested (Arch since 2026-12), 9.0 headers also build. Bindings: `ffmpeg-next` 9.1 / `ffmpeg-sys-next` 9.1.1 (the 9.0.x crates fail on 9.1 headers: `CUarray` in `hwcontext_cuda.h`, then non-exhaustive enum matches). No bindgen workaround is needed (`.cargo/config.toml` only carries the whisper.cpp shader fix, `packaging/whisper/ggml-vulkan-shaders.cmake`; see linux-packaging history); when Arch moves FFmpeg again, bump these crates rather than shimming headers, and re-check `crates/engine/tests/silence.rs` and the export comparisons (decoder timestamp details change between releases). A clean `cargo build --release` takes about 4-5 min on the 5800X.
 ```
 cargo build --release
 cargo fmt --check
