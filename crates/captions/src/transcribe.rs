@@ -31,6 +31,18 @@ pub enum Event {
     Words { count: usize, end: f64 },
 }
 
+/// Held while whisper.cpp creates a context. ggml's Vulkan backend is not
+/// safe to initialise from two threads: `ggml_vk_get_device` publishes the
+/// device in a global before it is built (pipelines first, its buffer type
+/// last), so a second model loading on the GPU meanwhile gets the half-built
+/// device and calls a null function (`ggml_backend_buft_get_alignment` from
+/// `ggml_backend_alloc_ctx_tensors_from_buft`, a segfault right after
+/// `whisper_model_load`). Two loads overlap when a cancelled job is still
+/// loading its model (a load can't be interrupted) as the next job starts,
+/// e.g. after opening another project, and in the tests. Creating contexts
+/// one at a time costs nothing: jobs run one at a time anyway.
+static CREATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A loaded model.
 pub struct Transcriber {
     ctx: WhisperContext,
@@ -53,9 +65,13 @@ impl Transcriber {
         } else {
             None
         };
-        let open = |params: WhisperContextParameters| match &buffer {
-            Some(b) => WhisperContext::new_from_buffer_with_params(b, params),
-            None => WhisperContext::new_with_params(path, params),
+        let open = |params: WhisperContextParameters| {
+            // A panic elsewhere while holding it leaves nothing half-done here.
+            let _one_at_a_time = CREATE.lock().unwrap_or_else(|e| e.into_inner());
+            match &buffer {
+                Some(b) => WhisperContext::new_from_buffer_with_params(b, params),
+                None => WhisperContext::new_with_params(path, params),
+            }
         };
         if prefer_gpu && crate::gpu_available() {
             let mut params = WhisperContextParameters::default();

@@ -83,14 +83,19 @@ fn previewed(
     queue: &wgpu::Queue,
 ) -> (usize, Vec<u8>) {
     player.seek(t);
-    // Both workers answer the seek; wait until the picture stops changing.
-    let (mut layers, mut quiet) = (vec![], 0);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while quiet < 15 && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        quiet = if player.update() { 0 } else { quiet + 1 };
-        layers = player.layers();
+    // Every worker answers the seek, maybe with nearby frames first: wait
+    // until each layer shows the exact frame (a quiet spell isn't proof on
+    // a busy machine).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        player.update();
+        if player.settled() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the preview never showed the frame at {t}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    let layers = player.layers();
     let drawn: Vec<Layer> = layers
         .iter()
         .map(|l| Layer {
