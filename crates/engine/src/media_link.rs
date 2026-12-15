@@ -48,9 +48,14 @@ pub fn resolve_media(f: &mut ProjectFile, project_path: Option<&Path>) -> (Vec<M
         match found {
             Some((path, fp)) => {
                 if path != s.path {
-                    log::info!("media {}: found at {}", s.name, path.display());
+                    // Another spelling of the same file (the project opened
+                    // through a relative path or a symlink) is not a change:
+                    // only media found somewhere else marks the project unsaved.
+                    if !void_core::file::same_file(&path, &s.path) {
+                        log::info!("media {}: found at {}", s.name, path.display());
+                        changed = true;
+                    }
                     s.path = path;
-                    changed = true;
                 }
                 if fp.is_some() {
                     s.fingerprint = fp;

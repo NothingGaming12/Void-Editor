@@ -198,6 +198,7 @@ impl EditorApp {
         let launch = crate::state::Launch {
             bench: bench.map(|(k, o)| Bench::new(k, o)),
             bench_export: None,
+            bench_captions: None,
             bench_autosave: false,
             bench_last_autosave: None,
             screenshot: None,
@@ -557,6 +558,11 @@ impl eframe::App for EditorApp {
                     self.export.queue.cancel_all_and_clear(std::time::Duration::from_secs(5));
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if b.is_started()
+                && let Some(model) = self.launch.bench_captions.take()
+            {
+                let started = self.windows.captions.start_bench(&self.project, model);
+                println!("bench captions: {}", if started { "started" } else { "no audio track" });
             } else if b.is_started()
                 && let Some(path) = self.launch.bench_export.take()
             {

@@ -531,6 +531,18 @@ pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     path.canonicalize().map(|p| plain_path(&p))
 }
 
+/// Whether `a` and `b` name the same existing file, however they are spelled
+/// (relative or absolute, `..`, symlinks, `\\?\`). Opening a project resolves
+/// its media and LUTs to such spellings; a new spelling of the same file is
+/// not a change to the project (it must not mark it unsaved).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (canonical(a), canonical(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => false,
+        }
+}
+
 /// Windows: `\\?\C:\a\b` becomes `C:\a\b` and `\\?\UNC\srv\share\x` becomes
 /// `\\srv\share\x`, unless the plain form would mean something else (longer
 /// than `MAX_PATH`, a reserved name such as `NUL`, a trailing dot or space,

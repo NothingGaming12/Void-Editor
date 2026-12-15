@@ -942,6 +942,9 @@ pub fn color(file: &Path, out: &Path) -> Result<()> {
         }
     }
     std::fs::write(&cube_path, text)?;
+    // Projects store absolute paths (a relative one depends on the folder
+    // the editor is started from).
+    let cube_path = void_core::file::canonical(&cube_path)?;
     let fingerprint = Fingerprint::of(&cube_path).ok();
     let write = |p: Project, name: &str| -> Result<()> {
         let path = out.join(format!("{name}.void"));

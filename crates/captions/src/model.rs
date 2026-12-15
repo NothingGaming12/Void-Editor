@@ -291,7 +291,10 @@ mod tests {
             assert!(m.bytes() > 50_000_000);
             assert!(m.path().starts_with(models_dir()));
         }
-        assert!(models_dir().ends_with("void-editor/models"));
+        // `VOID_DATA_DIR` (isolated test runs) moves the folder.
+        if std::env::var_os("VOID_DATA_DIR").is_none() {
+            assert!(models_dir().ends_with("void-editor/models"));
+        }
         assert_eq!(Model::parse("huge"), None);
         assert_eq!(Model::Small.size_label(), "465 MB");
         assert_eq!(Model::Medium.size_label(), "1.4 GB");

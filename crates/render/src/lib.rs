@@ -16,6 +16,8 @@ mod video;
 pub use blur::{BlurPass, BlurRenderer, LayerFill, fill_sigma, glow_sigma};
 pub use color::ColorSpaceExt;
 pub use compositor::{Compositor, Layer};
+#[cfg(windows)]
+pub use headless::windows_backends;
 pub use headless::{displayed_rgb, headless_device};
 pub use nv12::Nv12Converter;
 pub use shake::ShakeRenderer;

@@ -181,6 +181,9 @@ pub struct Launch {
     pub(crate) bench: Option<crate::bench::Bench>,
     /// `--bench-export PATH`: export during the bench run.
     pub bench_export: Option<std::path::PathBuf>,
+    /// `--bench-captions MODEL`: start auto captions when the bench starts
+    /// (left running at close: the exit-crash check of W7).
+    pub bench_captions: Option<std::path::PathBuf>,
     /// `--bench-autosave`: autosave every second during the bench.
     pub bench_autosave: bool,
     pub(crate) bench_last_autosave: Option<Instant>,

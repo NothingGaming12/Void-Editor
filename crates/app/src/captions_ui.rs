@@ -117,6 +117,22 @@ impl CaptionsDialog {
         self.job = None;
     }
 
+    /// `--bench-captions`: caption the first audio track with clips with
+    /// `model`, on the GPU when there is one. False when there is no such track.
+    pub(crate) fn start_bench(&mut self, project: &Project, model: std::path::PathBuf) -> bool {
+        let Some(track) = project.tracks_of(TrackKind::Audio).find(|t| !t.clips.is_empty()).map(|t| t.id) else {
+            return false;
+        };
+        self.job = Some(CaptionJob::start(Request {
+            project: std::sync::Arc::new(project.clone()),
+            scope: Scope { track, clips: None, range: None },
+            model,
+            language: "en".into(),
+            prefer_gpu: true,
+        }));
+        true
+    }
+
     pub(crate) fn refresh_models(&mut self) {
         self.installed = Model::ALL.iter().map(|m| (*m, m.installed())).collect();
     }

@@ -541,6 +541,10 @@ impl EditorApp {
 
     pub fn open_path(&mut self, path: &Path) {
         let started = Instant::now();
+        // A relative path (from the command line) would resolve media to
+        // relative paths that depend on the working folder.
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = absolute.as_path();
         match file::load_notes(path) {
             Ok((f, notes)) => {
                 self.session.discard_autosave();
@@ -561,7 +565,7 @@ impl EditorApp {
     /// Replace the current project with `f` (opened, restored or new). Starts
     /// a clean undo history.
     pub fn load_file(&mut self, mut f: ProjectFile, path: Option<PathBuf>, restored: bool) {
-        let (issues, paths_changed) = resolve_media(&mut f, path.as_deref());
+        let (issues, unsaved) = open_state(&mut f, path.as_deref(), restored);
         self.reset_media();
         self.project = f.project;
         // A fresh history: an open field edit of the old project is dropped
@@ -587,7 +591,7 @@ impl EditorApp {
         }
         self.player.pause();
         self.player.seek(f.view.playhead);
-        if !restored && !paths_changed {
+        if !unsaved {
             self.session.mark_saved();
         }
         if let Some(p) = path.as_deref().filter(|_| !restored) {
@@ -691,6 +695,17 @@ impl EditorApp {
 }
 
 /// What to add to the status line after a file needed repairs ("" when it didn't).
+/// Find `f`'s media and LUTs for opening it from `path`. Returns the missing
+/// media and whether the opened project starts out unsaved: only a restored
+/// autosave, or media / LUTs found at a different place than the file says
+/// (saving records the new place). Nothing else about opening a project is a
+/// change: a new spelling of the same file (a relative or symlinked project
+/// path) is not.
+pub(crate) fn open_state(f: &mut ProjectFile, path: Option<&Path>, restored: bool) -> (Vec<MediaIssue>, bool) {
+    let (issues, paths_changed) = resolve_media(f, path);
+    (issues, restored || paths_changed)
+}
+
 fn repair_summary(notes: &[String]) -> String {
     if notes.is_empty() {
         return String::new();
@@ -1141,7 +1156,100 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::elide_middle;
+    use super::{Session, elide_middle, open_state};
+    use crate::history::History;
+    use std::path::{Path, PathBuf};
+    use void_core::file::{self, ProjectFile};
+    use void_core::{Fingerprint, Project, Rational, Source, Time};
+
+    /// What `EditorApp::load_file` does to the history and the unsaved
+    /// state: a fresh history, one commit, then saved unless `open_state`
+    /// says otherwise.
+    fn open(f: &mut ProjectFile, path: Option<&Path>) -> (Session, History) {
+        let mut session = Session::new();
+        let history = History::default();
+        let (_, unsaved) = open_state(f, path, false);
+        session.touch();
+        if !unsaved {
+            session.mark_saved();
+        }
+        (session, history)
+    }
+
+    fn assert_clean(name: &str, session: &Session, history: &History) {
+        assert!(!session.dirty(), "{name}: opened as unsaved");
+        assert_eq!(history.position(), 0, "{name}: undo steps after opening");
+        assert!(history.steps().is_empty(), "{name}: {:?}", history.steps());
+    }
+
+    /// A generated sample: media and a LUT next to the project, with paths
+    /// spelled another way than the opened project's folder (as `void-bench`
+    /// wrote them, relative to the folder it ran in, or through `..`).
+    fn generated_sample(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let media = dir.join("clip.mp4");
+        std::fs::write(&media, vec![7u8; 4096]).unwrap();
+        let cube = dir.join("look.cube");
+        std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+        let other = |name: &str| dir.join("sub").join("..").join(name);
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        let id = p.add_source(Source {
+            id: 0,
+            path: other("clip.mp4"),
+            name: "clip.mp4".into(),
+            duration: Time::from_seconds(10.0),
+            video: None,
+            audio: vec![],
+            fingerprint: Fingerprint::of(&media).ok(),
+        });
+        p.append_source(id);
+        p.add_lut("look", other("look.cube"), Fingerprint::of(&cube).ok());
+        let path = dir.join("edit.void");
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes()).unwrap();
+        path
+    }
+
+    #[test]
+    fn opening_a_project_leaves_it_saved_with_no_undo_steps() {
+        // A new project.
+        let mut f = ProjectFile::new(Project::new(Rational::new(60, 1), 1920, 1080));
+        let (s, h) = open(&mut f, None);
+        assert_clean("new", &s, &h);
+        // Old fixtures (their media is offline: missing is not a change).
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures");
+        for v in [1, 10, 19] {
+            let path = fixtures.join(format!("v{v}.void"));
+            let mut f = file::load(&path).unwrap();
+            let (s, h) = open(&mut f, Some(&path));
+            assert_clean(&format!("v{v}"), &s, &h);
+        }
+        // A generated sample, opened through the plain path and through
+        // other spellings of its folder.
+        let dir = std::env::temp_dir().join(format!("void-open-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = generated_sample(&dir);
+        for opened in [path.clone(), dir.join("sub").join("..").join("edit.void"), file::canonical(&path).unwrap()] {
+            let mut f = file::load(&opened).unwrap();
+            let (s, h) = open(&mut f, Some(&opened));
+            assert_clean(&opened.display().to_string(), &s, &h);
+            assert!(f.project.sources.iter().all(|s| s.path.is_file()));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edits_and_restored_autosaves_are_unsaved() {
+        let mut f = ProjectFile::new(Project::new(Rational::new(60, 1), 1920, 1080));
+        let (mut s, _) = open(&mut f, None);
+        s.touch(); // an edit's commit
+        assert!(s.dirty());
+        s.mark_saved();
+        assert!(!s.dirty());
+        let (_, unsaved) = open_state(&mut f, None, true);
+        assert!(unsaved, "a restored autosave is unsaved work");
+    }
 
     #[test]
     fn long_paths_lose_their_middle_and_keep_both_ends() {

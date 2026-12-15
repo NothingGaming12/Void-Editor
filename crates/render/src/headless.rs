@@ -4,13 +4,34 @@ use crate::OUTPUT_FORMAT;
 
 /// Create a wgpu device with no surface. `None` if no adapter is available.
 pub fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    #[allow(unused_mut)] // changed on Windows only
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    #[cfg(windows)]
+    {
+        desc.backends = windows_backends();
+    }
+    let instance = wgpu::Instance::new(desc);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))
     .ok()?;
     pollster::block_on(adapter.request_device(&Default::default())).ok()
+}
+
+/// The wgpu backends of [`headless_device`] (export, tests) on Windows:
+/// Vulkan and DX12 (`WGPU_BACKEND` overrides, as before).
+///
+/// wgpu's default also starts the OpenGL backend, which loads the GPU's
+/// OpenGL driver into the process only to list one more adapter that is never
+/// chosen (Vulkan or DX12 always wins). One driver fewer to tear down at exit:
+/// a hardening against the rare 0xc0000409 exit aborts seen in test
+/// processes, whose cause is not proven (W7 in docs/windows-port.md). The
+/// editor's window keeps eframe's backends (see `main.rs`). Linux keeps
+/// wgpu's default, unchanged.
+#[cfg(windows)]
+pub fn windows_backends() -> wgpu::Backends {
+    wgpu::Backends::from_env().unwrap_or(wgpu::Backends::VULKAN | wgpu::Backends::DX12)
 }
 
 /// What egui will put on screen for raw RGBA bytes read back from the output
