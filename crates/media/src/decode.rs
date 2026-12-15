@@ -98,7 +98,7 @@ impl VideoDecoder {
                 (HwAccel::Software, None)
             }
         };
-        let (device, accel) = match accel {
+        let (mut device, mut accel) = match accel {
             HwAccel::Software => (None, HwAccel::Software),
             hw => match HwDevice::create(hw) {
                 Ok(dev) => (Some(dev), hw),
@@ -126,7 +126,16 @@ impl VideoDecoder {
         }
 
         let decoder = match hw_codec {
-            Some(c) if device.is_some() => ctx.decoder().open_as(c)?.video()?,
+            Some(c) if device.is_some() => match ctx.decoder().open_as(c).and_then(|d| d.video()) {
+                Ok(d) => d,
+                // The hardware decoder refused to open (driver, profile):
+                // decode in software from the start, like a missing device.
+                Err(e) => {
+                    log::info!("{}: {} decoder didn't open ({e}); decoding in software", path.display(), c.name());
+                    (device, accel) = (None, HwAccel::Software);
+                    software_decoder(&stream, threads)?
+                }
+            },
             _ => ctx.decoder().video()?,
         };
         Ok(Self {
@@ -161,6 +170,33 @@ impl VideoDecoder {
         self.accel
     }
 
+    /// The FFmpeg decoder that really runs, with how: "VAAPI av1",
+    /// "software h264", "software libdav1d". Shown as the playback source and
+    /// in `void-bench decode-compare`.
+    pub fn decoder_label(&self) -> String {
+        // SAFETY: the decoder context is open; `codec` points into FFmpeg's
+        // static registry (or is null).
+        let codec = unsafe { (*self.decoder.as_ptr()).codec };
+        let name = if codec.is_null() {
+            "?".to_string()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr((*codec).name) }.to_string_lossy().into_owned()
+        };
+        let how = match self.accel {
+            HwAccel::Software => "software",
+            hw => crate::backend::Backend::of_accel(hw).label(),
+        };
+        format!("{how} {name}")
+    }
+
+    /// Whether the stricter hardware rules of [`HwAccel::strict`] apply:
+    /// D3D11VA, and FFmpeg's own AV1 decoder on any hardware device (it has
+    /// no software path of its own, so its frames must match libdav1d's the
+    /// same way). VAAPI and NVDEC H.264 / HEVC keep their behaviour.
+    fn strict(&self) -> bool {
+        self.accel != HwAccel::Software && (self.accel.strict() || self.hw_codec.is_some())
+    }
+
     pub fn time_base(&self) -> Rational {
         self.time_base
     }
@@ -189,7 +225,7 @@ impl VideoDecoder {
                 // Failing before its first frame means the hardware can't
                 // decode this stream (D3D11VA rejects a profile when the
                 // decoder starts): expected, so logged without a notice.
-                let quiet = self.accel.strict() && self.hw_frames == 0;
+                let quiet = self.strict() && self.hw_frames == 0;
                 self.fail_over_inner(&e, resume, !quiet)?;
                 self.next_frame_inner()
             }
@@ -197,7 +233,7 @@ impl VideoDecoder {
             // stream unsupported (profile, bit depth, size) and decodes it in
             // software inside the hardware decoder, on one thread. Reopen in
             // software with every thread, from this frame on.
-            Ok(Some(f)) if !f.is_hw && self.accel.strict() => {
+            Ok(Some(f)) if !f.is_hw && self.strict() => {
                 let err = anyhow::anyhow!("the GPU can't decode this stream (FFmpeg fell back to software)");
                 // Resume at this very frame: frames before it were returned.
                 self.fail_over_inner(&err, Some(f.pts), false)?;
@@ -282,7 +318,7 @@ impl VideoDecoder {
         if ret < 0 {
             bail!("seek to {time} failed: {}", ffmpeg_next::Error::from(ret));
         }
-        if self.sent_eof && self.accel.strict() {
+        if self.sent_eof && self.strict() {
             // A drained hardware decoder isn't reliably reset by a flush.
             self.decoder = self.reopen_hw()?;
         } else {
@@ -318,14 +354,7 @@ impl VideoDecoder {
             log::info!("{label} can't decode {name} ({err:#}); decoding in software");
         }
         let stream = self.input.stream(self.stream_index).context("no video stream")?;
-        let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
-        // SAFETY: fresh context owned here.
-        unsafe {
-            let raw = ctx.as_mut_ptr();
-            (*raw).thread_count = self.threads;
-            (*raw).thread_type = sys::FF_THREAD_FRAME | sys::FF_THREAD_SLICE;
-        }
-        self.decoder = ctx.decoder().video()?;
+        self.decoder = software_decoder(&stream, self.threads)?;
         #[cfg(test)]
         {
             self.fail_after = None;
@@ -559,7 +588,7 @@ impl VideoDecoder {
         }
         // D3D11VA's 10-bit frames: unpacked exactly to the planar layout the
         // software decoder gives, so both take the same conversion below.
-        let unpacked = (self.accel.strict() && f.format() == format::Pixel::P010LE).then(|| p010_to_planar(f));
+        let unpacked = (self.strict() && f.format() == format::Pixel::P010LE).then(|| p010_to_planar(f));
         // Fallback: convert anything else on the CPU: RGB, palette and alpha
         // formats (images) to RGBA, which keeps transparency; other YUV
         // (P010, 4:2:2, ...) to YUV420P.
@@ -630,12 +659,14 @@ impl VideoDecoder {
 /// FFmpeg's default decoder, `Ok(Some(..))` for a specific one, `Err(why)`
 /// when `accel` can't decode it here (then the file opens in software).
 ///
-/// Only D3D11VA is checked (VAAPI and NVDEC keep their behaviour): the codec
-/// must be one the detection found working on this GPU, and FFmpeg's decoder
-/// must support the device. AV1 uses FFmpeg's own `av1` decoder, which is
-/// the one with hardware acceleration (the default, libdav1d, is CPU-only).
+/// Checked on D3D11VA for every codec, and on VAAPI for AV1 only (VAAPI
+/// H.264 / HEVC and NVDEC keep their behaviour): the codec must be one the
+/// detection found working on this GPU, and FFmpeg's decoder must support
+/// the device. AV1 uses FFmpeg's own `av1` decoder, which is the one with
+/// hardware acceleration (the default, libdav1d, is CPU-only, and FFmpeg
+/// picks it even with a hardware device).
 fn hw_decoder_for(accel: HwAccel, codec: codec::Id) -> std::result::Result<Option<ffmpeg_next::Codec>, String> {
-    if !accel.strict() {
+    if !checks_hw_decoder(accel, codec) {
         return Ok(None);
     }
     let backend = crate::backend::Backend::of_accel(accel);
@@ -657,6 +688,25 @@ fn hw_decoder_for(accel: HwAccel, codec: codec::Id) -> std::result::Result<Optio
         return Err(format!("FFmpeg can't decode {codec:?} with {}", backend.label()));
     }
     Ok((codec == codec::Id::AV1).then_some(dec))
+}
+
+/// Whether [`hw_decoder_for`] decides the decoder for `codec` on `accel`.
+fn checks_hw_decoder(accel: HwAccel, codec: codec::Id) -> bool {
+    accel.strict()
+        || (codec == codec::Id::AV1 && crate::backend::Backend::of_accel(accel) == crate::backend::Backend::Vaapi)
+}
+
+/// FFmpeg's default (software) decoder for `stream`, frame and slice
+/// threaded with `threads` (0 = one per core).
+fn software_decoder(stream: &ffmpeg_next::format::stream::Stream, threads: i32) -> Result<decoder::Video> {
+    let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
+    // SAFETY: fresh context owned here.
+    unsafe {
+        let raw = ctx.as_mut_ptr();
+        (*raw).thread_count = threads;
+        (*raw).thread_type = sys::FF_THREAD_FRAME | sys::FF_THREAD_SLICE;
+    }
+    Ok(ctx.decoder().video()?)
 }
 
 /// P010 (10 bits in the high bits of 16, chroma interleaved) to planar

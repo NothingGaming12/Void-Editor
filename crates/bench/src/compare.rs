@@ -88,11 +88,12 @@ pub fn run(file: &Path, seconds: f64, count: usize) -> Result<()> {
     let mut hw = VideoDecoder::open(file, hw_accel)?;
     let mut sw = VideoDecoder::open(file, HwAccel::Software)?;
     println!(
-        "  {}x{} @ {} fps; hardware decoder: {:?} (asked for {hw_accel:?})",
+        "  {}x{} @ {} fps; hardware side: {} (asked for {hw_accel:?}); software side: {}",
         sw.width(),
         sw.height(),
         sw.frame_rate(),
-        hw.accel()
+        hw.decoder_label(),
+        sw.decoder_label()
     );
     if hw.accel() == HwAccel::Software {
         println!("  (the hardware decoder isn't used for this file: both sides decode in software)");
