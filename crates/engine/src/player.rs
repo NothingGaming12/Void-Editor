@@ -62,7 +62,8 @@ pub struct PlayerStats {
     pub decoder_switches: u64,
     /// Times playback fell behind and skipped ahead to stay in sync.
     pub catchups: u64,
-    /// What playback decodes for the current clip and why ("original (hardware decode)", "proxy (heavy source)").
+    /// What playback decodes for the current clip, with which FFmpeg decoder, and why
+    /// ("original (hardware decode: VAAPI h264)", "proxy (heavy source)").
     pub playback_source: String,
     /// Mixer CPU use: share of one core spent rendering audio (%).
     pub mixer_cpu_pct: f64,
@@ -1065,6 +1066,27 @@ impl Player {
     /// Timeline time of the picture on screen (the top layer that has shown one).
     pub fn shown_time(&self) -> Option<Time> {
         self.lanes.iter().rev().find_map(|l| l.current.as_ref().map(|s| s.time))
+    }
+
+    /// Paused: whether every video layer with a clip under the playhead
+    /// shows the exact frame for it (stamped with the playhead's own time,
+    /// not a nearby scrub preview, and not a proxy frame), so the picture
+    /// won't change again until the playhead moves. Tests wait for this
+    /// rather than for a quiet spell, which a busy machine can outlast.
+    pub fn settled(&self) -> bool {
+        if self.playing {
+            return false;
+        }
+        let t = self.position();
+        self.lanes.iter().all(|l| {
+            let needed = match self.resolved.get(&l.track) {
+                Some(lanes) => crate::transitions::clip_at(&lanes[l.sub], t).is_some(),
+                None => {
+                    l.sub == 0 && self.project.track(l.track).and_then(|tr| tr.clip_at(t)).is_some_and(|c| !c.is_text())
+                }
+            };
+            !needed || l.current.as_ref().is_some_and(|s| s.time == t && s.frame.as_ref().is_some_and(|f| !f.proxy))
+        })
     }
 
     /// True once anything has been shown (always, with no video tracks: black).

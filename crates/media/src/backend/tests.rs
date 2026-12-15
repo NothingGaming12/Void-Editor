@@ -574,6 +574,68 @@ fn a_decoder_failing_mid_file_continues_in_software_with_no_frame_lost_or_repeat
     let _ = std::fs::remove_file(clip);
 }
 
+/// VAAPI AV1 (8- and 10-bit) runs on FFmpeg's own `av1` decoder with
+/// hardware frames, not libdav1d, and its frames equal libdav1d's exactly.
+/// Skips without a VAAPI AV1 decoder or an AV1 encoder in `ffmpeg`.
+#[test]
+#[cfg(target_os = "linux")]
+fn vaapi_av1_uses_the_hardware_decoder_and_matches_software() {
+    let _g = global();
+    match crate::backend::detect::probe_decode_codecs(HwAccel::Vaapi) {
+        Ok(c) if c.contains(&DecodeCodec::Av1) => {}
+        r => {
+            eprintln!("skipped: no VAAPI AV1 decoding here ({r:?})");
+            return;
+        }
+    }
+    set_detection(None);
+    let _ = take_notices();
+    let svt = |pix: &'static str| ["-c:v", "libsvtav1", "-preset", "12", "-g", "30", "-pix_fmt", pix];
+    let Some(av1) = clip_with("av1", "640x360", &svt("yuv420p")) else {
+        eprintln!("skipped: no ffmpeg with libsvtav1");
+        return;
+    };
+    let dec = crate::VideoDecoder::open(&av1, HwAccel::Vaapi).unwrap();
+    assert_eq!(dec.decoder_label(), "VAAPI av1");
+    drop(dec);
+    assert_eq!(assert_matches_software(&av1, HwAccel::Vaapi), HwAccel::Vaapi);
+    assert_eq!(crate::VideoDecoder::open(&av1, HwAccel::Software).unwrap().decoder_label(), "software libdav1d");
+    if let Some(av1_10) = clip_with("av1-10", "640x360", &svt("yuv420p10le")) {
+        assert_eq!(assert_matches_software(&av1_10, HwAccel::Vaapi), HwAccel::Vaapi);
+        let _ = std::fs::remove_file(av1_10);
+    }
+    assert!(take_notices().is_empty(), "no failures to report");
+    // H.264 on VAAPI is unchanged: FFmpeg's default decoder, as before.
+    if let Some(h264) = clip_with("vaapi-h264", "320x180", &["-c:v", "libx264", "-pix_fmt", "yuv420p"]) {
+        let dec = crate::VideoDecoder::open(&h264, HwAccel::Vaapi).unwrap();
+        assert_eq!(dec.decoder_label(), "VAAPI h264");
+        let _ = std::fs::remove_file(h264);
+    }
+    let _ = std::fs::remove_file(av1);
+}
+
+/// An AV1 stream VAAPI can't decode (4:4:4, the High profile) reopens on
+/// libdav1d before its first frame, quietly, with every frame intact.
+#[test]
+#[cfg(target_os = "linux")]
+fn vaapi_av1_it_cannot_decode_falls_back_to_libdav1d_quietly() {
+    let _g = global();
+    if probe_decode(HwAccel::Vaapi).is_err() {
+        eprintln!("skipped: no VAAPI here");
+        return;
+    }
+    set_detection(None);
+    let _ = take_notices();
+    let args = ["-c:v", "libaom-av1", "-cpu-used", "8", "-row-mt", "1", "-pix_fmt", "yuv444p"];
+    let Some(clip) = clip_with("av1-444", "320x180", &args) else {
+        eprintln!("skipped: no ffmpeg with libaom-av1");
+        return;
+    };
+    assert_eq!(assert_matches_software(&clip, HwAccel::Vaapi), HwAccel::Software);
+    assert!(take_notices().is_empty(), "an unsupported stream is not a failure");
+    let _ = std::fs::remove_file(clip);
+}
+
 /// The real probes on this machine: VAAPI where there is a render node.
 #[test]
 #[cfg(target_os = "linux")]
@@ -771,7 +833,7 @@ fn the_windows_selection_follows_choice_and_detection() {
 }
 
 /// Unpacked Y, U, V of a 4:2:0 frame, NV12 or planar.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn yuv(f: &crate::VideoFrame) -> [Vec<u8>; 3] {
     let (w, h) = (f.width as usize, f.height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -793,9 +855,9 @@ fn yuv(f: &crate::VideoFrame) -> [Vec<u8>; 3] {
 
 /// A short clip made by the `ffmpeg` program with `args` (encoder and pixel
 /// format), or `None` when that fails (no ffmpeg, or no such encoder).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn clip_with(name: &str, size: &str, args: &[&str]) -> Option<std::path::PathBuf> {
-    let path = std::env::temp_dir().join(format!("void-d3d11va-{}-{name}.mp4", std::process::id()));
+    let path = std::env::temp_dir().join(format!("void-hwdec-{}-{name}.mkv", std::process::id()));
     let ok = std::process::Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
         .arg(format!("testsrc2=s={size}:r=30:d=3"))
@@ -818,12 +880,12 @@ fn d3d11va_here() -> bool {
     }
 }
 
-/// Every frame of `clip` through D3D11VA equals software's: same count,
+/// Every frame of `clip` through `accel` equals software's: same count,
 /// same timestamps, same samples, same colour; seeks too, including after
 /// the end of the stream. Returns the decoder's final accel.
-#[cfg(windows)]
-fn assert_matches_software(clip: &std::path::Path) -> HwAccel {
-    let mut hw = crate::VideoDecoder::open(clip, HwAccel::D3d11va).unwrap();
+#[cfg(any(windows, target_os = "linux"))]
+fn assert_matches_software(clip: &std::path::Path, accel: HwAccel) -> HwAccel {
+    let mut hw = crate::VideoDecoder::open(clip, accel).unwrap();
     let mut sw = crate::VideoDecoder::open(clip, HwAccel::Software).unwrap();
     let mut n = 0;
     loop {
@@ -866,7 +928,7 @@ fn d3d11va_frames_equal_software_frames() {
         eprintln!("skipped: no ffmpeg with libx264");
         return;
     };
-    assert_eq!(assert_matches_software(&h264), HwAccel::D3d11va);
+    assert_eq!(assert_matches_software(&h264, HwAccel::D3d11va), HwAccel::D3d11va);
     // 10-bit HEVC (P010 from the GPU, yuv420p10 from software).
     if let Some(hevc10) = clip_with(
         "hevc10",
@@ -874,7 +936,7 @@ fn d3d11va_frames_equal_software_frames() {
         &["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error"],
     ) {
         if crate::backend::detect::probe_decode_codecs(HwAccel::D3d11va).is_ok_and(|c| c.contains(&DecodeCodec::Hevc)) {
-            let accel = assert_matches_software(&hevc10);
+            let accel = assert_matches_software(&hevc10, HwAccel::D3d11va);
             eprintln!("10-bit HEVC decoded with {accel:?}");
         }
         let _ = std::fs::remove_file(hevc10);

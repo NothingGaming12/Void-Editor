@@ -5,6 +5,11 @@
 //! Skipped (with a message) unless `espeak-ng` is installed and a model is on
 //! disk: `$VOID_WHISPER_MODEL`, else any model in the models folder
 //! (`void-bench captions-model tiny` fetches the smallest).
+//!
+//! The tests run in parallel on purpose: two of them load a model on the GPU
+//! at the same time, which segfaulted in ggml's Vulkan device set-up until
+//! `Transcriber::load` created contexts one at a time (about 4 runs in 10
+//! crashed before; keep them parallel so that stays covered).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

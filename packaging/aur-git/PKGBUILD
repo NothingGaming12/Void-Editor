@@ -48,6 +48,10 @@ pkgver() {
 _build_env() {
   export GGML_NATIVE=OFF GGML_SSE42=ON GGML_AVX=ON GGML_AVX2=ON GGML_BMI2=ON GGML_FMA=ON GGML_F16C=ON
   export CARGO_TARGET_DIR=target
+  # whisper.cpp's Vulkan shaders include rte.glsl twice, which SPIRV-Tools 2026.5
+  # rejects (the link then fails). This CMake file adds the include guard; the
+  # repository's .cargo/config.toml sets the same, this makes it explicit.
+  export CMAKE_PROJECT_ggml_INCLUDE="$PWD/packaging/whisper/ggml-vulkan-shaders.cmake"
   # Keep build-directory paths (assert messages, panic locations) out of the binary.
   export CFLAGS+=" -ffile-prefix-map=$srcdir=." CXXFLAGS+=" -ffile-prefix-map=$srcdir=."
   export RUSTFLAGS+=" --remap-path-prefix=$srcdir=."

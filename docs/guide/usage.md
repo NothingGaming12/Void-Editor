@@ -1,7 +1,8 @@
 # Usage
 
-- **Tool bar (under the timeline):** split and delete; transitions, zoom and blur; text, text to speech, captions, remove silence and bleep (hover a button for its shortcut); transport; snapping, smart guides, proxies and scrub audio.
-- **Media list (left):** imported files. Drag one onto the timeline, or double-click it to append.
+- **Title bar (top):** the File, Edit, View and Help menus, the project name (with `•` while there are unsaved changes), **Export** and the window buttons. Preferences > Appearance > Title bar switches to your system's title bar instead (best on tiling window managers).
+- **Tool bar (between the preview and the timeline):** split, delete and ripple delete; transition, zoom, blur and shake; text, shape, text to speech, captions, remove silence and bleep (hover a button for its shortcut); transport and the time; on the right, snapping, smart guides, proxies, scrub audio and fitting the timeline.
+- **Media list (left):** imported files, with **Import** and a **Media | Sounds** tab strip. Drag one onto the timeline, or double-click it to append. Files dropped on the window are imported (a `.void` file opens).
 - **Timeline (bottom):**
   - Drag on the ruler or empty space to scrub. Drag clips to move them, and drag clip edges to trim. Hold Ctrl while trimming for a ripple trim; hold Alt to move a clip without its linked audio.
   - **Zoom and blur lanes:** Shift-click blocks, or drag a box from empty lane space, to select several (for example a blur in each sub-lane). Dragging one moves them all; dragging an edge resizes them all by the same amount, stopping where the first would hit a neighbour.

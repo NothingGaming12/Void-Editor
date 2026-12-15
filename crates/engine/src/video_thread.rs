@@ -429,13 +429,19 @@ impl Worker {
             };
             return format!("proxy ({why})");
         }
-        let accel = self.decoders.get(&media.key).map(|d| d.dec.accel()).unwrap_or(self.accel);
+        let dec = self.decoders.get(&media.key).map(|d| &d.dec);
+        let accel = dec.map(|d| d.accel()).unwrap_or(self.accel);
+        let how = if accel == HwAccel::Software { "software decode" } else { "hardware decode" };
+        // The decoder that really runs ("VAAPI av1", "software libdav1d").
+        let how = match dec {
+            Some(d) => format!("{how}: {}", d.decoder_label()),
+            None => how.to_string(),
+        };
         if crate::reverse::is_synthetic(source.id) {
-            let how = if accel == HwAccel::Software { "software" } else { "hardware" };
-            return format!("reversed render ({how} decode)");
+            return format!("reversed render ({how})");
         }
         let note = if self.proxies.contains_key(&source.id) || !self.use_proxies { "" } else { ", no proxy yet" };
-        format!("original ({}{note})", if accel == HwAccel::Software { "software decode" } else { "hardware decode" })
+        format!("original ({how}{note})")
     }
 
     /// Send a frame, waiting for room but giving up if a command arrives.

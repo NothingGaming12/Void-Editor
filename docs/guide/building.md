@@ -12,6 +12,7 @@ sudo pacman -S --needed rust clang pkgconf ffmpeg rubberband libva mesa vulkan-r
 - `libva` and `mesa` provide VAAPI decoding (AMD/Intel). Use `libva-mesa-driver` or your distro's equivalent if VAAPI isn't available.
 - `vulkan-radeon` is the Vulkan driver for AMD. Use `vulkan-intel` or the NVIDIA driver on other GPUs.
 - `cmake`, `vulkan-headers`, `shaderc` (for `glslc`), `spirv-headers` and `glslang` build whisper.cpp (auto captions) with its Vulkan backend, so transcription runs on the GPU. Without a usable Vulkan device it runs on the processor. `curl` downloads models when you ask for one.
+  Any shaderc works, including 2026.5 and newer: whisper.cpp's shaders include one file twice, which newer SPIRV-Tools refuse, so the build adds the missing include guard itself (`packaging/whisper/ggml-vulkan-shaders.cmake`, switched on by the repository's `.cargo/config.toml`). Run Cargo from inside the checkout so that file is picked up.
 - `espeak-ng` is optional, for text to speech.
 - `alsa-lib` is for audio output. PipeWire users should also have `pipewire-alsa`.
 

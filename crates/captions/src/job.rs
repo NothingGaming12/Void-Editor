@@ -228,7 +228,11 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
     progress.lock().total_seconds = total;
     let layout = Layout::for_canvas(project.width, project.height);
 
+    // A job cancelled before it got here never loads the model (a load can't
+    // be interrupted, and it would hold up the next job's).
+    check(cancel)?;
     let transcriber = Transcriber::load(&req.model, req.prefer_gpu)?;
+    check(cancel)?;
     {
         let mut g = progress.lock();
         g.gpu = Some(transcriber.gpu);

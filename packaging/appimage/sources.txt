@@ -9,6 +9,9 @@
 # glslang and SPIRV revisions its DEPS file names. SPIRV-Tools 2026.5 rejects
 # whisper.cpp's set_rows shaders ("RoundingModeRTE ... multiple times"), and the
 # only sign of it is undefined *_rte_data symbols when the editor is linked.
+# packaging/whisper/ggml-vulkan-shaders.cmake now fixes those shaders for every
+# build, so the pin is belt and braces; it can move once a release has been built
+# with a newer shaderc.
 ffmpeg 9.1 GPL-3.0-or-later bundled 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
 x264 b35605ace3dd GPL-2.0-or-later bundled 6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224 https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2
 x265 4.2 GPL-2.0-or-later bundled 40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210 https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz
