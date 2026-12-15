@@ -39,3 +39,29 @@ No model or file-format change. Linux keeps its backend list, command lines, mes
 - **No detection** (tests, benches): AMF is the assumed encoder on Windows and is probed at the export's size, as VAAPI is on Linux.
 - `DETECT_VERSION` is 3 on Windows; the fingerprint adds `amfrt64.dll`'s time.
 - **Tests:** `backend::tests` (selection, arguments, limits, cache; real encodes skip without AMF), `export::verify::tests` (software retry, size check), `engine/tests/hardware_encode.rs` (whole exports per codec and rate mode on the platform's hardware encoder), and `size_fit` / `containers` now use `hardware_encoder_here`.
+
+## AV1 on VAAPI (polish-1)
+
+**Problem.** FFmpeg's default AV1 decoder is libdav1d, CPU only, and it is picked even when a VAAPI device is attached; with the hardware device set and no thread count, it ran on **one thread**, and the playback source still said "hardware decode". `hw_decoder_for` only chose FFmpeg's own `av1` decoder (the one with hwaccel) under `HwAccel::strict()` (D3D11VA).
+
+**Change.** `hw_decoder_for` now also decides for AV1 on VAAPI (`checks_hw_decoder`): the detection must list AV1 for VAAPI, the native `av1` decoder must support the device, else the file opens in software at once. The decoder carries the strict rules when `hw_codec` is set (`VideoDecoder::strict()`): quiet reopen on libdav1d with every thread when the first frame fails (AV1 4:4:4 / High profile: "Function not implemented") or a CPU frame comes back, a fresh decoder after a drain, exact P010 unpacking. If `avcodec_open2` refuses the hardware decoder, the file opens in software instead of failing. **H.264 and HEVC on VAAPI are untouched**: `hw_codec` stays `None` for them, so none of the strict rules apply (VAAPI H.264 export md5 identical to main, below). `VideoDecoder::decoder_label()` ("VAAPI av1", "software libdav1d") is shown in the playback source (`original (hardware decode: VAAPI av1)`) and by `void-bench decode-compare`.
+
+**Results** (RX 9070 XT, RADV/VAAPI, FFmpeg 9.1; clips made locally with `av1_vaapi` 8-bit and 10-bit 1080p60, SVT-AV1 1080p120):
+
+| `void-bench decode-compare --seconds 0 --count 40` | frames | differ | timestamps | seeks / backwards | HW (VAAPI av1) | SW (libdav1d, all threads) |
+|---|---|---|---|---|---|---|
+| av1_vaapi 8-bit 1080p60, 30 s | 1800 | 0 | equal | 40 / 30, 0 differ | 322 fps | 1902 fps |
+| av1_vaapi 10-bit 1080p60, 20 s | 1200 | 0 | equal | 40 / 30, 0 differ | 187 fps | 735 fps |
+| SVT-AV1 1080p120, 15 s | 1800 | 0 | equal | 40 / 30, 0 differ | 298 fps | 1418 fps |
+
+What playback gets, `void-bench decode --download --seconds 15` (CPU = user + sys seconds):
+
+| | main (libdav1d, 1 thread) | polish-1 (VAAPI av1) |
+|---|---|---|
+| 8-bit 1080p60 | 185 fps, 4.9 s CPU | 403 fps, 0.48 s CPU |
+| 10-bit 1080p60 | 166 fps, 5.5 s CPU | 319 fps, 0.79 s CPU |
+| SVT 1080p120 | 268 fps, 6.8 s CPU | 379 fps, 0.89 s CPU |
+
+`--bench-play 20 --no-proxies` on the 8-bit clip: LATE 0 both; slow decodes 117 (max 63.8 ms) on main, 3 (max 36 ms) now; UI p95 8.40 ms both. Multi-threaded libdav1d has more raw throughput, but it takes every core; the GPU path leaves the CPU free and the existing adaptive policy still moves a source to software when hardware can't keep up.
+
+New tests: `vaapi_av1_uses_the_hardware_decoder_and_matches_software` (8- and 10-bit SVT-AV1, every frame and five seeks equal to software, H.264 still on `VAAPI h264`), `vaapi_av1_it_cannot_decode_falls_back_to_libdav1d_quietly` (libaom 4:4:4; no notice). Both skip without VAAPI AV1 or the encoders.

@@ -2,6 +2,7 @@
 
 Developed and benchmarked on an AMD Ryzen 7 5800X with a Radeon RX 9070 XT (Mesa radeonsi/RADV, VAAPI H.264/HEVC/AV1) under Hyprland/Wayland, with 1080p60 and 1080p120 OBS recordings.
 
+- **AV1 on VAAPI.** AV1 decodes on the GPU through FFmpeg's own `av1` decoder (FFmpeg would otherwise pick libdav1d, which runs on the processor). Frames, timestamps and seeks are identical to libdav1d's (checked frame by frame with `void-bench decode-compare` on 8- and 10-bit VAAPI and SVT-AV1 files). Compared with before, decoding a 1080p60 AV1 file is about twice as fast and uses about a tenth of the CPU. A stream the GPU can't decode (AV1 4:4:4, the High profile) quietly opens in libdav1d with every thread. H.264 and HEVC decode exactly as before.
 - **Decoding.** Hardware decoders have a fixed bitstream throughput, about 170–210 Mbit/s for H.264 on this GPU. Above that, Void Editor falls back to software decoding.
 - **High-bitrate HEVC.** At 1080p120 above ~150 Mbit/s it can't be decoded in real time by either decoder. Such sources are flagged "heavy" in the media list, get their proxy first, and play from it (720p by default) with 0 late frames.
 - **OBS CBR 80 Mbit/s** (H.264, 1080p120, 1 s keyframes, no B-frames) plays from the original on the hardware decoder with about 2× headroom (232 fps decode against 120 needed).
@@ -19,7 +20,7 @@ On Windows, videos decode on the GPU through **D3D11VA** (Direct3D 11 video acce
 - **Fallback, per file.** A file in another codec (ProRes, images, ...), or one the GPU rejects (H.264 4:4:4, a profile or size it doesn't support), decodes in software with every CPU thread; that is expected and only logged. If the GPU decoder fails in the middle of a file, that file continues in software from the next frame and the status bar says so. Playback and export never stop because of it.
 - **Same pictures as software.** GPU-decoded frames are copied to system memory and are bit-identical to software decoding (checked frame by frame, seeks included, on H.264, HEVC 8- and 10-bit, AV1, VP9, odd sizes and variable frame rate).
 - **Less CPU.** Playing a 1080p120 H.264 original takes about 0.4 CPU cores instead of 2.6 with software decoding, and 4K60 about 0.6 instead of 2.5, with no late frames (measurements in `docs/windows-port.md`, W4 results).
-- **Choosing.** Preferences → Hardware acceleration → Decoding: **Auto** (D3D11VA, then NVIDIA, then software), D3D11VA, NVIDIA (experimental), Software. `--sw` on the command line forces software decoding for one run. The status bar's playback source says "original (hardware decode)" or "(software decode)", and Detected hardware shows "Decoding now".
+- **Choosing.** Preferences → Hardware acceleration → Decoding: **Auto** (D3D11VA, then NVIDIA, then software), D3D11VA, NVIDIA (experimental), Software. `--sw` on the command line forces software decoding for one run. The playback source in the performance overlay (F3) names the decoder that runs, for example "original (hardware decode: D3D11VA h264)" or "(software decode: software hevc)", and Detected hardware shows "Decoding now".
 - **Not yet on Windows:** proxies and reversed clips still decode and encode on the CPU (x264). Exports encode on the GPU, below.
 
 ## Windows: AMD AMF encoding

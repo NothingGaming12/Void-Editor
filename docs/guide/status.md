@@ -1,36 +1,31 @@
 # Status
 
-Early development. It plays, scrubs, cuts and exports footage, and saves projects with autosave and crash recovery.
+Void Editor is at **1.0.0-rc.1**, the first release candidate. Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads are not published yet: build from source, or build the AppImage, AUR package or Windows installer from the repository ([Linux](install-linux.md), [Windows](install-windows.md)).
 
-| Phase | | |
-|---|---|---|
-| 0 | Workspace, FFmpeg/VAAPI decode, benchmarks | done |
-| 1 | GPU playback window, audio-clocked A/V sync, correct colour | done |
-| 2 | Timeline, scrubbing with frame cache, theme, thumbnails | done |
-| 3 | Split, trim, ripple, move, undo/redo, remappable keymap | done |
-| 4 | Background proxies with transparent switching | done |
-| 5 | Audio: multi-track mixing, per-track/clip volume, waveforms, meter | done |
-| 6 | Export (GPU H.264/HEVC); redesigned dialog with Simple/Advanced, audio-only export and a File menu | done (redesign in review) |
-| 7 | Overlays and transforms, clip speed, text, zoom lane, blur and chroma key, crop, transitions, fades from and to black; reverse, text to speech, black box blur, bleep, auto captions (in review) | done (text to speech, black box, bleep, captions in review) |
-| 8 | Project save/load, autosave, crash recovery, relink | done (in review) |
-| 7+ | Small tools: markers and YouTube chapters, freeze frame, frame to PNG, undo history window | in review |
-| 7+ | Sound-effects browser (Sounds tab), audio controls first in the properties panel | in review |
-| 7+ | Remove silence (analyse audio, preview the cuts on the timeline, ripple them out) | in review |
-| 7+ | Text animation presets (In and Out), caption styles with word-by-word highlight (Shorts pop, Karaoke), saved styles | in review |
-| 7+ | Vignette and glow per clip, impact shake blocks on a shake lane; scroll bars no longer cover the panels | in review |
-| 7+ | Speed ramps from presets (slow-mo dip, speed-up, ease in / out, hit-slow) with a curve preview | in review |
-| 7+ | Per-clip colour correction (exposure, contrast, saturation, vibrance, temperature, tint, highlights, shadows), `.cube` 3D LUTs, copy / paste color and a before / after toggle | in review |
-| 7+ | Camera follow: zoom blocks whose focus moves, recorded live with the mouse (at 100, 50 or 25 % speed) or as a start-to-end glide, with smoothing, nudge and movement scale; no keyframes | in review |
-| 7+ | Fit with blurred background: a clip fitted inside the frame over a blurred, enlarged copy of itself (a 16:9 clip in a 9:16 project), per clip, and as the bars of a Shorts "fit" export and of the dual-export vertical version | in review |
-| 6+ | Render queue (background exports that survive edits and restarts) and a second 9:16 / 16:9 export in one click | in review |
-| 9 | Preferences window (Ctrl+,): every setting in one searchable window with sections, Reset per setting and Reset all, cache sizes and Clear buttons, accent colour, interface scale, text size, compact mode, About | in review |
-| 9 | Smart guides on the preview (snap to centre, edges, safe margin, thirds and other layers) and keyboard presets (Premiere, Resolve, Kdenlive, Shotcut, CapCut, Final Cut style) with a first-run chooser | in review |
-| 7+ | Shapes and callouts: rectangle, rounded rectangle, ellipse, line, arrow and a spotlight highlight box drawn over the video, with fill, outline, shadow, In/Out animations (fade, pop, slide, wipe draw) and saved styles; edited directly on the preview | in review |
-| 6+ | Fit under a size limit: Discord 10 MB, 25 MB, 50 MB, 500 MB or a custom size; the export picks its bitrate, audio bitrate, frame rate and resolution to fit, checks the real file and re-encodes smaller if needed | in review |
-| 9 | Hardware backends: one layer for VAAPI, NVIDIA (experimental: NVDEC decode, NVENC encode) and software, detected at start-up and cached, with Auto / VAAPI / NVIDIA / Software choices for decoding and encoding, fallbacks, and AV1 export | in review |
-| 9 | First-run welcome tour, daily update check (opt-out), Help > Report a bug and local crash reports; nothing is ever sent automatically except the update check (see [Privacy](privacy.md)) | in review |
-| 9 | Polish: UI redesign (new fonts, icons, menus, tool bar, status bar, restyled panels, timeline and dialogs), then a second round (crisp text and pixel-aligned icons, multi-block editing in the zoom and blur lanes, longer bleeps, make tools in the tool bar, Export dialog sizing); Windows port | UI rounds in review; Windows port planned |
-| 9 | Windows hardware decoding: D3D11VA (any GPU vendor) for H.264, HEVC (8- and 10-bit), AV1 and VP9, detected per codec, with software fallback per file; frames identical to software decoding ([hardware notes](hardware.md#windows-d3d11va-decoding)) | in review |
-| 9 | Windows hardware encoding: exports through AMD AMF in H.264, HEVC and AV1, with software fallback ([hardware notes](hardware.md#windows-amd-amf-encoding)) | in review |
-| 9 | Linux packaging: AppImage (`scripts/build-appimage.sh`) and AUR packages `void-editor` and `void-editor-git` ([install](install-linux.md)) | in review |
-| 9 | Windows installer: per user, no administrator rights, `.void` files open with a double click, upgrades in place, and an uninstaller that keeps your data unless told otherwise ([install](install-windows.md)) | in review |
+## Done
+
+| Area | What works |
+|---|---|
+| Playback | GPU rendering, audio as the master clock, frame-accurate seeking, 60 and 120 fps sources with no late frames; automatic background proxies for scrubbing, the original at rest and in playback whenever it keeps up ([Playback](playback.md)) |
+| Hardware decoding | Linux: VAAPI for H.264, HEVC (8- and 10-bit) and AV1. Windows: D3D11VA (AMD, NVIDIA, Intel) for H.264, HEVC, AV1 and VP9. Detected at start-up per codec, with a clean switch to software per file; GPU frames are identical to software decoding. The performance overlay (F3) names the decoder that really runs, such as `VAAPI av1` ([Hardware](hardware.md)) |
+| Hardware encoding | Linux: VAAPI H.264, HEVC and AV1. Windows: AMD AMF H.264, HEVC and AV1. Software (x264, x265, SVT-AV1) as the fallback everywhere. NVIDIA NVDEC / NVENC exist but are experimental and untested on real hardware |
+| Timeline and editing | Multi-track timeline, split, trim, ripple, moves that never overwrite, linked audio, markers and YouTube chapters, freeze frame, undo history window, remappable shortcuts with presets for other editors ([Editing](editing.md)) |
+| Speed and reverse | Per-clip speed with keep-pitch audio, speed ramps from presets, and reversed clips (rendered once in the background, then they play and scrub like any clip) |
+| Overlays and text | Layers, text with animation presets, shapes and callouts, crop, chroma key ([Overlays](overlays-and-text.md)) |
+| Auto captions | Offline whisper.cpp on the GPU (Vulkan) or the processor, with live progress (seconds transcribed and words found), Cancel, caption styles with word-by-word highlight |
+| Effects | Zoom blocks and camera follow, blur, shake, transitions and fades, colour correction and `.cube` LUTs, vignette and glow, fit with a blurred background; no keyframes anywhere ([Effects](effects.md)) |
+| Audio | Mixer with mute and solo, waveforms, sound-effects browser, remove silence, bleep, text to speech ([Audio](audio.md)) |
+| Export | Simple and Advanced dialog, background render queue, a second 9:16 / 16:9 version in one click, fit under a size limit, frame to PNG; always from the originals, decode-checked before it is accepted ([Export](export.md)) |
+| Projects | `.void` project files, autosave, crash recovery, relinking of moved media ([Projects](projects.md)) |
+| Interface | Preferences window, welcome tour, custom title bar with the menus in it (or the system's, for tiling window managers: Preferences > Appearance > Title bar), light on animation with a Reduce animations switch |
+| Privacy | Nothing is sent except the daily update check, which you can turn off; bug and crash reports are built on your computer and never sent by the program ([Privacy](privacy.md)) |
+| Packages | AppImage (portable, glibc 2.28 and newer), AUR `void-editor` and `void-editor-git`, Windows installer (per user, no administrator rights, `.void` files open with a double click) and portable zip |
+
+## Not yet
+
+- Published downloads: the release pipeline builds them, but nothing is uploaded until the first release.
+- Windows: proxies and reversed clips decode and encode on the processor; exports use the GPU.
+- NVIDIA support has never run on a real NVIDIA GPU.
+- macOS is not supported.
+
+The development history, phase by phase, is in [docs/history/](../history/README.md).

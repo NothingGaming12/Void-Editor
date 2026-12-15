@@ -2,6 +2,7 @@
 
 | Page | What is in it |
 |---|---|
+| [Getting started](getting-started.md) | for everyone: install, import, cut, captions, export, where files live, what to do when something breaks |
 | [Overview](overview.md) | what Void Editor is, with screenshots |
 | [Installing on Linux](install-linux.md) | AppImage, AUR packages, source |
 | [Installing on Windows](install-windows.md) | installer and portable zip, the SmartScreen warning, graphics drivers and Vulkan, folders |
@@ -17,5 +18,5 @@
 | [Preferences and configuration](configuration.md) | settings, keymap presets, files on disk |
 | [Privacy](privacy.md) | what is and is not sent |
 | [Hardware](hardware.md) | tested hardware, performance, NVIDIA support |
-| [Status](status.md) | development phases |
+| [Status](status.md) | what is done and what is not yet |
 | [Development and credits](credits.md) | contributing pointers, credits, license |
