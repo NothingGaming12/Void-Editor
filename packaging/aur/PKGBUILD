@@ -5,9 +5,9 @@
 # checksum needs the published tag (docs/RELEASING.md).
 
 pkgname=void-editor
-pkgver=1.0.0rc1
+pkgver=1.0.0
 # The version as tagged: pacman allows no "-" in pkgver (1.0.0-rc.1 is 1.0.0rc1).
-_version=1.0.0-rc.1
+_version=1.0.0
 pkgrel=1
 pkgdesc='Fast, native video editor built for smooth scrubbing and playback'
 arch=('x86_64')
@@ -29,7 +29,8 @@ optdepends=(
 # makepkg's LTO flags make the C and C++ objects unlinkable by Rust.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$_version.tar.gz")
-sha256sums=('de6e78c2dbb82c8268645f4e89ff0b32c608fdfdc1a6a7d4c8c37675f9c2b60e')
+# TODO(release): SKIP is a placeholder. Run `updpkgsums` after the v1.0.0 tag exists (docs/RELEASING.md, step 6).
+sha256sums=('SKIP')
 
 # whisper.cpp picks CPU instructions from the build machine (or none at all
 # under SOURCE_DATE_EPOCH). Fix them at x86-64-v3 instead.

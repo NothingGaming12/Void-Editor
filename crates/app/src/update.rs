@@ -818,6 +818,24 @@ mod tests {
         assert_eq!(n.url, RELEASES_URL, "GitHub's /latest page would not show it");
     }
 
+    #[test]
+    fn rc1_is_offered_1_0_0_and_1_0_0_is_not_offered_rc1() {
+        // An rc.1 install hears of the stable 1.0.0 once it is published.
+        let stable = entry("v1.0.0", false, false);
+        let rc1 = entry("v1.0.0-rc.1", false, true);
+        assert_eq!(offered("1.0.0-rc.1", &[stable.clone(), rc1.clone()]).unwrap(), "v1.0.0");
+        // A 1.0.0 install is never offered rc.1, marked as a pre-release or not, nor an older release.
+        for marked in [true, false] {
+            let rc = Fake::new(ok(&entry("v1.0.0-rc.1", false, marked)));
+            assert_eq!(check(rc.as_ref(), "1.0.0").unwrap(), Found::UpToDate);
+        }
+        assert_eq!(offered("1.0.0-rc.1", std::slice::from_ref(&stable)).unwrap(), "v1.0.0");
+        assert_eq!(check(Fake::new(ok(&stable)).as_ref(), "1.0.0").unwrap(), Found::UpToDate);
+        assert!(
+            notice_for(&Settings { update_latest: "v1.0.0-rc.1".into(), ..Settings::default() }, "1.0.0").is_none()
+        );
+    }
+
     /// The real client, against a port nothing listens on: quiet, no panic.
     #[test]
     fn without_a_network_the_real_client_reports_offline() {

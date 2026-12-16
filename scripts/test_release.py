@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -49,8 +50,10 @@ class Release(unittest.TestCase):
         self.assertIn("\npkgver=2.0.1beta12\n", pkg)
         self.assertIn("\n_version=2.0.1-beta.12\n", pkg)
         # Nothing but the workspace's own crates moved in the lock file.
-        old = release.read("Cargo.lock").replace(release.cargo_version(), "X")
-        new = release.read("Cargo.lock", self.root).replace("2.0.1-beta.12", "X")
+        # (Only the void-* packages: other crates may share the version number.)
+        own = re.compile(r'(name = "void-[a-z]+"\nversion = ")[^"]+"')
+        old = own.sub(r'\1X"', release.read("Cargo.lock"))
+        new = own.sub(r'\1X"', release.read("Cargo.lock", self.root))
         self.assertEqual(old, new)
 
     def test_setting_the_same_version_twice_keeps_one_entry(self):
@@ -73,7 +76,7 @@ class Release(unittest.TestCase):
 
     def test_every_stale_copy_is_reported(self):
         text = release.read("Cargo.toml", self.root)
-        release.write("Cargo.toml", text.replace(release.cargo_version(self.root), "9.9.9"), self.root)
+        release.write("Cargo.toml", text.replace(release.cargo_version(self.root), "9.9.9-rc.1"), self.root)
         errors = "\n".join(release.check(None, self.root)[0])
         for where in ("Cargo.lock, void-editor", "metainfo, newest", "metainfo, release type", "pkgver", "_version", "CHANGELOG"):
             self.assertIn(where, errors)
