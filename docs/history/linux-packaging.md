@@ -78,3 +78,12 @@ Alternatives rejected: a `[patch.crates-io]` copy of whisper-rs-sys (14 MB of ve
 Proof without SPIRV-Tools 2026.5 on the machine (this machine has shaderc 2026.4, spirv-tools 1.4.363): ggml's own `vulkan-shaders-gen` run over every `.comp` with a strict `glslc` wrapper that refuses a preprocessed shader with two `spirv_execution_mode` lines: unpatched sources 26 rejected (18 `set_rows_*_rte`, 8 rope `_rte`), patched 0 rejected, all 2179 shaders compiled. A clean `cargo build --release` links all 18 `set_rows_*_rte_data` symbols.
 
 **When to remove it.** When a whisper-rs-sys update brings a whisper.cpp whose `rte.glsl` has its own guard (llama.cpp upstream), the CMake file stops patching and prints `rte.glsl has its own include guard now` (visible with `cargo build -vv`). Then delete `packaging/whisper/ggml-vulkan-shaders.cmake`, the `[env]` entry in `.cargo/config.toml` (and the file if it is empty), and the `CMAKE_PROJECT_ggml_INCLUDE` export in both PKGBUILDs. The shaderc pin in `packaging/appimage/sources.txt` can go independently.
+
+## Source of the bundled libraries (2026-12-16)
+
+The AppImage already published the source of everything it builds. The Windows packages published only FFmpeg's own source, although the Gyan "full" build compiles about 90 libraries into it. Each release now carries one `src-*` archive per library (`packaging/third-party-sources.json`, `release.py sources`) and a `SOURCE-MANIFEST.txt`.
+
+- Commits are fetched with a depth-1 `git fetch` and `git archive`, with the machine's git settings ignored, so the tar is the same on Windows and Linux. Its uncompressed SHA-256 is pinned; gzip bytes depend on the zlib.
+- Libraries the Gyan README gives no version for were identified from strings in the DLLs (gnutls 3.8.13, nettle 4.0, glib 2.90.1, openssl 3.6.5, ...) and taken from the MSYS2 source packages of the build's date; those not provable are marked `best`.
+- 139 archives, about 900 MB: fetched and verified in about 30 s on the 5800X. No cache.
+- Left out: GCC and MinGW-w64 runtime libraries (runtime exceptions), the MSVC runtime, Rust crates, and gyan.dev's unpublished patches and build scripts.
