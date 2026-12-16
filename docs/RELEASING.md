@@ -155,43 +155,70 @@ Copy both files into `ssh://aur@aur.archlinux.org/void-editor-git.git` and push.
 
 ### 7. winget
 
-Stable releases only: pre-releases are not submitted (the script refuses them). The manifests are [packaging/winget/](../packaging/winget/), filled in from the published release:
+Stable releases only: pre-releases are not submitted (the script refuses them). The templates are [packaging/winget/](../packaging/winget/); the script fills them in from the published release and writes the finished files into [packaging/published/](../packaging/published/README.md), which is committed (through a normal PR here) so the repository records exactly what was submitted:
 
 ```sh
-python scripts/make-package-manifests.py v1.0.0
+python scripts/make-package-manifests.py v1.0.0 --out packaging/published
 ```
 
-It reads the release's `SHA256SUMS` and date (no sign-in; the repository is public) and writes `dist/manifests/winget/manifests/n/NothingGaming12/VoidEditor/1.0.0/` (three files, the layout of winget-pkgs) and `dist/manifests/scoop/void-editor.json`.
+It reads the release's `SHA256SUMS` and date (no sign-in; the repository is public) and writes `packaging/published/winget/manifests/n/NothingGaming12/VoidEditor/1.0.0/` (three files, the layout of winget-pkgs) and `packaging/published/scoop/void-editor.json`. Without `--out` it writes to `dist/manifests/` (ignored by git) for a dry run.
 
 **Package identifier `NothingGaming12.VoidEditor`.** winget's convention is `Publisher.Package`, where the publisher is the name the installer writes to *Installed apps*. The Inno Setup script writes `AppPublisher=NothingGaming12`, so that is the publisher part; winget-pkgs' checks compare the manifest's publisher and product code (`{CAFEB311-…}_is1`, from the never-changing `AppId`) with what the installer really writes. The identifier cannot be changed later without a new package, so keep it.
 
-Submitting the first version (on Windows):
+Submitting the first version (on Windows, PowerShell, in the repository):
 
-1. Validate and try it on a Windows PC:
+1. Check the hashes against the real files, validate, and try the installer:
 
    ```powershell
-   winget validate --manifest dist\manifests\winget\manifests\n\NothingGaming12\VoidEditor\1.0.0
-   winget settings --enable LocalManifestFiles     # once, as administrator
-   winget install --manifest dist\manifests\winget\manifests\n\NothingGaming12\VoidEditor\1.0.0
-   winget uninstall NothingGaming12.VoidEditor
+   $m = "packaging\published\winget\manifests\n\NothingGaming12\VoidEditor\1.0.0"
+   $t = Join-Path $env:TEMP "void-check"; gh release download v1.0.0 --repo NothingGaming12/Void-Editor --dir $t --pattern "*windows-x64*"
+   Get-FileHash "$t\*" | Format-List Hash, Path      # must equal InstallerSha256 and the Scoop hash
+   winget validate --manifest $m
    ```
 
-   The install must be silent (no window), per user (no administrator prompt), and the program must then appear in *Installed apps* as **Void Editor** by **NothingGaming12**.
-2. Fork <https://github.com/microsoft/winget-pkgs> to your account.
-3. Either let **wingetcreate** do the PR (`winget install wingetcreate`, then `wingetcreate submit --token <a GitHub token with public_repo> dist\manifests\winget\manifests\n\NothingGaming12\VoidEditor\1.0.0`), or by hand: copy the folder to the same path in your fork, commit `New package: NothingGaming12.VoidEditor version 1.0.0` on a branch, and open a PR to `microsoft/winget-pkgs` `master`, filling in its checklist. One package version per PR.
-4. What happens next: a bot validates the schema, downloads the installer, checks its SHA-256, installs and uninstalls it in a clean Windows VM and scans it with Microsoft Defender and other engines; the installer's reported publisher, version and product code must match the manifest. Then a moderator reviews it. Answer their questions on the PR; labels such as `Needs-Author-Feedback` close the PR if left alone.
-5. **Unsigned installer.** winget accepts unsigned installers. The scan may still flag a fresh unsigned file ("Binary-Validation-Error" or a Defender false positive); if so, submit the file at <https://www.microsoft.com/wdsi/filesubmission> as a false positive and say so on the PR. Users installing through winget skip the browser's download warning, but the program itself is still unsigned: SmartScreen can show "Windows protected your PC" (unknown publisher) the first time it runs, until the file has gained reputation.
+   Trying the manifest itself needs local manifests switched on, which needs an **administrator** PowerShell once: `winget settings --enable LocalManifestFiles`. Then, as yourself (not elevated): `winget install --manifest $m`, check that no administrator prompt came and that *Installed apps* shows **Void Editor** by **NothingGaming12**, then `winget uninstall --manifest $m`. Without administrator rights, run the installer the way winget does (winget's default for `inno` is *silentWithProgress*: a progress window, no questions) and uninstall the way `winget uninstall` does:
 
-Later versions: `wingetcreate update NothingGaming12.VoidEditor --version 1.0.1 --urls <installer URL> --submit`, or the script and a PR as above. winget-pkgs' own bots may also notice new GitHub releases. Never edit or remove a published version's manifest to point at a changed file: release a new version.
+   ```powershell
+   Start-Process "$t\void-editor-1.0.0-windows-x64-setup.exe" -ArgumentList '/SP-','/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait
+   $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{CAFEB311-6B70-4ACA-BA6C-92A0FC4E9B10}_is1'
+   Get-ItemProperty $key | Select-Object DisplayName, DisplayVersion, Publisher    # Void Editor, 1.0.0, NothingGaming12
+   Start-Process (Get-ItemProperty $key).UninstallString.Trim('"') -ArgumentList '/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+   Remove-Item -Recurse $t
+   ```
+
+   A silent uninstall keeps settings, caches, models and every `.void` file (only `/REMOVEDATA=1` removes the first three). If Void Editor is already installed from the setup.exe, the same version installs over it (same folder, same entry) and a newer installed version makes the installer refuse; afterwards install it again if you uninstalled it for the test.
+2. Submit with **wingetcreate** (it forks microsoft/winget-pkgs to your account, makes the branch and opens the PR):
+
+   ```powershell
+   winget install --id Microsoft.WingetCreate --source winget
+   wingetcreate submit --prtitle "New package: NothingGaming12.VoidEditor version 1.0.0" $m
+   ```
+
+   With no `--token` it signs you in to GitHub in the browser (as NothingGaming12) and keeps the token in the Windows credential store, so no token ends up in the shell history. By hand instead: fork <https://github.com/microsoft/winget-pkgs>, copy the folder to `manifests/n/NothingGaming12/VoidEditor/1.0.0/` on a new branch, commit `New package: NothingGaming12.VoidEditor version 1.0.0`, and open a PR to `microsoft/winget-pkgs` `master`, ticking its checklist. One package version per PR.
+3. What happens next: the validation pipeline checks the manifest schema, downloads the installer and checks its SHA-256, installs and uninstalls it in a clean Windows VM and scans it with Microsoft Defender and other engines; the installer's publisher, version and product code in *Installed apps* must match the manifest. The bot labels the PR (`Azure-Pipeline-Passed`, `Validation-Completed`, or an error label such as `Validation-Installation-Error`). Then a moderator reviews it; a new package gets a closer look (is it a real, public project, is the publisher name right). Answer on the PR; `Needs-Author-Feedback` closes the PR after some days without an answer.
+4. **Unsigned installer.** winget accepts unsigned installers. The scan may still flag a fresh unsigned file (`Binary-Validation-Error` or a Defender false positive); if so, submit the file at <https://www.microsoft.com/wdsi/filesubmission> as a false positive and say so on the PR. Users installing through winget skip the browser's download warning, but the program itself is still unsigned: SmartScreen can show "Windows protected your PC" (unknown publisher) the first time it runs, until the file has gained reputation.
+
+Later versions: generate them with the script as above, commit them here, then `wingetcreate submit --prtitle "New version: NothingGaming12.VoidEditor version 1.0.1" packaging\published\winget\manifests\n\NothingGaming12\VoidEditor\1.0.1` (`wingetcreate update NothingGaming12.VoidEditor --version 1.0.1 --urls <installer URL> --submit` also works, but then the PR is not what is committed here). winget-pkgs' own bots may also notice new GitHub releases and open a PR first; check it matches. Never edit or remove a published version's manifest to point at a changed file: release a new version.
 
 When it is accepted, add `winget install NothingGaming12.VoidEditor` to [install-windows.md](guide/install-windows.md).
 
 ### 8. Scoop
 
-The manifest is [packaging/scoop/void-editor.json](../packaging/scoop/void-editor.json) (the portable zip; settings and models stay in `%APPDATA%` and `%LOCALAPPDATA%`, so nothing needs `persist`). It goes into a bucket of our own:
+The template is [packaging/scoop/void-editor.json](../packaging/scoop/void-editor.json) (the portable zip; settings and models stay in `%APPDATA%` and `%LOCALAPPDATA%`, so nothing needs `persist`); the filled-in file is `packaging/published/scoop/void-editor.json` (section 7). It goes into a bucket of our own.
 
-1. Once: create the public repository **NothingGaming12/scoop-void** (the name must not be taken; any name works, `scoop-` is the convention). The quickest start is GitHub's template <https://github.com/ScoopInstaller/BucketTemplate> (*Use this template*): it brings a `bucket/` folder and the Excavator workflow, which runs `checkver` every few hours and commits new versions by itself through `autoupdate` (it hashes the zip from the release's `SHA256SUMS`).
-2. Each release (or only the first, if Excavator runs): copy `dist/manifests/scoop/void-editor.json` to `bucket/void-editor.json` in that repository, commit and push.
+Check it first with Scoop's own tools (they only read; `-Dir` points them at a copy):
+
+```powershell
+$s = "$(scoop prefix scoop)\bin"; $b = Join-Path $env:TEMP "void-bucket"; New-Item -ItemType Directory $b | Out-Null
+Copy-Item packaging\published\scoop\void-editor.json $b
+Test-Json -Path "$b\void-editor.json" -SchemaFile "$(scoop prefix scoop)\schema.json"
+& "$s\checkver.ps1" -App void-editor -Dir $b; & "$s\checkurls.ps1" -App void-editor -Dir $b; & "$s\checkhashes.ps1" -App void-editor -Dir $b
+& "$s\checkver.ps1" -App void-editor -Dir $b -ForceUpdate    # what Excavator does: must rewrite the same file
+Remove-Item -Recurse $b
+```
+
+1. Once: create the public repository **NothingGaming12/scoop-void** from GitHub's template <https://github.com/ScoopInstaller/BucketTemplate> (*Use this template* > *Create a new repository*, owner NothingGaming12, name `scoop-void`, public), or with `gh repo create NothingGaming12/scoop-void --public --template ScoopInstaller/BucketTemplate --clone`. It brings a `bucket/` folder, Scoop's bucket tests and the **Excavator** workflow, which runs `checkver` every few hours and commits new versions by itself through `autoupdate` (it hashes the zip from the release's `SHA256SUMS`). In the new repository: *Settings* > *Actions* > *General* > *Workflow permissions*: **Read and write** (Excavator pushes commits).
+2. In the clone: delete the template's sample manifest in `bucket/`, copy `packaging/published/scoop/void-editor.json` to `bucket/void-editor.json`, replace `README.md` with [packaging/scoop/bucket-README.md](../packaging/scoop/bucket-README.md), commit and push to its `main`. Check that the *Tests* workflow passes.
 3. Try it on Windows:
 
    ```powershell
@@ -201,6 +228,8 @@ The manifest is [packaging/scoop/void-editor.json](../packaging/scoop/void-edito
    ```
 
 4. Add those two lines (bucket add, install) to [install-windows.md](guide/install-windows.md). Users update with `scoop update void-editor`.
+
+Later versions: nothing to do if Excavator runs (check its commit a few hours after publishing; *Actions* > *Excavator* > *Run workflow* starts it at once). By hand: copy the new `packaging/published/scoop/void-editor.json` to `bucket/void-editor.json`, commit `void-editor: Update to version 1.0.1` and push.
 
 `checkver` follows GitHub's *latest* release, which is never a pre-release, so the bucket stays on stable versions. The official **Extras** bucket would make `scoop install void-editor` work without adding a bucket, but it only takes reasonably popular, established apps (its contributing guide asks for a well-known project, judged by stars and use); ask there once the project qualifies, and keep our bucket meanwhile.
 

@@ -13,7 +13,8 @@ packaging/winget/ and packaging/scoop/, and writes:
     DIR/scoop/void-editor.json
         for the bucket NothingGaming12/scoop-void
 
-DIR defaults to dist/manifests. Offline, or for a test, give the files
+DIR defaults to dist/manifests (a dry run); --out packaging/published writes
+the copies that are committed and submitted. Offline, or for a test, give the files
 yourself: --sums SHA256SUMS --date 2027-01-02.
 
 Pre-releases are refused: winget does not take them and Scoop's checkver only

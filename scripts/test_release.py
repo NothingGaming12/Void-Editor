@@ -306,7 +306,7 @@ class PackageManifests(unittest.TestCase):
 
     def test_every_field_is_filled(self):
         files = manifests.manifests("v1.2.3", self.SUMS, "2027-01-02")
-        names = sorted(str(p) for p in files)
+        names = sorted(p.as_posix() for p in files)  # the same on Windows
         self.assertEqual(
             names,
             ["scoop/void-editor.json"]
@@ -340,6 +340,26 @@ class PackageManifests(unittest.TestCase):
                 manifests.manifests(tag, sums, "2027-01-02")
         with self.assertRaises(manifests.Problem):
             manifests.main(["v1.2.3-rc.1", "--sums", os.devnull, "--date", "2027-01-02"])
+
+    def test_the_published_manifests_are_complete(self):
+        # packaging/published holds what was (or will be) submitted for each
+        # release: no template fields, and each passes the script's own checks.
+        root = release.ROOT / "packaging" / "published"
+        winget = root / "winget" / "manifests" / "n" / "NothingGaming12" / "VoidEditor"
+        versions = sorted(p.name for p in winget.iterdir() if p.is_dir())
+        self.assertIn("1.0.0", versions)
+        for version in versions:
+            files = {Path(p.name): p.read_text(encoding="utf-8") for p in (winget / version).glob("*.yaml")}
+            self.assertEqual(len(files), 3, version)
+            for text in files.values():
+                self.assertIsNone(manifests.FIELD.search(text), version)
+                self.assertNotIn("Template", text)
+            manifests.check(files, version)
+        scoop = (root / "scoop" / "void-editor.json").read_text(encoding="utf-8")
+        self.assertIsNone(manifests.FIELD.search(scoop))
+        manifests.check({Path("void-editor.json"): scoop}, json.loads(scoop)["version"])
+        # Scoop's bucket gets the newest version.
+        self.assertEqual(json.loads(scoop)["version"], max(versions, key=lambda v: tuple(map(int, v.split(".")))))
 
 
 if __name__ == "__main__":
