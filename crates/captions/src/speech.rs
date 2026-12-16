@@ -31,6 +31,45 @@ pub const JOIN_SECONDS: f64 = 0.3;
 /// and captions break at it ([`crate::layout::Layout::gap_break`]), seconds.
 pub const PAUSE_SECONDS: f64 = 0.3;
 
+/// The level of each [`FRAME_SECONDS`] frame of mono `pcm`, dBFS (energy).
+pub fn frame_db(pcm: &[f32], rate: u32) -> Vec<f64> {
+    let n = ((rate as f64 * FRAME_SECONDS) as usize).max(1);
+    pcm.chunks(n)
+        .map(|c| {
+            let e = c.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / c.len() as f64;
+            10.0 * (e + 1e-12).log10()
+        })
+        .collect()
+}
+
+/// A recording's own loud and quiet levels (dBFS), from its frame levels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Levels {
+    /// The 95th percentile.
+    pub loud: f64,
+    /// The 10th percentile.
+    pub quiet: f64,
+}
+
+impl Levels {
+    /// `None` for no frames.
+    pub fn of(db: &[f64]) -> Option<Levels> {
+        if db.is_empty() {
+            return None;
+        }
+        let mut sorted = db.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let at = |q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
+        Some(Levels { loud: at(0.95), quiet: at(0.10) })
+    }
+
+    /// The level from which a frame counts as voiced (see [`BELOW_LOUD_DB`]
+    /// and [`ABOVE_QUIET_DB`]).
+    pub fn threshold(&self) -> f64 {
+        (self.loud - BELOW_LOUD_DB).max(self.quiet + ABOVE_QUIET_DB)
+    }
+}
+
 /// The voiced stretches of a recording, seconds from its start.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SpeechMap {
@@ -40,21 +79,11 @@ pub struct SpeechMap {
 impl SpeechMap {
     /// Analyse mono `pcm` at `rate` Hz.
     pub fn from_pcm(pcm: &[f32], rate: u32) -> SpeechMap {
-        let n = ((rate as f64 * FRAME_SECONDS) as usize).max(1);
-        let db: Vec<f64> = pcm
-            .chunks(n)
-            .map(|c| {
-                let e = c.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / c.len() as f64;
-                10.0 * (e + 1e-12).log10()
-            })
-            .collect();
-        if db.is_empty() {
+        let db = frame_db(pcm, rate);
+        let Some(levels) = Levels::of(&db) else {
             return SpeechMap::default();
-        }
-        let mut sorted = db.clone();
-        sorted.sort_by(f64::total_cmp);
-        let at = |q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
-        let threshold = (at(0.95) - BELOW_LOUD_DB).max(at(0.10) + ABOVE_QUIET_DB);
+        };
+        let threshold = levels.threshold();
         let mut runs = vec![];
         let mut open: Option<usize> = None;
         for (i, d) in db.iter().chain([f64::NEG_INFINITY].iter()).enumerate() {

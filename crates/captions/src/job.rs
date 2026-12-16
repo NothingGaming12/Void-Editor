@@ -1,6 +1,7 @@
 //! The caption job: decode → transcribe → lay out → map to the timeline, on a
 //! background thread with progress and cancel.
 
+use crate::gate::{Gate, Voice};
 use crate::layout::{Layout, Word};
 use crate::plan::{self, Scope};
 use crate::speech::{SpeechMap, fit_words};
@@ -170,6 +171,30 @@ impl Drop for CaptionJob {
     }
 }
 
+/// whisper's words for the packed audio of one chunk (see [`Gate`]) at their
+/// times in the chunk, kept inside it (whisper's times can run past the audio
+/// it was given, into the padding).
+pub fn to_recording(found: Vec<Word>, gate: &Gate, chunk_seconds: f64) -> Vec<Word> {
+    found
+        .into_iter()
+        .map(|w| {
+            let mut w = gate.word_to_real(w);
+            w.start = w.start.clamp(0.0, chunk_seconds);
+            w.end = w.end.clamp(w.start, chunk_seconds);
+            w.at = w.at.map(|t| t.clamp(0.0, chunk_seconds));
+            w
+        })
+        .collect()
+}
+
+/// Drop the words whisper made up (see [`crate::clean`]): first those heard
+/// in silence, then loops and bursts. Returns how many of each kind.
+pub fn drop_made_up(words: &mut Vec<Word>, voice: &Voice) -> (usize, usize) {
+    let silent = crate::clean::drop_unvoiced(words, voice);
+    let loops = crate::clean::drop_loops(words) + crate::clean::drop_bursts(words);
+    (silent, loops)
+}
+
 /// `w` moved `by` seconds (a chunk's words into the span's source time).
 fn shifted(w: Word, by: f64) -> Word {
     Word { start: w.start + by, end: w.end + by, at: w.at.map(|t| t + by), ..w }
@@ -267,37 +292,58 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
             if let Some(d) = &dump {
                 d.audio(chunk_no, &span.path, span.stream, start, end, base, &pcm);
             }
-            let (p, offset) = (progress.clone(), done_seconds);
-            let on_event = move |e: Event| p.lock().apply(offset, chunk_seconds, e);
-            // whisper.cpp stops decoding when less than a second is left past
-            // its last timestamp, so speech in the final second of the audio
-            // is never transcribed: give it silence to run into.
-            let padded: Vec<f32>;
-            let audio = if last {
-                padded = pcm
-                    .iter()
-                    .copied()
-                    .chain(std::iter::repeat_n(0.0, (TAIL_PAD_SECONDS * SAMPLE_RATE as f64) as usize))
-                    .collect();
-                &padded[..]
+            // whisper hears only the voiced regions (see `gate`).
+            let voice = Voice::find(&pcm, SAMPLE_RATE);
+            let gate = if std::env::var_os("VOID_CAPTIONS_NO_GATE").is_some() {
+                Gate::new(&Voice::everywhere(chunk_seconds), pcm.len(), SAMPLE_RATE)
             } else {
-                &pcm[..]
+                Gate::new(&voice, pcm.len(), SAMPLE_RATE)
             };
-            let mut found = transcriber.run(&mut state, audio, &req.language, on_event, cancel.clone())?;
+            let mut audio = gate.pack(&pcm);
             if let Some(d) = &dump {
-                d.whisper(chunk_no, &crate::transcribe::raw_segments(&state));
+                d.gate(chunk_no, &voice, &gate);
             }
-            // whisper's times can run past the audio it was given.
-            for w in &mut found {
-                w.start = w.start.clamp(0.0, chunk_seconds);
-                w.end = w.end.clamp(w.start, chunk_seconds);
-                w.at = w.at.map(|t| t.clamp(0.0, chunk_seconds));
+            let raw = if audio.is_empty() {
+                // Nothing voiced at all: nothing was said.
+                log::info!("captions: no voice in {:.1}..{:.1} s", base, base + chunk_seconds);
+                vec![]
+            } else {
+                let (p, offset, map) = (progress.clone(), done_seconds, gate.clone());
+                // whisper's times are in the packed audio; progress is in the recording's.
+                let on_event = move |e: Event| {
+                    let e = match e {
+                        Event::Window(at) => Event::Window(map.to_real(at)),
+                        Event::Words { count, end } => Event::Words { count, end: map.to_real(end) },
+                    };
+                    p.lock().apply(offset, chunk_seconds, e)
+                };
+                // whisper.cpp stops decoding when less than a second is left
+                // past its last timestamp, so speech in the final second of the
+                // audio is never transcribed: give it silence to run into. Every
+                // chunk needs it once gated (its audio ends right after a word).
+                audio.extend(std::iter::repeat_n(0.0, (TAIL_PAD_SECONDS * SAMPLE_RATE as f64) as usize));
+                let found = transcriber.run(&mut state, &audio, &req.language, on_event, cancel.clone())?;
+                if let Some(d) = &dump {
+                    d.whisper(chunk_no, &crate::transcribe::raw_segments(&state));
+                }
+                found
+            };
+            drop(audio);
+            let mut found = to_recording(raw, &gate, chunk_seconds);
+            if let Some(d) = &dump {
+                d.words(chunk_no, "words", &found);
+            }
+            if std::env::var_os("VOID_CAPTIONS_NO_CLEAN").is_none() {
+                let (silent, loops) = drop_made_up(&mut found, &voice);
+                if silent + loops > 0 {
+                    log::info!("captions: dropped {silent} words heard in silence and {loops} repeated in a loop");
+                }
             }
             // Its word spans cover the pauses around them: move each word onto
             // the sound it is (see `speech`).
             let map = SpeechMap::from_pcm(&pcm, SAMPLE_RATE);
             if let Some(d) = &dump {
-                d.words(chunk_no, "words", &found);
+                d.words(chunk_no, "kept", &found);
                 d.speech(chunk_no, &map);
             }
             fit_words(&mut found, &map);
@@ -362,6 +408,219 @@ mod tests {
         p.reached(500.0);
         assert_eq!(p.done_seconds, 400.0);
         assert_eq!(p.words, 4);
+    }
+
+    const RATE: f64 = SAMPLE_RATE as f64;
+
+    /// A gated mic: digital silence with a loud tone for each `(from, to)`.
+    fn mic(seconds: f64, loud: &[(f64, f64)]) -> Vec<f32> {
+        (0..(seconds * RATE) as usize)
+            .map(|i| {
+                let t = i as f64 / RATE;
+                let on = loud.iter().any(|&(a, b)| t >= a && t < b);
+                if on { (0.3 * (t * 2.0 * std::f64::consts::PI * 220.0).sin()) as f32 } else { 0.0 }
+            })
+            .collect()
+    }
+
+    /// The test's inverse of [`Gate::to_real`]: where a recording time is in
+    /// the packed audio.
+    fn to_packed(g: &Gate, t: f64) -> f64 {
+        let s = (t * RATE) as usize;
+        let p = g.pieces.iter().find(|p| s >= p.real && s <= p.real + p.len).expect("a voiced time");
+        (p.packed + (s - p.real)) as f64 / RATE
+    }
+
+    /// What whisper returns for `said` (text, onset, end in the recording):
+    /// contiguous token spans in the packed audio (each word starts where the
+    /// last ended) and an alignment time just after each onset.
+    fn fake_whisper(g: &Gate, said: &[(&str, f64, f64)]) -> Vec<Word> {
+        let mut last = 0.0;
+        said.iter()
+            .map(|&(t, a, b)| {
+                let (pa, pb) = (to_packed(g, a), to_packed(g, b));
+                let w = Word::heard(t, last, pb, (pa + 0.08).min(pb));
+                last = pb;
+                w
+            })
+            .collect()
+    }
+
+    /// The job's steps after whisper, for one chunk: back to the recording,
+    /// drop what was made up, fit onto the speech, lay out.
+    fn settle(pcm: &[f32], voice: &Voice, gate: &Gate, found: Vec<Word>) -> (Vec<Word>, Vec<crate::Phrase>) {
+        let seconds = pcm.len() as f64 / RATE;
+        let mut words = to_recording(found, gate, seconds);
+        drop_made_up(&mut words, voice);
+        fit_words(&mut words, &SpeechMap::from_pcm(pcm, SAMPLE_RATE));
+        let phrases = crate::layout::phrases(&words, &Layout::landscape());
+        (words, phrases)
+    }
+
+    fn phrase_words(phrases: &[crate::Phrase]) -> Vec<String> {
+        phrases.iter().flat_map(|p| p.words.iter().map(|w| p.text[w.from..w.to].to_string())).collect()
+    }
+
+    fn check_order(words: &[Word], phrases: &[crate::Phrase]) {
+        assert!(words.windows(2).all(|p| p[0].end <= p[1].start + 1e-9), "{words:?}");
+        assert!(phrases.windows(2).all(|p| p[0].end <= p[1].start + 1e-9));
+    }
+
+    /// The bug report: a 40 s silence on a gated mic between two sentences.
+    /// Given the whole chunk, whisper fills the silence with "you you you ..."
+    /// and shows it with the next sentence. Gated, whisper never hears the
+    /// silence, and word times are the recording's.
+    #[test]
+    fn a_long_silence_is_never_heard_and_times_map_back() {
+        let said = [("Okay", 1.0, 1.3), ("let's", 1.4, 1.7), ("go.", 1.8, 2.2), ("The", 42.0, 42.2)];
+        let said = [said.as_slice(), &[("heck", 42.3, 42.6), ("is", 42.7, 42.8), ("that?", 42.9, 43.3)]].concat();
+        let pcm = mic(45.0, &said.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>());
+        let voice = Voice::find(&pcm, SAMPLE_RATE);
+        let gate = Gate::new(&voice, pcm.len(), SAMPLE_RATE);
+        assert_eq!(gate.pieces.len(), 2);
+        assert!(gate.packed_len() < pcm.len() / 8, "whisper hears about 4 s of 45");
+        let (words, phrases) = settle(&pcm, &voice, &gate, fake_whisper(&gate, &said));
+        assert_eq!(phrase_words(&phrases), said.iter().map(|w| w.0).collect::<Vec<_>>());
+        // Every word sits on its own sound in the recording.
+        for (w, s) in words.iter().zip(&said) {
+            assert!(w.start >= s.1 - 0.03 && w.end <= s.2 + 0.03, "{w:?} {s:?}");
+        }
+        assert_eq!(phrases.len(), 2, "the silence still splits the captions");
+        check_order(&words, &phrases);
+    }
+
+    /// whisper loops on a word anyway (at the edge of a voiced region, where
+    /// the gate leaves a little quiet): one copy stays, and it stays out of
+    /// the sentence after it.
+    #[test]
+    fn a_word_looping_at_a_region_edge_is_cut_to_one_copy() {
+        let said = [("Okay", 1.0, 1.3), ("let's", 1.4, 1.7), ("go.", 1.8, 2.2), ("The", 42.0, 42.2)];
+        let said = [said.as_slice(), &[("heck", 42.3, 42.6), ("is", 42.7, 42.8), ("that?", 42.9, 43.3)]].concat();
+        let pcm = mic(45.0, &said.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>());
+        let voice = Voice::find(&pcm, SAMPLE_RATE);
+        let gate = Gate::new(&voice, pcm.len(), SAMPLE_RATE);
+        let mut found = fake_whisper(&gate, &said);
+        let edge = gate.pieces[1].packed as f64 / RATE;
+        let looped = (0..15).map(|i| Word::heard("you", edge + i as f64 * 0.01, edge + 0.1, edge + 0.05));
+        found.splice(3..3, looped);
+        let (words, phrases) = settle(&pcm, &voice, &gate, found);
+        assert_eq!(phrase_words(&phrases), ["Okay", "let's", "go.", "you", "The", "heck", "is", "that?"]);
+        for (w, s) in words.iter().filter(|w| w.text != "you").zip(&said) {
+            assert!(w.start >= s.1 - 0.03 && w.end <= s.2 + 0.03, "{w:?} {s:?}");
+        }
+        check_order(&words, &phrases);
+    }
+
+    /// whisper copies an earlier sentence again and again over sound with no
+    /// silence to cut (game audio under the voice): one copy stays.
+    #[test]
+    fn a_repeated_earlier_sentence_keeps_one_copy() {
+        let pcm: Vec<f32> = (0..(20.0 * RATE) as usize).map(|i| ((i as f32) * 0.07).sin() * 0.2).collect();
+        let voice = Voice::find(&pcm, SAMPLE_RATE);
+        let gate = Gate::new(&voice, pcm.len(), SAMPLE_RATE);
+        assert!(voice.everywhere && gate.is_whole(pcm.len()));
+        let sentence = ["I'm", "so", "bad", "at", "this."];
+        let mut found = vec![];
+        for copy in 0..8 {
+            for (k, t) in sentence.iter().enumerate() {
+                let s = 2.0 + copy as f64 * 1.5 + k as f64 * 0.3;
+                found.push(Word::heard(t, s, s + 0.3, s + 0.1));
+            }
+        }
+        found.push(Word::heard("Next.", 15.0, 15.4, 15.1));
+        let (words, phrases) = settle(&pcm, &voice, &gate, found);
+        assert_eq!(phrase_words(&phrases), ["I'm", "so", "bad", "at", "this.", "Next."]);
+        check_order(&words, &phrases);
+    }
+
+    /// Real repeats survive the whole pipeline.
+    #[test]
+    fn real_repeats_survive() {
+        let said: Vec<(&str, f64, f64)> = ["No,", "no,", "no,", "no,", "no.", "Wait", "wait", "wait."]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (*t, 3.0 + i as f64 * 0.35, 3.0 + i as f64 * 0.35 + 0.25))
+            .collect();
+        let pcm = mic(30.0, &said.iter().map(|w| (w.1, w.2)).chain([(25.0, 26.0)]).collect::<Vec<_>>());
+        let voice = Voice::find(&pcm, SAMPLE_RATE);
+        let gate = Gate::new(&voice, pcm.len(), SAMPLE_RATE);
+        let mut all = said.clone();
+        all.push(("End.", 25.0, 26.0));
+        let (words, phrases) = settle(&pcm, &voice, &gate, fake_whisper(&gate, &all));
+        assert_eq!(phrase_words(&phrases), all.iter().map(|w| w.0).collect::<Vec<_>>());
+        check_order(&words, &phrases);
+    }
+
+    /// Words at the very edges of the voiced regions (and of the recording)
+    /// map back exactly, the last word included.
+    #[test]
+    fn words_at_region_edges_map_back() {
+        let said = [("Start", 0.0, 0.4), ("middle", 10.0, 10.5), ("end", 19.6, 20.0)];
+        let pcm = mic(20.0, &said.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>());
+        let voice = Voice::find(&pcm, SAMPLE_RATE);
+        let gate = Gate::new(&voice, pcm.len(), SAMPLE_RATE);
+        assert_eq!(gate.pieces.len(), 3);
+        for &(_, a, b) in &said {
+            assert!((gate.to_real(to_packed(&gate, a)) - a).abs() < 1e-3);
+            assert!((gate.to_real(to_packed(&gate, b)) - b).abs() < 1e-3);
+        }
+        // whisper's last timestamp runs into the padding after the audio.
+        let mut found = fake_whisper(&gate, &said);
+        found[2].end += 1.0;
+        let (words, phrases) = settle(&pcm, &voice, &gate, found);
+        assert_eq!(phrase_words(&phrases), ["Start", "middle", "end"]);
+        assert!(words[2].end <= 20.0 + 1e-9 && words[2].start >= 19.6 - 0.03, "{words:?}");
+        assert!((words[1].start - 10.0).abs() < 0.03, "{words:?}");
+    }
+
+    /// Randomized: talking with pauses short and long, on a gated mic. Every
+    /// word said reaches exactly one caption, in order, without overlaps, and
+    /// sits on its own sound.
+    #[test]
+    fn every_word_said_reaches_one_caption_through_the_gate() {
+        let vocab = ["no", "yes", "okay", "that", "is", "wild", "go", "what", "so", "the", "game", "bro"];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rand = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for _ in 0..40 {
+            let mut said: Vec<(String, f64, f64)> = vec![];
+            let mut t = 0.2 + rand(30) as f64 / 10.0;
+            for _ in 0..1 + rand(8) {
+                // An utterance: a few words, then a pause of 0.4 to 20 s.
+                let mut prev = "";
+                let count = 1 + rand(7);
+                for k in 0..count {
+                    let mut word = vocab[rand(vocab.len() as u64) as usize];
+                    if word == prev {
+                        word = "and";
+                    }
+                    prev = word;
+                    let len = 0.15 + rand(30) as f64 / 100.0;
+                    let end = k + 1 == count;
+                    said.push((if end { format!("{word}.") } else { word.to_string() }, t, t + len));
+                    t += len + 0.05 + rand(10) as f64 / 100.0;
+                }
+                t += 0.4 + if rand(2) == 0 { rand(20) as f64 / 10.0 } else { rand(200) as f64 / 10.0 };
+            }
+            let seconds = t + rand(30) as f64 / 10.0;
+            let pcm = mic(seconds, &said.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>());
+            let voice = Voice::find(&pcm, SAMPLE_RATE);
+            let gate = Gate::new(&voice, pcm.len(), SAMPLE_RATE);
+            let script: Vec<(&str, f64, f64)> = said.iter().map(|w| (w.0.as_str(), w.1, w.2)).collect();
+            let packed = gate.pack(&pcm);
+            assert_eq!(packed.len(), gate.packed_len());
+            let (words, phrases) = settle(&pcm, &voice, &gate, fake_whisper(&gate, &script));
+            let want: Vec<&str> = said.iter().map(|w| w.0.as_str()).collect();
+            assert_eq!(phrase_words(&phrases), want, "{said:?}");
+            check_order(&words, &phrases);
+            for (w, s) in words.iter().zip(&said) {
+                assert!(w.start >= s.1 - 0.05 && w.end <= s.2 + 0.05, "{w:?} {s:?}");
+            }
+        }
     }
 
     #[test]

@@ -23,7 +23,9 @@
 /// Without it the GPU choice does nothing, so the interface hides it.
 pub const GPU_BUILD: bool = cfg!(feature = "vulkan");
 
+pub mod clean;
 pub mod dump;
+pub mod gate;
 pub mod job;
 pub mod layout;
 pub mod model;
