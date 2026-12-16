@@ -208,25 +208,64 @@ pub fn captions_for_piece(piece: &Piece, words: &[Word], layout: &Layout, fps: R
 }
 
 /// Put one track's captions in order and make sure none overlaps the next:
-/// each end is clamped to the next start (word times with it), and a caption
-/// left with no time is dropped. The job runs this over all pieces together,
-/// since two pieces' captions, each snapped to whole frames, can overlap by a
-/// frame where the clips meet off a frame boundary.
+/// each end is clamped to the next start (word times with it). A caption
+/// left with no time (two that start on the same frame) is not dropped but
+/// joins the next one, so none of its words is lost. The job runs this over
+/// all pieces together, since two pieces' captions, each snapped to whole
+/// frames, can overlap by a frame where the clips meet off a frame boundary.
 pub fn tidy(items: &mut Vec<CaptionItem>) {
     items.sort_by_key(|i| i.start);
-    for i in 1..items.len() {
-        let next = items[i].start;
-        let prev = &mut items[i - 1];
-        if prev.start + prev.duration > next {
-            prev.duration = next.max(prev.start) - prev.start;
-            let d = prev.duration;
-            for w in &mut prev.words {
-                w.start = w.start.min(d);
-                w.end = w.end.clamp(w.start, d);
+    let mut out: Vec<CaptionItem> = Vec::with_capacity(items.len());
+    for item in std::mem::take(items) {
+        match out.last_mut() {
+            // Same start: the one before would have no time left.
+            Some(prev) if item.start <= prev.start => {
+                let prev = out.pop().expect("checked");
+                out.push(join(prev, item));
             }
+            Some(prev) => {
+                if prev.start + prev.duration > item.start {
+                    clamp_end(prev, item.start);
+                }
+                out.push(item);
+            }
+            None => out.push(item),
         }
     }
-    items.retain(|i| i.duration > Time::ZERO);
+    *items = out;
+}
+
+/// End `c` at `end` (not before its start), its words with it.
+fn clamp_end(c: &mut CaptionItem, end: Time) {
+    c.duration = end.max(c.start) - c.start;
+    let d = c.duration;
+    for w in &mut c.words {
+        w.start = w.start.min(d);
+        w.end = w.end.clamp(w.start, d);
+    }
+}
+
+/// `a`'s words followed by `b`'s, shown from `a`'s start to `b`'s end.
+fn join(a: CaptionItem, b: CaptionItem) -> CaptionItem {
+    let start = a.start.min(b.start);
+    let end = (b.start + b.duration).max(a.start + a.duration);
+    let shift = |t: Time, from: Time| from + t - start;
+    let offset = (a.text.len() + 1) as u32;
+    let timed = !a.words.is_empty() && !b.words.is_empty();
+    let mut words: Vec<CaptionWord> = vec![];
+    if timed {
+        words.extend(a.words.iter().map(|w| CaptionWord {
+            start: shift(w.start, a.start),
+            end: shift(w.end, a.start),
+            ..*w
+        }));
+        let last = words.last().map_or(Time::ZERO, |w| w.start);
+        words.extend(b.words.iter().map(|w| {
+            let s = shift(w.start, b.start).max(last);
+            CaptionWord { from: w.from + offset, to: w.to + offset, start: s, end: shift(w.end, b.start).max(s) }
+        }));
+    }
+    CaptionItem { start, duration: end - start, text: format!("{} {}", a.text, b.text), words }
 }
 
 #[cfg(test)]
@@ -421,7 +460,8 @@ mod tests {
         let (mut p, ids) = project();
         p.set_speed(&[ids.mic_clip], Speed::from_f64(2.0));
         let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
-        let words = vec![Word::new("alpha", 10.0, 10.4), Word::new("beta", 11.0, 11.4), Word::new("gamma", 12.0, 12.4)];
+        // Continuous speech (gaps under a pause), so one caption.
+        let words = vec![Word::new("alpha", 10.0, 10.8), Word::new("beta", 11.0, 11.8), Word::new("gamma", 12.0, 12.8)];
         let layout = Layout { hold: 0.0, min_seconds: 0.0, ..Layout::landscape() };
         let caps = captions_for_piece(&piece, &words, &layout, FPS);
         assert_eq!(caps.len(), 1);
@@ -536,5 +576,105 @@ mod tests {
         let all: Vec<_> = pc.iter().flat_map(|piece| captions_for_piece(piece, &words, &layout, FPS)).collect();
         let n = all.iter().filter(|c| c.text.contains("straddling")).count();
         assert_eq!(n, 1, "{all:?}");
+    }
+
+    #[test]
+    fn a_caption_left_with_no_time_joins_the_next_one() {
+        let w = |from, to, s: f64, e: f64| CaptionWord { from, to, start: t(s), end: t(e) };
+        let mut items = vec![
+            CaptionItem { start: t(1.0), duration: t(0.5), text: "end.".into(), words: vec![w(0, 4, 0.0, 0.1)] },
+            CaptionItem {
+                start: t(1.0),
+                duration: t(1.0),
+                text: "Next one".into(),
+                words: vec![w(0, 4, 0.0, 0.3), w(5, 8, 0.4, 0.8)],
+            },
+            CaptionItem { start: t(3.0), duration: t(1.0), text: "later".into(), words: vec![w(0, 5, 0.0, 0.5)] },
+        ];
+        tidy(&mut items);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].text, "end. Next one");
+        assert_eq!((items[0].start, items[0].duration), (t(1.0), t(1.0)));
+        let said: Vec<_> = items[0].words.iter().map(|x| &items[0].text[x.from as usize..x.to as usize]).collect();
+        assert_eq!(said, ["end.", "Next", "one"]);
+        assert!(items[0].words.windows(2).all(|p| p[0].start <= p[1].start));
+    }
+
+    /// A small deterministic generator (no dependency for the tests).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// Whatever whisper and the speech map say, every recognised word ends up
+    /// in exactly one caption, in order; no caption holds a word said after a
+    /// pause together with the speech before it; captions never overlap.
+    #[test]
+    fn every_word_lands_in_exactly_one_caption_on_random_input() {
+        use crate::speech::{PAUSE_SECONDS, SpeechMap, fit_words};
+        let (p, ids) = project();
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0); // source 0..60 s at timeline 0
+        let vocab = ["a", "word", "said.", "and", "then,", "something", "longer", "Okay.", "x", "supercalifragilistic"];
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for round in 0..300 {
+            // Voiced stretches with gaps of all sizes, inside 0..58 s.
+            let mut runs = vec![];
+            let mut at = rng.next() * 2.0;
+            while at < 56.0 {
+                let len = 0.04 + rng.next() * 2.0;
+                runs.push((at, (at + len).min(58.0)));
+                at += len + [0.02, 0.1, 0.25, 0.31, 0.6, 2.0, 8.0][(rng.next() * 7.0) as usize];
+            }
+            let map = SpeechMap { runs };
+            // whisper-like words: contiguous spans with jumps, sometimes
+            // zero-length, alignment times near (or far from) the span.
+            let n = 1 + (rng.next() * 80.0) as usize;
+            let mut words = vec![];
+            let mut t0 = rng.next() * 3.0;
+            for _ in 0..n {
+                let len = if rng.next() < 0.1 { 0.0 } else { rng.next() * 1.5 };
+                let text = vocab[(rng.next() * vocab.len() as f64) as usize];
+                let at = match rng.next() {
+                    x if x < 0.2 => None,
+                    x if x < 0.3 => Some(rng.next() * 58.0),
+                    _ => Some(t0 + rng.next() * 2.5),
+                };
+                words.push(Word { at, ..Word::new(text, t0, (t0 + len).min(58.0)) });
+                t0 = (t0 + len + if rng.next() < 0.1 { rng.next() * 4.0 } else { 0.0 }).min(58.0);
+            }
+            let before: Vec<String> = words.iter().map(|w| w.text.clone()).collect();
+            fit_words(&mut words, &map);
+            assert_eq!(words.iter().map(|w| w.text.clone()).collect::<Vec<_>>(), before, "round {round}");
+            assert!(words.iter().all(|w| w.start <= w.end && w.start.is_finite()), "round {round}: {words:?}");
+            assert!(words.windows(2).all(|p| p[0].end <= p[1].start + 1e-9), "round {round}: {words:?}");
+            for layout in [Layout::landscape(), Layout::vertical()] {
+                let ph = crate::layout::phrases(&words, &layout);
+                // Each word once, in order.
+                let laid: Vec<&str> = ph.iter().flat_map(|p| p.words.iter().map(|w| &p.text[w.from..w.to])).collect();
+                assert_eq!(laid, before, "round {round}");
+                // No phrase spans a pause (between the fitted words).
+                let mut k = 0;
+                for p in &ph {
+                    let ws = &words[k..k + p.words.len()];
+                    assert!(ws.windows(2).all(|x| x[1].start - x[0].end < PAUSE_SECONDS), "round {round}: {ws:?}");
+                    k += p.words.len();
+                }
+                // On the timeline: every word in one caption, none overlapping.
+                let mut caps = captions_for_piece(&piece, &words, &layout, FPS);
+                tidy(&mut caps);
+                let shown: Vec<&str> = caps.iter().flat_map(|c| c.text.split_whitespace()).collect();
+                assert_eq!(shown, before, "round {round}");
+                let counted: usize = caps.iter().map(|c| c.words.len()).sum();
+                assert_eq!(counted, before.len(), "round {round}");
+                assert!(caps.windows(2).all(|x| x[0].start + x[0].duration <= x[1].start), "round {round}");
+                assert!(caps.iter().all(|c| c.duration > Time::ZERO));
+            }
+        }
     }
 }

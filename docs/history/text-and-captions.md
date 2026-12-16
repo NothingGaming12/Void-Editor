@@ -89,3 +89,26 @@ The captions window showed "0 captions so far" for the whole run: the count was 
 ## Deterministic preview-vs-export tests (polish-1)
 
 `crates/engine/tests/{color,edge_fades,look,transitions,ramps}.rs` waited for 150 ms without a new frame after a paused seek, then read the player's layers. A busy machine can outlast that: reproduced with 10 copies of `color` at once (1 of 30 failed with 0 layers on screen, export vs preview 80.24). They now wait for `Player::settled()`: every layer with a clip under the playhead shows the frame stamped with the playhead's exact time (workers stamp previews with their own time) and not a proxy, with a 60 s deadline. After: 0 of 60 under the same load.
+
+## Words after a pause, alignment timing (captions-fix-2, 2026-12-16)
+
+**Symptom.** On a 9.6 min OBS recording (large-v3-turbo, English, Vulkan, the mic track), the first word of a sentence said after a pause was shown at the end of the caption before the pause, and was missing from its own caption. Other captions had words stuck to their neighbours the same way.
+
+**Stage by stage** (`void-bench captions-run <clip> --track A2 --dump DIR`, see `void_captions::dump`; the dumps stay on the machine):
+
+- Audio: the selected stream only (ffmpeg index 2 for A2), downmixed by libswresample, 16 kHz, -28 dBFS RMS. Its two channels are identical (L-R at -70 dBFS): a mono mic, gated to digital silence between phrases (voiced 19 % of the time). Correct.
+- whisper (token timestamps, `max_len = 1`): the word after a 1.9 s pause got 10.30..11.04 s, the moment the previous word ended. That is digital silence (-120 dBFS); the word is said at 12.3 s. The same audio through plain whisper-rs outside the repo (default parameters; then token timestamps; then one word per segment) gives the same words and the same times; plain segments even begin the new sentence at the right word but timestamp it at 10.30. **whisper's token timestamps are wrong here, not our decoding.** whisper's DTW alignment (`dtw_token_timestamps`, the model's alignment-heads preset) puts the word at 12.42 s: right (it lags the onset by about 0.1-0.6 s).
+- `speech::fit_words`: the word's span held 20 ms of the previous word's sound (the end of a stretch that started before the span); pass 1 scored that sliver as the word's speech and moved it there, closing the pause. Pass 2 would have put it with the following speech. **This was ours.** Words whisper placed in a long silence (up to 78 s with no voice) could also be moved tens of seconds onto an unrelated word.
+- `layout::phrases`: with no gap left it did what it was told. It broke only at pauses over 0.6 s, and could merge a fragment across a pause.
+- `plan::tidy`: dropped a caption squeezed to zero length (two phrases starting in the same frame), losing its words. Not seen on this clip; found by the new random test.
+
+**Fix.**
+
+- `transcribe`: DTW timing on (preset by model file name, `transcribe::dtw_preset`); each word carries its alignment time (`Word::at`). Costs about 0.5 s on the 9.6 min clip (46x realtime instead of 48x).
+- `speech::fit_words` first assigns each word to an utterance: voiced stretches joined across silences under `PAUSE_SECONDS` (0.3 s). The utterance comes from the alignment time; one more than 1 s from any speech says nothing. Only the heaviest in-order run of guesses is trusted (a guess whose time is near its token span weighs double). The words between two trusted ones go to the earlier utterance up to the last sentence end, else to the later one. Then each word is fitted inside its utterance only, and a sliver (< 40 ms) of a stretch crossing the span's edge never counts as its speech. Without alignment times (an unknown model) the utterance a span covers most is the guess.
+- `layout`: `gap_break` is `PAUSE_SECONDS` for both layouts, and fragments never merge across a pause.
+- `plan::tidy`: a caption left with no time joins the next one (text and word timing) instead of being dropped.
+
+**Results on the clip** (counted by a scratch script outside the repo; the truth is the voice track's energy plus the DTW times of a separate reference run): captions holding a word said 0.3 s or more after the word before it, among words with voice near them, 6 before, 0 after. Recognised words missing from every caption: 0 before, 0 after (763 of 763 shown, also 1104 of 1104 on the mixed track). Overlaps 0, last word kept. Captions 131 before, 109 after. With DTW off (`VOID_CAPTIONS_NO_DTW`, debugging only), the fit fix alone fixes the reported spot but not the window-start cases.
+
+**Left as is.** whisper writes about 300 of the 763 words in segments over pure silence (a short word repeated dozens of times, earlier sentences repeated). Plain whisper does the same, so it is the model, not the editor. Voice activity detection before whisper would remove them; whisper.cpp's VAD needs a separate model download, so it wasn't tried here.
