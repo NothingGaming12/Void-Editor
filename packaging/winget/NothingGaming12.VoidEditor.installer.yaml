@@ -1,0 +1,25 @@
+# Template: scripts/make-package-manifests.py fills in the @...@ fields.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: NothingGaming12.VoidEditor
+PackageVersion: '@VERSION@'
+InstallerType: inno
+# PrivilegesRequired=lowest in scripts/installer/void-editor.iss: never elevated.
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+MinimumOSVersion: 10.0.0.0
+FileExtensions:
+  - void
+# {AppId}_is1, AppId from void-editor.iss (it never changes).
+ProductCode: '{CAFEB311-6B70-4ACA-BA6C-92A0FC4E9B10}_is1'
+ReleaseDate: '@RELEASE_DATE@'
+Installers:
+  - Architecture: x64
+    InstallerUrl: '@INSTALLER_URL@'
+    InstallerSha256: '@INSTALLER_SHA256@'
+ManifestType: installer
+ManifestVersion: 1.10.0

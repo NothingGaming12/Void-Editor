@@ -15,6 +15,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
 
+manifests = __import__("make-package-manifests")
+
 
 class Release(unittest.TestCase):
     """Works on a copy of the files that hold the version."""
@@ -290,6 +292,51 @@ class Release(unittest.TestCase):
             release.fetch_source(entry, "other")
         self.assertEqual(list((self.root / "other").glob("*")), [])
         os.chdir(cwd)
+
+
+class PackageManifests(unittest.TestCase):
+    """make-package-manifests.py, on a SHA256SUMS given to it (no network)."""
+
+    SUMS = "".join(
+        f"{c * 64}  void-editor-1.2.3-{n}\n" for c, n in (("a", "windows-x64-setup.exe"), ("b", "windows-x64.zip"))
+    )
+
+    def test_every_field_is_filled(self):
+        files = manifests.manifests("v1.2.3", self.SUMS, "2027-01-02")
+        names = sorted(str(p) for p in files)
+        self.assertEqual(
+            names,
+            ["scoop/void-editor.json"]
+            + [f"winget/manifests/n/NothingGaming12/VoidEditor/1.2.3/NothingGaming12.VoidEditor{s}.yaml"
+               for s in (".installer", ".locale.en-US", "")],
+        )
+        for text in files.values():
+            self.assertNotIn("@", text.replace("@users.noreply", ""))
+            self.assertNotIn("Template", text)
+        installer = files[next(p for p in files if p.name.endswith(".installer.yaml"))]
+        self.assertIn("InstallerSha256: '" + "A" * 64 + "'", installer)
+        self.assertIn("/v1.2.3/void-editor-1.2.3-windows-x64-setup.exe'", installer)
+        self.assertIn("ReleaseDate: '2027-01-02'", installer)
+        scoop = json.loads(files[Path("scoop/void-editor.json")])
+        self.assertEqual(scoop["version"], "1.2.3")
+        self.assertEqual(scoop["architecture"]["64bit"]["hash"], "b" * 64)
+        self.assertEqual(scoop["architecture"]["64bit"]["extract_dir"], "void-editor-1.2.3-windows-x64")
+        self.assertIn("$version", scoop["autoupdate"]["architecture"]["64bit"]["url"])
+
+    def test_the_installer_id_matches_the_inno_setup_script(self):
+        iss = (release.ROOT / "scripts/installer/void-editor.iss").read_text()
+        guid = __import__("re").search(r'#define AppGuid "([0-9A-F-]+)"', iss).group(1)
+        installer = (manifests.WINGET_DIR / "NothingGaming12.VoidEditor.installer.yaml").read_text()
+        self.assertIn(f"ProductCode: '{{{guid}}}_is1'", installer)
+        self.assertIn("AppPublisher=NothingGaming12\n", iss)
+        self.assertIn("PrivilegesRequired=lowest\n", iss)
+
+    def test_missing_files_and_bad_tags_are_refused(self):
+        for tag, sums in (("v1.2.3", self.SUMS.splitlines()[0]), ("1.2.3", self.SUMS), ("v1.2", self.SUMS)):
+            with self.assertRaises(manifests.Problem):
+                manifests.manifests(tag, sums, "2027-01-02")
+        with self.assertRaises(manifests.Problem):
+            manifests.main(["v1.2.3-rc.1", "--sums", os.devnull, "--date", "2027-01-02"])
 
 
 if __name__ == "__main__":

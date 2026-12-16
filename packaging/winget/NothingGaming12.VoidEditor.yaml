@@ -1,0 +1,8 @@
+# Template: scripts/make-package-manifests.py fills in the @...@ fields.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+
+PackageIdentifier: NothingGaming12.VoidEditor
+PackageVersion: '@VERSION@'
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.10.0
