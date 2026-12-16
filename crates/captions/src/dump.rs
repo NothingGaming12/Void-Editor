@@ -6,18 +6,24 @@
 //! writes, into that folder only:
 //!
 //! - `chunk-N-audio.txt`: the file, stream, range, downmix and levels of the
-//!   audio given to whisper, and `chunk-N.wav` with those exact samples
-//!   (16 kHz mono float), so another program can transcribe the same input;
-//! - `chunk-N-whisper.tsv`: whisper's raw segments and their tokens;
-//! - `chunk-N-words.tsv`: the words read from the segments (after the clamp
-//!   to the chunk), `chunk-N-speech.tsv` the voiced stretches, and
+//!   chunk's audio, and `chunk-N.wav` with those exact samples (16 kHz mono
+//!   float), so another program can transcribe the same input;
+//! - `chunk-N-gate.tsv`: the voiced regions ([`crate::gate`]) and the pieces of
+//!   the chunk whisper was given, back to back;
+//! - `chunk-N-whisper.tsv`: whisper's raw segments and their tokens (times in
+//!   the packed audio);
+//! - `chunk-N-words.tsv`: the words read from the segments, at their times in
+//!   the chunk (after the clamp to it), `chunk-N-kept.tsv` those left after
+//!   [`crate::clean`], `chunk-N-speech.tsv` the voiced stretches, and
 //!   `chunk-N-fitted.tsv` the words after [`crate::speech::fit_words`];
 //!
 //! and each piece `piece-N-phrases.tsv` (the groups from [`crate::layout`]),
 //! then `captions.tsv` (the final items). Nothing is sent anywhere.
 //!
 //! `VOID_CAPTIONS_NO_DTW` (any value) loads the model without alignment
-//! heads, to compare word times with and without them.
+//! heads, to compare word times with and without them. `VOID_CAPTIONS_NO_GATE`
+//! gives whisper the whole chunk (no [`crate::gate`]), and
+//! `VOID_CAPTIONS_NO_CLEAN` keeps every word whisper wrote (no [`crate::clean`]).
 
 use crate::layout::{Phrase, Word};
 use crate::speech::SpeechMap;
@@ -85,7 +91,28 @@ impl Dump {
         }
     }
 
-    /// whisper's raw segments with their tokens (seconds from the chunk start).
+    /// The voiced regions of a chunk and the pieces whisper was given.
+    pub fn gate(&self, chunk: usize, voice: &crate::gate::Voice, gate: &crate::gate::Gate) {
+        let rate = gate.rate as f64;
+        let mut s = format!("everywhere\t{}\nregion start\tregion end\n", voice.everywhere);
+        for (a, b) in &voice.regions {
+            let _ = writeln!(s, "{a:.3}\t{b:.3}");
+        }
+        s.push_str("piece real start\treal end\tpacked start\n");
+        for p in &gate.pieces {
+            let _ = writeln!(
+                s,
+                "{:.3}\t{:.3}\t{:.3}",
+                p.real as f64 / rate,
+                (p.real + p.len) as f64 / rate,
+                p.packed as f64 / rate
+            );
+        }
+        self.write(&format!("chunk-{chunk}-gate.tsv"), &s);
+    }
+
+    /// whisper's raw segments with their tokens (seconds from the start of
+    /// the packed audio it was given, see `chunk-N-gate.tsv`).
     pub fn whisper(&self, chunk: usize, segments: &[crate::transcribe::RawSegment]) {
         let mut s = String::from("seg\tstart\tend\ttext\t| token\tt0\tt1\tp\tdtw\n");
         for (i, seg) in segments.iter().enumerate() {

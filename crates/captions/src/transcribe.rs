@@ -142,6 +142,11 @@ impl Transcriber {
         params.set_suppress_blank(true);
         params.set_suppress_nst(true);
         params.set_no_speech_thold(0.6);
+        // whisper keeps the text of earlier 30 s windows as context (also with
+        // `no_context`, which only clears it at the start of a run). Turning
+        // that off (`n_max_text_ctx = 0`) stops some loops but costs the
+        // punctuation and casing that captions break on, so it stays on; the
+        // loops it lets through are dropped afterwards (see `crate::clean`).
         // whisper's percentage moves once per 30 s window; each word segment
         // in between moves the position and the word count (both are called
         // on this thread, from inside `full`).
