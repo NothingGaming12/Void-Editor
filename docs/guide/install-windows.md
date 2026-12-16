@@ -1,6 +1,33 @@
 # Installing on Windows
 
-Void Editor needs 64-bit Windows 10 or 11, a processor with AVX2 (2013 or newer) and a current graphics driver. There are no published downloads yet: for now, [build the installer and the zip yourself](#building-them).
+## System requirements
+
+- 64-bit Windows 10 or 11. **Windows 10 has not been tested** on a real machine.
+- A processor with AVX2 (2013 or newer).
+- A current graphics driver from AMD, NVIDIA or Intel. **NVIDIA graphics on Windows have not been tested** on a real machine.
+
+## Download
+
+Get these from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) (under **Assets**):
+
+| File | What it is |
+|---|---|
+| `void-editor-1.0.0-windows-x64-setup.exe` | the installer (recommended): installs for you only, no administrator rights |
+| `void-editor-1.0.0-windows-x64.zip` | the portable version |
+| `SHA256SUMS` | checksums, to [check the download](#checking-the-download) |
+
+The names here are those of 1.0.0; a later release has its own version number in them.
+
+## Checking the download
+
+Put `SHA256SUMS` in the same folder as the download, open PowerShell in that folder and run:
+
+```powershell
+$file = "void-editor-1.0.0-windows-x64-setup.exe"
+(Get-FileHash $file).Hash -eq ((Select-String -Path SHA256SUMS -SimpleMatch $file).Line -split '\s+')[0]
+```
+
+`True` means the file is the one published. `False` means it is damaged or changed: delete it and download it again. For the portable version, put the zip's name in the first line.
 
 ## Installer or portable zip
 
@@ -19,7 +46,7 @@ Settings, caches and caption models are in the same place for both ([below](#whe
 
 ## Using the installer
 
-1. Run the setup program. Windows will probably [warn you about it](#windows-protected-your-pc).
+1. Run `void-editor-1.0.0-windows-x64-setup.exe`. Windows will probably [warn you about it](#windows-protected-your-pc).
 2. Accept the licence (GPL-3.0), keep or change the folder, tick the desktop shortcut if you want one, and choose Install.
 
 **Updating:** close the editor and run the newer installer; it replaces the old version in the same folder. An older installer refuses to run over a newer version: uninstall first if you really want to go back.
@@ -28,17 +55,16 @@ Settings, caches and caption models are in the same place for both ([below](#whe
 
 From a script: `/VERYSILENT` installs without questions (`/DIR="C:\path"` and `/TASKS=desktopicon` are optional). `unins000.exe /VERYSILENT` in the install folder uninstalls and keeps your data; add `/REMOVEDATA=1` to remove it.
 
+## Using the portable zip
+
+1. Right-click `void-editor-1.0.0-windows-x64.zip`, choose **Extract All**, and pick a folder you can write to.
+2. Open the extracted folder and run `void-editor.exe`. Windows may [warn you](#windows-protected-your-pc) the first time.
+
 ## "Windows protected your PC"
 
-The installer and the editor are not code-signed, so Microsoft SmartScreen doesn't know the publisher. If you trust where you got the file, choose **More info**, then **Run anyway**. A browser may also hold the download back; choose to keep the file. On PCs with Windows 11's Smart App Control turned on, unsigned programs are blocked with no such choice.
+The installer and the editor are not code-signed, so Microsoft SmartScreen reports an "unknown publisher": there is no certificate that says who made them. If you got the file from the release page and its [checksum matches](#checking-the-download), choose **More info**, then **Run anyway**. A browser may also hold the download back; choose to keep the file. On PCs with Windows 11's Smart App Control turned on, unsigned programs are blocked with no such choice.
 
-To check that a download is intact, compare this with its line in the release's `SHA256SUMS`:
-
-```powershell
-Get-FileHash .\void-editor-*-windows-x64-setup.exe
-```
-
-**Antivirus programs** sometimes flag new unsigned programs by mistake, especially ones that run other programs, as the editor does with FFmpeg. If yours does, check the hash, then report the false positive to the antivirus maker and [open an issue](https://github.com/NothingGaming12/Void-Editor/issues). Don't turn the antivirus off.
+**Antivirus programs** sometimes flag new unsigned programs by mistake, especially ones that run other programs, as the editor does with FFmpeg. If yours does, [check the hash](#checking-the-download), then report the false positive to the antivirus maker and [open an issue](https://github.com/NothingGaming12/Void-Editor/issues). Don't turn the antivirus off.
 
 ## Graphics drivers and Vulkan
 

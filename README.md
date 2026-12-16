@@ -21,8 +21,10 @@ A fast, native video editor written in Rust, built for smooth scrubbing and play
 
 New to it? [Getting started](docs/guide/getting-started.md) walks through installing, cutting, captions and export.
 
-- **Linux:** AppImage and AUR packaging are in the repository; published downloads are coming soon (see [Links](#links)). [How to install](docs/guide/install-linux.md).
-- **Windows:** the installer and portable zip build from the repository; published downloads are coming soon. [How to install](docs/guide/install-windows.md).
+Download from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest):
+
+- **Windows:** `void-editor-<version>-windows-x64-setup.exe`, the installer (recommended; installs for you only, no administrator rights), or `void-editor-<version>-windows-x64.zip`, the portable version. [How to install](docs/guide/install-windows.md).
+- **Linux:** `void-editor-<version>-x86_64.AppImage`. [How to install](docs/guide/install-linux.md).
 
 ## Build from source (Arch / Artix)
 

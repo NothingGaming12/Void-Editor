@@ -1,6 +1,6 @@
 # Status
 
-Void Editor is at **1.0.0**, the first stable release (2026-12-16); it follows the release candidate 1.0.0-rc.1. Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [releases page](https://github.com/NothingGaming12/Void-Editor/releases); you can also build from source or the AUR ([Linux](install-linux.md), [Windows](install-windows.md)).
+Void Editor is at **1.0.0**, the first stable release (2026-12-16); it follows the release candidate 1.0.0-rc.1. Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) page ([Linux](install-linux.md), [Windows](install-windows.md)); you can also [build from source](building.md).
 
 ## Done
 
@@ -19,11 +19,12 @@ Void Editor is at **1.0.0**, the first stable release (2026-12-16); it follows t
 | Projects | `.void` project files, autosave, crash recovery, relinking of moved media ([Projects](projects.md)) |
 | Interface | Preferences window, welcome tour, custom title bar with the menus in it (or the system's, for tiling window managers: Preferences > Appearance > Title bar), light on animation with a Reduce animations switch |
 | Privacy | Nothing is sent except the daily update check, which you can turn off; bug and crash reports are built on your computer and never sent by the program ([Privacy](privacy.md)) |
-| Packages | AppImage (portable, glibc 2.28 and newer), AUR `void-editor` and `void-editor-git`, Windows installer (per user, no administrator rights, `.void` files open with a double click) and portable zip |
+| Packages | AppImage (portable, glibc 2.28 and newer), AUR packaging for `void-editor` and `void-editor-git` (in the repository, not on the AUR yet), Windows installer (per user, no administrator rights, `.void` files open with a double click) and portable zip |
 
 ## Not yet
 
-- winget and Scoop: the manifests are prepared and are submitted now that 1.0.0 is out (pre-releases are not).
+- AUR: the packages are in the repository and will be published when possible; AUR registration is currently closed.
+- winget and Scoop: not available yet; they come later.
 - The Windows files are not code-signed, so SmartScreen warns about an unknown publisher.
 - Windows 10 and NVIDIA graphics on Windows have not been tested on real machines.
 - Windows: proxies and reversed clips decode and encode on the processor; exports use the GPU.

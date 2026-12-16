@@ -4,8 +4,8 @@
 |---|---|
 | [Getting started](getting-started.md) | for everyone: install, import, cut, captions, export, where files live, what to do when something breaks |
 | [Overview](overview.md) | what Void Editor is, with screenshots |
-| [Installing on Linux](install-linux.md) | AppImage, AUR packages, source |
-| [Installing on Windows](install-windows.md) | installer and portable zip, the SmartScreen warning, graphics drivers and Vulkan, folders |
+| [Installing on Linux](install-linux.md) | AppImage download and checksum, system requirements, AUR packaging, source |
+| [Installing on Windows](install-windows.md) | installer and portable zip downloads and checksums, system requirements, the SmartScreen warning, graphics drivers and Vulkan, folders |
 | [Building](building.md) | system packages, building, desktop entry, command-line options |
 | [Usage](usage.md) | the window and common shortcuts |
 | [Playback and scrubbing](playback.md) | decoding, proxies, colour accuracy |
