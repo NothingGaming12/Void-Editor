@@ -314,6 +314,7 @@ jobs:
             files/SHA256SUMS
             files/*-licenses.tar.gz
             files/ffmpeg-*
+            files/SOURCE-MANIFEST.txt
           retention-days: 7
 
       - name: Create the draft release

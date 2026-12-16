@@ -20,6 +20,19 @@ This is a list, not the full license texts. A binary release must also carry the
 | libva, Mesa, Vulkan loader, Wayland and X11 libraries | MIT and similar | System libraries |
 | zenity / kdialog | LGPL / GPL | Optional file-dialog fallback, run as a program |
 
+## Source code of what releases ship
+
+Each release page carries the source code of the third-party native libraries in its binaries, next to the binaries:
+
+| In | Source on the release page | List with versions and licenses |
+|---|---|---|
+| Windows packages: FFmpeg | `ffmpeg-<version>.tar.xz` and the build configuration file | [packaging/ffmpeg-windows.json](packaging/ffmpeg-windows.json) |
+| Windows packages: libraries compiled into that FFmpeg, and Rubber Band, libsamplerate, SLEEF | the `src-*` files | `SOURCE-MANIFEST.txt` on the release, from [packaging/third-party-sources.json](packaging/third-party-sources.json) |
+| AppImage: FFmpeg, x264, x265, Rubber Band, espeak-ng and the other bundled libraries | `void-editor-<version>-appimage-sources.tar` | `SOURCE-MANIFEST.txt`, from [packaging/appimage/sources.txt](packaging/appimage/sources.txt) |
+| AppImage: its start-up program (type2-runtime, libfuse, squashfuse) | `src-*` files | `SOURCE-MANIFEST.txt` |
+
+The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and shipped unmodified. It holds about 90 libraries named in its README and others those need; they are under the GPL, the LGPL, the MPL and permissive licenses. Where the exact version of one could not be proven, the manifest says so (`match: best`). The builder's own patches and build scripts are not published with the build and are not included. The sources are offered for at least three years from the date of each release.
+
 ## Fonts
 
 | Font | License | Where |
@@ -50,7 +63,7 @@ This is a list, not the full license texts. A binary release must also carry the
 - **Dual licenses with a GPL-incompatible or restrictive option:** `self_cell` is `Apache-2.0 OR GPL-2.0-only` (used under Apache-2.0); `r-efi` offers LGPL as one choice (used under MIT, and only built for UEFI targets).
 - **Ubuntu Font Licence** (`epaint_default_fonts`): a font license with renaming conditions that some distributions do not consider free. The font is data carried alongside the code, unmodified. Dropping egui's `default_fonts` feature would remove it, which needs a code change and a replacement for the glyphs it provides.
 - **Apache-2.0** is compatible with GPL-3.0 (not with GPL-2.0-only), which is why the project must stay "3.0 or later".
-- **Binary releases:** MIT, BSD, Apache-2.0, ISC, Zlib, OFL and the other permissive licenses require their notices to travel with the binary. Collect the texts (for example with `cargo about generate`) into a `licenses/` folder. Shipping FFmpeg or Rubber Band binaries (the Windows plan) also means providing or offering their exact corresponding source; see [docs/windows-port.md](docs/windows-port.md).
+- **Binary releases:** MIT, BSD, Apache-2.0, ISC, Zlib, OFL and the other permissive licenses require their notices to travel with the binary. Collect the texts (for example with `cargo about generate`) into a `licenses/` folder. Shipping FFmpeg or Rubber Band binaries also means providing their corresponding source: see [Source code of what releases ship](#source-code-of-what-releases-ship).
 - **Patents** (H.264, HEVC, AAC) are a separate matter from copyright licenses and are not covered here.
 
 ## Rust crates

@@ -61,6 +61,24 @@ $ffVersion = (& (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -version | 
 if ($ffVersion -notlike "ffmpeg version $($ffmpegPin.build) *") {
     throw "FFMPEG_DIR holds '$ffVersion', expected $($ffmpegPin.build) (packaging\ffmpeg-windows.json)"
 }
+# Likewise the libraries compiled into it, and Rubber Band's from vcpkg.
+$sources = Get-Content (Join-Path $repo 'packaging\third-party-sources.json') -Raw | ConvertFrom-Json
+if ($sources.ffmpeg_build -ne $ffmpegPin.build) {
+    throw 'packaging\third-party-sources.json is for another FFmpeg build (docs/RELEASING.md)'
+}
+$flags = (& (Join-Path $ffmpegDir 'bin\ffmpeg.exe') -hide_banner -buildconf 2>&1) |
+    ForEach-Object { "$_".Trim() } | Where-Object { $_.StartsWith('--') }
+if (($flags -join ' ') -ne ($sources.windows_configure -join ' ')) {
+    throw 'the configure line of FFMPEG_DIR differs from packaging\third-party-sources.json'
+}
+foreach ($port in $sources.windows_vcpkg.PSObject.Properties) {
+    $spdx = Join-Path $rubberDir "share\$($port.Name)\vcpkg.spdx.json"
+    if (-not (Test-Path $spdx)) { continue }
+    $found = (Get-Content $spdx -Raw | ConvertFrom-Json).name -replace '^.*@| .*$|#.*$', ''
+    if ($found -ne $port.Value) {
+        throw "vcpkg has $($port.Name) $found, but its source is pinned at $($port.Value) (packaging\third-party-sources.json)"
+    }
+}
 $name = "void-editor-$version-windows-x64"
 Write-Host "Packaging $name (target folder $target)"
 
@@ -175,24 +193,32 @@ their builder published them:
   Commit:  $($ffmpegPin.commit)
   Builder: $($ffmpegPin.binary_url)
 
-The source code of this FFmpeg, and how it was configured, are published with
-this version of Void Editor, next to the installer and the zip:
+The source code of this FFmpeg, how it was configured, and the source code of
+the libraries compiled into it are published on the release page of this version
+of Void Editor, next to the installer and the zip:
 
   Release page:  $releaseUrl
   Source:        $assetUrl/$ffSource
                  SHA-256 $($ffmpegPin.source_sha256)
   Configuration: $assetUrl/$ffConfig
+  Libraries:     the files named src-*, listed in
+                 $assetUrl/SOURCE-MANIFEST.txt
+                 with each library's version, licence, origin and SHA-256
 
-The same source archive is at $($ffmpegPin.source_url).
-It is FFmpeg's own source, not that of the libraries compiled into this build
-(x264, x265, ...). FFmpeg-README.txt, next to this file, lists those with their
-versions; the offer below covers them too.
+The same FFmpeg source archive is at $($ffmpegPin.source_url).
 
-Offer: for at least three years after this copy of Void Editor was released,
-the Void Editor project will give anyone who asks the complete corresponding
-source code of these files, for no more than the cost of sending it. Ask at
-$repoUrl/issues and name the version
-above. Void Editor's own source is at $repoUrl.
+The libraries include x264, x265 and the others that FFmpeg-README.txt, next to
+this file, lists, and the libraries those need. The manifest marks a version
+"best" where the exact one used by the builder could not be proven. Patches or
+build scripts of the builder are not published with that build and are not
+included. The same release page has the source of Rubber Band, libsamplerate
+and SLEEF as used here.
+
+Offer: these source files are offered for at least three years from the date
+this version of Void Editor was released. If you cannot get them from the
+release page, ask at $repoUrl/issues
+and name the version above; you will be given them for no more than the cost of
+sending them. Void Editor's own source is at $repoUrl.
 "@ -replace "(?<!`r)`n", "`r`n" | Set-Content -Path (Join-Path $lic 'FFmpeg-SOURCE-OFFER.txt') -Encoding utf8
 # The same configuration as a file of its own, for the release.
 $config = @(

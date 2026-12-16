@@ -13,6 +13,8 @@ Commands are the same in bash and PowerShell unless noted. `python` is `python3`
 | `ffmpeg-<version>.tar.xz` | the source of the FFmpeg in the Windows files, checked against [packaging/ffmpeg-windows.json](../packaging/ffmpeg-windows.json) |
 | `ffmpeg-<version>-windows-build-configuration.txt` | how that FFmpeg was built, from the build itself |
 | `void-editor-<version>-appimage-sources.tar` | the sources of what the AppImage bundles ([list](../packaging/appimage/sources.txt)) and its build scripts |
+| `src-*` (about 140 files, 900 MB) | the source of every library compiled into the Windows FFmpeg, of Rubber Band, libsamplerate, SLEEF and vcpkg's ports, and of the AppImage runtime, each checked against [packaging/third-party-sources.json](../packaging/third-party-sources.json) |
+| `SOURCE-MANIFEST.txt` | every library with its version, licence, origin and SHA-256, and the FFmpeg configure lines |
 | `void-editor-<version>-licenses.tar.gz` | licence texts: Rust crates, the AppImage's libraries, the Windows package's |
 | `LICENSE`, `THIRD-PARTY-LICENSES.md` | the repository |
 | `SHA256SUMS` | every file above |
@@ -82,7 +84,8 @@ gh release view v1.0.0-rc.1 --web
 ```
 
 - It says **Draft**, and **Pre-release** for an `-rc` tag.
-- All 10 files are there and the notes read well. Edit them on the page if needed.
+- The notes read well. Edit them on the page if needed.
+- 11 files and the `src-*` files are there (150 in all today); `SOURCE-MANIFEST.txt` names every `src-*` file.
 - Read `licenses\FFmpeg-SOURCE-OFFER.txt` in the zip: it names this release's page and files. Its links work once the release is published.
 
 ## 6. Test the files
@@ -90,7 +93,7 @@ gh release view v1.0.0-rc.1 --web
 Test the draft's files, not a local build:
 
 ```sh
-gh release download v1.0.0-rc.1 --dir rc-test
+gh release download v1.0.0-rc.1 --dir rc-test     # about 1.4 GB with the sources
 cd rc-test
 sha256sum -c SHA256SUMS     # PowerShell: Get-FileHash *, and compare
 ```
@@ -177,3 +180,19 @@ A project saved by a newer version may not open in an older one; see the format 
 **Windows:** change every value in [packaging/ffmpeg-windows.json](../packaging/ffmpeg-windows.json) together. `build` is what `ffmpeg -version` prints, `commit` is in the build's `README.txt`, and the source archive must be that commit: compare it with `https://github.com/FFmpeg/FFmpeg/archive/<commit>.tar.gz`. `package-windows.ps1` refuses any other build.
 
 **AppImage:** change its line in [packaging/appimage/sources.txt](../packaging/appimage/sources.txt). A test keeps the two versions equal.
+
+### The sources of the libraries
+
+[packaging/third-party-sources.json](../packaging/third-party-sources.json) lists what is compiled into the Windows FFmpeg. It belongs to one build: `release.py check`, the packaging script and the release refuse it for any other.
+
+Checklist for a new FFmpeg build:
+
+- [ ] **Update the pinned versions and sha256 when changing the FFmpeg build.** Set `ffmpeg_build` and `windows_configure` (from `ffmpeg -buildconf`).
+- [ ] Take each library's version from the build's `README.txt`. A `-g<hash>` suffix is the upstream commit (write the full 40 characters); `X-N` versions are usually MSYS2 packages, whose source packages are at <https://repo.msys2.org/mingw/sources/>.
+- [ ] Add libraries a new `--enable-` flag brings in, and check the ones the README gives no version for (gnutls, nettle, glib, openssl, ...): most leave their version or source path in the DLLs' strings. Mark `"match": "best"` where it cannot be proven.
+- [ ] Delete `sha256` / `tar_sha256` of each changed entry, run the command below, and put the new hashes in. It reports each hash it did not expect.
+- [ ] Run `python scripts/release.py sources some-empty-folder`: all downloads must pass.
+
+A `git` source is pinned by its commit and by the SHA-256 of `git archive`'s uncompressed tar. A `file` source is pinned by the SHA-256 of the file. `--only NAME ...` fetches a few of them.
+
+**Rubber Band on Windows** comes from the vcpkg of the GitHub runner, which moves on its own. `windows_vcpkg` in the same file holds the versions whose source is listed; `package-windows.ps1` stops if vcpkg has others. Then update those entries, and the `vcpkg` entry's commit (the CI log prints it under *Build environment*, or `git -C $env:VCPKG_INSTALLATION_ROOT rev-parse HEAD`).

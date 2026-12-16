@@ -1,5 +1,6 @@
-# The quick half of the release pipeline (under two minutes): the workflow
-# files, the shell scripts, the version's copies, the notes and the checksums.
+# The quick half of the release pipeline (a few minutes): the workflow
+# files, the shell scripts, the version's copies, the notes, the checksums and
+# the pinned source downloads (about 900 MB, checked on Linux).
 # release.yml itself is long and only runs on a tag or by hand.
 name: Release scripts
 

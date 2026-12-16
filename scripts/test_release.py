@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -19,8 +20,9 @@ class Release(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root)
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)  # git objects are read-only
         files = ["Cargo.toml", "Cargo.lock", "CHANGELOG.md", release.METAINFO, release.PKGBUILD, release.FFMPEG_PIN]
+        files += [release.SOURCE_LIST, release.APPIMAGE_LIST, release.APPIMAGE_SCRIPT]
         files += [str(p.relative_to(release.ROOT)) for p in release.ROOT.glob("crates/*/Cargo.toml")]
         for f in files:
             (self.root / f).parent.mkdir(parents=True, exist_ok=True)
@@ -139,6 +141,73 @@ class Release(unittest.TestCase):
             self.assertTrue(l[5].startswith("https://"))
         ffmpeg = next(l for l in lines if l[0] == "ffmpeg")
         self.assertEqual((ffmpeg[1], ffmpeg[4]), (pin["version"], pin["source_sha256"]))
+
+    def test_every_listed_source_is_pinned(self):
+        data = release.source_list(self.root)
+        entries = [e for group, _ in release.SOURCE_GROUPS for e in data[group]]
+        for e in entries:
+            self.assertIn(e["match"], ("exact", "best"), e)
+            self.assertTrue(e["license"], e)
+            self.assertTrue(e["url"].startswith("https://"), e)
+            if "commit" in e:
+                self.assertRegex(e["commit"], r"^[0-9a-f]{40}$")
+                self.assertRegex(e["tar_sha256"], r"^[0-9a-f]{64}$")
+            else:
+                self.assertRegex(e["sha256"], r"^[0-9a-f]{64}$")
+        names = [release.source_file_name(e) for e in entries]
+        self.assertEqual(len(set(names)), len(names))
+        for name in names:
+            self.assertRegex(name, r"^src-[A-Za-z0-9._-]+$")
+
+    def test_the_manifest_lists_every_library(self):
+        data = release.source_list(self.root)
+        entries = [e for group, _ in release.SOURCE_GROUPS for e in data[group]]
+        hashes = {release.source_file_name(e): "ab" * 32 for e in entries}
+        text = release.source_manifest(data, hashes, self.root)
+        self.assertEqual(text.count("\n  file:     src-"), len(entries))
+        self.assertIn("--enable-libx264", text)
+        self.assertIn("./configure --prefix=", text)
+        for name, *_ in release.appimage_sources(self.root):
+            self.assertIn(f"\n{name} ", text)
+
+    def test_a_source_list_for_another_ffmpeg_build_is_refused(self):
+        pin = json.loads(release.read(release.FFMPEG_PIN, self.root))
+        pin["build"] = "9.2-full_build-www.gyan.dev"
+        release.write(release.FFMPEG_PIN, json.dumps(pin), self.root)
+        with self.assertRaises(release.Problem):
+            release.source_list(self.root)
+        self.assertIn("update the versions and hashes", "\n".join(release.check(None, self.root)[0]))
+
+    def test_a_library_source_with_another_hash_is_refused(self):
+        def run(cmd, check):
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"something else")
+
+        entry = {"name": "x", "version": "1", "url": "https://example.org/x-1.tar.gz", "sha256": "0" * 64}
+        with mock.patch.object(release.subprocess, "run", run), self.assertRaises(release.Problem):
+            release.fetch_source(entry, self.root)
+        self.assertEqual(list(self.root.glob("src-*")), [])
+
+    def test_a_git_source_is_archived_into_a_relative_folder(self):
+        repo = self.root / "repo"
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]
+        repo.mkdir()
+        release.subprocess.run([*git, "init", "-q"], check=True)
+        (repo / "a.txt").write_bytes(b"one\n")
+        release.subprocess.run([*git, "add", "a.txt"], check=True)
+        release.subprocess.run([*git, "commit", "-q", "-m", "a"], check=True)
+        head = release.subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
+        entry = {"name": "x", "version": "1", "url": repo.as_uri(), "commit": head.stdout.strip()}
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.root)
+        first = release.fetch_source(entry, "out", pin=True).read_bytes()
+        # The same bytes again, checked against the hash just pinned.
+        self.assertEqual(release.fetch_source(entry, "out").read_bytes(), first)
+        entry["tar_sha256"] = "0" * 64
+        with self.assertRaises(release.Problem):
+            release.fetch_source(entry, "other")
+        self.assertEqual(list((self.root / "other").glob("*")), [])
+        os.chdir(cwd)
 
 
 if __name__ == "__main__":
