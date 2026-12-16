@@ -1,6 +1,6 @@
 # Status
 
-Void Editor is at **1.0.0-rc.1**, the first release candidate, published on 2026-12-16 as a pre-release; 1.0.0 is next. Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [releases page](https://github.com/NothingGaming12/Void-Editor/releases); you can also build from source or the AUR ([Linux](install-linux.md), [Windows](install-windows.md)).
+Void Editor is at **1.0.0**, the first stable release (2026-12-16); it follows the release candidate 1.0.0-rc.1. Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [releases page](https://github.com/NothingGaming12/Void-Editor/releases); you can also build from source or the AUR ([Linux](install-linux.md), [Windows](install-windows.md)).
 
 ## Done
 
@@ -23,7 +23,7 @@ Void Editor is at **1.0.0-rc.1**, the first release candidate, published on 2026
 
 ## Not yet
 
-- winget and Scoop: the manifests are prepared and are submitted after 1.0.0 (pre-releases are not).
+- winget and Scoop: the manifests are prepared and are submitted now that 1.0.0 is out (pre-releases are not).
 - The Windows files are not code-signed, so SmartScreen warns about an unknown publisher.
 - Windows 10 and NVIDIA graphics on Windows have not been tested on real machines.
 - Windows: proxies and reversed clips decode and encode on the processor; exports use the GPU.

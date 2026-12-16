@@ -2,7 +2,7 @@
 
 Notable changes to Void Editor.
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2026-12-16)
 
 First stable release: everything in [1.0.0-rc.1](https://github.com/NothingGaming12/Void-Editor/blob/main/CHANGELOG.md#100-rc1-2026-12-16), plus these changes since:
 
