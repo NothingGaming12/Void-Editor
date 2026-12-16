@@ -27,9 +27,9 @@ Each release page carries the source code of the third-party native libraries in
 | In | Source on the release page | List with versions and licenses |
 |---|---|---|
 | Windows packages: FFmpeg | `ffmpeg-<version>.tar.xz` and the build configuration file | [packaging/ffmpeg-windows.json](packaging/ffmpeg-windows.json) |
-| Windows packages: libraries compiled into that FFmpeg, and Rubber Band, libsamplerate, SLEEF | the `src-*` files | `SOURCE-MANIFEST.txt` on the release, from [packaging/third-party-sources.json](packaging/third-party-sources.json) |
+| Windows packages: libraries compiled into that FFmpeg, and Rubber Band, libsamplerate, SLEEF | the `src-*` archives inside `void-editor-<version>-third-party-sources.tar` | `SOURCE-MANIFEST.txt` on the release, from [packaging/third-party-sources.json](packaging/third-party-sources.json) |
 | AppImage: FFmpeg, x264, x265, Rubber Band, espeak-ng and the other bundled libraries | `void-editor-<version>-appimage-sources.tar` | `SOURCE-MANIFEST.txt`, from [packaging/appimage/sources.txt](packaging/appimage/sources.txt) |
-| AppImage: its start-up program (type2-runtime, libfuse, squashfuse) | `src-*` files | `SOURCE-MANIFEST.txt` |
+| AppImage: its start-up program (type2-runtime, libfuse, squashfuse) | the `src-*` archives inside `void-editor-<version>-third-party-sources.tar` | `SOURCE-MANIFEST.txt` |
 
 The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and shipped unmodified. It holds about 90 libraries named in its README and others those need; they are under the GPL, the LGPL, the MPL and permissive licenses. Where the exact version of one could not be proven, the manifest says so (`match: best`). The builder's own patches and build scripts are not published with the build and are not included. The sources are offered for at least three years from the date of each release.
 

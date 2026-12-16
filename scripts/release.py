@@ -9,7 +9,9 @@
     python scripts/release.py ffmpeg-source DIR     fetch and verify the FFmpeg source
     python scripts/release.py licenses DIR          collect the crates' licence files
     python scripts/release.py sources DIR           fetch and verify the libraries' sources,
+                                                    pack them into one DIR/<bundle>.tar and
                                                     write DIR/SOURCE-MANIFEST.txt
+    python scripts/release.py check-sources DIR     the bundle in DIR matches the manifest
 
 `workspace.package.version` in Cargo.toml is the only version to edit, and
 `set` edits it. The program, the Windows exe's version information, the zip and
@@ -23,12 +25,14 @@ import concurrent.futures
 import datetime
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -194,6 +198,15 @@ def changelog_section(version, root=None):
     return lines[start], body
 
 
+# Part of every release's notes; edit it here when an issue is fixed or found.
+KNOWN_ISSUES = """## Known issues
+
+- **Not code-signed.** Windows SmartScreen shows an "unknown publisher" warning for the installer and the program (choose *More info*, then *Run anyway*), and some antivirus programs may flag the files by mistake. `SHA256SUMS` lets you check that a download is the one published here.
+- **Untested on Windows 10** and **with NVIDIA graphics on Windows**: they should work, but have not been tried on real machines. Reports are welcome.
+- **Auto captions** come from whisper.cpp, which can misspell names and unusual words and does poorly on shouting. On a recording with several audio tracks, pick the clean microphone track: a stereo mix that also holds game audio gives poor captions.
+"""
+
+
 def release_notes(version, min_glibc=None, root=None):
     _, body = changelog_section(version, root)
     pin = json.loads(read(FFMPEG_PIN, root))
@@ -202,6 +215,7 @@ def release_notes(version, min_glibc=None, root=None):
     early = "**This is a pre-release.** Keep copies of projects you care about.\n\n" if is_prerelease(version) else ""
     return f"""{early}{body}
 
+{KNOWN_ISSUES}
 ## Downloads
 
 | System | File |
@@ -218,7 +232,7 @@ Void Editor is licensed under GPL-3.0-or-later (`LICENSE`). `THIRD-PARTY-LICENSE
 
 - `{source}`: the source of the FFmpeg {pin["version"]} in the Windows files (commit {pin["commit"][:10]}). `ffmpeg-{pin["version"]}-windows-build-configuration.txt`: how its builder configured it.
 - `void-editor-{version}-appimage-sources.tar`: the sources of FFmpeg and the other libraries built for the AppImage, with the build scripts.
-- `src-*`: the sources of the libraries compiled into the Windows FFmpeg, of Rubber Band and its libraries in the Windows packages, and of the AppImage runtime. `SOURCE-MANIFEST.txt` lists every library with its version, licence, origin and checksum.
+- `{bundle_name(version)}`: one archive holding the source of each library compiled into the Windows FFmpeg, of Rubber Band and its libraries in the Windows packages, and of the AppImage runtime (unpack it with `tar -xf`). `SOURCE-MANIFEST.txt` lists every library in it with its version, licence, origin and checksum.
 """
 
 
@@ -263,6 +277,76 @@ def ffmpeg_source(folder, root=None):
 def curl(url, out):
     cmd = ["curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "5"]
     subprocess.run([*cmd, "-o", str(out), url], check=True)
+
+
+def bundle_name(version):
+    """The one release file that holds every `src-*` archive."""
+    return f"void-editor-{version}-third-party-sources.tar"
+
+
+def pack(paths, out, folder):
+    """A plain tar of `paths` under `folder/`, sorted by name, with fixed owners,
+    modes and times, so the same files give the same bytes. The archives inside
+    are compressed already: nothing is compressed again."""
+    stamp = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
+
+    def info(name, size=0, kind=tarfile.REGTYPE):
+        t = tarfile.TarInfo(name)
+        t.size, t.type, t.mtime = size, kind, stamp
+        t.mode = 0o755 if kind == tarfile.DIRTYPE else 0o644
+        t.uid = t.gid = 0
+        t.uname = t.gname = ""
+        return t
+
+    part = Path(str(out) + ".part")
+    with tarfile.open(part, "w", format=tarfile.PAX_FORMAT) as tar:
+        tar.addfile(info(folder + "/", kind=tarfile.DIRTYPE))
+        for p in sorted(paths, key=lambda p: p.name):
+            with open(p, "rb") as f:
+                tar.addfile(info(f"{folder}/{p.name}", p.stat().st_size), f)
+    part.replace(out)
+    return out
+
+
+def bundle_hashes(path):
+    """{file name: SHA-256} of the files in a bundle."""
+    out = {}
+    with tarfile.open(path, "r:") as tar:
+        for m in tar:
+            if m.isfile():
+                h = hashlib.sha256()
+                f = tar.extractfile(m)
+                while chunk := f.read(1 << 20):
+                    h.update(chunk)
+                out[m.name.split("/", 1)[-1]] = h.hexdigest()
+    return out
+
+
+def check_sources(folder, root=None):
+    """The bundle in `folder` holds exactly the `src-*` files that
+    `folder/SOURCE-MANIFEST.txt` names, with the SHA-256 it names, and the
+    manifest itself. Returns how many sources it holds."""
+    folder = Path(folder)
+    bundle = folder / bundle_name(cargo_version(root))
+    manifest = (folder / "SOURCE-MANIFEST.txt").read_text(encoding="utf-8")
+    listed = dict(re.findall(r"(?m)^  file:     (src-\S+)\n  sha256:   ([0-9a-f]{64})$", manifest))
+    if not listed:
+        raise Problem("SOURCE-MANIFEST.txt names no src-* file")
+    if not bundle.is_file():
+        raise Problem(f"missing: {bundle.name}")
+    found = bundle_hashes(bundle)
+    inner = found.pop("SOURCE-MANIFEST.txt", None)
+    if inner != hashlib.sha256(manifest.encode()).hexdigest():
+        raise Problem(f"{bundle.name} does not hold the same SOURCE-MANIFEST.txt")
+    errors = [f"{bundle.name} lacks {n}" for n in sorted(set(listed) - set(found))]
+    errors += [f"{bundle.name} holds {n}, which the manifest does not name" for n in sorted(set(found) - set(listed))]
+    errors += [f"{n} has SHA-256 {found[n]} in {bundle.name}, the manifest says {h}" for n, h in sorted(listed.items())
+               if n in found and found[n] != h]
+    if errors:
+        raise Problem("\n".join(errors))
+    if list(folder.glob("src-*")):
+        raise Problem(f"{folder} holds loose src-* files: they belong in {bundle.name} only")
+    return len(listed)
 
 
 def source_file_name(entry):
@@ -356,7 +440,15 @@ def source_manifest(data, hashes, root=None):
         f"Source code of the libraries in Void Editor {version}",
         "",
         "Every file named here is on the same release page as this one, or inside",
-        f"void-editor-{version}-appimage-sources.tar where said.",
+        "one of these two archives on that page:",
+        "",
+        f"  {bundle_name(version)}",
+        "      the src-* files below (the libraries' own archives, unchanged)",
+        "      and a copy of this manifest; unpack it with `tar -xf`",
+        f"  void-editor-{version}-appimage-sources.tar",
+        "      the sources built for the AppImage, where said",
+        "",
+        "Each file's SHA-256 below is that of the file itself, after unpacking.",
         "",
         "match = exact: the version is stated by the builder of the binary, found",
         "in the binary itself, or is the pin our own build uses.",
@@ -384,7 +476,7 @@ def source_manifest(data, hashes, root=None):
         "  " + re.sub(r"\s*\\\n\s*", " ", appimage_configure(root)),
     ]
     for group, title in SOURCE_GROUPS:
-        out += ["", f"== {title} =="]
+        out += ["", f"== {title} (inside {bundle_name(version)}) =="]
         for e in data[group]:
             name = source_file_name(e)
             out += ["", f"{e['name']} {e['version']}", f"  licence:  {e['license']}", f"  match:    {e['match']}"]
@@ -400,18 +492,8 @@ def source_manifest(data, hashes, root=None):
     return "\n".join(out) + "\n"
 
 
-def sources(folder, only=None, root=None):
-    """Fetch every source of SOURCE_LIST into `folder` and write the manifest.
-    `only` (names) fetches a few and writes no manifest, for trying it out."""
-    data = source_list(root)
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    entries = [e for group, _ in SOURCE_GROUPS for e in data[group]]
-    if only:
-        unknown = sorted(set(only) - {e["name"] for e in entries})
-        if unknown:
-            raise Problem(f"not in {SOURCE_LIST}: {', '.join(unknown)}")
-        entries = [e for e in entries if e["name"] in only]
+def fetch_sources(entries, folder):
+    """Fetch `entries` into `folder`, each checked against its pin: {file: SHA-256}."""
     hashes, errors = {}, []
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         jobs = [pool.submit(fetch_source, e, folder) for e in entries]
@@ -423,9 +505,33 @@ def sources(folder, only=None, root=None):
                 errors.append(str(e))
     if errors:
         raise Problem("\n".join(sorted(errors)))
-    if not only:
-        (folder / "SOURCE-MANIFEST.txt").write_bytes(source_manifest(data, hashes, root).encode())
-    return len(hashes)
+    return hashes
+
+
+def sources(folder, only=None, root=None):
+    """Fetch every source of SOURCE_LIST, each checked against its pin, pack them
+    into one `folder`/bundle_name() and write `folder`/SOURCE-MANIFEST.txt (a
+    copy goes into the bundle too). `only` (names) fetches a few as loose files
+    and writes no manifest, for trying it out."""
+    data = source_list(root)
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    entries = [e for group, _ in SOURCE_GROUPS for e in data[group]]
+    if only:
+        unknown = sorted(set(only) - {e["name"] for e in entries})
+        if unknown:
+            raise Problem(f"not in {SOURCE_LIST}: {', '.join(unknown)}")
+        return len(fetch_sources([e for e in entries if e["name"] in only], folder))
+    bundle = folder / bundle_name(cargo_version(root))
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".sources-") as tmp:
+        tmp = Path(tmp)
+        hashes = fetch_sources(entries, tmp)
+        manifest = source_manifest(data, hashes, root).encode()
+        (folder / "SOURCE-MANIFEST.txt").write_bytes(manifest)
+        (tmp / "SOURCE-MANIFEST.txt").write_bytes(manifest)
+        pack(sorted(tmp.iterdir()), bundle, bundle.name.removesuffix(".tar"))
+    # Read back what was written, against the manifest.
+    return check_sources(folder, root)
 
 
 def license_files(crate_dir):
@@ -483,7 +589,7 @@ def main(argv=None):
     p = sub.add_parser("notes")
     p.add_argument("--out")
     p.add_argument("--min-glibc")
-    for name in ("checksums", "ffmpeg-source", "licenses"):
+    for name in ("checksums", "ffmpeg-source", "licenses", "check-sources"):
         sub.add_parser(name).add_argument("dir")
     p = sub.add_parser("sources")
     p.add_argument("dir")
@@ -516,6 +622,8 @@ def main(argv=None):
         print(ffmpeg_source(a.dir))
     elif a.cmd == "sources":
         print(f"{sources(a.dir, a.only)} source files verified")
+    elif a.cmd == "check-sources":
+        print(f"{check_sources(a.dir)} source files in {bundle_name(cargo_version())} match SOURCE-MANIFEST.txt")
     elif a.cmd == "licenses":
         total, missing = licenses(a.dir)
         print(f"{total} crates, {missing} without a licence file of their own")

@@ -180,6 +180,8 @@ $releaseUrl = "$repoUrl/releases/tag/v$version"
 $assetUrl = "$repoUrl/releases/download/v$version"
 $ffSource = Split-Path -Leaf $ffmpegPin.source_url
 $ffConfig = "ffmpeg-$($ffmpegPin.version)-windows-build-configuration.txt"
+# The src-* archives of the libraries, packed into one by release.py sources.
+$srcBundle = "void-editor-$version-third-party-sources.tar"
 @"
 FFmpeg source code
 ==================
@@ -201,7 +203,9 @@ of Void Editor, next to the installer and the zip:
   Source:        $assetUrl/$ffSource
                  SHA-256 $($ffmpegPin.source_sha256)
   Configuration: $assetUrl/$ffConfig
-  Libraries:     the files named src-*, listed in
+  Libraries:     $assetUrl/$srcBundle
+                 one archive (unpack it with tar -xf) that holds the source
+                 archive of each library, unchanged, as listed in
                  $assetUrl/SOURCE-MANIFEST.txt
                  with each library's version, licence, origin and SHA-256
 
@@ -211,7 +215,7 @@ The libraries include x264, x265 and the others that FFmpeg-README.txt, next to
 this file, lists, and the libraries those need. The manifest marks a version
 "best" where the exact one used by the builder could not be proven. Patches or
 build scripts of the builder are not published with that build and are not
-included. The same release page has the source of Rubber Band, libsamplerate
+included. The same archive holds the source of Rubber Band, libsamplerate
 and SLEEF as used here.
 
 Offer: these source files are offered for at least three years from the date

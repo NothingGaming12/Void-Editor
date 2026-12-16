@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,7 +23,7 @@ class Release(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)  # git objects are read-only
         files = ["Cargo.toml", "Cargo.lock", "CHANGELOG.md", release.METAINFO, release.PKGBUILD, release.FFMPEG_PIN]
-        files += [release.SOURCE_LIST, release.APPIMAGE_LIST, release.APPIMAGE_SCRIPT]
+        files += [release.SOURCE_LIST, release.APPIMAGE_LIST, release.APPIMAGE_SCRIPT, "scripts/package-windows.ps1"]
         files += [str(p.relative_to(release.ROOT)) for p in release.ROOT.glob("crates/*/Cargo.toml")]
         for f in files:
             (self.root / f).parent.mkdir(parents=True, exist_ok=True)
@@ -169,6 +170,87 @@ class Release(unittest.TestCase):
         self.assertIn("./configure --prefix=", text)
         for name, *_ in release.appimage_sources(self.root):
             self.assertIn(f"\n{name} ", text)
+
+    def fake_sources(self, folder, changed=None):
+        """`sources` with downloads replaced by a few bytes per library."""
+        data = release.source_list(self.root)
+        entries = [e for group, _ in release.SOURCE_GROUPS for e in data[group]]
+
+        def fetch(entry, into):
+            out = Path(into) / release.source_file_name(entry)
+            out.write_bytes(f"source of {entry['name']}".encode())
+            return out
+
+        env = {k: v for k, v in os.environ.items() if k != "SOURCE_DATE_EPOCH"}
+        with mock.patch.object(release, "fetch_source", fetch), mock.patch.dict(os.environ, env, clear=True):
+            count = release.sources(folder, root=self.root)
+        return entries, count
+
+    def test_the_sources_are_one_deterministic_bundle(self):
+        version = release.cargo_version(self.root)
+        entries, count = self.fake_sources(self.root / "a")
+        self.assertEqual(count, len(entries))
+        bundle = self.root / "a" / release.bundle_name(version)
+        # Nothing else is left behind: the bundle and the manifest beside it.
+        self.assertEqual(sorted(p.name for p in (self.root / "a").iterdir()), sorted([bundle.name, "SOURCE-MANIFEST.txt"]))
+        with tarfile.open(bundle) as tar:
+            members = tar.getmembers()
+        folder = f"void-editor-{version}-third-party-sources"
+        names = [m.name for m in members]
+        self.assertEqual(names[0], folder)
+        self.assertEqual(names[1:], sorted(names[1:]))
+        self.assertEqual(len(names), len(entries) + 2)  # the folder and the manifest
+        for m in members:
+            self.assertTrue(m.name == folder or m.name.startswith(folder + "/"), m.name)
+            self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", 0))  # no SOURCE_DATE_EPOCH
+        # The same sources give the same bytes, whenever and wherever packed.
+        os.utime(self.root / "a" / "SOURCE-MANIFEST.txt", (1, 1))
+        self.fake_sources(self.root / "b")
+        self.assertEqual(bundle.read_bytes(), (self.root / "b" / bundle.name).read_bytes())
+        # The manifest names each file inside with its hash.
+        manifest = (self.root / "a" / "SOURCE-MANIFEST.txt").read_text()
+        self.assertIn(bundle.name, manifest)
+        for e in entries:
+            digest = hashlib.sha256(f"source of {e['name']}".encode()).hexdigest()
+            self.assertIn(f"  file:     {release.source_file_name(e)}\n  sha256:   {digest}\n", manifest)
+
+    def test_a_bundle_that_differs_from_the_manifest_is_refused(self):
+        version = release.cargo_version(self.root)
+        self.fake_sources(self.root / "a")
+        folder = self.root / "a"
+        bundle = folder / release.bundle_name(version)
+        self.assertGreater(release.check_sources(folder, self.root), 100)
+        manifest = (folder / "SOURCE-MANIFEST.txt").read_text()
+        name, digest = next(iter(__import__("re").findall(r"file:     (src-\S+)\n  sha256:   (\w+)", manifest)))
+        # Another hash in the manifest than in the bundle.
+        (folder / "SOURCE-MANIFEST.txt").write_text(manifest.replace(digest, "0" * 64))
+        with self.assertRaises(release.Problem):
+            release.check_sources(folder, self.root)
+        (folder / "SOURCE-MANIFEST.txt").write_text(manifest)
+        # A loose src-* file next to the bundle.
+        (folder / name).write_bytes(b"x")
+        with self.assertRaises(release.Problem):
+            release.check_sources(folder, self.root)
+        (folder / name).unlink()
+        # A bundle with a file missing.
+        with tarfile.open(bundle) as tar:
+            keep = [m for m in tar.getmembers() if not m.name.endswith("/" + name)]
+            data = {m.name: tar.extractfile(m).read() for m in keep if m.isfile()}
+        with tarfile.open(bundle, "w") as tar:
+            for n, b in data.items():
+                info = tarfile.TarInfo(n)
+                info.size = len(b)
+                tar.addfile(info, __import__("io").BytesIO(b))
+        with self.assertRaises(release.Problem):
+            release.check_sources(folder, self.root)
+
+    def test_the_windows_source_offer_names_the_bundle(self):
+        ps1 = release.read("scripts/package-windows.ps1", self.root)
+        self.assertIn(f'$srcBundle = "{release.bundle_name("$version")}"', ps1)
+        self.assertNotIn("the files named src-*", ps1)
+        notes = release.release_notes(release.cargo_version(self.root), None, self.root)
+        self.assertIn(release.bundle_name(release.cargo_version(self.root)), notes)
+        self.assertIn("## Known issues", notes)
 
     def test_a_source_list_for_another_ffmpeg_build_is_refused(self):
         pin = json.loads(release.read(release.FFMPEG_PIN, self.root))

@@ -333,3 +333,8 @@ jobs:
           gh release create "$tag" "${args[@]}" files/*
           gh release view "$tag" --json isDraft,isPrerelease,assets \
             --jq '"draft: \(.isDraft), pre-release: \(.isPrerelease), files: \(.assets | length)"' | tee -a "$GITHUB_STEP_SUMMARY"
+          # 12: the three downloads, the sources bundle and the rest that
+          # gather-release.sh checks, and SHA256SUMS.
+          want="$(find files -maxdepth 1 -type f | wc -l)"
+          got="$(gh release view "$tag" --json assets --jq '.assets | length')"
+          [[ $got -eq $want ]] || { echo "::error::the draft has $got files, expected $want"; exit 1; }
