@@ -1,133 +1,138 @@
 # Releasing
 
-Pushing a tag `v1.2.3` or `v1.2.3-rc.1` runs [release.yml](../.github/workflows/release.yml). It builds everything and creates a **draft** release. Nobody but you sees the draft until you publish it by hand.
+Pushing a tag `v1.2.3` or `v1.2.3-rc.1` runs [release.yml](../.github/workflows/release.yml). It builds everything and creates a **draft** release. Nobody but you sees the draft until you publish it by hand. Nothing in this repository publishes anything on its own: not the release, not the AUR, winget or Scoop.
 
-Commands are the same in bash and PowerShell unless noted. `python` is `python3` on Linux. The examples release `1.0.0-rc.1`.
+Commands are the same in bash and PowerShell unless noted. `python` is `python3` on Linux. The examples release `1.0.0`; for a release candidate put `1.0.0-rc.2` and `v1.0.0-rc.2` in their place.
 
 ## What a release holds
 
+Twelve files:
+
 | File | From |
 |---|---|
+| `void-editor-<version>-windows-x64-setup.exe` | `scripts/package-windows.ps1 -Installer -Verify`: the per-user installer |
+| `void-editor-<version>-windows-x64.zip` | the same script: the portable zip |
 | `void-editor-<version>-x86_64.AppImage` | `scripts/build-appimage-portable.sh`, in an AlmaLinux 8 container |
-| `void-editor-<version>-windows-x64.zip`, `…-setup.exe` | `scripts/package-windows.ps1 -Installer -Verify` |
+| `SHA256SUMS` | every other file |
+| `LICENSE`, `THIRD-PARTY-LICENSES.md` | the repository |
+| `void-editor-<version>-licenses.tar.gz` | licence texts: Rust crates, the AppImage's libraries, the Windows package's |
 | `ffmpeg-<version>.tar.xz` | the source of the FFmpeg in the Windows files, checked against [packaging/ffmpeg-windows.json](../packaging/ffmpeg-windows.json) |
 | `ffmpeg-<version>-windows-build-configuration.txt` | how that FFmpeg was built, from the build itself |
 | `void-editor-<version>-appimage-sources.tar` | the sources of what the AppImage bundles ([list](../packaging/appimage/sources.txt)) and its build scripts |
-| `src-*` (about 140 files, 900 MB) | the source of every library compiled into the Windows FFmpeg, of Rubber Band, libsamplerate, SLEEF and vcpkg's ports, and of the AppImage runtime, each checked against [packaging/third-party-sources.json](../packaging/third-party-sources.json) |
-| `SOURCE-MANIFEST.txt` | every library with its version, licence, origin and SHA-256, and the FFmpeg configure lines |
-| `void-editor-<version>-licenses.tar.gz` | licence texts: Rust crates, the AppImage's libraries, the Windows package's |
-| `LICENSE`, `THIRD-PARTY-LICENSES.md` | the repository |
-| `SHA256SUMS` | every file above |
+| `void-editor-<version>-third-party-sources.tar` | about 140 `src-*` archives, 900 MB: the source of every library compiled into the Windows FFmpeg, of Rubber Band, libsamplerate, SLEEF and vcpkg's ports, and of the AppImage runtime. Each is checked against [packaging/third-party-sources.json](../packaging/third-party-sources.json) before it is packed. A plain tar (the archives inside are compressed already), with sorted names, fixed owners and modes and the commit's time, so the same commit gives the same bytes. A copy of the manifest is inside |
+| `SOURCE-MANIFEST.txt` | every library in the bundle with its file name, version, licence, origin and SHA-256, and the FFmpeg configure lines |
 
-## 1. Bump the version
+`scripts/gather-release.sh` builds this list from the jobs' artifacts and refuses any other: a missing file, an extra one, or a bundle that differs from the manifest (`python scripts/release.py check-sources DIR`). The draft job checks that all of them were uploaded. Until 1.0.0-rc.1 every `src-*` archive was a release file of its own (152 files); the licences only need the sources to be on the same page, not one file each.
 
-The version is `workspace.package.version` in `Cargo.toml`. One command changes it and the copies in `Cargo.lock`, the AppStream metainfo and the AUR package:
+## Before the first release from a changed pipeline: dry run on main
 
-```sh
-git fetch origin
-git switch -c release-1.0.0-rc.1 origin/main
-python scripts/release.py set 1.0.0-rc.1
-```
-
-For a release later than the day you ran it, run it again on the day: it also writes the metainfo's date.
-
-## 2. Changelog
-
-`CHANGELOG.md` needs a section with exactly this version; it becomes the release notes. Put the date where it says `(unreleased)`:
-
-```md
-## 1.0.0-rc.1 (2026-12-20)
-```
-
-The final `1.0.0` needs its own `## 1.0.0` section: the notes do not include the release candidates' sections.
-
-If dependencies changed, regenerate `THIRD-PARTY-LICENSES.md` too. Check, commit, open a PR and merge it:
-
-```sh
-python scripts/release.py check --tag v1.0.0-rc.1
-python scripts/release.py notes
-git commit -am "Release 1.0.0-rc.1"
-git push -u origin release-1.0.0-rc.1
-gh pr create --base main --fill
-```
-
-## 3. Dry run (when the build changed)
-
-A tag's run can only use caches made on `main`. After changing dependencies or the build, and before the very first release, do a dry run on `main`: it finds problems without a tag and fills the caches.
+A tag's run can only use caches made on `main`. After the build, the dependencies or this pipeline changed (as for 1.0.0), do a dry run on `main` once the PR is merged: it finds problems without a tag and fills the caches.
 
 ```sh
 gh workflow run release.yml --ref main -f dry_run=true -f build=all
 gh run watch
 ```
 
-`-f build=linux` or `-f build=windows` builds one half. GitHub drops caches that were not used for 7 days.
+`-f build=linux` or `-f build=windows` builds one half. GitHub drops caches that were not used for 7 days. The dry run uploads the three downloads, the notes, `SHA256SUMS`, the manifest, the licences and the FFmpeg files as workflow artifacts, but **not** the 900 MB sources bundle (it is built and checked, then dropped) and it creates no release: uploading to a draft is first tested by a tag.
 
-**Actions minutes.** While the repository is private, a run uses the plan's minutes, and Windows minutes count double. Times are in [linux-packaging.md](history/linux-packaging.md#release-builds-in-actions). Build artifacts also count against the plan's artifact storage; they are deleted after 7 days.
+**Actions minutes.** While the repository is private, a run uses the plan's minutes, and Windows minutes count double; a public repository's runs are free. Times are in [linux-packaging.md](history/linux-packaging.md#release-builds-in-actions).
 
-## 4. Tag
+## The checklist, in order
 
-Only after the PR is merged, on the merged commit:
+### 1. Version bump commit and CHANGELOG date
+
+One PR, merged before the tag. The version is `workspace.package.version` in `Cargo.toml`; one command changes it and its copies in `Cargo.lock`, the AppStream metainfo (with today's date) and the AUR package:
 
 ```sh
 git fetch origin
-git tag -a v1.0.0-rc.1 -m "Void Editor 1.0.0-rc.1" origin/main
-git push origin v1.0.0-rc.1
+git switch -c release-1.0.0 origin/main
+python scripts/release.py set 1.0.0
+```
+
+Then, in the same commit:
+
+- `CHANGELOG.md`: replace `(unreleased)` in `## 1.0.0 (unreleased)` with the date, `## 1.0.0 (2026-12-20)`. That section becomes the release notes (the final release's notes do not include the release candidates' sections). The Known issues and the Downloads and Licences sections come from `release_notes` in `scripts/release.py`: edit them there if they changed.
+- `docs/guide/status.md`: the version in its first line.
+- `THIRD-PARTY-LICENSES.md`: regenerate it if dependencies changed.
+
+```sh
+python scripts/release.py check --tag v1.0.0     # no warning about "unreleased" may be left
+python scripts/release.py notes                  # read them
+git commit -am "Release 1.0.0"
+git push -u origin release-1.0.0
+gh pr create --base main --fill
+```
+
+If the date slips, run `release.py set 1.0.0` again on the day (it moves the metainfo date) and fix the CHANGELOG date.
+
+### 2. Tag
+
+Only after that PR is merged, on the merged commit:
+
+```sh
+git fetch origin
+git tag -a v1.0.0 -m "Void Editor 1.0.0" origin/main
+git push origin v1.0.0
 gh run watch
 ```
 
-The first job fails within a minute if the tag and the Cargo version differ. A tag with a hyphen becomes a pre-release.
+The first job fails within a minute if the tag and the Cargo version differ. A tag with a hyphen (`-rc.N`) becomes a pre-release.
 
-## 5. Review the draft
+### 3. Wait for the draft
+
+About 10 minutes when the dry run filled the caches (rc.1: 10 min; a cold dry run took 44 min). Then:
 
 ```sh
-gh release view v1.0.0-rc.1 --web
+gh release view v1.0.0 --json isDraft,isPrerelease,assets --jq '{isDraft, isPrerelease, files: [.assets[].name]}'
+gh release view v1.0.0 --web
 ```
 
-- It says **Draft**, and **Pre-release** for an `-rc` tag.
-- The notes read well. Edit them on the page if needed.
-- 11 files and the `src-*` files are there (150 in all today); `SOURCE-MANIFEST.txt` names every `src-*` file.
-- Read `licenses\FFmpeg-SOURCE-OFFER.txt` in the zip: it names this release's page and files. Its links work once the release is published.
+- It says **Draft**, and not **Pre-release** for `1.0.0` (**Pre-release** for an `-rc` tag).
+- **12 files**, the ones in the table above.
+- The notes read well: the changes, Known issues, Downloads, Licences and source code. Edit them on the page if needed.
+- `SOURCE-MANIFEST.txt` names the bundle and every `src-*` file in it.
 
-## 6. Test the files
+### 4. Test the installer and the AppImage
 
 Test the draft's files, not a local build:
 
 ```sh
-gh release download v1.0.0-rc.1 --dir rc-test     # about 1.4 GB with the sources
-cd rc-test
-sha256sum -c SHA256SUMS     # PowerShell: Get-FileHash *, and compare
+gh release download v1.0.0 --dir rel-test --pattern '*.exe' --pattern '*.zip' --pattern '*.AppImage' --pattern SHA256SUMS
+cd rel-test
+sha256sum -c --ignore-missing SHA256SUMS     # PowerShell: Get-FileHash *, and compare
 ```
 
 | Where | What |
 |---|---|
 | Linux | `chmod +x *.AppImage`, then `scripts/test-appimage.sh <AppImage>` from the repository |
-| Linux | start the AppImage; open a real recording; scrub and play (Preferences shows VAAPI); export H.264, HEVC and AV1; auto captions on the GPU; text to speech, preview included; a file dialog |
+| Linux | start the AppImage; open a real recording; scrub and play (Preferences shows VAAPI); export H.264, HEVC and AV1; auto captions on the GPU on the mic track; text to speech, preview included; a file dialog |
 | Linux | the same start-up test on an older distribution, for example a Debian 12 or Ubuntu 22.04 live USB |
-| Windows | run the installer over the previous version; open a `.void` by double-click; play, scrub, export; uninstall |
-| Windows | unzip the portable zip to a new folder and start it, best on a PC without developer tools |
+| Windows | run the installer over the previous version (rc.1); open a `.void` by double-click; play, scrub, export, captions; uninstall |
+| Windows | unzip the portable zip to a new folder and start it, best on a PC without developer tools; read `licenses\FFmpeg-SOURCE-OFFER.txt`: it names this release's page, `ffmpeg-9.1.tar.xz`, the configuration file, the `third-party-sources` bundle and `SOURCE-MANIFEST.txt` |
 | Both | Help and Preferences > About show the new version |
+| Optional | `gh release download v1.0.0 --pattern '*third-party-sources.tar' --pattern SOURCE-MANIFEST.txt`, then `python scripts/release.py check-sources <that folder>` (900 MB) |
 
-## 7. Publish
+### 5. Publish
 
 On the release page choose **Publish release**, or:
 
 ```sh
-gh release edit v1.0.0-rc.1 --draft=false
+gh release edit v1.0.0 --draft=false --latest
 ```
 
-Then check, signed out of GitHub, that the page, the downloads and the links in the source offer open. Keep the source files published for as long as the binaries are, and for the time the offer promises.
+Then check, signed out of GitHub, that the page, the downloads and the links in the source offer open (they work only once the release is published). Keep the source files published for as long as the binaries are, and for the time the offer promises (three years).
 
 What installed copies do: 1.0.0 and other stable versions only hear of stable releases. A release candidate hears of newer candidates and of the release. The notice appears within a day.
 
-## 8. AUR
+### 6. AUR (blocked while AUR registration is closed)
 
-Needs the published tag, because the package downloads its source from it. Do this on Arch or Artix.
+AUR account registration is closed at the time of writing, so this waits; nothing else depends on it. When it opens, on Arch or Artix (needs the published tag, because the package downloads its source from it):
 
 `void-editor` (the release):
 
 ```sh
 cd packaging/aur
-grep -E '^(pkgver|_version)=' PKGBUILD   # 1.0.0rc1 and 1.0.0-rc.1, written by release.py
+grep -E '^(pkgver|_version)=' PKGBUILD   # 1.0.0 and 1.0.0, written by release.py
 updpkgsums                               # replaces SKIP with the real checksum
 makepkg -sri                             # builds, tests, installs
 makepkg --printsrcinfo > .SRCINFO
@@ -135,7 +140,7 @@ makepkg --printsrcinfo > .SRCINFO
 
 Copy `PKGBUILD` and `.SRCINFO` into the AUR repository (`ssh://aur@aur.archlinux.org/void-editor.git`), commit and push. Bring the checksum back to `main` in a normal PR. If only the packaging changes later, raise `pkgrel` instead.
 
-pacman allows no hyphen in a version, so `1.0.0-rc.1` is `1.0.0rc1`, which sorts before `1.0.0`. The AUR's convention is to keep pre-releases out of the plain package; you may want to publish `void-editor` with 1.0.0 and only `void-editor-git` before that.
+pacman allows no hyphen in a version, so `1.0.0-rc.1` is `1.0.0rc1`, which sorts before `1.0.0`. The AUR's convention keeps pre-releases out of the plain package: publish `void-editor` first with 1.0.0.
 
 `void-editor-git` builds the latest `main`, so it has no source checksum (`SKIP` is correct there). After a release, refresh the version it shows:
 
@@ -148,30 +153,87 @@ makepkg --printsrcinfo > .SRCINFO
 
 Copy both files into `ssh://aur@aur.archlinux.org/void-editor-git.git` and push.
 
-## Roll back
+### 7. winget
 
-**The run failed, or the draft is wrong (nothing published).** For a passing fault (a download, the network), use *Re-run failed jobs*. Otherwise delete the draft and the tag, fix `main`, and tag again:
+Stable releases only: pre-releases are not submitted (the script refuses them). The manifests are [packaging/winget/](../packaging/winget/), filled in from the published release:
 
 ```sh
-gh release delete v1.0.0-rc.1 --cleanup-tag
-git tag -d v1.0.0-rc.1
+python scripts/make-package-manifests.py v1.0.0
 ```
 
-The workflow refuses to run over an existing release or draft, so delete a draft before re-running the last job.
+It reads the release's `SHA256SUMS` and date (no sign-in; the repository is public) and writes `dist/manifests/winget/manifests/n/NothingGaming12/VoidEditor/1.0.0/` (three files, the layout of winget-pkgs) and `dist/manifests/scoop/void-editor.json`.
 
-**It is published and broken.** Never replace its files or move its tag: people may have them, the AUR checksum would break, and the updater would not offer a changed version again.
+**Package identifier `NothingGaming12.VoidEditor`.** winget's convention is `Publisher.Package`, where the publisher is the name the installer writes to *Installed apps*. The Inno Setup script writes `AppPublisher=NothingGaming12`, so that is the publisher part; winget-pkgs' checks compare the manifest's publisher and product code (`{CAFEB311-…}_is1`, from the never-changing `AppId`) with what the installer really writes. The identifier cannot be changed later without a new package, so keep it.
 
-1. Stop new installs. Turn it back into a draft, or mark it as a pre-release so that stable copies no longer hear of it and "latest" points to the previous release:
+Submitting the first version (on Windows):
+
+1. Validate and try it on a Windows PC:
+
+   ```powershell
+   winget validate --manifest dist\manifests\winget\manifests\n\NothingGaming12\VoidEditor\1.0.0
+   winget settings --enable LocalManifestFiles     # once, as administrator
+   winget install --manifest dist\manifests\winget\manifests\n\NothingGaming12\VoidEditor\1.0.0
+   winget uninstall NothingGaming12.VoidEditor
+   ```
+
+   The install must be silent (no window), per user (no administrator prompt), and the program must then appear in *Installed apps* as **Void Editor** by **NothingGaming12**.
+2. Fork <https://github.com/microsoft/winget-pkgs> to your account.
+3. Either let **wingetcreate** do the PR (`winget install wingetcreate`, then `wingetcreate submit --token <a GitHub token with public_repo> dist\manifests\winget\manifests\n\NothingGaming12\VoidEditor\1.0.0`), or by hand: copy the folder to the same path in your fork, commit `New package: NothingGaming12.VoidEditor version 1.0.0` on a branch, and open a PR to `microsoft/winget-pkgs` `master`, filling in its checklist. One package version per PR.
+4. What happens next: a bot validates the schema, downloads the installer, checks its SHA-256, installs and uninstalls it in a clean Windows VM and scans it with Microsoft Defender and other engines; the installer's reported publisher, version and product code must match the manifest. Then a moderator reviews it. Answer their questions on the PR; labels such as `Needs-Author-Feedback` close the PR if left alone.
+5. **Unsigned installer.** winget accepts unsigned installers. The scan may still flag a fresh unsigned file ("Binary-Validation-Error" or a Defender false positive); if so, submit the file at <https://www.microsoft.com/wdsi/filesubmission> as a false positive and say so on the PR. Users installing through winget skip the browser's download warning, but the program itself is still unsigned: SmartScreen can show "Windows protected your PC" (unknown publisher) the first time it runs, until the file has gained reputation.
+
+Later versions: `wingetcreate update NothingGaming12.VoidEditor --version 1.0.1 --urls <installer URL> --submit`, or the script and a PR as above. winget-pkgs' own bots may also notice new GitHub releases. Never edit or remove a published version's manifest to point at a changed file: release a new version.
+
+When it is accepted, add `winget install NothingGaming12.VoidEditor` to [install-windows.md](guide/install-windows.md).
+
+### 8. Scoop
+
+The manifest is [packaging/scoop/void-editor.json](../packaging/scoop/void-editor.json) (the portable zip; settings and models stay in `%APPDATA%` and `%LOCALAPPDATA%`, so nothing needs `persist`). It goes into a bucket of our own:
+
+1. Once: create the public repository **NothingGaming12/scoop-void** (the name must not be taken; any name works, `scoop-` is the convention). The quickest start is GitHub's template <https://github.com/ScoopInstaller/BucketTemplate> (*Use this template*): it brings a `bucket/` folder and the Excavator workflow, which runs `checkver` every few hours and commits new versions by itself through `autoupdate` (it hashes the zip from the release's `SHA256SUMS`).
+2. Each release (or only the first, if Excavator runs): copy `dist/manifests/scoop/void-editor.json` to `bucket/void-editor.json` in that repository, commit and push.
+3. Try it on Windows:
+
+   ```powershell
+   scoop bucket add void https://github.com/NothingGaming12/scoop-void
+   scoop install void/void-editor
+   scoop uninstall void-editor
+   ```
+
+4. Add those two lines (bucket add, install) to [install-windows.md](guide/install-windows.md). Users update with `scoop update void-editor`.
+
+`checkver` follows GitHub's *latest* release, which is never a pre-release, so the bucket stays on stable versions. The official **Extras** bucket would make `scoop install void-editor` work without adding a bucket, but it only takes reasonably popular, established apps (its contributing guide asks for a well-known project, judged by stars and use); ask there once the project qualifies, and keep our bucket meanwhile.
+
+### 9. Website
+
+On <https://void.nothing-gaming.site> (not in this repository): point the download buttons at the new release's three files (or at `releases/latest`), show the new version and its date, link the release notes, and add the winget and Scoop commands once they work. Then check the links signed out.
+
+## Roll back
+
+**A bad tag or draft (nothing published).** For a passing fault (a download, the network), use *Re-run failed jobs*. Otherwise delete the draft and the tag, here and on GitHub, fix `main` through a PR, and tag the fixed commit with the same name:
+
+```sh
+gh release delete v1.0.0 --cleanup-tag --yes   # the draft and the remote tag
+git push origin :refs/tags/v1.0.0               # the remote tag, if there was no draft yet
+git tag -d v1.0.0                               # your local tag
+```
+
+The workflow refuses to run over an existing release or draft, so delete a draft before re-running the last job. Until the release is published nobody can have downloaded it, so reusing the tag name is safe. Do not push a tag again while its run is still going: cancel the run first (`gh run cancel`).
+
+**It is published and broken.** Never replace its files or move its tag: people may have them, the AUR checksum and the winget and Scoop hashes would break, and the updater would not offer a changed version again.
+
+1. Stop new installs. Mark it as a pre-release so that stable copies no longer hear of it and "latest" points to the previous release:
 
    ```sh
    gh release edit v1.0.0 --prerelease
    ```
 
-   Back as a draft, its source files are no longer public either, so prefer the pre-release mark if anyone has downloaded it.
+   Turning it back into a draft also hides its source files, so prefer the pre-release mark if anyone has downloaded it.
 2. Say what is wrong at the top of its notes: `gh release edit v1.0.0 --notes-file notes.md`.
-3. Fix it and release the next version (`1.0.1`, or `rc.2`). That is the only way to reach people who already updated: the updater never offers an older version.
-4. AUR: going back to an older version needs `epoch=1` in the PKGBUILD. Releasing the fix is simpler.
-5. Windows: the installer refuses to install over a newer version, so going back means uninstalling first (settings and projects stay).
+3. Fix it and release the next version (`1.0.1`). That is the only way to reach people who already updated: the updater never offers an older version.
+4. winget: open a PR in winget-pkgs that removes the broken version's folder (moderators accept removals for broken versions). Scoop: point `bucket/void-editor.json` back at the previous version, or wait for 1.0.1.
+5. AUR: going back to an older version needs `epoch=1` in the PKGBUILD. Releasing the fix is simpler.
+6. Windows: the installer refuses to install over a newer version, so going back means uninstalling first (settings and projects stay).
 
 A project saved by a newer version may not open in an older one; see the format rules in [CLAUDE.md](../CLAUDE.md). Autosaves are kept through all of this.
 

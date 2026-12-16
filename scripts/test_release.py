@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release  # noqa: E402
+
+manifests = __import__("make-package-manifests")
 
 
 class Release(unittest.TestCase):
@@ -22,7 +25,7 @@ class Release(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)  # git objects are read-only
         files = ["Cargo.toml", "Cargo.lock", "CHANGELOG.md", release.METAINFO, release.PKGBUILD, release.FFMPEG_PIN]
-        files += [release.SOURCE_LIST, release.APPIMAGE_LIST, release.APPIMAGE_SCRIPT]
+        files += [release.SOURCE_LIST, release.APPIMAGE_LIST, release.APPIMAGE_SCRIPT, "scripts/package-windows.ps1"]
         files += [str(p.relative_to(release.ROOT)) for p in release.ROOT.glob("crates/*/Cargo.toml")]
         for f in files:
             (self.root / f).parent.mkdir(parents=True, exist_ok=True)
@@ -170,6 +173,87 @@ class Release(unittest.TestCase):
         for name, *_ in release.appimage_sources(self.root):
             self.assertIn(f"\n{name} ", text)
 
+    def fake_sources(self, folder, changed=None):
+        """`sources` with downloads replaced by a few bytes per library."""
+        data = release.source_list(self.root)
+        entries = [e for group, _ in release.SOURCE_GROUPS for e in data[group]]
+
+        def fetch(entry, into):
+            out = Path(into) / release.source_file_name(entry)
+            out.write_bytes(f"source of {entry['name']}".encode())
+            return out
+
+        env = {k: v for k, v in os.environ.items() if k != "SOURCE_DATE_EPOCH"}
+        with mock.patch.object(release, "fetch_source", fetch), mock.patch.dict(os.environ, env, clear=True):
+            count = release.sources(folder, root=self.root)
+        return entries, count
+
+    def test_the_sources_are_one_deterministic_bundle(self):
+        version = release.cargo_version(self.root)
+        entries, count = self.fake_sources(self.root / "a")
+        self.assertEqual(count, len(entries))
+        bundle = self.root / "a" / release.bundle_name(version)
+        # Nothing else is left behind: the bundle and the manifest beside it.
+        self.assertEqual(sorted(p.name for p in (self.root / "a").iterdir()), sorted([bundle.name, "SOURCE-MANIFEST.txt"]))
+        with tarfile.open(bundle) as tar:
+            members = tar.getmembers()
+        folder = f"void-editor-{version}-third-party-sources"
+        names = [m.name for m in members]
+        self.assertEqual(names[0], folder)
+        self.assertEqual(names[1:], sorted(names[1:]))
+        self.assertEqual(len(names), len(entries) + 2)  # the folder and the manifest
+        for m in members:
+            self.assertTrue(m.name == folder or m.name.startswith(folder + "/"), m.name)
+            self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", 0))  # no SOURCE_DATE_EPOCH
+        # The same sources give the same bytes, whenever and wherever packed.
+        os.utime(self.root / "a" / "SOURCE-MANIFEST.txt", (1, 1))
+        self.fake_sources(self.root / "b")
+        self.assertEqual(bundle.read_bytes(), (self.root / "b" / bundle.name).read_bytes())
+        # The manifest names each file inside with its hash.
+        manifest = (self.root / "a" / "SOURCE-MANIFEST.txt").read_text()
+        self.assertIn(bundle.name, manifest)
+        for e in entries:
+            digest = hashlib.sha256(f"source of {e['name']}".encode()).hexdigest()
+            self.assertIn(f"  file:     {release.source_file_name(e)}\n  sha256:   {digest}\n", manifest)
+
+    def test_a_bundle_that_differs_from_the_manifest_is_refused(self):
+        version = release.cargo_version(self.root)
+        self.fake_sources(self.root / "a")
+        folder = self.root / "a"
+        bundle = folder / release.bundle_name(version)
+        self.assertGreater(release.check_sources(folder, self.root), 100)
+        manifest = (folder / "SOURCE-MANIFEST.txt").read_text()
+        name, digest = next(iter(__import__("re").findall(r"file:     (src-\S+)\n  sha256:   (\w+)", manifest)))
+        # Another hash in the manifest than in the bundle.
+        (folder / "SOURCE-MANIFEST.txt").write_text(manifest.replace(digest, "0" * 64))
+        with self.assertRaises(release.Problem):
+            release.check_sources(folder, self.root)
+        (folder / "SOURCE-MANIFEST.txt").write_text(manifest)
+        # A loose src-* file next to the bundle.
+        (folder / name).write_bytes(b"x")
+        with self.assertRaises(release.Problem):
+            release.check_sources(folder, self.root)
+        (folder / name).unlink()
+        # A bundle with a file missing.
+        with tarfile.open(bundle) as tar:
+            keep = [m for m in tar.getmembers() if not m.name.endswith("/" + name)]
+            data = {m.name: tar.extractfile(m).read() for m in keep if m.isfile()}
+        with tarfile.open(bundle, "w") as tar:
+            for n, b in data.items():
+                info = tarfile.TarInfo(n)
+                info.size = len(b)
+                tar.addfile(info, __import__("io").BytesIO(b))
+        with self.assertRaises(release.Problem):
+            release.check_sources(folder, self.root)
+
+    def test_the_windows_source_offer_names_the_bundle(self):
+        ps1 = release.read("scripts/package-windows.ps1", self.root)
+        self.assertIn(f'$srcBundle = "{release.bundle_name("$version")}"', ps1)
+        self.assertNotIn("the files named src-*", ps1)
+        notes = release.release_notes(release.cargo_version(self.root), None, self.root)
+        self.assertIn(release.bundle_name(release.cargo_version(self.root)), notes)
+        self.assertIn("## Known issues", notes)
+
     def test_a_source_list_for_another_ffmpeg_build_is_refused(self):
         pin = json.loads(release.read(release.FFMPEG_PIN, self.root))
         pin["build"] = "9.2-full_build-www.gyan.dev"
@@ -208,6 +292,51 @@ class Release(unittest.TestCase):
             release.fetch_source(entry, "other")
         self.assertEqual(list((self.root / "other").glob("*")), [])
         os.chdir(cwd)
+
+
+class PackageManifests(unittest.TestCase):
+    """make-package-manifests.py, on a SHA256SUMS given to it (no network)."""
+
+    SUMS = "".join(
+        f"{c * 64}  void-editor-1.2.3-{n}\n" for c, n in (("a", "windows-x64-setup.exe"), ("b", "windows-x64.zip"))
+    )
+
+    def test_every_field_is_filled(self):
+        files = manifests.manifests("v1.2.3", self.SUMS, "2027-01-02")
+        names = sorted(str(p) for p in files)
+        self.assertEqual(
+            names,
+            ["scoop/void-editor.json"]
+            + [f"winget/manifests/n/NothingGaming12/VoidEditor/1.2.3/NothingGaming12.VoidEditor{s}.yaml"
+               for s in (".installer", ".locale.en-US", "")],
+        )
+        for text in files.values():
+            self.assertNotIn("@", text.replace("@users.noreply", ""))
+            self.assertNotIn("Template", text)
+        installer = files[next(p for p in files if p.name.endswith(".installer.yaml"))]
+        self.assertIn("InstallerSha256: '" + "A" * 64 + "'", installer)
+        self.assertIn("/v1.2.3/void-editor-1.2.3-windows-x64-setup.exe'", installer)
+        self.assertIn("ReleaseDate: '2027-01-02'", installer)
+        scoop = json.loads(files[Path("scoop/void-editor.json")])
+        self.assertEqual(scoop["version"], "1.2.3")
+        self.assertEqual(scoop["architecture"]["64bit"]["hash"], "b" * 64)
+        self.assertEqual(scoop["architecture"]["64bit"]["extract_dir"], "void-editor-1.2.3-windows-x64")
+        self.assertIn("$version", scoop["autoupdate"]["architecture"]["64bit"]["url"])
+
+    def test_the_installer_id_matches_the_inno_setup_script(self):
+        iss = (release.ROOT / "scripts/installer/void-editor.iss").read_text()
+        guid = __import__("re").search(r'#define AppGuid "([0-9A-F-]+)"', iss).group(1)
+        installer = (manifests.WINGET_DIR / "NothingGaming12.VoidEditor.installer.yaml").read_text()
+        self.assertIn(f"ProductCode: '{{{guid}}}_is1'", installer)
+        self.assertIn("AppPublisher=NothingGaming12\n", iss)
+        self.assertIn("PrivilegesRequired=lowest\n", iss)
+
+    def test_missing_files_and_bad_tags_are_refused(self):
+        for tag, sums in (("v1.2.3", self.SUMS.splitlines()[0]), ("1.2.3", self.SUMS), ("v1.2", self.SUMS)):
+            with self.assertRaises(manifests.Problem):
+                manifests.manifests(tag, sums, "2027-01-02")
+        with self.assertRaises(manifests.Problem):
+            manifests.main(["v1.2.3-rc.1", "--sums", os.devnull, "--date", "2027-01-02"])
 
 
 if __name__ == "__main__":

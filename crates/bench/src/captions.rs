@@ -173,8 +173,11 @@ pub fn run(
         bail!("{e}");
     }
     let items = job.take_result().unwrap_or_default();
+    // Start and end, not start and duration: both on whole frames, so rounding
+    // each on its own could show two touching captions as overlapping.
     for i in &items {
-        println!("{:8.2} s +{:4.2}  {}", i.start.as_seconds(), i.duration.as_seconds(), i.text.replace('\n', " / "));
+        let (start, end) = (i.start.as_seconds(), (i.start + i.duration).as_seconds());
+        println!("{start:9.3} {end:9.3} s  {}", i.text.replace('\n', " / "));
     }
     println!(
         "{} captions from {:.1} s of audio in {:.1} s ({:.1}x realtime) on the {}, model {}",

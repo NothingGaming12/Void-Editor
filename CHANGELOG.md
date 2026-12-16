@@ -2,7 +2,16 @@
 
 Notable changes to Void Editor.
 
-## 1.0.0-rc.1 (unreleased)
+## 1.0.0 (unreleased)
+
+First stable release: everything in [1.0.0-rc.1](https://github.com/NothingGaming12/Void-Editor/blob/main/CHANGELOG.md#100-rc1-2026-12-16), plus these changes since:
+
+- **Captions follow the speech.** A sentence that starts after a pause now starts a new caption, instead of its first word hanging at the end of the caption before (#83).
+- **Captions no longer make up words over silence.** Long quiet stretches used to fill with repeated or invented words; auto captions now only listen to the parts of the track where someone speaks, and drop the loops whisper sometimes writes anyway (#84).
+- **Much faster captions.** Because silence is skipped, a long recording with a lot of quiet transcribes about 2.5 times faster, on the GPU and on the processor (#84).
+- **A tidier release page.** The source code of the libraries bundled in the downloads now comes as one `third-party-sources` archive instead of about 140 separate files, so the installer, the zip and the AppImage are easy to find. `SOURCE-MANIFEST.txt` and the Windows source offer point to it.
+
+## 1.0.0-rc.1 (2026-12-16)
 
 First release candidate.
 
@@ -15,3 +24,5 @@ First release candidate.
 - **Projects:** readable `.void` files, autosave, crash recovery and media relinking.
 - **App:** preferences window, welcome tour, local bug reports, an optional daily update check and no telemetry.
 - **Platforms:** Linux (AppImage and AUR packaging). Windows builds and runs with D3D11VA decoding and AMD AMF export encoding, with a per-user installer and a portable zip (port in progress).
+- **Fixed before the release:** a project opened through a relative path, a symlink or another spelling of its folder no longer shows the unsaved dot before any edit; on Windows, exporting is hardened against a rare crash when the program exits (#80).
+- **Source code:** the release page carries the source of every library compiled into the Windows FFmpeg and the other bundled libraries, with a manifest; the Windows source offer names them (#81).
