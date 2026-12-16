@@ -1,6 +1,6 @@
 # Status
 
-Void Editor is at **1.0.0-rc.1**, the first release candidate. Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads are not published yet: build from source, or build the AppImage, AUR package or Windows installer from the repository ([Linux](install-linux.md), [Windows](install-windows.md)).
+Void Editor is at **1.0.0-rc.1**, the first release candidate, published on 2026-12-16 as a pre-release; 1.0.0 is next. Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [releases page](https://github.com/NothingGaming12/Void-Editor/releases); you can also build from source or the AUR ([Linux](install-linux.md), [Windows](install-windows.md)).
 
 ## Done
 
@@ -12,7 +12,7 @@ Void Editor is at **1.0.0-rc.1**, the first release candidate. Everything below 
 | Timeline and editing | Multi-track timeline, split, trim, ripple, moves that never overwrite, linked audio, markers and YouTube chapters, freeze frame, undo history window, remappable shortcuts with presets for other editors ([Editing](editing.md)) |
 | Speed and reverse | Per-clip speed with keep-pitch audio, speed ramps from presets, and reversed clips (rendered once in the background, then they play and scrub like any clip) |
 | Overlays and text | Layers, text with animation presets, shapes and callouts, crop, chroma key ([Overlays](overlays-and-text.md)) |
-| Auto captions | Offline whisper.cpp on the GPU (Vulkan) or the processor, with live progress (seconds transcribed and words found), Cancel, caption styles with word-by-word highlight |
+| Auto captions | Offline whisper.cpp on the GPU (Vulkan) or the processor, with live progress (seconds transcribed and words found), Cancel, caption styles with word-by-word highlight; silence is skipped before transcription, so pauses get no invented words and a new sentence after a pause starts its own caption ([Captions](overlays-and-text.md)) |
 | Effects | Zoom blocks and camera follow, blur, shake, transitions and fades, colour correction and `.cube` LUTs, vignette and glow, fit with a blurred background; no keyframes anywhere ([Effects](effects.md)) |
 | Audio | Mixer with mute and solo, waveforms, sound-effects browser, remove silence, bleep, text to speech ([Audio](audio.md)) |
 | Export | Simple and Advanced dialog, background render queue, a second 9:16 / 16:9 version in one click, fit under a size limit, frame to PNG; always from the originals, decode-checked before it is accepted ([Export](export.md)) |
@@ -23,7 +23,9 @@ Void Editor is at **1.0.0-rc.1**, the first release candidate. Everything below 
 
 ## Not yet
 
-- Published downloads: the release pipeline builds them, but nothing is uploaded until the first release.
+- winget and Scoop: the manifests are prepared and are submitted after 1.0.0 (pre-releases are not).
+- The Windows files are not code-signed, so SmartScreen warns about an unknown publisher.
+- Windows 10 and NVIDIA graphics on Windows have not been tested on real machines.
 - Windows: proxies and reversed clips decode and encode on the processor; exports use the GPU.
 - NVIDIA support has never run on a real NVIDIA GPU.
 - macOS is not supported.
