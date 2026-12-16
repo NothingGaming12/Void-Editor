@@ -218,6 +218,59 @@ fn cancel_stops_the_job_quickly() {
     assert!(job.take_result().is_none());
 }
 
+/// The app's sequence behind the polish-1 crash, repeated: a job is cancelled
+/// or dropped (another project opened) while its model is still loading, and
+/// the next one starts at once, so loads overlap. Every job must end, the last
+/// one must finish, and the process must exit cleanly afterwards (on Windows
+/// it once aborted at exit with 0xc0000409). Needs a model, not espeak-ng
+/// (the audio is a tone): set `VOID_WHISPER_MODEL` to a large model to cover
+/// the slow GPU load.
+#[test]
+fn jobs_cancelled_while_their_model_loads_leave_the_next_one_working() {
+    let Some(model) = model() else {
+        eprintln!("SKIPPED: no whisper model on disk");
+        return;
+    };
+    let dir = Dir(std::env::temp_dir().join(format!("void-captions-reload-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let wav = dir.0.join("tone.wav");
+    let tone: Vec<i16> = (0..22_050 * 3)
+        .map(|i| ((i as f32 * 440.0 * std::f32::consts::TAU / 22_050.0).sin() * 8000.0) as i16)
+        .collect();
+    write_wav(&wav, &tone);
+    let (p, a1, _) = project(&wav, 3.0);
+    let p = Arc::new(p);
+    let start = || {
+        CaptionJob::start(Request {
+            project: p.clone(),
+            scope: Scope { track: a1, clips: None, range: None },
+            model: model.clone(),
+            language: "en".into(),
+            prefer_gpu: std::env::var_os("VOID_CAPTIONS_CPU").is_none(),
+        })
+    };
+    let mut dropped = vec![];
+    for round in 0..10u64 {
+        let job = start();
+        // Somewhere inside the load (the first GPU load takes seconds).
+        std::thread::sleep(Duration::from_millis(round * 37 % 300));
+        if round % 2 == 0 {
+            job.cancel();
+            dropped.push(job);
+        } else {
+            drop(job); // what `reset_media` does when another project opens
+        }
+    }
+    let last = start();
+    let t0 = Instant::now();
+    while !last.finished() || !dropped.iter().all(|j| j.finished()) {
+        assert!(t0.elapsed() < Duration::from_secs(300), "timed out");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(dropped.iter().all(|j| j.state() == JobState::Cancelled));
+    assert_eq!(last.state(), JobState::Done, "{:?}", last.state());
+}
+
 /// 16-bit mono 22.05 kHz samples of `text` said by espeak-ng `voice`.
 fn say(dir: &Path, name: &str, voice: &str, text: &str) -> Option<Vec<i16>> {
     let wav = dir.join(name);

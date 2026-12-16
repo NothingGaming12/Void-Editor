@@ -249,8 +249,10 @@ impl Project {
                 };
                 if ok {
                     if c != l.path {
+                        // Another spelling of the same file (a relative path
+                        // made absolute) is kept but is not a change.
+                        changed |= !crate::file::same_file(&c, &l.path);
                         l.path = c;
-                        changed = true;
                     }
                     break;
                 }

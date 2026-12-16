@@ -4,6 +4,8 @@
 //!   [--bench-start SECS] [--bench-log] [--bench-twice] [--max-audio-streams N] [--no-proxies]
 //!   [--bench-export PATH]  (export the timeline while the bench runs)
 //!   [--bench-autosave]     (autosave every second while the bench runs)
+//!   [--bench-captions MODEL.bin]  (auto captions of the first audio track while the bench runs;
+//!                          the job is still running when the bench closes the window)
 //! `void-editor project.void` opens a project.
 //!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
 //!   [--screenshot PATH.ppm [--screenshot-ui WHAT] [--screenshot-size WxH]] [--zoom F]  (see `screenshot`)
@@ -111,6 +113,7 @@ fn main() -> Result<()> {
     let mut max_audio_streams = None;
     let mut no_proxies = false;
     let mut bench_export = None;
+    let mut bench_captions = None;
     let mut bench_autosave = false;
     let mut project = None;
     let mut proxy_res = None;
@@ -138,6 +141,7 @@ fn main() -> Result<()> {
             "--bench-scrub" => bench = Some(bench::Kind::Scrub(secs(args.next()))),
             "--bench-export" => bench_export = args.next().map(PathBuf::from),
             "--bench-autosave" => bench_autosave = true,
+            "--bench-captions" => bench_captions = args.next().map(PathBuf::from),
             "--screenshot" => screenshot = args.next().map(PathBuf::from),
             "--screenshot-ui" => screenshot_ui = args.next(),
             "--screenshot-size" => {
@@ -181,6 +185,8 @@ fn main() -> Result<()> {
     if bench.is_none() && screenshot.is_none() {
         viewport = settings.window.apply(viewport);
     }
+    // eframe's own backends on purpose, OpenGL included: without it, scrub UI
+    // frames were 0.5-1.5 ms slower at p95 on Windows (W7, docs/windows-port.md).
     let options = eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, viewport, ..Default::default() };
     eframe::run_native(
         "void-editor",
@@ -201,6 +207,7 @@ fn main() -> Result<()> {
                     app.jobs.use_proxies = false;
                 }
                 app.launch.bench_export = bench_export;
+                app.launch.bench_captions = bench_captions;
                 app.launch.bench_autosave = bench_autosave;
                 app.launch.effects_override = effects;
                 app.launch.bench_ui = bench_ui;

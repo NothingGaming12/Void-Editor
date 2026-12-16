@@ -422,7 +422,10 @@ mod tests {
     #[test]
     fn media_folder_sits_next_to_the_project() {
         assert_eq!(media_dir(Some(Path::new("/p/Show/Show.void"))), Path::new("/p/Show/media"));
-        assert!(media_dir(None).ends_with("void-editor/tts"));
+        // `VOID_DATA_DIR` (isolated test runs) moves the folder.
+        if std::env::var_os("VOID_DATA_DIR").is_none() {
+            assert!(media_dir(None).ends_with("void-editor/tts"));
+        }
     }
 
     #[test]
