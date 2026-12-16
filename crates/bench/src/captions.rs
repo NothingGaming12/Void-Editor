@@ -110,11 +110,12 @@ pub fn project(file_path: &Path, out: &Path) -> Result<()> {
 }
 
 /// `void-bench captions-run <project.void | clip> [--track A2] [--model small]
-/// [--language en] [--cpu] [--out result.void]`: transcribe one audio track,
+/// [--language en] [--cpu] [--out result.void] [--dump DIR]`: transcribe one audio track,
 /// print the captions, speed (× realtime) and which device ran it, and
 /// optionally write the project with the captions added. A media file instead
 /// of a project is placed whole on a new timeline (its last audio stream's
-/// track is transcribed), which times a full recording end to end.
+/// track is transcribed), which times a full recording end to end. `--dump`
+/// writes every stage of the job into DIR (see `void_captions::dump`).
 pub fn run(
     project: &Path,
     track: Option<&str>,
@@ -122,7 +123,13 @@ pub fn run(
     language: &str,
     cpu: bool,
     out: Option<&Path>,
+    dump: Option<&Path>,
 ) -> Result<()> {
+    if let Some(dir) = dump {
+        // Read by `void_captions::dump` inside the job; nothing else uses it.
+        // SAFETY: set before the job's thread starts, while this is the only thread.
+        unsafe { std::env::set_var("VOID_CAPTIONS_DUMP", dir) };
+    }
     let is_project = project.extension().is_some_and(|e| e.eq_ignore_ascii_case("void"));
     let p = Arc::new(if is_project { file::load(project)?.project } else { whole_clip(project)? });
     let model = Model::parse(model).with_context(|| format!("unknown model {model}"))?;

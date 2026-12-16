@@ -48,6 +48,7 @@ struct Opts {
     language: String,
     track: Option<String>,
     cpu: bool,
+    dump: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -69,6 +70,7 @@ fn main() -> Result<()> {
         language: "auto".into(),
         track: None,
         cpu: false,
+        dump: None,
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -102,6 +104,7 @@ fn main() -> Result<()> {
             "--language" => opts.language = args.next().context("--language CODE")?,
             "--track" => opts.track = args.next(),
             "--cpu" => opts.cpu = true,
+            "--dump" => opts.dump = Some(args.next().context("--dump DIR")?.into()),
             "--frame" => opts.frame = args.next().context("--frame N")?.parse()?,
             _ => opts.files.push(a.into()),
         }
@@ -182,6 +185,7 @@ fn main() -> Result<()> {
                 &opts.language,
                 opts.cpu,
                 opts.export.out.as_deref(),
+                opts.dump.as_deref(),
             );
         }
         "reverse-prepare" => return project::reverse_prepare(&opts.files[0]),

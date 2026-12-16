@@ -7,11 +7,23 @@ pub struct Word {
     pub text: String,
     pub start: f64,
     pub end: f64,
+    /// When whisper's cross-attention alignment (DTW) heard the word, seconds
+    /// (`None` when the model has no alignment preset, or for the later words
+    /// of a segment that held several). Usually a little after the word's
+    /// onset; [`crate::speech::fit_words`] uses it to tell which stretch of
+    /// speech the word belongs to, since `start`/`end` (whisper's token
+    /// timestamps) can sit seconds away in the pause before it.
+    pub at: Option<f64>,
 }
 
 impl Word {
     pub fn new(text: &str, start: f64, end: f64) -> Self {
-        Word { text: text.trim().to_string(), start, end }
+        Word { text: text.trim().to_string(), start, end, at: None }
+    }
+
+    /// [`Word::new`] with the alignment time `at`.
+    pub fn heard(text: &str, start: f64, end: f64, at: f64) -> Self {
+        Word { at: Some(at), ..Word::new(text, start, end) }
     }
 
     pub fn mid(&self) -> f64 {
@@ -28,7 +40,9 @@ pub struct Layout {
     pub max_lines: usize,
     /// Longest a caption stays on screen, seconds.
     pub max_seconds: f64,
-    /// A silence longer than this starts a new caption.
+    /// A silence this long or longer starts a new caption, and no caption is
+    /// ever joined across one (a word said after it belongs with the speech
+    /// that follows), seconds.
     pub gap_break: f64,
     /// Shortest a caption is held, when the next one leaves room.
     pub min_seconds: f64,
@@ -49,7 +63,7 @@ impl Layout {
             max_line_chars: 42,
             max_lines: 2,
             max_seconds: 5.0,
-            gap_break: 0.6,
+            gap_break: crate::speech::PAUSE_SECONDS,
             min_seconds: 0.6,
             hold: 0.15,
             min_fragment: 0.4,
@@ -63,7 +77,7 @@ impl Layout {
             max_line_chars: 20,
             max_lines: 2,
             max_seconds: 3.0,
-            gap_break: 0.5,
+            gap_break: crate::speech::PAUSE_SECONDS,
             min_seconds: 0.5,
             hold: 0.1,
             min_fragment: 0.3,
@@ -209,7 +223,7 @@ pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
             // says the last word ends, not from the capped end shown on
             // screen: capping first would invent pauses in the middle of
             // continuous speech and strand single words.
-            let paused = w.start - last.end > layout.gap_break;
+            let paused = w.start - last.end >= layout.gap_break - 1e-9;
             let too_slow = said_by(w) - cur[0].start > layout.max_seconds;
             let sentence = ends_sentence(&last.text);
             let clause = ends_clause(&last.text) && cur_chars >= layout.max_line_chars;
@@ -226,7 +240,9 @@ pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
     }
     // Fragments: a group squeezed below `min_fragment` by the next one joins
     // the nearer neighbour, if the joined words still fit the lines and the
-    // time budget. One merge at a time, until none is left.
+    // time budget and no pause lies between them (a word after a pause never
+    // joins the caption before it, nor one before a pause the caption after).
+    // One merge at a time, until none is left.
     loop {
         let sp = spans(&out, layout);
         let fits = |a: &[&Word], b: &[&Word]| {
@@ -238,10 +254,10 @@ pub fn phrases(words: &[Word], layout: &Layout) -> Vec<Phrase> {
                 return None;
             }
             // Gaps between the spoken words, to the previous and next group.
-            let before =
-                (i > 0 && fits(&out[i - 1], &out[i])).then(|| out[i][0].start - out[i - 1][out[i - 1].len() - 1].end);
-            let after = (i + 1 < out.len() && fits(&out[i], &out[i + 1]))
-                .then(|| out[i + 1][0].start - out[i][out[i].len() - 1].end);
+            let gap = |a: &[&Word], b: &[&Word]| b[0].start - a[a.len() - 1].end;
+            let joinable = |a: &[&Word], b: &[&Word]| fits(a, b) && gap(a, b) < layout.gap_break - 1e-9;
+            let before = (i > 0 && joinable(&out[i - 1], &out[i])).then(|| gap(&out[i - 1], &out[i]));
+            let after = (i + 1 < out.len() && joinable(&out[i], &out[i + 1])).then(|| gap(&out[i], &out[i + 1]));
             match (before, after) {
                 (Some(b), Some(a)) => Some(if a < b { i } else { i - 1 }),
                 (Some(_), None) => Some(i - 1),

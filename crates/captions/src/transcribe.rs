@@ -5,7 +5,10 @@ use anyhow::{Context as _, Result, anyhow};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
+use whisper_rs::{
+    DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
+    WhisperState,
+};
 
 /// The sample rate whisper expects.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -73,9 +76,27 @@ impl Transcriber {
                 None => WhisperContext::new_with_params(path, params),
             }
         };
+        // Word timing from the cross-attention alignment (DTW): whisper's own
+        // token timestamps put a word said after a pause in the pause, often
+        // seconds early (see `speech`). Needs the model's alignment heads,
+        // known by its file name; flash attention stays off (DTW needs it off).
+        // `VOID_CAPTIONS_NO_DTW` (debugging, see `crate::dump`) turns it off.
+        let preset = dtw_preset(model).filter(|_| std::env::var_os("VOID_CAPTIONS_NO_DTW").is_none());
+        let with_dtw = |params: &mut WhisperContextParameters| {
+            if let Some(model_preset) = preset.clone() {
+                params.dtw_parameters(DtwParameters {
+                    mode: DtwMode::ModelPreset { model_preset },
+                    ..Default::default()
+                });
+            }
+        };
+        if preset.is_none() {
+            log::info!("captions: no alignment preset for {}; word times from token timestamps", model.display());
+        }
         if prefer_gpu && crate::gpu_available() {
             let mut params = WhisperContextParameters::default();
             params.use_gpu(true);
+            with_dtw(&mut params);
             match open(params) {
                 Ok(ctx) => return Ok(Self { ctx, gpu: true }),
                 Err(e) => log::warn!("whisper on the GPU failed ({e}); using the CPU"),
@@ -83,6 +104,7 @@ impl Transcriber {
         }
         let mut params = WhisperContextParameters::default();
         params.use_gpu(false);
+        with_dtw(&mut params);
         let ctx = open(params).map_err(|e| anyhow!("couldn't load the model {}: {e}", model.display()))?;
         Ok(Self { ctx, gpu: false })
     }
@@ -142,19 +164,77 @@ impl Transcriber {
             return Err(Cancelled.into());
         }
         result.map_err(|e| anyhow!("{}", failure(&e)))?;
+        let eot = self.ctx.token_eot();
         let mut words = vec![];
         for seg in state.as_iter() {
             let text = seg.to_str_lossy().map_err(|e| anyhow!("whisper: {e}"))?;
             log::debug!("whisper segment {}..{} cs: {text:?}", seg.start_timestamp(), seg.end_timestamp());
+            // The alignment time of the segment's first text token (special
+            // and timestamp tokens have none: -1).
+            let at = (0..seg.n_tokens())
+                .filter_map(|i| seg.get_token(i))
+                .find(|t| t.token_id() < eot)
+                .map(|t| t.token_data().t_dtw)
+                .filter(|&t| t >= 0)
+                .map(|t| t as f64 / 100.0);
             // Timestamps are in 10 ms units.
             words.extend(split_segment(
                 &text,
                 seg.start_timestamp() as f64 / 100.0,
                 seg.end_timestamp() as f64 / 100.0,
+                at,
             ));
         }
         Ok(words)
     }
+}
+
+/// One of whisper's segments as it came out, with its tokens (debug dumps).
+#[derive(Clone, Debug)]
+pub struct RawSegment {
+    pub text: String,
+    /// Seconds from the start of the audio given to whisper.
+    pub start: f64,
+    pub end: f64,
+    pub tokens: Vec<RawToken>,
+}
+
+/// One token of a [`RawSegment`].
+#[derive(Clone, Debug)]
+pub struct RawToken {
+    pub text: String,
+    /// Token timestamps, seconds (whisper's `t0`/`t1`).
+    pub t0: f64,
+    pub t1: f64,
+    /// Its probability.
+    pub p: f32,
+    /// Its alignment (DTW) time, seconds; negative when there is none.
+    pub dtw: f64,
+}
+
+/// The segments of the last [`Transcriber::run`] on `state`, with tokens.
+pub fn raw_segments(state: &WhisperState) -> Vec<RawSegment> {
+    state
+        .as_iter()
+        .map(|seg| RawSegment {
+            text: seg.to_str_lossy().map(|t| t.into_owned()).unwrap_or_default(),
+            start: seg.start_timestamp() as f64 / 100.0,
+            end: seg.end_timestamp() as f64 / 100.0,
+            tokens: (0..seg.n_tokens())
+                .filter_map(|i| seg.get_token(i))
+                .map(|t| {
+                    let d = t.token_data();
+                    RawToken {
+                        text: t.to_str_lossy().map(|t| t.into_owned()).unwrap_or_default(),
+                        t0: d.t0 as f64 / 100.0,
+                        t1: d.t1 as f64 / 100.0,
+                        p: d.p,
+                        dtw: d.t_dtw as f64 / 100.0,
+                    }
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// What to tell the user when `whisper_full` fails (its codes are bare numbers).
@@ -171,23 +251,51 @@ fn failure(e: &whisper_rs::WhisperError) -> String {
     }
 }
 
+/// The alignment-heads preset for a model file (`ggml-small.en.bin`,
+/// `ggml-large-v3-turbo-q5_0.bin`, ...), by its name; `None` for a model
+/// that isn't one of whisper's standard ones.
+pub fn dtw_preset(model: &Path) -> Option<DtwModelPreset> {
+    let name = model.file_name()?.to_str()?.to_ascii_lowercase();
+    let name = name.strip_prefix("ggml-").unwrap_or(&name);
+    let base = name.split(['-', '.']).next()?;
+    let english = name.contains(".en");
+    // Longest names first: "large-v3-turbo" before "large-v3".
+    Some(match base {
+        "tiny" if english => DtwModelPreset::TinyEn,
+        "tiny" => DtwModelPreset::Tiny,
+        "base" if english => DtwModelPreset::BaseEn,
+        "base" => DtwModelPreset::Base,
+        "small" if english => DtwModelPreset::SmallEn,
+        "small" => DtwModelPreset::Small,
+        "medium" if english => DtwModelPreset::MediumEn,
+        "medium" => DtwModelPreset::Medium,
+        "large" if name.starts_with("large-v3-turbo") => DtwModelPreset::LargeV3Turbo,
+        "large" if name.starts_with("large-v3") => DtwModelPreset::LargeV3,
+        "large" if name.starts_with("large-v2") => DtwModelPreset::LargeV2,
+        "large" if name.starts_with("large-v1") => DtwModelPreset::LargeV1,
+        _ => return None,
+    })
+}
+
 /// A segment normally is one word; if whisper returned several, share the
-/// time between them by length.
-pub fn split_segment(text: &str, start: f64, end: f64) -> Vec<Word> {
+/// time between them by length. `at` (the alignment time of the segment's
+/// first token) goes to the first word.
+pub fn split_segment(text: &str, start: f64, end: f64, at: Option<f64>) -> Vec<Word> {
     let parts: Vec<&str> = text.split_whitespace().collect();
     let end = end.max(start);
     match parts.len() {
         0 => vec![],
-        1 => vec![Word { text: parts[0].to_string(), start, end }],
+        1 => vec![Word { at, ..Word::new(parts[0], start, end) }],
         _ => {
             let total: usize = parts.iter().map(|p| p.chars().count()).sum::<usize>().max(1);
-            let mut at = start;
+            let mut from = start;
             parts
                 .iter()
-                .map(|p| {
+                .enumerate()
+                .map(|(i, p)| {
                     let len = (end - start) * p.chars().count() as f64 / total as f64;
-                    let w = Word { text: p.to_string(), start: at, end: at + len };
-                    at += len;
+                    let w = Word { at: if i == 0 { at } else { None }, ..Word::new(p, from, from + len) };
+                    from += len;
                     w
                 })
                 .collect()
@@ -209,14 +317,31 @@ mod tests {
 
     #[test]
     fn segments_become_words() {
-        let w = split_segment(" Hello", 1.0, 1.4);
-        assert_eq!(w, vec![Word { text: "Hello".into(), start: 1.0, end: 1.4 }]);
-        let w = split_segment(" ab cdef", 2.0, 3.0);
+        let w = split_segment(" Hello", 1.0, 1.4, Some(1.2));
+        assert_eq!(w, vec![Word::heard("Hello", 1.0, 1.4, 1.2)]);
+        let w = split_segment(" ab cdef", 2.0, 3.0, Some(2.5));
         assert_eq!(w.len(), 2);
         assert!((w[0].end - 2.0 - 1.0 / 3.0).abs() < 1e-9 && (w[1].end - 3.0).abs() < 1e-9);
         assert_eq!(w[0].end, w[1].start);
-        assert!(split_segment("  ", 0.0, 1.0).is_empty());
+        assert_eq!((w[0].at, w[1].at), (Some(2.5), None), "the alignment time is the first token's");
+        assert!(split_segment("  ", 0.0, 1.0, None).is_empty());
         // A backwards timestamp doesn't produce a negative word.
-        assert_eq!(split_segment("x", 5.0, 4.0)[0].end, 5.0);
+        assert_eq!(split_segment("x", 5.0, 4.0, None)[0].end, 5.0);
+    }
+
+    #[test]
+    fn every_model_has_its_alignment_preset() {
+        use crate::Model;
+        let name = |m: Model| format!("{:?}", dtw_preset(&m.path()));
+        assert_eq!(name(Model::Tiny), "Some(Tiny)");
+        assert_eq!(name(Model::Base), "Some(Base)");
+        assert_eq!(name(Model::Small), "Some(Small)");
+        assert_eq!(name(Model::Medium), "Some(Medium)");
+        assert_eq!(name(Model::LargeTurbo), "Some(LargeV3Turbo)");
+        let p = |s: &str| format!("{:?}", dtw_preset(Path::new(s)));
+        assert_eq!(p("/m/ggml-small.en.bin"), "Some(SmallEn)");
+        assert_eq!(p("ggml-large-v3-q5_0.bin"), "Some(LargeV3)");
+        assert_eq!(p("ggml-large-v2.bin"), "Some(LargeV2)");
+        assert_eq!(p("my-finetune.bin"), "None");
     }
 }

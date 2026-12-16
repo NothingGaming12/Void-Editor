@@ -170,6 +170,11 @@ impl Drop for CaptionJob {
     }
 }
 
+/// `w` moved `by` seconds (a chunk's words into the span's source time).
+fn shifted(w: Word, by: f64) -> Word {
+    Word { start: w.start + by, end: w.end + by, at: w.at.map(|t| t + by), ..w }
+}
+
 fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::SeqCst) { Err(Cancelled.into()) } else { Ok(()) }
 }
@@ -239,6 +244,8 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
         g.state = JobState::Transcribing;
     }
     let mut state = transcriber.state()?;
+    let dump = crate::dump::Dump::from_env();
+    let mut chunk_no = 0usize;
     let mut items: Vec<CaptionItem> = vec![];
     let mut done_seconds = 0.0;
     for span in &spans {
@@ -257,6 +264,9 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
             if chunk_seconds < 0.2 {
                 break;
             }
+            if let Some(d) = &dump {
+                d.audio(chunk_no, &span.path, span.stream, start, end, base, &pcm);
+            }
             let (p, offset) = (progress.clone(), done_seconds);
             let on_event = move |e: Event| p.lock().apply(offset, chunk_seconds, e);
             // whisper.cpp stops decoding when less than a second is left past
@@ -274,30 +284,49 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
                 &pcm[..]
             };
             let mut found = transcriber.run(&mut state, audio, &req.language, on_event, cancel.clone())?;
+            if let Some(d) = &dump {
+                d.whisper(chunk_no, &crate::transcribe::raw_segments(&state));
+            }
             // whisper's times can run past the audio it was given.
             for w in &mut found {
                 w.start = w.start.clamp(0.0, chunk_seconds);
                 w.end = w.end.clamp(w.start, chunk_seconds);
+                w.at = w.at.map(|t| t.clamp(0.0, chunk_seconds));
             }
             // Its word spans cover the pauses around them: move each word onto
             // the sound it is (see `speech`).
             let map = SpeechMap::from_pcm(&pcm, SAMPLE_RATE);
+            if let Some(d) = &dump {
+                d.words(chunk_no, "words", &found);
+                d.speech(chunk_no, &map);
+            }
             fit_words(&mut found, &map);
+            if let Some(d) = &dump {
+                d.words(chunk_no, "fitted", &found);
+            }
+            chunk_no += 1;
             for (a, b) in map.uncovered(&found) {
                 log::info!("captions: speech without words at {:.2}..{:.2} s", a + base, b + base);
             }
-            words.extend(found.into_iter().map(|w| Word { start: w.start + base, end: w.end + base, ..w }));
+            words.extend(found.into_iter().map(|w| shifted(w, base)));
             done_seconds += chunk_seconds;
             progress.lock().reached(done_seconds);
             start = base + chunk_seconds;
         }
         for &i in &span.pieces {
+            if let Some(d) = &dump {
+                let own: Vec<Word> = plan::words_in(&pieces[i], &words).into_iter().cloned().collect();
+                d.phrases(i, &crate::layout::phrases(&own, &layout));
+            }
             items.extend(plan::captions_for_piece(&pieces[i], &words, &layout, project.frame_rate));
         }
         progress.lock().captions = items.len();
     }
     // One track: no caption may overlap the next, across pieces too.
     plan::tidy(&mut items);
+    if let Some(d) = &dump {
+        d.captions(&items);
+    }
     Ok(items)
 }
 
