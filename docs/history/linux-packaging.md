@@ -87,3 +87,14 @@ The AppImage already published the source of everything it builds. The Windows p
 - Libraries the Gyan README gives no version for were identified from strings in the DLLs (gnutls 3.8.13, nettle 4.0, glib 2.90.1, openssl 3.6.5, ...) and taken from the MSYS2 source packages of the build's date; those not provable are marked `best`.
 - 139 archives, about 900 MB: fetched and verified in about 30 s on the 5800X. No cache.
 - Left out: GCC and MinGW-w64 runtime libraries (runtime exceptions), the MSVC runtime, Rust crates, and gyan.dev's unpublished patches and build scripts.
+
+## One sources bundle, winget and Scoop (1.0.0 preparation, 2026-12-16)
+
+The rc.1 release page had 152 files: 139 of them were the `src-*` archives, which buried the three downloads. The licences require the sources to be available from the same place as the binaries, not one file each, so `release.py sources` now packs them into **one** `void-editor-<version>-third-party-sources.tar`:
+
+- Each archive is still fetched and checked against its pin first; a mismatch fails the job as before.
+- A plain tar, no recompression (the archives are compressed already): names sorted under one top folder, owner 0/0 with no names, modes 0644/0755, every time set to `SOURCE_DATE_EPOCH` (the commit's time, set by `gather-release.sh`). Two fetches on Linux gave the same SHA-256. 899 MB, about 30 s with the downloads.
+- `SOURCE-MANIFEST.txt` stays a release file of its own and a copy goes inside the bundle; it names the bundle and lists each file with version, licence, upstream URL and SHA-256 (of the file itself, after unpacking). `release.py check-sources DIR` reads the bundle back against the manifest; `gather-release.sh` runs it and expects exactly 11 files plus `SHA256SUMS`, and the draft job compares the uploaded count with that.
+- The Windows `FFmpeg-SOURCE-OFFER.txt` and the release notes name the bundle.
+
+Release page: 12 files (was 152). The winget and Scoop manifests are templates in `packaging/winget` and `packaging/scoop`; `scripts/make-package-manifests.py <tag>` fills them in from a published release's `SHA256SUMS`. Submission steps are in [RELEASING.md](../RELEASING.md).
