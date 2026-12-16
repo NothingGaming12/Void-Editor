@@ -8,7 +8,7 @@ This page takes you from nothing to a finished video: install, bring in your foo
 
 **Windows 10 or 11**
 
-1. Get `void-editor-<version>-windows-x64-setup.exe` (until downloads are published, it has to be [built from the repository](install-windows.md#building-them)).
+1. Download `void-editor-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest).
 2. Double-click it. Windows may say "Windows protected your PC" because the program isn't signed: choose **More info**, then **Run anyway**.
 3. Click through the installer. It needs no administrator rights. Void Editor is then in the Start menu, and double-clicking a `.void` project opens it.
 
@@ -16,8 +16,8 @@ Keep your graphics driver up to date (from AMD, NVIDIA or Intel). More in [Insta
 
 **Linux**
 
-- **Any distribution:** download the AppImage, then in a terminal: `chmod +x void-editor-*-x86_64.AppImage` and `./void-editor-*-x86_64.AppImage`. Nothing else to install.
-- **Arch, Artix and similar:** the `void-editor` package (see [Installing on Linux](install-linux.md)).
+- **Any distribution:** download the AppImage from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest), then in a terminal: `chmod +x void-editor-*-x86_64.AppImage` and `./void-editor-*-x86_64.AppImage`. Nothing else to install.
+- **Arch, Artix and similar:** the AppImage, or build the package from the repository ([Installing on Linux](install-linux.md#aur-packages-arch-artix-and-derivatives)). It is not on the AUR yet.
 
 For the smoothest playback you want your graphics card's video driver: on AMD and Intel that is Mesa with VAAPI, which most distributions install by default.
 
