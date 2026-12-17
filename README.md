@@ -43,6 +43,10 @@ More detail, and other GPUs: [building](docs/guide/building.md).
 - Documentation: <https://void-docs.nothing-gaming.site> (the same pages are in [docs/guide/](docs/guide/README.md))
 - [Changelog](CHANGELOG.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md)
 
+## How it's made
+
+I design Void Editor and test and review all of it myself, and every release is hand-tested on real Linux and Windows hardware before it goes out. I use Claude Code as a coding assistant to help write much of the code, which is why Claude shows up in the contributors list. It's free and open source under GPL-3.0-or-later, and [issues and feedback](https://github.com/NothingGaming12/Void-Editor/issues) are welcome on GitHub.
+
 ## License
 
 [GPL-3.0-or-later](LICENSE). Components from others are listed in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
