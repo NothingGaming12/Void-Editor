@@ -8,7 +8,7 @@ Void Editor is at **1.0.0**, the first stable release (2026-12-16); it follows t
 |---|---|
 | Playback | GPU rendering, audio as the master clock, frame-accurate seeking, 60 and 120 fps sources with no late frames; automatic background proxies for scrubbing, the original at rest and in playback whenever it keeps up ([Playback](playback.md)) |
 | Hardware decoding | Linux: VAAPI for H.264, HEVC (8- and 10-bit) and AV1. Windows: D3D11VA (AMD, NVIDIA, Intel) for H.264, HEVC, AV1 and VP9. Detected at start-up per codec, with a clean switch to software per file; GPU frames are identical to software decoding. The performance overlay (F3) names the decoder that really runs, such as `VAAPI av1` ([Hardware](hardware.md)) |
-| Hardware encoding | Linux: VAAPI H.264, HEVC and AV1. Windows: AMD AMF H.264, HEVC and AV1. Software (x264, x265, SVT-AV1) as the fallback everywhere. NVIDIA NVDEC / NVENC exist but are experimental and untested on real hardware |
+| Hardware encoding | Linux: VAAPI H.264, HEVC and AV1. Windows: AMD AMF H.264, HEVC and AV1. Software (x264, x265, SVT-AV1) as the fallback everywhere. NVIDIA hardware decoding and encoding (NVDEC/NVENC) is still marked experimental. It has been reported working by testers on Windows 11 with an RTX 2050 and an RTX 5060 Ti. Linux with NVIDIA and other cards are still untested; bug reports are welcome. |
 | Timeline and editing | Multi-track timeline, split, trim, ripple, moves that never overwrite, linked audio, markers and YouTube chapters, freeze frame, undo history window, remappable shortcuts with presets for other editors ([Editing](editing.md)) |
 | Speed and reverse | Per-clip speed with keep-pitch audio, speed ramps from presets, and reversed clips (rendered once in the background, then they play and scrub like any clip) |
 | Overlays and text | Layers, text with animation presets, shapes and callouts, crop, chroma key ([Overlays](overlays-and-text.md)) |
@@ -26,9 +26,9 @@ Void Editor is at **1.0.0**, the first stable release (2026-12-16); it follows t
 - AUR: the packages are in the repository and will be published when possible; AUR registration is currently closed.
 - winget and Scoop: not available yet; they come later.
 - The Windows files are not code-signed, so SmartScreen warns about an unknown publisher.
-- Windows 10 and NVIDIA graphics on Windows have not been tested on real machines.
+- Windows 10 has not been tested on a real machine.
 - Windows: proxies and reversed clips decode and encode on the processor; exports use the GPU.
-- NVIDIA support has never run on a real NVIDIA GPU.
+- NVIDIA hardware decoding and encoding (NVDEC/NVENC) is still marked experimental. It has been reported working by testers on Windows 11 with an RTX 2050 and an RTX 5060 Ti. Linux with NVIDIA and other cards are still untested; bug reports are welcome.
 - macOS is not supported.
 
 The development history, phase by phase, is in [docs/history/](../history/README.md).

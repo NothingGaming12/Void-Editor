@@ -41,22 +41,15 @@ SLUG = "NothingGaming12/Void-Editor"
 GH = f"https://github.com/{SLUG}"
 LANDING_URL = "https://void.nothing-gaming.site"
 DOCS_URL = "https://void-docs.nothing-gaming.site"
-# The one inline script on each site's pages, in <head>. nginx/default.conf
-# allows it by its SHA-256 (no 'unsafe-inline'); build() recomputes the hashes,
-# rewrites them in nginx/default.conf when a script changed, and writes the
-# final config to <out>/nginx/default.conf, which the Docker image uses.
-# Docs: marks that JavaScript runs. Landing: the same, plus the entry gate's
-# decision, made before the first paint so the page never flashes before the
-# gate: only a plain visit to / (no query, no #fragment) on a screen at least
-# 700 px wide, once per browser session (sessionStorage "void-gate", set by
-# main.js on Enter or Escape). If storage is blocked the gate never shows.
+# The one inline script on each site's pages, in <head>: it adds the "js" class
+# before the first paint, so the CSS for JavaScript-only states (reveals, tabs)
+# applies from the start and nothing shifts. nginx/default.conf allows it by its
+# SHA-256 (no 'unsafe-inline'); build() recomputes the hashes, rewrites them in
+# nginx/default.conf when a script changed, and writes the final config to
+# <out>/nginx/default.conf, which the Docker image uses.
 INLINE_JS = {
     "docs": "document.documentElement.classList.add('js')",
-    "landing": (
-        "(function(c){c.add('js');try{if(location.pathname==='/'&&!location.search&&!location.hash"
-        "&&innerWidth>=700&&!sessionStorage.getItem('void-gate'))c.add('gate')}catch(e){}})"
-        "(document.documentElement.classList)"
-    ),
+    "landing": "document.documentElement.classList.add('js')",
 }
 
 # Docs sidebar: groups in order. Guide pages not listed here go to Reference.
