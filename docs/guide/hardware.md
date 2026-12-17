@@ -37,9 +37,9 @@ On Windows, exports encode on AMD GPUs through **AMF** (`h264_amf`, `hevc_amf`, 
 
 ## Experimental NVIDIA support
 
-**Experimental, untested, please report bugs** ([open an issue](https://github.com/NothingGaming12/Void-Editor/issues/new)).
+NVIDIA hardware decoding and encoding (NVDEC/NVENC) is still marked experimental. It has been reported working by testers on Windows 11 with an RTX 2050 and an RTX 5060 Ti. Linux with NVIDIA and other cards are still untested; bug reports are welcome ([open an issue](https://github.com/NothingGaming12/Void-Editor/issues/new)).
 
-Void Editor can decode with NVIDIA's NVDEC (through FFmpeg's CUDA hwaccel) and encode with NVENC (`h264_nvenc`, `hevc_nvenc`, and `av1_nvenc` on RTX 40 and newer). This code was written from FFmpeg's documentation and the VAAPI path, and **has never run on a real NVIDIA GPU**: the developer only has an AMD card.
+Void Editor can decode with NVIDIA's NVDEC (through FFmpeg's CUDA hwaccel) and encode with NVENC (`h264_nvenc`, `hevc_nvenc`, and `av1_nvenc` on RTX 40 and newer). This code was written from FFmpeg's documentation and the VAAPI path; the developer only has an AMD card.
 
 - It needs the NVIDIA driver (`libcuda`, `libnvidia-encode`) and an FFmpeg built with `--enable-ffnvcodec` (`--enable-cuda`, `--enable-nvdec`, `--enable-nvenc`); Arch's `ffmpeg` package is. Nothing extra is needed to build Void Editor, and without the driver or those FFmpeg parts NVIDIA simply shows as unavailable.
 - Frames go through system memory (downloaded after decoding, uploaded by NVENC), like VAAPI's: simple and robust rather than fastest.

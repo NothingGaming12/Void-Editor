@@ -6,30 +6,6 @@
 <script src="/assets/js/main.js" defer></script>
 </head>
 <body>
-<!-- The entry gate: shown once per browser session on a plain visit to / on a
-     wide screen (the inline script in <head> decides; see main.js). Without
-     JavaScript it never shows, and the page below is complete either way. -->
-<div class="entry-gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-h" aria-describedby="gate-sub">
-  <div class="gate-card">
-    <div class="gate-logo-box"><img class="pixel gate-logo" src="/assets/img/logo-32.png" width="256" height="256" alt=""></div>
-    <p class="gate-sub mono" id="gate-sub">Void Editor, a fast native video editor</p>
-    <h2 class="gate-h" id="gate-h">Want to enter the void?</h2>
-    <button type="button" class="btn btn-primary btn-big gate-enter" id="gate-enter">Enter the void</button>
-  </div>
-  <!-- the boot sequence after Enter: decoration only, typed by main.js -->
-  <div class="gate-fx" aria-hidden="true">
-    <div class="gate-term mono">
-      <p class="gt-l"><span class="gt-p">&gt;</span> entering the void...</p>
-      <p class="gt-l"><span class="gt-p">&gt;</span> void-editor v{{VERSION}} (stable) <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
-      <p class="gt-l"><span class="gt-p">&gt;</span> free and open source, GPL-3.0-or-later <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
-      <p class="gt-l"><span class="gt-p">&gt;</span> account: none · telemetry: none <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
-      <p class="gt-l"><span class="gt-p">&gt;</span> scrubbing: smooth <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
-      <p class="gt-l"><span class="gt-p">&gt;</span> welcome.</p>
-      <span class="gt-cur"></span>
-    </div>
-  </div>
-</div>
-
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="site-header" id="header">
@@ -366,7 +342,8 @@
       <ul>
         <li><strong>The Windows files aren't code-signed.</strong> SmartScreen will probably say &ldquo;Windows protected your PC&rdquo; (unknown publisher). If the checksum matches, choose <em>More info</em>, then <em>Run anyway</em>. With Smart App Control on, Windows blocks unsigned programs outright.</li>
         <li><strong>Antivirus false positives can happen</strong> with new unsigned programs, especially ones that run other programs (the editor runs FFmpeg). Check the hash, and please report it rather than turning the antivirus off.</li>
-        <li><strong>Windows 10 hasn't been tested</strong> on a real machine yet, and neither have NVIDIA graphics on Windows. NVIDIA support in general is experimental and has never run on a real NVIDIA card.</li>
+        <li><strong>Windows 10 hasn't been tested</strong> on a real machine yet.</li>
+        <li><strong>NVIDIA hardware decoding and encoding (NVDEC/NVENC) is still marked experimental.</strong> It has been reported working by testers on Windows 11 with an RTX 2050 and an RTX 5060 Ti. Linux with NVIDIA and other cards are still untested; bug reports are welcome.</li>
         <li><strong>You need a 64-bit processor with AVX2</strong> (2013 or newer). Linux needs glibc 2.28 or newer and FUSE to run the AppImage. macOS isn't supported.</li>
       </ul>
     </div>
@@ -395,7 +372,7 @@
         </div>
         <div class="card reveal d2">
           <h3>Privacy</h3>
-          <p>The editor collects nothing. Its one automatic request is a daily update check, which you can turn off. This site has no analytics, no cookies and no trackers; the only other site your browser talks to here is GitHub's API, once, to check for a newer version. <a href="{{DOCS_URL}}/privacy/">Details</a>.</p>
+          <p>The editor collects nothing. Its one automatic request is a daily update check, which you can turn off. This site has no analytics, no cookies, no storage and no trackers; the only other site your browser talks to here is GitHub's API, once, to check for a newer version. <a href="{{DOCS_URL}}/privacy/">Details</a>.</p>
         </div>
       </div>
     </div>

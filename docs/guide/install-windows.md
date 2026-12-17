@@ -4,7 +4,7 @@
 
 - 64-bit Windows 10 or 11. **Windows 10 has not been tested** on a real machine.
 - A processor with AVX2 (2013 or newer).
-- A current graphics driver from AMD, NVIDIA or Intel. **NVIDIA graphics on Windows have not been tested** on a real machine.
+- A current graphics driver from AMD, NVIDIA or Intel. NVIDIA hardware decoding and encoding (NVDEC/NVENC) is still marked experimental. It has been reported working by testers on Windows 11 with an RTX 2050 and an RTX 5060 Ti. Linux with NVIDIA and other cards are still untested; bug reports are welcome.
 
 ## Download
 
