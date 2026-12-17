@@ -21,7 +21,8 @@ website/
   src/docs/             page.html, home.html, css/, js/
   src/shared/           fonts (Inter, JetBrains Mono, OFL; licences next to them), base CSS, copy helper
   tools/make-og.py      remakes the two social preview images (needs Pillow; optional)
-  tools/make-demo-media.py  generates the synthetic demo clips for the screenshots (FFmpeg)
+  tools/make-demo-media.py  makes the demo clips for the screenshots from NASA's public-domain images (FFmpeg)
+  CREDITS.md            titles, credits, sources and licences of the images in the screenshots
   nginx/default.conf    both server blocks, caching, gzip and security headers
   Dockerfile            python:3-alpine runs build.py, nginx:alpine serves the result
   docker-compose.yml    service void-site on host port 7280
@@ -87,9 +88,9 @@ Check the running container: `docker compose ps` (it has a health check), `docke
 
 The landing page shows the screenshots named in `SHOTS` in `build.py`, from `src/landing/assets/screenshots/`: `editor-main` (large), then `captions`, `export-dialog` and `shorts` in a row. Each is a `.webp` (1600 px wide) with a half-width copy named `<name>-800.webp` for small screens; a missing one stops the build. The docs site shows `editor-main` where the guide shows `docs/screenshot.png`.
 
-They are real captures of the app, never mock-ups, made with synthetic media only (no footage, music or real voices):
+They are real captures of the app, never mock-ups. The pictures in them are public-domain space images from NASA's image library (credited in [`CREDITS.md`](CREDITS.md)); the voice is synthetic and there is no footage, music or real voice:
 
-1. `python website/tools/make-demo-media.py <scratch folder>` generates the clips (FFmpeg) and a synthetic voice (espeak-ng, or the speech synthesizer built into Windows).
+1. `python website/tools/make-demo-media.py <scratch folder>` downloads the six credited images, turns them into slow 16:9 and 9:16 clips with a soft generated chord as their sound (FFmpeg), and records a synthetic voice (espeak-ng, or the speech synthesizer built into Windows). If you swap an image, add it to `CREDITS.md` with its source page and licence (public domain or CC0 only), and avoid anything with people, logos, text or watermarks.
 2. Captions come from the real pipeline: `void-bench captions-run talk.mp4 --model small --out talk-captions.void` (whisper.cpp, the same job the editor's Auto captions runs).
 3. The projects are put together from those files with `void-core`'s own edit functions (the ones the editor calls) and opened in the editor.
 4. Each shot is the editor's own `--screenshot` mode, which saves the window's real frame: `void-editor "Demo project.void" --screenshot out.ppm --screenshot-ui main` (`captions`, `export-dual`, ...; see `crates/app/src/screenshot.rs`). The window opens at its default 1600x950 at 100 % scaling, default theme and accent.

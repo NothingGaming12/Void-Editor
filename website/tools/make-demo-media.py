@@ -111,14 +111,15 @@ def motion(src: Path, crop: tuple, drift: tuple, size: tuple[int, int], secs: fl
     py = f"(ih-ih/zoom)*(0.5+{0.5 * dy}*on/{n})"
     return (
         f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale={ow * 2}:{oh * 2}:flags=lanczos,setsar=1,"
+        # the picture is decoded, cropped and scaled once, then repeated
+        f"loop=loop={n - 1}:size=1:start=0,"
         f"zoompan=z='{z}':x='{px}':y='{py}':d=1:s={ow}x{oh}:fps=60,format=yuv420p"
     )
 
 
 def clip(out: Path, img: Path, vf: str, aud: list[str], secs: float, handler: str) -> None:
     run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-framerate", "60", "-t", f"{secs}"]
-        + ["-i", img, *aud, "-vf", vf, "-map", "0:v", "-map", "1:a", "-t", f"{secs}"]
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", img, *aud, "-vf", vf, "-map", "0:v", "-map", "1:a", "-t", f"{secs}"]
         + ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-c:a", "aac", "-b:a", "160k"]
         + ["-metadata:s:a:0", f"handler_name={handler}", "-metadata:s:a:0", f"title={handler}", out]
     )
@@ -151,6 +152,8 @@ def main() -> None:
     imgs = fetch(a.out / "sources")
     for key, (_nid, _ext, crop, vcrop, drift) in IMAGES.items():
         vf = motion(imgs[key], crop, drift, (1920, 1080), a.seconds)
+        if (a.out / f"{key}.mp4").exists() and (not vcrop or (a.out / f"{key}-vertical.mp4").exists()):
+            continue  # already made (delete it to remake)
         clip(a.out / f"{key}.mp4", imgs[key], vf, chord(key, a.seconds), a.seconds, "Ambience")
         if vcrop:
             vf = motion(imgs[key], vcrop, drift, (1080, 1920), a.seconds)
@@ -170,8 +173,8 @@ def main() -> None:
             vf = motion(imgs[key], crop, IMAGES[key][4], size, total)
             aud = ["-i", wav]
             run(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-framerate", "60"]
-                + ["-t", f"{total:.3f}", "-i", imgs[key], *aud, "-filter_complex"]
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+                + ["-i", imgs[key], *aud, "-filter_complex"]
                 + [f"[0:v]{vf}[v];[1:a]adelay=1000|1000,apad,aformat=sample_rates=48000:channel_layouts=stereo[a]"]
                 + ["-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}", "-c:v", "libx264", "-crf", "18"]
                 + ["-c:a", "aac", "-b:a", "160k", "-metadata:s:a:0", "handler_name=Voice"]

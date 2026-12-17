@@ -60,23 +60,24 @@ GROUPS = [
 # src/landing/assets/screenshots/ (a .webp, plus a half-width copy named
 # <stem>-<half width>.webp for small screens), caption, alt text. The first is
 # shown large; the rest sit in a row under it. All are real captures of the
-# app (its --screenshot mode) with synthetic demo media; see README.md.
+# app (its --screenshot mode); the pictures in them are credited in CREDITS.md; see README.md.
 SHOTS = [
     (
         "editor-main",
-        "The whole editor on one screen: a title and captions, transitions, zoom, blur and mosaic blocks, "
-        "markers, a voice-over with sound effects, and every clip's sound with its waveform.",
-        "Void Editor with a 52-second project open: the media list on the left, the preview showing a pixel-art "
-        "frame with a yellow caption, the properties panel on the right, and below them a timeline with a title "
-        "and caption clips on V2, six video clips with transitions on V1, the voice and sound effects on A1, the "
-        "clips' sound on A2, two zoom blocks, a blur and a mosaic block and three markers",
+        "The whole editor on one screen: a title and auto captions, transitions, zoom, blur and mosaic blocks, "
+        "markers, a voice-over, and every clip's sound with its waveform.",
+        "Void Editor with a 49-second project open: the media list on the left with seven clips, the preview showing "
+        "the Crab Nebula with the boxed caption \"drop your clips on the timeline.\", the properties panel with three "
+        "markers on the right, and below them a timeline with a title and caption clips on V2, six space clips with "
+        "transitions on V1 (an aurora, the Crab Nebula, the Whirlpool Galaxy, Mystic Mountain, Webb's deep field and "
+        "the Veil Nebula), the voice on A1, the clips' sound on A2, two zoom blocks, a blur and a mosaic block",
     ),
     (
         "captions",
         "Auto captions run offline with whisper.cpp. These came from a synthetic voice; pick one of six styles.",
         "The Generate captions window in Void Editor: audio track A1 Voice, the whole track, the Small model, the "
-        "GPU switched on, and six caption style previews. Behind it, a two-line caption in the Boxed style sits "
-        "at the top of the preview",
+        "GPU switched on, and six caption style previews. Behind it, the two-line caption \"Today we are making a "
+        "short video from scratch.\" sits at the top of the preview over an aurora seen from space",
     ),
     (
         "export-dialog",
@@ -87,8 +88,9 @@ SHOTS = [
     (
         "shorts",
         "A vertical 1080×1920 Short: big captions in the Shorts pop style over vertical b-roll.",
-        "A 1080×1920 Short in Void Editor: large centred captions with the current word in yellow over a purple "
-        "background, and a timeline with caption clips, four b-roll clips with transitions and the voice track",
+        "A 1080×1920 Short in Void Editor: the large centred caption \"and add a zoom where it matters.\" with the "
+        "current word in yellow over the Crab Nebula, and a timeline with caption clips, four vertical space clips "
+        "with transitions and the voice track",
     ),
 ]
 
