@@ -43,14 +43,27 @@
 
   /* ---------------------------------------------------------- the logo on whole physical pixels */
   // Like the app: draw the 32 px logo at the largest whole multiple that fits its
-  // CSS slot in physical pixels, never at a fractional scale.
+  // CSS slot in physical pixels, never at a fractional scale. The hero's logo
+  // (data-fit) also shrinks until the whole hero, down to the "other ways" row,
+  // fits the window on desktops and laptops; phones simply scroll.
+  var hero = $(".hero"), heroInner = $(".hero-inner");
+  function fitSlot(img, slot) {
+    if (!img.hasAttribute("data-fit") || !hero || !heroInner || window.innerWidth <= 760) return slot;
+    var cs = getComputedStyle(hero);
+    var avail = doc.clientHeight - (header ? header.offsetHeight : 0) -
+      parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    var rest = heroInner.offsetHeight - img.getBoundingClientRect().height;
+    return Math.min(slot, avail - rest);
+  }
   function snapLogos() {
     var dpr = window.devicePixelRatio || 1;
     $$("img[data-pixel]").forEach(function (img) {
       if (!img.dataset.slot) img.dataset.slot = img.getAttribute("width");
       img.style.width = img.style.height = "";
-      var slot = img.getBoundingClientRect().width || +img.dataset.slot;
-      var k = Math.max(1, Math.floor((slot * dpr) / 32));
+      img.style.transform = "";
+      var slot = fitSlot(img, img.getBoundingClientRect().width || +img.dataset.slot);
+      // at least 3x (96 px): below that the hero scrolls rather than shrink further
+      var k = Math.max(img.hasAttribute("data-fit") ? Math.ceil((96 * dpr) / 32) : 1, Math.floor((slot * dpr) / 32));
       var css = (k * 32) / dpr;
       img.style.width = css + "px";
       img.style.height = css + "px";
@@ -62,19 +75,12 @@
     });
   }
   snapLogos();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(snapLogos);
   window.addEventListener("resize", debounce(snapLogos, 120));
   if (window.matchMedia) {
     try {
       window.matchMedia("(resolution: " + (window.devicePixelRatio || 1) + "dppx)").addEventListener("change", snapLogos);
     } catch (e) { /* old browsers */ }
-  }
-
-  var stage = $("#stage");
-  // pause the glow while the hero is off screen
-  if (stage && "IntersectionObserver" in window) {
-    new IntersectionObserver(function (entries) {
-      stage.classList.toggle("paused", !entries[0].isIntersecting);
-    }).observe(stage);
   }
 
   /* ---------------------------------------------------------- which system is this? */
