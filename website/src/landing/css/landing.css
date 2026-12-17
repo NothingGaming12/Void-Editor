@@ -224,20 +224,45 @@ kbd{font:400 .85em/1 var(--mono);background:var(--surface-2);border:1px solid va
 .also li:hover{border-color:var(--line-strong);color:var(--text)}
 
 /* ------------------------------------------------------------ screenshots */
-/* real captures of the app: the main one large, in a window frame; the rest in a row */
 .shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(16px,2vw,24px)}
 .shot{margin:0;min-width:0}
-.shot-main{grid-column:1/-1;position:relative;isolation:isolate}
+.shot-main{grid-column:1/-1;position:relative;isolation:isolate;perspective:2000px}
 .shot-main::before{content:"";position:absolute;left:8%;right:8%;top:6%;bottom:10%;z-index:-1;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--accent) 22%,transparent),transparent);filter:blur(40px);opacity:.7;transition:background .6s}
-.shot-frame{position:relative;border:1px solid var(--line-strong);border-radius:12px;overflow:hidden;background:var(--bg);box-shadow:0 1px 0 0 color-mix(in srgb,var(--p-text) 6%,transparent) inset,0 40px 80px -50px #000;transition:transform .5s var(--ease-out),border-color .25s,box-shadow .5s var(--ease-out)}
-.shot-main .shot-frame{border-radius:14px;box-shadow:0 1px 0 0 color-mix(in srgb,var(--p-text) 8%,transparent) inset,0 50px 120px -60px #000,0 0 0 6px color-mix(in srgb,var(--p-surface0) 45%,transparent)}
+/* each frame is a link to the full-size file (main.js opens it in #lightbox) */
+.shot-frame{display:block;position:relative;border:1px solid var(--line-strong);border-radius:12px;overflow:hidden;background:var(--bg);color:var(--text);text-decoration:none;cursor:zoom-in;box-shadow:0 1px 0 0 color-mix(in srgb,var(--p-text) 6%,transparent) inset,0 40px 80px -50px #000;transition:transform .5s var(--ease-out),border-color .25s,box-shadow .5s var(--ease-out)}
+.shot-main .shot-frame{border-radius:14px;box-shadow:0 1px 0 0 color-mix(in srgb,var(--p-text) 8%,transparent) inset,0 50px 120px -60px #000,0 0 0 6px color-mix(in srgb,var(--p-surface0) 45%,transparent);transform:rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .7s var(--ease-out),border-color .25s,box-shadow .5s var(--ease-out)}
+.shot-main .shot-frame.tilting{transition:transform .15s linear,border-color .25s,box-shadow .5s var(--ease-out)}
+.shot-main .shot-frame:hover{border-color:var(--accent-line)}
 .shot-frame::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--p-text) 4%,transparent);pointer-events:none}
+.shot-frame:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 .shot img{display:block;width:100%;height:auto}
+.shot-zoom{position:absolute;right:12px;bottom:12px;width:36px;height:36px;display:grid;place-items:center;border-radius:10px;border:1px solid var(--line-strong);background:color-mix(in srgb,var(--bg) 80%,transparent);color:var(--text);opacity:0;transform:translateY(4px);transition:opacity .2s,transform .25s var(--ease-out)}
+.shot-zoom svg{width:18px;height:18px;fill:currentColor}
+.shot-frame:hover .shot-zoom,.shot-frame:focus-visible .shot-zoom{opacity:1;transform:none}
+@media (hover:none){.shot-zoom{opacity:.85;transform:none}}
 .shot-side:hover .shot-frame{transform:translateY(-3px);border-color:var(--accent-line);box-shadow:0 30px 60px -36px #000}
 .shot figcaption{font-size:14px;line-height:1.5;color:var(--hint);margin:12px 2px 0}
 .shot-main figcaption{text-align:center;max-width:720px;margin:16px auto 0}
+.shots-note{margin:clamp(24px,3vw,36px) auto 0;max-width:720px;text-align:center;font-size:13.5px;line-height:1.55;color:var(--hint)}
+/* the main frame rises and settles a little more than the rest */
+.js .shot-main.reveal{transform:translateY(28px) scale(.975)}
+.js .shot-main.reveal.in{transform:none}
 @media (max-width:760px){.shots{grid-template-columns:minmax(0,1fr)}.shot-main .shot-frame{box-shadow:0 30px 60px -40px #000}}
-@media (prefers-reduced-motion:reduce){.shot-side:hover .shot-frame{transform:none}}
+@media (prefers-reduced-motion:reduce){.shot-side:hover .shot-frame,.shot-main .shot-frame{transform:none}.js .shot-main.reveal{transform:none}}
+
+/* full-size view: a modal <dialog>; Esc, the close button or a click outside the picture closes it */
+html.lb-open{overflow:hidden}
+.lightbox{width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:var(--text);overflow:hidden}
+.lightbox[open]{display:flex;align-items:center;justify-content:center}
+.lightbox::backdrop{background:color-mix(in srgb,#000 80%,transparent);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.lb-fig{margin:0;padding:64px 16px 20px;display:flex;flex-direction:column;align-items:center;gap:12px;max-width:100%;animation:lb-in .35s var(--ease-out)}
+.lb-img{display:block;width:auto;height:auto;max-width:min(100%,1600px);max-height:calc(100dvh - 140px);border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);box-shadow:0 40px 120px -30px #000;cursor:zoom-out}
+.lb-cap{max-width:900px;text-align:center;font-size:14px;line-height:1.5;color:var(--muted)}
+.lb-close-form{position:fixed;top:14px;right:14px;margin:0}
+.lb-close{width:44px;height:44px;display:grid;place-items:center;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface);color:var(--text);cursor:pointer;transition:background-color .15s,border-color .15s}
+.lb-close:hover{background:var(--surface-2);border-color:var(--p-surface2)}
+.lb-close svg{width:20px;height:20px;fill:currentColor}
+@keyframes lb-in{from{opacity:0;transform:scale(.97)}to{opacity:1;transform:none}}
 
 /* ------------------------------------------------------------ palette */
 .pal{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:24px;align-items:start}

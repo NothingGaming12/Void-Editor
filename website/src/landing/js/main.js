@@ -83,6 +83,65 @@
     } catch (e) { /* old browsers */ }
   }
 
+  /* ---------------------------------------------------------- screenshots: tilt and full-size view */
+  // Each screenshot links to its full-size file (that is all there is without
+  // JS); here it opens in a modal <dialog> instead. Esc, the close button or a
+  // click outside the picture closes it, and focus goes back to the link.
+  var lb = $("#lightbox");
+  if (lb && typeof lb.showModal === "function") {
+    var lbFig = $(".lb-fig", lb), lbCap = $(".lb-cap", lb), opener = null;
+    var lbImg = document.createElement("img");
+    lbImg.className = "lb-img";
+    lbImg.decoding = "async";
+    lbFig.insertBefore(lbImg, lbFig.firstChild);
+    $$("a[data-lightbox]").forEach(function (a) {
+      a.addEventListener("click", function (e) {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab etc.: the plain link
+        e.preventDefault();
+        var img = $("img", a), cap = a.parentNode.querySelector("figcaption");
+        lbImg.width = +a.getAttribute("data-w");
+        lbImg.height = +a.getAttribute("data-h");
+        lbImg.alt = img ? img.alt : "";
+        lbImg.src = a.getAttribute("href");
+        lbCap.textContent = cap ? cap.textContent : "";
+        opener = a;
+        doc.classList.add("lb-open");
+        lb.showModal();
+      });
+    });
+    lb.addEventListener("click", function (e) {
+      if (e.target === lb || e.target === lbImg || e.target === lbFig) lb.close();
+    });
+    lb.addEventListener("close", function () {
+      doc.classList.remove("lb-open");
+      if (opener) opener.focus();
+      opener = null;
+    });
+  }
+  // The large frame leans a little toward the pointer (mouse only, motion allowed).
+  var tilt = $(".shot-main .shot-frame");
+  var finePointer = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)");
+  if (tilt && finePointer && finePointer.matches && !reduce.matches) {
+    var tiltFrame = 0, rx = 0, ry = 0;
+    var setTilt = function () {
+      tiltFrame = 0;
+      tilt.style.setProperty("--rx", rx.toFixed(2) + "deg");
+      tilt.style.setProperty("--ry", ry.toFixed(2) + "deg");
+    };
+    tilt.addEventListener("pointermove", function (e) {
+      var r = tilt.getBoundingClientRect();
+      ry = ((e.clientX - r.left) / r.width - 0.5) * 4;
+      rx = -((e.clientY - r.top) / r.height - 0.5) * 3;
+      tilt.classList.add("tilting");
+      if (!tiltFrame) tiltFrame = requestAnimationFrame(setTilt);
+    });
+    tilt.addEventListener("pointerleave", function () {
+      tilt.classList.remove("tilting");
+      rx = ry = 0;
+      if (!tiltFrame) tiltFrame = requestAnimationFrame(setTilt);
+    });
+  }
+
   /* ---------------------------------------------------------- which system is this? */
   function detectOS() {
     var uad = navigator.userAgentData;

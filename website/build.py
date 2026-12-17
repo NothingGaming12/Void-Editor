@@ -161,9 +161,14 @@ def shot_figure(shots_dir: Path, index: int, stem: str, caption: str, alt: str) 
         sizes = "(min-width: 1200px) 1100px, 92vw" if index == 0 else "(min-width: 1200px) 360px, (min-width: 761px) 31vw, 92vw"
         srcset = f' srcset="/assets/screenshots/{small.name} {w // 2}w, /assets/screenshots/{found.name} {w}w" sizes="{sizes}"'
     kind = "shot-main" if index == 0 else f"shot-side d{index}"
+    # The frame links to the full-size file, so it opens without JS too; with
+    # JS, main.js shows it in a <dialog> instead (see #lightbox).
     return (
-        f'<figure class="shot {kind} reveal"><div class="shot-frame"><img src="/assets/screenshots/{found.name}"{srcset} '
-        f'width="{w}" height="{h}" alt="{esc(alt)}" loading="lazy" decoding="async"></div>'
+        f'<figure class="shot {kind} reveal"><a class="shot-frame" href="/assets/screenshots/{found.name}" '
+        f'data-lightbox data-w="{w}" data-h="{h}"><img src="/assets/screenshots/{found.name}"{srcset} '
+        f'width="{w}" height="{h}" alt="{esc(alt)}" loading="lazy" decoding="async">'
+        f'<span class="shot-zoom" aria-hidden="true">{icon("magnifying-glass-plus")}</span>'
+        f'<span class="sr-only"> (open full size)</span></a>'
         f"<figcaption>{esc(caption)}</figcaption></figure>"
     )
 
@@ -230,7 +235,7 @@ def icon(name: str, cls: str = "") -> str:
     return svg.replace("<svg ", f'<svg aria-hidden="true" focusable="false"{extra} ', 1)
 
 
-ICONS = {"ICON_DOWNLOAD": ("download-simple", ""), "ICON_CHECK": ("check", ""), "ICON_CARET": ("caret-right", "caret")}
+ICONS = {"ICON_DOWNLOAD": ("download-simple", ""), "ICON_CHECK": ("check", ""), "ICON_CARET": ("caret-right", "caret"), "ICON_X": ("x", "")}
 
 
 def css_bundle(site: str, palette, roles_raw, accents) -> str:

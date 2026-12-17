@@ -212,12 +212,19 @@
     <div class="sec-head reveal">
       <p class="mono-label">screenshots</p>
       <h2 id="shots-h">What it looks like.</h2>
-      <p class="lead">Dark, flat and quiet, so your footage is the brightest thing on screen. Real captures of the app, with generated demo clips and a synthetic voice.</p>
+      <p class="lead">Dark, flat and quiet, so your footage is the brightest thing on screen. Real captures of the app; click one to see it full size.</p>
     </div>
     <div class="shots">
 {{SHOTS}}
     </div>
+    <p class="shots-note reveal">Demo content: NASA/ESA and other public-domain or free-licence imagery, credits in <a href="{{GH}}/blob/main/website/CREDITS.md">CREDITS.md</a>. The voice is synthetic; the captions are the app's own.</p>
   </div>
+  <dialog class="lightbox" id="lightbox" aria-label="Screenshot, full size">
+    <figure class="lb-fig">
+      <figcaption class="lb-cap"></figcaption>
+    </figure>
+    <form method="dialog" class="lb-close-form"><button class="lb-close" type="submit" aria-label="Close">{{ICON_X}}</button></form>
+  </dialog>
 </section>
 
 <!-- ============================================================ palette -->
