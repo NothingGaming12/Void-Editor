@@ -21,6 +21,7 @@ website/
   src/docs/             page.html, home.html, css/, js/
   src/shared/           fonts (Inter, JetBrains Mono, OFL; licences next to them), base CSS, copy helper
   tools/make-og.py      remakes the two social preview images (needs Pillow; optional)
+  tools/make-demo-media.py  generates the synthetic demo clips for the screenshots (FFmpeg)
   nginx/default.conf    both server blocks, caching, gzip and security headers
   Dockerfile            python:3-alpine runs build.py, nginx:alpine serves the result
   docker-compose.yml    service void-site on host port 7280
@@ -68,7 +69,7 @@ cd website
 docker compose up -d --build
 ```
 
-Copying the repository instead of cloning works too; only these parts are used: `website/`, `docs/guide/`, `docs/screenshot.png`, `CHANGELOG.md`, `Cargo.toml`, `assets/logo/`, `crates/app/assets/theme.toml`, `crates/app/assets/icons/` and `crates/app/src/theme.rs` (`Dockerfile.dockerignore` sends Docker nothing else, so `target/` and footage never go into the build).
+Copying the repository instead of cloning works too; only these parts are used: `website/`, `docs/guide/`, `CHANGELOG.md`, `Cargo.toml`, `assets/logo/`, `crates/app/assets/theme.toml`, `crates/app/assets/icons/` and `crates/app/src/theme.rs` (`Dockerfile.dockerignore` sends Docker nothing else, so `target/` and footage never go into the build).
 
 **Nginx Proxy Manager:** two proxy hosts, `void.nothing-gaming.site` and `void-docs.nothing-gaming.site`, both forwarding to `http://<server>:7280`. nginx inside the container picks the site by host name, so NPM must pass the original `Host` header (it does by default). HTTPS stays with NPM and Cloudflare.
 
@@ -84,7 +85,17 @@ Check the running container: `docker compose ps` (it has a health check), `docke
 
 ## Screenshots
 
-The landing page shows a screenshot for each file in `src/landing/assets/screenshots/` named in `SHOTS` in `build.py`: `editor`, `export-dialog`, `captions`, `shorts` (`.webp` or `.png`, 16:9, about 1900 px wide). A missing file shows a marked placeholder frame and `build.py` prints a note. An optional half-width copy named `<name>-<half width>.webp` is used for small screens. Only real screenshots of the app: no mock-ups.
+The landing page shows the screenshots named in `SHOTS` in `build.py`, from `src/landing/assets/screenshots/`: `editor-main` (large), then `captions`, `export-dialog` and `shorts` in a row. Each is a `.webp` (1600 px wide) with a half-width copy named `<name>-800.webp` for small screens; a missing one stops the build. The docs site shows `editor-main` where the guide shows `docs/screenshot.png`.
+
+They are real captures of the app, never mock-ups, made with synthetic media only (no footage, music or real voices):
+
+1. `python website/tools/make-demo-media.py <scratch folder>` generates the clips (FFmpeg) and a synthetic voice (espeak-ng, or the speech synthesizer built into Windows).
+2. Captions come from the real pipeline: `void-bench captions-run talk.mp4 --model small --out talk-captions.void` (whisper.cpp, the same job the editor's Auto captions runs).
+3. The projects are put together from those files with `void-core`'s own edit functions (the ones the editor calls) and opened in the editor.
+4. Each shot is the editor's own `--screenshot` mode, which saves the window's real frame: `void-editor "Demo project.void" --screenshot out.ppm --screenshot-ui main` (`captions`, `export-dual`, ...; see `crates/app/src/screenshot.rs`). The window opens at its default 1600x950 at 100 % scaling, default theme and accent.
+5. Convert with `ffmpeg -i out.ppm -c:v libwebp -quality 90 -compression_level 6 name.webp` (and `-vf scale=800:-1:flags=lanczos` for the small copy).
+
+**Always** set `VOID_CONFIG_DIR`, `VOID_DATA_DIR` and `VOID_CACHE_DIR` to scratch folders (each ending in `void-editor`) before running the editor or `void-bench` for this, so your own settings, recent projects and caches are never touched, and keep the project in a neutral folder so no personal path shows in a title bar or dialog. Copy (don't move) a Whisper model into the scratch data folder's `models/`.
 
 ## Notes
 

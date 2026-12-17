@@ -8,7 +8,6 @@ FROM python:3-alpine AS build
 WORKDIR /repo
 COPY Cargo.toml CHANGELOG.md ./
 COPY docs/guide/ docs/guide/
-COPY docs/screenshot.png docs/
 COPY assets/logo/ assets/logo/
 COPY crates/app/assets/theme.toml crates/app/assets/
 COPY crates/app/assets/icons/ crates/app/assets/icons/

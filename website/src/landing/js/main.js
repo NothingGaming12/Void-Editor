@@ -69,27 +69,8 @@
     } catch (e) { /* old browsers */ }
   }
 
-  /* ---------------------------------------------------------- hero parallax */
   var stage = $("#stage");
-  var fine = window.matchMedia("(pointer: fine)");
-  if (stage && fine.matches && !reduce.matches) {
-    var hero = $(".hero"), raf = 0, mx = 0, my = 0;
-    hero.addEventListener("pointermove", function (e) {
-      var r = hero.getBoundingClientRect();
-      mx = ((e.clientX - r.left) / r.width) * 2 - 1;
-      my = ((e.clientY - r.top) / r.height) * 2 - 1;
-      if (!raf) raf = requestAnimationFrame(function () {
-        raf = 0;
-        stage.style.setProperty("--mx", mx.toFixed(3));
-        stage.style.setProperty("--my", my.toFixed(3));
-      });
-    });
-    hero.addEventListener("pointerleave", function () {
-      stage.style.setProperty("--mx", "0");
-      stage.style.setProperty("--my", "0");
-    });
-  }
-  // pause the hero's loops while it is off screen
+  // pause the glow while the hero is off screen
   if (stage && "IntersectionObserver" in window) {
     new IntersectionObserver(function (entries) {
       stage.classList.toggle("paused", !entries[0].isIntersecting);

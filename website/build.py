@@ -56,34 +56,39 @@ GROUPS = [
     ("Reference", ["configuration", "hardware", "privacy", "status", "credits"]),
 ]
 
-# Screenshots for the landing page: file stem in src/landing/assets/screenshots/,
-# shape, caption, alt text. A missing file becomes a clearly marked placeholder.
+# Screenshots for the landing page, in order: file stem in
+# src/landing/assets/screenshots/ (a .webp, plus a half-width copy named
+# <stem>-<half width>.webp for small screens), caption, alt text. The first is
+# shown large; the rest sit in a row under it. All are real captures of the
+# app (its --screenshot mode) with synthetic demo media; see README.md.
 SHOTS = [
     (
-        "editor",
-        "wide",
-        "A short project: captions on V2, a zoom block and chapter markers above the tracks, "
-        "and the narration's waveform on A2.",
-        "Void Editor with a short project open: the preview at the top, properties on the right, "
-        "and the timeline below with caption clips, a zoom block, markers and two audio tracks",
-    ),
-    (
-        "export-dialog",
-        "wide",
-        "The export dialog: pick a quality, tick a size limit or a second 9:16 version, and keep editing.",
-        "The Void Editor export dialog in Simple mode",
+        "editor-main",
+        "The whole editor on one screen: a title and captions, transitions, zoom, blur and mosaic blocks, "
+        "markers, a voice-over with sound effects, and every clip's sound with its waveform.",
+        "Void Editor with a 52-second project open: the media list on the left, the preview showing a pixel-art "
+        "frame with a yellow caption, the properties panel on the right, and below them a timeline with a title "
+        "and caption clips on V2, six video clips with transitions on V1, the voice and sound effects on A1, the "
+        "clips' sound on A2, two zoom blocks, a blur and a mosaic block and three markers",
     ),
     (
         "captions",
-        "wide",
-        "Auto captions run on your own computer, then restyle the whole set in one click.",
-        "The Void Editor captions dialog generating captions from a microphone track",
+        "Auto captions run offline with whisper.cpp. These came from a synthetic voice; pick one of six styles.",
+        "The Generate captions window in Void Editor: audio track A1 Voice, the whole track, the Small model, the "
+        "GPU switched on, and six caption style previews. Behind it, a two-line caption in the Boxed style sits "
+        "at the top of the preview",
+    ),
+    (
+        "export-dialog",
+        "One export, two files: the 16:9 video and a 9:16 vertical version in the same go.",
+        "The Void Editor export dialog in Advanced mode: H.264 in MP4 at 24 Mbit/s, matching the project's "
+        "1920×1080 at 60 fps, with Also export a vertical 9:16 version ticked at 1080×1920, cropped to fill",
     ),
     (
         "shorts",
-        "tall",
-        "A vertical 1080×1920 Short with the Shorts pop caption style.",
-        "A vertical Short in Void Editor with big centred captions",
+        "A vertical 1080×1920 Short: big captions in the Shorts pop style over vertical b-roll.",
+        "A 1080×1920 Short in Void Editor: large centred captions with the current word in yellow over a purple "
+        "background, and a timeline with caption clips, four b-roll clips with transitions and the voice track",
     ),
 ]
 
@@ -142,6 +147,25 @@ def image_size(p: Path) -> tuple[int, int]:
         if kind == b"VP8X":
             return int.from_bytes(b[24:27], "little") + 1, int.from_bytes(b[27:30], "little") + 1
     die(f"{p}: not a PNG or WebP file")
+
+
+def shot_figure(shots_dir: Path, index: int, stem: str, caption: str, alt: str) -> str:
+    """One screenshot <figure>: lazy, sized (no layout shift), with a half-width copy for small screens."""
+    found = shots_dir / f"{stem}.webp"
+    if not found.exists():
+        die(f"screenshot missing: {found.relative_to(WEB)} (take it with the app's --screenshot mode; see README.md)")
+    w, h = image_size(found)
+    srcset = ""
+    small = shots_dir / f"{stem}-{w // 2}.webp"
+    if small.exists():
+        sizes = "(min-width: 1200px) 1100px, 92vw" if index == 0 else "(min-width: 1200px) 360px, (min-width: 761px) 31vw, 92vw"
+        srcset = f' srcset="/assets/screenshots/{small.name} {w // 2}w, /assets/screenshots/{found.name} {w}w" sizes="{sizes}"'
+    kind = "shot-main" if index == 0 else f"shot-side d{index}"
+    return (
+        f'<figure class="shot {kind} reveal"><div class="shot-frame"><img src="/assets/screenshots/{found.name}"{srcset} '
+        f'width="{w}" height="{h}" alt="{esc(alt)}" loading="lazy" decoding="async"></div>'
+        f"<figcaption>{esc(caption)}</figcaption></figure>"
+    )
 
 
 # ---------------------------------------------------------------- inputs
@@ -325,34 +349,8 @@ def build_landing(out: Path, landing_url: str, docs_url: str, palette, roles_raw
             f'<span class="accent-dot-name">{esc(label)}</span></button>'
         )
 
-    # screenshots: real files, or marked placeholders
-    shots_dir = src / "assets/screenshots"
-    figs = []
-    for stem, shape, caption, alt in SHOTS:
-        found = next((shots_dir / f"{stem}{ext}" for ext in (".webp", ".png") if (shots_dir / f"{stem}{ext}").exists()), None)
-        cls = f"shot shot-{shape}"
-        if found:
-            w, h = image_size(found)
-            srcset = ""
-            small = shots_dir / f"{stem}-{w // 2}{found.suffix}"
-            if small.exists():
-                srcset = (
-                    f' srcset="/assets/screenshots/{small.name} {w // 2}w, /assets/screenshots/{found.name} {w}w"'
-                    ' sizes="(min-width: 1200px) 1100px, 92vw"'
-                )
-            figs.append(
-                f'<figure class="{cls} reveal"><div class="shot-frame"><img src="/assets/screenshots/{found.name}"{srcset} '
-                f'width="{w}" height="{h}" alt="{esc(alt)}" loading="lazy" decoding="async"></div>'
-                f"<figcaption>{esc(caption)}</figcaption></figure>"
-            )
-        else:
-            note(f"screenshot missing (placeholder shown): src/landing/assets/screenshots/{stem}.webp")
-            figs.append(
-                f'<figure class="{cls} shot-missing reveal"><div class="shot-frame" role="img" '
-                f'aria-label="Placeholder: screenshot not added yet"><span class="shot-ph">'
-                f'<span class="mono-label">screenshot coming</span><code>{stem}.webp</code></span></div>'
-                f"<figcaption>{esc(caption)}</figcaption></figure>"
-            )
+    # screenshots: the first large, the rest in a row (all must exist)
+    figs = [shot_figure(src / "assets/screenshots", i, *shot) for i, shot in enumerate(SHOTS)]
     desc = (
         "Void Editor is a free, open-source video editor for Linux and Windows, written in Rust. "
         "GPU decoding, smooth scrubbing, offline auto captions, zoom and blur without keyframes. No telemetry."
@@ -366,6 +364,7 @@ def build_landing(out: Path, landing_url: str, docs_url: str, palette, roles_raw
         "description": desc,
         "url": landing_url + "/",
         "image": og,
+        "screenshot": f"{landing_url}/assets/screenshots/{SHOTS[0][0]}.webp",
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "Video editor",
         "operatingSystem": "Windows 10, Windows 11, Linux",
@@ -444,7 +443,10 @@ def build_docs(out: Path, landing_url: str, docs_url: str, palette, roles_raw, a
     write(out / "assets/js/docs.js", read(SRC / "shared/js/copy.js") + "\n" + read(src / "js/docs.js"))
     shot = SRC / "landing/assets/screenshots"
     (out / "assets/img").mkdir(parents=True, exist_ok=True)
-    for f in ("editor.webp", "editor-946.webp"):
+    main_stem, _, main_alt = SHOTS[0]
+    main = shot / f"{main_stem}.webp"
+    main_w, main_h = image_size(main)
+    for f in (main.name, f"{main_stem}-{main_w // 2}.webp"):
         shutil.copy2(shot / f, out / "assets/img" / f)
     rel = json.loads(read(WEB / "release.json"))
 
@@ -482,11 +484,13 @@ def build_docs(out: Path, landing_url: str, docs_url: str, palette, roles_raw, a
         def image(src_: str, alt: str, stem=stem) -> str:
             target = (guide / src_).resolve()
             if target == (REPO / "docs/screenshot.png").resolve():
+                # The guide's old screenshot: the site shows the landing page's
+                # main shot instead, with that shot's own description.
                 return (
-                    '<img class="doc-shot" src="/assets/img/editor.webp" '
-                    'srcset="/assets/img/editor-946.webp 946w, /assets/img/editor.webp 1892w" '
-                    'sizes="(min-width: 1100px) 760px, 94vw" width="1892" height="1012" '
-                    f'alt="{esc(alt)}" loading="lazy" decoding="async">'
+                    f'<img class="doc-shot" src="/assets/img/{main.name}" '
+                    f'srcset="/assets/img/{main_stem}-{main_w // 2}.webp {main_w // 2}w, /assets/img/{main.name} {main_w}w" '
+                    f'sizes="(min-width: 1100px) 760px, 94vw" width="{main_w}" height="{main_h}" '
+                    f'alt="{esc(main_alt)}" loading="lazy" decoding="async">'
                 )
             if target.exists():
                 dest = out / "assets/img" / target.name
