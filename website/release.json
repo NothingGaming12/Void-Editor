@@ -1,0 +1,12 @@
+{
+  "_comment": "The newest published release. build.py checks it against CHANGELOG.md; the landing page's script swaps in a newer release from the GitHub API when one exists. Update after each release (sizes: gh release view vX --json assets).",
+  "version": "1.0.0",
+  "date": "2026-12-16",
+  "assets": {
+    "setup": { "name": "void-editor-1.0.0-windows-x64-setup.exe", "size": 84404983 },
+    "zip": { "name": "void-editor-1.0.0-windows-x64.zip", "size": 131385998 },
+    "appimage": { "name": "void-editor-1.0.0-x86_64.AppImage", "size": 55007736 },
+    "sums": { "name": "SHA256SUMS", "size": 1062 },
+    "manifest": { "name": "SOURCE-MANIFEST.txt", "size": 47404 }
+  }
+}

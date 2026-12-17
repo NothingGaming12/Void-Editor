@@ -79,3 +79,6 @@ Desktop.ini
 /packaging/aur*/void-editor/
 *.pkg.tar.*
 /packaging/aur*/*.tar.gz
+
+# Website build output (website/build.py)
+/website/dist/

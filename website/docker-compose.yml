@@ -1,0 +1,18 @@
+# Void Editor website + docs.  From this folder:  docker compose up -d --build
+#
+# One nginx serves both sites on container port 80, picked by host name:
+#   void.nothing-gaming.site       -> the landing page
+#   void-docs.nothing-gaming.site  -> the docs
+# Host port 7280 is what Nginx Proxy Manager forwards both host names to.
+services:
+  void-site:
+    build:
+      context: ..                    # the repository root: the docs are built from docs/guide
+      dockerfile: website/Dockerfile
+    image: void-site:latest
+    container_name: void-site
+    restart: unless-stopped
+    ports:
+      - "7280:80"
+    security_opt:
+      - no-new-privileges:true

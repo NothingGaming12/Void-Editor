@@ -1,0 +1,14 @@
+# The build context is the whole repository; send only what the site is built from
+# (BuildKit reads this file because it sits next to website/Dockerfile).
+*
+!Cargo.toml
+!CHANGELOG.md
+!docs/guide/
+!docs/screenshot.png
+!assets/logo/
+!crates/app/assets/theme.toml
+!crates/app/assets/icons/
+!crates/app/src/theme.rs
+!website/
+website/dist/
+**/__pycache__/
