@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+{{HEAD}}
+<script type="application/ld+json">{{JSONLD}}</script>
+<script src="/assets/js/main.js" defer></script>
+</head>
+<body>
+<!-- The entry gate: shown once per browser session on a plain visit to / on a
+     wide screen (the inline script in <head> decides; see main.js). Without
+     JavaScript it never shows, and the page below is complete either way. -->
+<div class="entry-gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-h" aria-describedby="gate-sub">
+  <div class="gate-card">
+    <div class="gate-logo-box"><img class="pixel gate-logo" src="/assets/img/logo-32.png" width="256" height="256" alt=""></div>
+    <p class="gate-sub mono" id="gate-sub">Void Editor, a fast native video editor</p>
+    <h2 class="gate-h" id="gate-h">Want to enter the void?</h2>
+    <button type="button" class="btn btn-primary btn-big gate-enter" id="gate-enter">Enter the void</button>
+  </div>
+  <!-- the boot sequence after Enter: decoration only, typed by main.js -->
+  <div class="gate-fx" aria-hidden="true">
+    <div class="gate-term mono">
+      <p class="gt-l"><span class="gt-p">&gt;</span> entering the void...</p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> void-editor v{{VERSION}} (stable) <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> free and open source, GPL-3.0-or-later <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> account: none · telemetry: none <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> scrubbing: smooth <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> welcome.</p>
+      <span class="gt-cur"></span>
+    </div>
+  </div>
+</div>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header" id="header">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Void Editor, back to the top">
+      <img class="pixel" src="/assets/img/logo-32.png" width="32" height="32" alt="" data-pixel>
+      <span>Void Editor</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#palette">Palette</a>
+      <a href="#download">Download</a>
+      <a class="keep" href="{{DOCS_URL}}/">Docs</a>
+      <a class="keep gh" href="{{GH}}">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- ============================================================ hero -->
+<section class="hero" id="top" aria-labelledby="hero-h">
+  <div class="hero-dots" aria-hidden="true"></div>
+  <!-- back to the main site: under the header's logo, scrolls away with the page -->
+  <a class="back-sq" href="https://nothing-gaming.site" aria-label="Back to Nothing-Gaming"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></svg><span class="back-text">Nothing-Gaming</span></a>
+  <div class="wrap hero-inner">
+    <div class="stage" id="stage">
+      <div class="logo-wrap">
+        <img class="logo pixel" src="/assets/img/logo-32.png" width="320" height="320" alt="The Void Editor logo: a pixel-art black hole with a mauve ring" data-pixel data-fit fetchpriority="high">
+      </div>
+    </div>
+
+    <p class="badge hero-badge rise r1"><span class="dot" aria-hidden="true"></span><span>v<span data-version>{{VERSION}}</span> · stable · <span data-date>{{DATE}}</span></span></p>
+    <h1 id="hero-h" class="rise r2">A fast, native video editor<br class="br-wide"> <span class="accent-text">that keeps up.</span></h1>
+    <p class="pitch rise r3">Built in Rust for Linux and Windows, for long recordings with overlays and for quick vertical Shorts. Smooth scrubbing comes first. Free, open source, no account, no telemetry.</p>
+
+    <div class="dl rise r4" id="dl">
+      <a class="btn btn-primary btn-big" id="dl-main" href="#download">{{ICON_DOWNLOAD}}<span id="dl-label">Download</span></a>
+      <p class="dl-meta mono" id="dl-meta">v<span data-version>{{VERSION}}</span> · Windows and Linux · free</p>
+      <div class="other">
+        <span class="other-label mono">other ways to get it</span>
+        <ul>
+          <li><a href="#install" data-tab="win">winget</a></li>
+          <li><a href="#install" data-tab="win">Scoop</a></li>
+          <li><a href="{{URL_SETUP}}" data-asset="setup">Windows installer</a></li>
+          <li><a href="{{URL_ZIP}}" data-asset="zip">portable zip</a></li>
+          <li><a href="{{URL_APPIMAGE}}" data-asset="appimage">AppImage</a></li>
+          <li><a href="{{DOCS_URL}}/building/">build from source</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <a class="scroll-cue" href="#install" aria-label="Scroll to install"><span aria-hidden="true"></span></a>
+</section>
+
+<!-- ============================================================ install -->
+<section class="sec" id="install" aria-labelledby="install-h">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <p class="mono-label">install</p>
+      <h2 id="install-h">One command, or one file.</h2>
+      <p class="lead">winget or Scoop on Windows, an AppImage on Linux. No account, and nothing else to install: FFmpeg comes with it.</p>
+    </div>
+
+    <div class="term reveal d1" id="term">
+      <div class="term-bar">
+        <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div class="term-tabs" role="tablist" aria-label="Operating system">
+          <button type="button" role="tab" id="tab-win" aria-controls="panel-win" aria-selected="true">windows</button>
+          <button type="button" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1">linux</button>
+        </div>
+        <span class="term-title mono" aria-hidden="true">~/void-editor</span>
+      </div>
+
+      <div class="term-body">
+        <div class="term-panel" id="panel-win" role="tabpanel" aria-labelledby="tab-win" tabindex="0">
+          <h3 class="term-h">Windows 10 and 11, in PowerShell</h3>
+          <p class="tl tc"># winget, built into Windows 11</p>
+          <div class="tl tcmd"><span class="pr" aria-hidden="true">PS&gt;</span><code>winget install NothingGaming12.VoidEditor</code><button type="button" class="copy-btn" data-copy="winget install NothingGaming12.VoidEditor"><span class="copy-label">copy</span></button></div>
+          <p class="tl tc"># or Scoop</p>
+          <div class="tl tcmd"><span class="pr" aria-hidden="true">PS&gt;</span><code>scoop bucket add void https://github.com/NothingGaming12/scoop-void</code><button type="button" class="copy-btn" data-copy="scoop bucket add void https://github.com/NothingGaming12/scoop-void"><span class="copy-label">copy</span></button></div>
+          <div class="tl tcmd"><span class="pr" aria-hidden="true">PS&gt;</span><code>scoop install void/void-editor</code><button type="button" class="copy-btn" data-copy="scoop install void/void-editor"><span class="copy-label">copy</span></button></div>
+          <p class="tl tc"># or the installer: <a href="{{URL_SETUP}}" data-asset="setup" data-asset-of="setup">{{NAME_SETUP}}</a></p>
+        </div>
+
+        <div class="term-panel" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux" tabindex="0">
+          <h3 class="term-h">Linux, any distribution from 2019 on (glibc 2.28+)</h3>
+          <p class="tl tc"># download the AppImage (or grab it from the release page)</p>
+          <div class="tl tcmd"><span class="pr" aria-hidden="true">$</span><code data-asset-of="appimage">curl -LO {{URL_APPIMAGE}}</code><button type="button" class="copy-btn" data-copy="curl -LO {{URL_APPIMAGE}}" data-asset-of="appimage"><span class="copy-label">copy</span></button></div>
+          <p class="tl tc"># make it executable, then run it</p>
+          <div class="tl tcmd"><span class="pr" aria-hidden="true">$</span><code data-asset-of="appimage">chmod +x {{NAME_APPIMAGE}}</code><button type="button" class="copy-btn" data-copy="chmod +x {{NAME_APPIMAGE}}" data-asset-of="appimage"><span class="copy-label">copy</span></button></div>
+          <div class="tl tcmd"><span class="pr" aria-hidden="true">$</span><code data-asset-of="appimage">./{{NAME_APPIMAGE}}</code><button type="button" class="copy-btn" data-copy="./{{NAME_APPIMAGE}}" data-asset-of="appimage"><span class="copy-label">copy</span></button></div>
+          <p class="tl tc"># no FUSE? add --appimage-extract-and-run</p>
+        </div>
+      </div>
+    </div>
+    <p class="term-foot reveal d2">Step by step, for people who never touch a terminal: <a href="{{DOCS_URL}}/install-windows/">installing on Windows</a> · <a href="{{DOCS_URL}}/install-linux/">installing on Linux</a></p>
+  </div>
+</section>
+
+<!-- ============================================================ features -->
+<section class="sec" id="features" aria-labelledby="features-h">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <p class="mono-label">features</p>
+      <h2 id="features-h">Made for real recordings.</h2>
+      <p class="lead">One-to-two-hour OBS recordings with overlays and sound effects, and vertical Shorts. And no keyframes anywhere: zoom, blur, shake and speed changes are blocks on the timeline.</p>
+    </div>
+
+    <div class="feats">
+      <article class="feat reveal d1">
+        <div class="ill ill-play" aria-hidden="true">
+          <div class="strip"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="ph"><b></b></div>
+          <span class="ill-tag mono">decoder: VAAPI hevc</span>
+        </div>
+        <h3>Scrubbing that keeps up</h3>
+        <p>Hardware decoding (VAAPI on Linux, D3D11VA on Windows), a frame cache, and 720p proxies made in the background. Drag the playhead and the picture follows; stop, and the original takes over.</p>
+      </article>
+
+      <article class="feat reveal d2">
+        <div class="ill ill-ripple" aria-hidden="true">
+          <div class="track"><i class="c1"></i><i class="c2"></i><i class="c3"></i></div>
+          <div class="track a"><i class="c1"></i><i class="c2"></i><i class="c3"></i></div>
+          <span class="ill-tag mono">shift+delete</span>
+        </div>
+        <h3>Ripple edits that stay in sync</h3>
+        <p>Split, trim, ripple delete. Moves never overwrite another clip, and a ripple shifts every track, block and marker with it. Undo goes back 500 steps.</p>
+      </article>
+
+      <article class="feat reveal d3">
+        <div class="ill ill-cap" aria-hidden="true">
+          <div class="cap-frame">
+            <p class="cap"><span class="w w1">we're</span> <span class="w w2">building</span> <span class="w w3">a</span> <span class="w w4">cabin</span></p>
+          </div>
+          <span class="ill-tag mono">whisper.cpp · offline</span>
+        </div>
+        <h3>Auto captions, offline</h3>
+        <p>whisper.cpp writes captions on your own computer, on the GPU through Vulkan or on the processor. Nothing is uploaded. Then pick a style for all of them: boxed, bold outline, Shorts pop, karaoke.</p>
+      </article>
+
+      <article class="feat reveal d4">
+        <div class="ill ill-blur" aria-hidden="true">
+          <div class="secret mono">me@example.com</div>
+          <div class="mosaic"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <span class="ill-tag mono">mosaic</span>
+        </div>
+        <h3>Blur, mosaic, black box</h3>
+        <p>Hide an email or a face for as long as you need: draw rectangles or ellipses on the preview. Blocks can overlap, and captions on top stay sharp.</p>
+      </article>
+
+      <article class="feat reveal d1">
+        <div class="ill ill-ramp" aria-hidden="true">
+          <svg class="curve" viewBox="0 0 240 90" preserveAspectRatio="none"><path class="curve-line" d="M0 22 H62 C92 22 96 70 120 70 C144 70 148 22 178 22 H240" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/><path class="curve-fill" d="M0 22 H62 C92 22 96 70 120 70 C144 70 148 22 178 22 H240 V90 H0 Z"/></svg>
+          <span class="dot"></span>
+          <span class="ill-tag mono">slow-mo dip</span>
+        </div>
+        <h3>Speed ramps from presets</h3>
+        <p>Slow-mo dip, speed-up, ease in, ease out, hit-slow. Pick one, set its length and target speed, done. Voices keep their pitch.</p>
+      </article>
+
+      <article class="feat reveal d2">
+        <div class="ill ill-zoom" aria-hidden="true">
+          <div class="scene"><div class="pan"><i class="s1"></i><i class="s2"></i><i class="s3"></i></div></div>
+          <div class="cam"></div>
+          <span class="ill-tag mono">camera follow</span>
+        </div>
+        <h3>Zoom and camera follow</h3>
+        <p>Zoom blocks from 1× to 4× with easing. Record the camera by moving your mouse over the preview, at full, half or quarter speed, or glide from A to B.</p>
+      </article>
+
+      <article class="feat reveal d3">
+        <div class="ill ill-silence" aria-hidden="true">
+          <div class="wave">
+            <span class="seg s1"><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="gap g1"><i></i><i></i><i></i><i></i></span><span class="seg s2"><i></i><i></i><i></i><i></i><i></i></span><span class="gap g2"><i></i><i></i><i></i></span><span class="seg s3"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          </div>
+          <span class="ill-tag mono">remove silence</span>
+        </div>
+        <h3>Remove silence</h3>
+        <p>Finds the quiet stretches in your audio and cuts them out in one go. Also in the audio tools: a mixer with mute and solo, a sound-effects browser, bleeps and text to speech.</p>
+      </article>
+
+      <article class="feat reveal d4">
+        <div class="ill ill-export" aria-hidden="true">
+          <div class="job"><span class="mono">cabin.mp4</span><span class="bar"><b></b></span><span class="ok">{{ICON_CHECK}}</span></div>
+          <div class="job j2"><span class="mono">cabin-vertical.mp4</span><span class="bar"><b></b></span><span class="ok">{{ICON_CHECK}}</span></div>
+          <span class="ill-tag mono">fit under 10 MB</span>
+        </div>
+        <h3>Export in the background</h3>
+        <p>Keep editing while it renders, always from the originals. Queue jobs, get a 9:16 version in the same click, or fit a clip under Discord's 10 MB. H.264, HEVC and AV1.</p>
+      </article>
+    </div>
+
+    <div class="also reveal">
+      <h3 class="mono-label">also in the box</h3>
+      <ul>
+        <li>transitions and fades</li><li>text with animations</li><li>shapes and callouts</li><li>colour correction and .cube LUTs</li><li>chroma key</li><li>vignette and glow</li><li>shake</li><li>reverse and freeze frame</li><li>markers to YouTube chapters</li><li>blurred-background fit</li><li>keyboard presets: Premiere, Resolve, CapCut and more</li><li>autosave and crash recovery</li><li>relinking moved media</li><li>frame to PNG</li><li>several audio tracks per OBS file</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ screenshots -->
+<section class="sec" id="screenshots" aria-labelledby="shots-h">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <p class="mono-label">screenshots</p>
+      <h2 id="shots-h">What it looks like.</h2>
+      <p class="lead">Dark, flat and quiet, so your footage is the brightest thing on screen. Real captures of the app; click one to see it full size.</p>
+    </div>
+    <div class="shots">
+{{SHOTS}}
+    </div>
+    <p class="shots-note reveal">Demo content: NASA/ESA and other public-domain or free-licence imagery, credits in <a href="{{GH}}/blob/main/website/CREDITS.md">CREDITS.md</a>. The voice is synthetic; the captions are the app's own.</p>
+  </div>
+  <dialog class="lightbox" id="lightbox" aria-label="Screenshot, full size">
+    <figure class="lb-fig">
+      <figcaption class="lb-cap"></figcaption>
+    </figure>
+    <form method="dialog" class="lb-close-form"><button class="lb-close" type="submit" aria-label="Close">{{ICON_X}}</button></form>
+  </dialog>
+</section>
+
+<!-- ============================================================ palette -->
+<section class="sec" id="palette" aria-labelledby="palette-h">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <p class="mono-label">palette</p>
+      <h2 id="palette-h">The &ldquo;nothing&rdquo; palette.</h2>
+      <p class="lead">The editor's own colours, with a mauve accent, read straight from the app's theme file when this page is built. Click one to copy it.</p>
+    </div>
+    <div class="pal">
+      <div class="pal-swatches reveal d1">
+{{SWATCHES}}
+      </div>
+      <aside class="picker reveal d2" aria-labelledby="picker-h">
+        <h3 id="picker-h">Try an accent</h3>
+        <p>The editor has these accent presets in <strong>Preferences &gt; Appearance &gt; Accent colour</strong>. Pick one to recolour this page. Nothing is saved; a reload brings mauve back.</p>
+        <div class="accent-row" role="group" aria-label="Accent colour">
+{{ACCENTS}}
+        </div>
+        <div class="mini" aria-hidden="true">
+          <div class="mini-bar"><span class="mini-title mono">cabin-build</span><span class="mini-btn">Export</span></div>
+          <div class="mini-tl">
+            <span class="mini-ruler"></span>
+            <span class="mini-clip c1"></span><span class="mini-clip c2 sel"></span><span class="mini-clip c3"></span>
+            <span class="mini-head"></span>
+          </div>
+        </div>
+        <p class="picker-note">The logo keeps its own colours, as it does in the app. For more, copy the theme file to <code>~/.config/void-editor/theme.toml</code> (<code>%APPDATA%\void-editor</code> on Windows), change any colour and press <kbd>F5</kbd> in the editor.</p>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ what's new -->
+<section class="sec sec-tight" id="news" aria-labelledby="news-h">
+  <div class="wrap">
+    <div class="news reveal">
+      <div class="news-head">
+        <p class="mono-label">what's new</p>
+        <h2 id="news-h">{{VERSION}} <span class="news-date mono">{{DATE}}</span></h2>
+        <a class="btn" href="{{GH}}/blob/main/CHANGELOG.md">Full changelog {{ICON_CARET}}</a>
+      </div>
+      <div class="news-body">
+{{WHATS_NEW}}
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ download -->
+<section class="sec" id="download" aria-labelledby="download-h">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <p class="mono-label">download</p>
+      <h2 id="download-h">Download and verify.</h2>
+      <p class="lead">Version <span data-version>{{VERSION}}</span>. Every file is on the <a href="{{GH}}/releases/latest">GitHub release page</a>, next to a <code>SHA256SUMS</code> file to check it against.</p>
+    </div>
+
+    <div class="files">
+      <article class="file reveal d1" id="file-setup">
+        <p class="file-os mono">windows · recommended</p>
+        <h3>Installer</h3>
+        <p>Installs for you only, no administrator rights. Start menu entry, and <code>.void</code> projects open with a double-click.</p>
+        <a class="btn btn-primary" href="{{URL_SETUP}}" data-asset="setup">{{ICON_DOWNLOAD}}Download .exe</a>
+        <p class="file-meta mono"><span data-asset-name="setup">{{NAME_SETUP}}</span><br><span data-asset-size="setup">{{SIZE_SETUP}}</span></p>
+      </article>
+      <article class="file reveal d2" id="file-zip">
+        <p class="file-os mono">windows</p>
+        <h3>Portable zip</h3>
+        <p>The same files in a folder you unzip anywhere. No Start menu entry; delete the folder to remove it.</p>
+        <a class="btn" href="{{URL_ZIP}}" data-asset="zip">{{ICON_DOWNLOAD}}Download .zip</a>
+        <p class="file-meta mono"><span data-asset-name="zip">{{NAME_ZIP}}</span><br><span data-asset-size="zip">{{SIZE_ZIP}}</span></p>
+      </article>
+      <article class="file reveal d3" id="file-appimage">
+        <p class="file-os mono">linux</p>
+        <h3>AppImage</h3>
+        <p>One file with its own FFmpeg. Make it executable and run it. Your graphics and VAAPI drivers come from your system.</p>
+        <a class="btn" href="{{URL_APPIMAGE}}" data-asset="appimage">{{ICON_DOWNLOAD}}Download AppImage</a>
+        <p class="file-meta mono"><span data-asset-name="appimage">{{NAME_APPIMAGE}}</span><br><span data-asset-size="appimage">{{SIZE_APPIMAGE}}</span></p>
+      </article>
+      <article class="file file-pkg reveal d4">
+        <p class="file-os mono">windows · package managers</p>
+        <h3>winget or Scoop</h3>
+        <p>Updates then come through the package manager.</p>
+        <div class="pkgs">
+        <div class="pkg" data-copy-scope><code>winget install NothingGaming12.VoidEditor</code><button type="button" class="copy-btn" data-copy="winget install NothingGaming12.VoidEditor"><span class="copy-label">copy</span></button></div>
+        <div class="pkg" data-copy-scope><code>scoop bucket add void https://github.com/NothingGaming12/scoop-void</code><button type="button" class="copy-btn" data-copy="scoop bucket add void https://github.com/NothingGaming12/scoop-void"><span class="copy-label">copy</span></button></div>
+        <div class="pkg" data-copy-scope><code>scoop install void/void-editor</code><button type="button" class="copy-btn" data-copy="scoop install void/void-editor"><span class="copy-label">copy</span></button></div>
+        </div>
+      </article>
+    </div>
+
+    <div class="verify">
+      <div class="verify-text reveal">
+        <h3>Check the download</h3>
+        <p>Put <a href="{{URL_SUMS}}" data-asset="sums"><code>SHA256SUMS</code></a> in the same folder as the file, then run the line for your system. Linux prints <code>OK</code> next to the file; PowerShell prints <code>True</code>. Anything else means the file is damaged or changed: delete it and download it again.</p>
+        <p class="verify-links">
+          <a href="{{GH}}/releases/latest">Latest release</a> ·
+          <a href="{{GH}}/releases/tag/v{{VERSION}}" data-release-link>Release v<span data-version>{{VERSION}}</span></a> ·
+          <a href="{{GH}}/releases">All releases</a>
+        </p>
+      </div>
+      <div class="verify-code reveal d1">
+        <div class="codebox" data-copy-scope><span class="codebox-h mono">linux</span><pre><code>sha256sum -c --ignore-missing SHA256SUMS</code></pre><button type="button" class="copy-btn" data-copy=""><span class="copy-label">copy</span></button></div>
+        <div class="codebox" data-copy-scope><span class="codebox-h mono">windows · powershell</span><pre><code data-asset-of="setup">$file = "{{NAME_SETUP}}"
+(Get-FileHash $file).Hash -eq ((Select-String -Path SHA256SUMS -SimpleMatch $file).Line -split '\s+')[0]</code></pre><button type="button" class="copy-btn" data-copy=""><span class="copy-label">copy</span></button></div>
+      </div>
+    </div>
+
+    <div class="honest reveal">
+      <h3 class="mono-label">good to know</h3>
+      <ul>
+        <li><strong>The Windows files aren't code-signed.</strong> SmartScreen will probably say &ldquo;Windows protected your PC&rdquo; (unknown publisher). If the checksum matches, choose <em>More info</em>, then <em>Run anyway</em>. With Smart App Control on, Windows blocks unsigned programs outright.</li>
+        <li><strong>Antivirus false positives can happen</strong> with new unsigned programs, especially ones that run other programs (the editor runs FFmpeg). Check the hash, and please report it rather than turning the antivirus off.</li>
+        <li><strong>Windows 10 hasn't been tested</strong> on a real machine yet, and neither have NVIDIA graphics on Windows. NVIDIA support in general is experimental and has never run on a real NVIDIA card.</li>
+        <li><strong>You need a 64-bit processor with AVX2</strong> (2013 or newer). Linux needs glibc 2.28 or newer and FUSE to run the AppImage. macOS isn't supported.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ open source -->
+<section class="sec" id="source" aria-labelledby="source-h">
+  <div class="wrap">
+    <div class="oss">
+      <div class="oss-main reveal">
+        <p class="mono-label">open source</p>
+        <h2 id="source-h">Free software, <span class="nowrap">GPL-3.0-or-later.</span></h2>
+        <p>The whole editor is on GitHub. Read it, build it, fork it. The release page also carries the source of every library bundled in the downloads, with a manifest that names each one.</p>
+        <div class="oss-links">
+          <a class="btn" href="{{GH}}">Source code {{ICON_CARET}}</a>
+          <a class="btn" href="{{GH}}/releases/tag/v{{VERSION}}" data-release-link>Third-party source code {{ICON_CARET}}</a>
+          <a class="btn" href="{{GH}}/blob/main/THIRD-PARTY-LICENSES.md">Licences {{ICON_CARET}}</a>
+        </div>
+        <p class="oss-files mono">direct: <a href="{{URL_SOURCES}}" data-asset="sources">third-party sources</a> <span class="oss-size" data-asset-size="sources">{{SIZE_SOURCES}}</span> · <a href="{{URL_APPIMAGE_SOURCES}}" data-asset="appimage_sources">AppImage sources</a> <span class="oss-size" data-asset-size="appimage_sources">{{SIZE_APPIMAGE_SOURCES}}</span> · <a href="{{URL_MANIFEST}}" data-asset="manifest">SOURCE-MANIFEST.txt</a></p>
+      </div>
+      <div class="oss-side">
+        <div class="card reveal d1">
+          <h3>How it's made</h3>
+          <p>I design Void Editor and test and review all of it myself, and every release is hand-tested on real Linux and Windows hardware before it goes out. I use Claude Code as a coding assistant to help write much of the code, which is why Claude shows up in the contributors list. <a href="{{GH}}/issues">Issues and feedback</a> are welcome.</p>
+        </div>
+        <div class="card reveal d2">
+          <h3>Privacy</h3>
+          <p>The editor collects nothing. Its one automatic request is a daily update check, which you can turn off. This site has no analytics, no cookies and no trackers; the only other site your browser talks to here is GitHub's API, once, to check for a newer version. <a href="{{DOCS_URL}}/privacy/">Details</a>.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <ul>
+        <li><a href="{{GH}}">GitHub</a></li>
+        <li><a href="{{GH}}/issues">Issues</a></li>
+        <li><a href="{{GH}}/releases">Releases</a></li>
+        <li><a href="{{GH}}/security/policy">Security policy</a></li>
+        <li><a href="{{DOCS_URL}}/">Docs</a></li>
+        <li><a href="{{GH}}/blob/main/CHANGELOG.md">Changelog</a></li>
+      </ul>
+    </nav>
+    <p class="made">made by NothingGaming <span class="heart" aria-hidden="true">·</span> GPL-3.0-or-later</p>
+  </div>
+</footer>
+</body>
+</html>

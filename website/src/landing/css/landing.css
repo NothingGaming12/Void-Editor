@@ -1,0 +1,475 @@
+/* ------------------------------------------------------------ landing */
+html{scroll-behavior:smooth}
+body{overflow-x:hidden}
+.accent-text{color:var(--accent);transition:color .4s}
+.lead{font-size:clamp(16.5px,1.4vw,18.5px);color:var(--muted);max-width:640px;margin:0}
+kbd{font:400 .85em/1 var(--mono);background:var(--surface-2);border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:5px;padding:.15em .4em;color:var(--text)}
+
+/* reveal on scroll (only when JS runs; without it everything is simply there) */
+.js .reveal{opacity:0;transform:translateY(16px);transition:opacity .8s var(--ease-out),transform .8s var(--ease-out)}
+.js .reveal.in{opacity:1;transform:none}
+.js .reveal.d1{transition-delay:.07s}.js .reveal.d2{transition-delay:.14s}.js .reveal.d3{transition-delay:.21s}.js .reveal.d4{transition-delay:.28s}
+@media (max-width:760px){.js .reveal.d1,.js .reveal.d2,.js .reveal.d3,.js .reveal.d4{transition-delay:0s}}
+
+/* ------------------------------------------------------------ hero
+   Sized from the visible height: on desktops and laptops everything from the
+   logo to the "other ways" row fits between the header (61 px) and the bottom
+   of the window. The block hangs from the top (a small gap under the header,
+   scaled with the height); any room to spare falls below it. The logo's slot steps
+   through whole multiples of 32 px by height (right without JS at 100 %); the
+   script then picks the largest whole physical-pixel scale that still fits. */
+.hero{--logo:256px;position:relative;display:flex;flex-direction:column;justify-content:flex-start;min-height:calc(100vh - 61px);min-height:calc(100svh - 61px);padding:clamp(24px,3.6vh,48px) 0 clamp(32px,5vh,64px);padding:clamp(24px,3.6svh,48px) 0 clamp(32px,5svh,64px);overflow:hidden;isolation:isolate}
+.hero-dots{position:absolute;inset:0;z-index:-1;background-image:radial-gradient(circle at 1px 1px,var(--p-surface0) 1px,transparent 1.5px);background-size:28px 28px;-webkit-mask-image:radial-gradient(ellipse 70% 60% at 50% 42%,#000 20%,transparent 75%);mask-image:radial-gradient(ellipse 70% 60% at 50% 42%,#000 20%,transparent 75%);opacity:.9}
+.hero-inner{display:flex;flex-direction:column;align-items:center;text-align:center}
+.hero h1{font-size:clamp(34px,min(4.7vw,6.8vh),76px);font-size:clamp(34px,min(4.7vw,6.8svh),76px);line-height:1.04;letter-spacing:-.035em;margin:clamp(6px,1.2svh,12px) 0 clamp(10px,1.9svh,18px);max-width:15ch}
+.hero h1 .br-wide{display:none}
+@media (min-width:900px){.hero h1{max-width:none}.hero h1 .br-wide{display:inline}}
+.pitch{font-size:clamp(16px,min(1.5vw,2.1vh),19px);font-size:clamp(16px,min(1.5vw,2.1svh),19px);line-height:1.55;color:var(--muted);max-width:47em;margin:0 0 clamp(16px,2.8svh,28px)}
+.hero-badge{margin:0}
+
+/* the logo, still and crisp, on whole pixels; nothing behind it but the grid */
+.stage{display:flex;justify-content:center;margin:0 0 clamp(14px,3svh,32px);pointer-events:none}
+.logo-wrap{display:flex}
+/* logo.png has 6 empty pixel rows above the art and 7 below: the margins take
+   them back out, so the spacing around the logo is what you see (main.js sets
+   the exact whole-pixel values) */
+.logo{width:var(--logo);height:var(--logo);margin:calc(var(--logo) * -.1875) 0 calc(var(--logo) * -.21875);animation:logo-in 1.4s var(--ease-out) both}
+@keyframes logo-in{from{opacity:0}to{opacity:1}}
+@media (max-height:700px){.hero{--logo:160px}}
+@media (min-height:701px) and (max-height:760px){.hero{--logo:192px}}
+@media (min-height:761px) and (max-height:840px){.hero{--logo:224px}}
+@media (min-height:841px) and (max-height:900px){.hero{--logo:256px}}
+@media (min-height:901px){.hero{--logo:288px}}
+@media (min-height:1001px){.hero{--logo:320px}}
+@media (min-height:1150px) and (min-width:1600px){.hero{--logo:384px}}
+@media (min-height:1280px) and (min-width:1600px){.hero{--logo:448px}}
+
+.rise{animation:rise 1s var(--ease-out) both}
+.r1{animation-delay:.25s}.r2{animation-delay:.35s}.r3{animation-delay:.47s}.r4{animation-delay:.6s}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+
+/* download */
+.dl{display:flex;flex-direction:column;align-items:center;gap:clamp(8px,1.3svh,12px)}
+.dl .btn-big{min-width:280px;box-shadow:0 0 0 0 var(--accent-soft),0 10px 30px -12px color-mix(in srgb,var(--accent) 55%,transparent);transition:background-color .18s,border-color .18s,transform .18s var(--ease-out),box-shadow .3s}
+.dl .btn-big:hover{box-shadow:0 0 0 6px var(--accent-soft),0 14px 34px -12px color-mix(in srgb,var(--accent) 70%,transparent)}
+.dl-meta{margin:0;color:var(--hint);font-size:12.5px}
+.other{margin-top:clamp(8px,1.8svh,18px);display:flex;flex-direction:column;align-items:center;gap:10px}
+.other-label{font-size:12px;color:var(--faint)}
+.other ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.other a{display:inline-block;padding:6px 12px;border:1px solid var(--line);border-radius:999px;color:var(--muted);text-decoration:none;font-size:14px;transition:color .15s,border-color .15s,background-color .15s,transform .15s var(--ease-out)}
+.other a:hover{color:var(--text);border-color:var(--line-strong);background:var(--surface);transform:translateY(-1px)}
+
+/* the scroll cue only where it has room below the "other ways" row */
+.scroll-cue{display:none;position:absolute;left:50%;bottom:22px;width:22px;height:34px;margin-left:-11px;border:1px solid var(--line-strong);border-radius:12px;opacity:.8}
+.scroll-cue span{position:absolute;left:50%;top:7px;width:3px;height:6px;margin-left:-1.5px;border-radius:2px;background:var(--accent);animation:cue 2s var(--ease-io) infinite}
+@keyframes cue{0%{opacity:0;transform:translateY(0)}30%{opacity:1}70%{opacity:1;transform:translateY(10px)}100%{opacity:0;transform:translateY(12px)}}
+@media (min-height:1100px) and (min-width:761px){.scroll-cue{display:block}.hero{padding-bottom:88px}}
+
+/* phones: the page simply scrolls */
+@media (max-width:760px){
+  .term-body{font-size:13px;padding:14px 14px 18px}
+  .hero{--logo:160px;min-height:0;padding:20px 0 64px}
+  .hero h1{font-size:clamp(32px,8.6vw,40px)}
+  .pitch{font-size:16.5px}
+}
+
+/* ------------------------------------------------------------ sections */
+.sec{padding:clamp(76px,10vw,128px) 0;border-top:1px solid var(--line);position:relative}
+.sec-tight{padding:clamp(56px,7vw,88px) 0}
+.sec-head{max-width:720px;margin-bottom:clamp(32px,5vw,52px)}
+.sec-head h2{font-size:clamp(30px,3.6vw,46px);letter-spacing:-.03em;margin:10px 0 14px}
+
+/* ------------------------------------------------------------ terminal */
+.term{border:1px solid var(--line-strong);border-radius:var(--r-l);background:var(--surface);overflow:hidden;box-shadow:0 30px 60px -40px #000,0 0 0 1px color-mix(in srgb,var(--p-crust) 60%,transparent)}
+.term-bar{display:flex;align-items:center;gap:14px;height:46px;padding:0 14px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--surface) 60%,var(--bg))}
+.term-dots{display:flex;gap:7px}
+.term-dots i{width:10px;height:10px;border-radius:50%;background:var(--p-surface1)}
+.term-dots i:first-child{background:color-mix(in srgb,var(--accent) 70%,var(--p-surface1))}
+.term-tabs{display:flex;gap:2px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px}
+.term-tabs button{font:400 12.5px/1 var(--mono);color:var(--hint);background:none;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;transition:color .15s,background-color .2s}
+.term-tabs button:hover{color:var(--text)}
+.term-tabs button[aria-selected="true"]{background:var(--surface-2);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.term-title{margin-left:auto;font-size:12px;color:var(--faint)}
+.term-body{padding:18px 18px 22px;font:400 14px/1.85 var(--mono);min-height:236px}
+.term-h{font:600 13px/1.4 var(--sans);color:var(--muted);margin:0 0 6px}
+.js .term-h{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.term-panel+.term-panel{margin-top:22px;padding-top:18px;border-top:1px dashed var(--line)}
+.js .term-panel+.term-panel{margin-top:0;padding-top:0;border-top:0}
+.js .term-panel[hidden]{display:none}
+.term-panel:focus-visible{outline-offset:6px}
+.tl{margin:0;display:flex;align-items:flex-start;gap:10px;min-height:1.85em}
+.tc{color:var(--faint);display:block}
+.tc a{color:var(--hint)}
+.tcmd{padding:2px 0}
+.tcmd .pr{color:var(--accent);flex:none;user-select:none;transition:color .4s}
+.tcmd code{background:none;border:0;padding:0;font-size:1em;color:var(--text);overflow-wrap:anywhere;flex:1;min-width:0}
+.tcmd .copy-btn{flex:none;margin-top:1px;opacity:.55;transition:opacity .15s,color .15s,border-color .15s,background-color .15s}
+.tcmd:hover .copy-btn,.tcmd .copy-btn:focus-visible,.tcmd .copy-btn.ok{opacity:1}
+@media (hover:none){.tcmd .copy-btn{opacity:1}}
+.caret::after{content:"";display:inline-block;width:.55em;height:1.15em;margin-left:1px;vertical-align:-.2em;background:var(--accent);animation:blink 1.05s steps(2,jump-none) infinite}
+@keyframes blink{from{opacity:1}to{opacity:0}}
+.js .tl.pending{visibility:hidden}
+.term-foot{margin:16px 2px 0;color:var(--hint);font-size:14.5px}
+
+/* ------------------------------------------------------------ features */
+.feats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+@media (max-width:1100px){.feats{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:600px){.feats{grid-template-columns:minmax(0,1fr)}}
+.feat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);padding:12px 12px 18px;transition:border-color .25s,transform .35s var(--ease-out),background-color .25s,opacity .8s var(--ease-out)}
+.feat:hover{border-color:var(--line-strong);transform:translateY(-3px);background:color-mix(in srgb,var(--surface) 70%,var(--surface-2))}
+.js .feat.reveal.in:hover{transform:translateY(-3px)}
+.feat h3{font-size:17px;margin:16px 6px 6px;letter-spacing:-.01em}
+.feat p{font-size:14.5px;color:var(--muted);margin:0 6px;line-height:1.6}
+.ill{position:relative;height:136px;border-radius:10px;background:var(--bg);border:1px solid var(--line);overflow:hidden}
+.ill-tag{position:absolute;left:8px;bottom:7px;font-size:10.5px;color:var(--faint);background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:2px 6px;line-height:1.4}
+.js .ill:not(.live) *,.js .ill:not(.live) *::before,.js .ill:not(.live) *::after{animation-play-state:paused!important}
+
+/* 1. playback: a playhead scrubbing a filmstrip */
+.ill-play .strip{position:absolute;left:10px;right:10px;top:18px;display:flex;gap:3px}
+.ill-play .strip i{flex:1;height:58px;border-radius:3px;background:linear-gradient(160deg,var(--p-teal),var(--p-lavender) 55%,var(--p-surface1));opacity:.75}
+.ill-play .strip i:nth-child(2n){background:linear-gradient(200deg,var(--p-blue),var(--p-mauve) 60%,var(--p-surface0))}
+.ill-play .strip i:nth-child(3n){background:linear-gradient(170deg,var(--p-sky),var(--p-sapphire) 40%,var(--p-crust))}
+.ill-play .ph{position:absolute;left:10px;right:10px;top:8px;bottom:30px}
+.ill-play .ph b{position:absolute;left:0;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--accent);transform:translateX(120px);animation:scrub 4.4s var(--ease-io) infinite alternate;transition:background-color .4s}
+.ill-play .ph b::before{content:"";position:absolute;left:-4px;top:-2px;width:10px;height:8px;background:inherit;clip-path:polygon(0 0,100% 0,100% 50%,50% 100%,0 50%)}
+@keyframes scrub{0%{transform:translateX(4px)}35%{transform:translateX(150px)}55%{transform:translateX(96px)}100%{transform:translateX(220px)}}
+
+/* 2. ripple delete */
+.ill-ripple .track{position:absolute;left:10px;right:10px;top:22px;height:40px}
+.ill-ripple .track.a{top:68px;height:24px}
+.ill-ripple .track i{position:absolute;top:0;bottom:0;border-radius:4px;background:color-mix(in srgb,var(--clip-video) 45%,var(--lanes));border-top:3px solid var(--clip-video)}
+.ill-ripple .track.a i{background:color-mix(in srgb,var(--clip-audio) 40%,var(--lanes));border-top-color:var(--clip-audio)}
+.ill-ripple .c1{left:0;width:31%}
+.ill-ripple .c2{left:33%;width:24%;opacity:0;animation:rip-del 5s var(--ease-out) infinite}
+.ill-ripple .c3{left:59%;width:39%;transform:translateX(-67%);animation:rip-move 5s var(--ease-out) infinite}
+.ill-ripple .c2::after{content:"";position:absolute;inset:-3px -1px -1px;border:1.5px solid var(--accent);border-radius:5px;opacity:0;animation:rip-sel 5s linear infinite}
+@keyframes rip-del{0%,40%{opacity:1;transform:none}52%{opacity:0;transform:scaleY(.7)}90%{opacity:0;transform:scaleY(.7)}100%{opacity:1;transform:none}}
+@keyframes rip-sel{0%,12%{opacity:0}18%,40%{opacity:1}48%,100%{opacity:0}}
+@keyframes rip-move{0%,48%{transform:none}64%,90%{transform:translateX(-67%)}100%{transform:none}}
+
+/* 3. captions, word by word */
+.ill-cap .cap-frame{position:absolute;inset:10px 10px 32px;border-radius:6px;background:linear-gradient(170deg,var(--p-sapphire) -20%,var(--p-mauve) 40%,var(--p-surface0) 110%);opacity:.95;display:flex;align-items:flex-end;justify-content:center;padding:0 14px 10px;container-type:inline-size}
+/* a short line that always keeps 14 px of air on each side: the words wrap before they touch the frame */
+.ill-cap .cap{margin:0;max-width:100%;font:600 13px/1.35 var(--mono);color:#fff;text-shadow:0 1px 0 #000,0 0 4px #000a;letter-spacing:-.02em;text-align:center;text-wrap:balance}
+@container (min-width:250px){.ill-cap .cap{font-size:14px}}
+.ill-cap .w{display:inline-block;position:relative;padding:1px 3px}
+.ill-cap .w::before{content:"";position:absolute;inset:0;border-radius:3px;background:var(--p-crust);opacity:0;z-index:-1}
+.ill-cap .cap{position:relative;z-index:0}
+.ill-cap .w2::before{opacity:.8}
+.ill-cap .w{animation:word 5s var(--ease-out) infinite}
+.ill-cap .w::before{animation:word-hl 5s linear infinite}
+.ill-cap .w2,.ill-cap .w2::before{animation-delay:.45s}.ill-cap .w3,.ill-cap .w3::before{animation-delay:.9s}.ill-cap .w4,.ill-cap .w4::before{animation-delay:1.2s}
+@keyframes word{0%{opacity:0;transform:translateY(6px)}7%{opacity:1;transform:none}78%{opacity:1;transform:none}88%,100%{opacity:0;transform:none}}
+@keyframes word-hl{0%{opacity:0}4%{opacity:.85}11%{opacity:.85}14%,100%{opacity:0}}
+
+/* 4. mosaic over a secret */
+/* the address and the mosaic share one centred box, a little wider than the text, with room on both sides */
+.ill-blur .secret{position:absolute;left:14px;right:14px;top:44px;text-align:center;font-size:13px;line-height:20px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:clip}
+.ill-blur .mosaic{position:absolute;left:50%;top:38px;width:min(136px,calc(100% - 36px));height:32px;transform:translateX(-50%);display:grid;grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(2,1fr);border-radius:3px;overflow:hidden;outline:1.5px solid var(--accent);outline-offset:2px;animation:mosaic 5.5s var(--ease-io) infinite}
+.ill-blur .mosaic i:nth-child(3n){background:var(--p-overlay0)}.ill-blur .mosaic i:nth-child(3n+1){background:var(--p-surface2)}.ill-blur .mosaic i:nth-child(3n+2){background:var(--p-overlay1)}
+.ill-blur .mosaic i:nth-child(4n){background:var(--p-subtext0)}.ill-blur .mosaic i:nth-child(5n){background:var(--p-surface1)}.ill-blur .mosaic i:nth-child(7n){background:var(--p-overlay2)}
+@keyframes mosaic{0%{transform:translateX(-50%) translateX(-140px)}30%,72%{transform:translateX(-50%)}100%{transform:translateX(-50%) translateX(140px)}}
+
+/* 5. speed ramp: the dot rides the curve itself (main.js walks the path with
+   getPointAtLength), slow in the dip and fast on the flat. Without JS, or with
+   reduced motion, it rests at the bottom of the dip. */
+.ill-ramp .curve{position:absolute;left:10px;right:10px;top:14px;width:calc(100% - 20px);height:90px;overflow:visible}
+.ill-ramp .curve path{stroke:var(--clip-zoom)}
+.ill-ramp .curve .curve-fill{stroke:none;fill:color-mix(in srgb,var(--clip-zoom) 12%,transparent)}
+.ill-ramp .dot{position:absolute;left:50%;top:84px;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft);transition:background-color .4s}
+.ill-ramp .dot.walk{left:0;top:0;will-change:transform}
+
+/* 6. zoom and camera follow: the picture zooms and pans inside a fixed frame */
+.ill-zoom .scene{position:absolute;inset:10px 10px 32px;border-radius:6px;overflow:hidden;background:var(--p-base)}
+.ill-zoom .pan{position:absolute;inset:0;background:linear-gradient(180deg,color-mix(in srgb,var(--p-sky) 30%,var(--p-base)),var(--p-base) 70%,color-mix(in srgb,var(--p-green) 25%,var(--p-base)) 71%);transform-origin:50% 50%;animation:cam 6.5s var(--ease-io) infinite}
+.ill-zoom .pan i{position:absolute;display:block}
+.ill-zoom .s1{left:22%;bottom:16%;width:14px;height:20px;background:var(--p-peach);box-shadow:0 -6px 0 -1px var(--p-rosewater)}
+.ill-zoom .s2{left:62%;bottom:16%;width:22px;height:34px;background:var(--p-green);clip-path:polygon(50% 0,100% 80%,60% 80%,60% 100%,40% 100%,40% 80%,0 80%)}
+.ill-zoom .s3{right:12%;top:12%;width:16px;height:16px;border-radius:50%;background:var(--p-yellow)}
+@keyframes cam{0%,10%{transform:none}32%,44%{transform:scale(2.2) translate(22%,-22%)}64%,76%{transform:scale(2.2) translate(-16%,-20%)}94%,100%{transform:none}}
+.ill-zoom .cam{position:absolute;inset:10px 10px 32px;border-radius:6px;pointer-events:none;box-shadow:inset 0 0 0 1px var(--line-strong)}
+.ill-zoom .cam::before,.ill-zoom .cam::after{content:"";position:absolute;width:14px;height:14px;border:2px solid var(--accent);transition:border-color .4s}
+.ill-zoom .cam::before{left:6px;top:6px;border-right:0;border-bottom:0}
+.ill-zoom .cam::after{right:6px;bottom:6px;border-left:0;border-top:0}
+
+/* 7. remove silence: the quiet gaps go, the rest closes up */
+.ill-silence .wave{position:absolute;left:14px;top:30px;height:60px;display:flex;align-items:center}
+.ill-silence .seg,.ill-silence .gap{display:flex;align-items:center;height:100%}
+.ill-silence i{display:block;width:4px;margin-right:3px;border-radius:2px;background:var(--clip-audio)}
+.ill-silence .seg i:nth-child(1){height:30%}.ill-silence .seg i:nth-child(2){height:75%}.ill-silence .seg i:nth-child(3){height:52%}.ill-silence .seg i:nth-child(4){height:90%}.ill-silence .seg i:nth-child(5){height:40%}.ill-silence .seg i:nth-child(6){height:64%}
+.ill-silence .gap i{height:4px;background:var(--danger)}
+.ill-silence .gap{opacity:0;animation:gap 5.5s var(--ease-out) infinite}
+.ill-silence .s2{transform:translateX(-28px);animation:close-1 5.5s var(--ease-out) infinite}
+.ill-silence .s3{transform:translateX(-49px);animation:close-2 5.5s var(--ease-out) infinite}
+@keyframes gap{0%,15%{opacity:.5}25%,42%{opacity:1}52%,90%{opacity:0}100%{opacity:.5}}
+@keyframes close-1{0%,44%{transform:none}60%,90%{transform:translateX(-28px)}100%{transform:none}}
+@keyframes close-2{0%,44%{transform:none}60%,90%{transform:translateX(-49px)}100%{transform:none}}
+
+/* 8. export queue */
+.ill-export .job{position:absolute;left:12px;right:12px;top:20px;display:grid;grid-template-columns:1fr 18px;grid-template-rows:auto 6px;gap:6px 8px;align-items:center}
+.ill-export .job.j2{top:62px}
+.ill-export .job .mono{font-size:11.5px;color:var(--muted)}
+.ill-export .bar{grid-column:1;height:6px;border-radius:3px;background:var(--p-surface0);overflow:hidden}
+.ill-export .bar b{display:block;height:100%;width:100%;background:var(--accent);transform-origin:0 50%;animation:prog 6s var(--ease-io) infinite;transition:background-color .4s}
+.ill-export .j2 .bar b{animation-name:prog2}
+.ill-export .ok{grid-column:2;grid-row:1/3;color:var(--success);animation:ok 6s var(--ease-out) infinite}
+.ill-export .j2 .ok{animation-name:ok2}
+.ill-export .ok svg{width:18px;height:18px}
+@keyframes prog{0%{transform:scaleX(0)}40%,92%{transform:scaleX(1)}100%{transform:scaleX(0)}}
+@keyframes prog2{0%,38%{transform:scaleX(0)}76%,92%{transform:scaleX(1)}100%{transform:scaleX(0)}}
+@keyframes ok{0%,38%{opacity:0;transform:scale(.5)}44%,92%{opacity:1;transform:none}100%{opacity:0}}
+@keyframes ok2{0%,74%{opacity:0;transform:scale(.5)}80%,92%{opacity:1;transform:none}100%{opacity:0}}
+
+/* also in the box */
+.also{margin-top:36px;padding-top:28px;border-top:1px dashed var(--line)}
+.also ul{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.also li{font-size:14px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 12px 5px 10px;display:inline-flex;align-items:center;gap:8px;transition:border-color .2s,color .2s}
+.also li::before{content:"";width:5px;height:5px;background:var(--accent);flex:none;transition:background-color .4s}
+.also li:hover{border-color:var(--line-strong);color:var(--text)}
+
+/* ------------------------------------------------------------ screenshots */
+.shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(16px,2vw,24px)}
+.shot{margin:0;min-width:0}
+.shot-main{grid-column:1/-1;position:relative;isolation:isolate;perspective:2000px}
+.shot-main::before{content:"";position:absolute;left:8%;right:8%;top:6%;bottom:10%;z-index:-1;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--accent) 22%,transparent),transparent);filter:blur(40px);opacity:.7;transition:background .6s}
+/* each frame is a link to the full-size file (main.js opens it in #lightbox) */
+.shot-frame{display:block;position:relative;border:1px solid var(--line-strong);border-radius:12px;overflow:hidden;background:var(--bg);color:var(--text);text-decoration:none;cursor:zoom-in;box-shadow:0 1px 0 0 color-mix(in srgb,var(--p-text) 6%,transparent) inset,0 40px 80px -50px #000;transition:transform .5s var(--ease-out),border-color .25s,box-shadow .5s var(--ease-out)}
+.shot-main .shot-frame{border-radius:14px;box-shadow:0 1px 0 0 color-mix(in srgb,var(--p-text) 8%,transparent) inset,0 50px 120px -60px #000,0 0 0 6px color-mix(in srgb,var(--p-surface0) 45%,transparent);transform:rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .7s var(--ease-out),border-color .25s,box-shadow .5s var(--ease-out)}
+.shot-main .shot-frame.tilting{transition:transform .15s linear,border-color .25s,box-shadow .5s var(--ease-out)}
+.shot-main .shot-frame:hover{border-color:var(--accent-line)}
+.shot-frame::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--p-text) 4%,transparent);pointer-events:none}
+.shot-frame:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.shot img{display:block;width:100%;height:auto}
+.shot-zoom{position:absolute;right:12px;bottom:12px;width:36px;height:36px;display:grid;place-items:center;border-radius:10px;border:1px solid var(--line-strong);background:color-mix(in srgb,var(--bg) 80%,transparent);color:var(--text);opacity:0;transform:translateY(4px);transition:opacity .2s,transform .25s var(--ease-out)}
+.shot-zoom svg{width:18px;height:18px;fill:currentColor}
+.shot-frame:hover .shot-zoom,.shot-frame:focus-visible .shot-zoom{opacity:1;transform:none}
+@media (hover:none){.shot-zoom{opacity:.85;transform:none}}
+.shot-side:hover .shot-frame{transform:translateY(-3px);border-color:var(--accent-line);box-shadow:0 30px 60px -36px #000}
+.shot figcaption{font-size:14px;line-height:1.5;color:var(--hint);margin:12px 2px 0}
+.shot-main figcaption{text-align:center;max-width:720px;margin:16px auto 0}
+.shots-note{margin:clamp(24px,3vw,36px) auto 0;max-width:720px;text-align:center;font-size:13.5px;line-height:1.55;color:var(--hint)}
+/* the main frame rises and settles a little more than the rest */
+.js .shot-main.reveal{transform:translateY(28px) scale(.975)}
+.js .shot-main.reveal.in{transform:none}
+@media (max-width:760px){.shots{grid-template-columns:minmax(0,1fr)}.shot-main .shot-frame{box-shadow:0 30px 60px -40px #000}}
+@media (prefers-reduced-motion:reduce){.shot-side:hover .shot-frame,.shot-main .shot-frame{transform:none}.js .shot-main.reveal{transform:none}}
+
+/* full-size view: a modal <dialog>; Esc, the close button or a click outside the picture closes it */
+html.lb-open{overflow:hidden}
+.lightbox{width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:var(--text);overflow:hidden}
+.lightbox[open]{display:flex;align-items:center;justify-content:center}
+.lightbox::backdrop{background:color-mix(in srgb,#000 80%,transparent);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.lb-fig{margin:0;padding:64px 16px 20px;display:flex;flex-direction:column;align-items:center;gap:12px;max-width:100%;animation:lb-in .35s var(--ease-out)}
+.lb-img{display:block;width:auto;height:auto;max-width:min(100%,1600px);max-height:calc(100dvh - 140px);border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);box-shadow:0 40px 120px -30px #000;cursor:zoom-out}
+.lb-cap{max-width:900px;text-align:center;font-size:14px;line-height:1.5;color:var(--muted)}
+.lb-close-form{position:fixed;top:14px;right:14px;margin:0}
+.lb-close{width:44px;height:44px;display:grid;place-items:center;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface);color:var(--text);cursor:pointer;transition:background-color .15s,border-color .15s}
+.lb-close:hover{background:var(--surface-2);border-color:var(--p-surface2)}
+.lb-close svg{width:20px;height:20px;fill:currentColor}
+@keyframes lb-in{from{opacity:0;transform:scale(.97)}to{opacity:1;transform:none}}
+
+/* ------------------------------------------------------------ palette */
+.pal{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:24px;align-items:start}
+@media (max-width:960px){.pal{grid-template-columns:minmax(0,1fr)}}
+.swatch-group+.swatch-group{margin-top:22px}
+.swatch-group .mono-label{margin-bottom:10px}
+.swatches{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px}
+@media (min-width:1100px){.swatches{grid-template-columns:repeat(7,minmax(0,1fr))}.pal{grid-template-columns:minmax(0,1.9fr) minmax(300px,1fr)}}
+.swatch{width:100%;display:grid;grid-template-columns:1fr;gap:2px;text-align:left;padding:8px 8px 10px;background:var(--surface);border:1px solid var(--line);border-radius:10px;color:var(--text);cursor:pointer;font:inherit;transition:border-color .2s,transform .3s var(--ease-out),background-color .2s}
+.swatch:hover{border-color:var(--line-strong);transform:translateY(-2px);background:var(--surface-2)}
+.sw-chip{display:block;height:52px;border-radius:6px;background:var(--c);box-shadow:inset 0 0 0 1px rgb(255 255 255 / .06);margin-bottom:6px;transform-origin:50% 100%}
+.sw-name{font-size:13.5px;font-weight:600}
+.sw-hex{font:400 12px/1.4 var(--mono);color:var(--hint)}
+.swatch.ok .sw-hex{color:var(--success)}
+.sw-role{font:400 10.5px/1.4 var(--mono);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.js .pal-swatches li{opacity:0;transform:translateY(10px)}
+.js .pal-swatches.in li{opacity:1;transform:none;transition:opacity .6s var(--ease-out),transform .6s var(--ease-out)}
+.js .pal-swatches .sw-chip{transform:scaleY(.2)}
+.js .pal-swatches.in .sw-chip{transform:none;transition:transform .7s var(--ease-out)}
+.js .pal-swatches.in li:nth-child(1),.js .pal-swatches.in li:nth-child(1) .sw-chip{transition-delay:0ms}
+.js .pal-swatches.in li:nth-child(2),.js .pal-swatches.in li:nth-child(2) .sw-chip{transition-delay:35ms}
+.js .pal-swatches.in li:nth-child(3),.js .pal-swatches.in li:nth-child(3) .sw-chip{transition-delay:70ms}
+.js .pal-swatches.in li:nth-child(4),.js .pal-swatches.in li:nth-child(4) .sw-chip{transition-delay:105ms}
+.js .pal-swatches.in li:nth-child(5),.js .pal-swatches.in li:nth-child(5) .sw-chip{transition-delay:140ms}
+.js .pal-swatches.in li:nth-child(6),.js .pal-swatches.in li:nth-child(6) .sw-chip{transition-delay:175ms}
+.js .pal-swatches.in li:nth-child(7),.js .pal-swatches.in li:nth-child(7) .sw-chip{transition-delay:210ms}
+.js .pal-swatches.in li:nth-child(8),.js .pal-swatches.in li:nth-child(8) .sw-chip{transition-delay:245ms}
+.js .pal-swatches.in li:nth-child(9),.js .pal-swatches.in li:nth-child(9) .sw-chip{transition-delay:280ms}
+.js .pal-swatches.in li:nth-child(10),.js .pal-swatches.in li:nth-child(10) .sw-chip{transition-delay:315ms}
+.js .pal-swatches.in li:nth-child(11),.js .pal-swatches.in li:nth-child(11) .sw-chip{transition-delay:350ms}
+.js .pal-swatches.in li:nth-child(12),.js .pal-swatches.in li:nth-child(12) .sw-chip{transition-delay:385ms}
+.js .pal-swatches.in li:nth-child(13),.js .pal-swatches.in li:nth-child(13) .sw-chip{transition-delay:420ms}
+.js .pal-swatches.in li:nth-child(14),.js .pal-swatches.in li:nth-child(14) .sw-chip{transition-delay:455ms}
+
+.picker{position:sticky;top:84px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);padding:22px}
+.picker h3{font-size:19px;margin-bottom:8px}
+.picker>p{font-size:14.5px;color:var(--muted)}
+.accent-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:6px;margin:16px 0 18px}
+.accent-dot{display:flex;align-items:center;gap:8px;padding:7px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted);font:400 13px/1 var(--sans);cursor:pointer;transition:border-color .2s,color .2s,background-color .2s}
+.accent-dot:hover{color:var(--text);border-color:var(--line-strong)}
+.accent-dot-chip{width:14px;height:14px;border-radius:50%;background:var(--c);flex:none;transition:transform .3s var(--ease-out)}
+.accent-dot:hover .accent-dot-chip{transform:scale(1.15)}
+.accent-dot[aria-pressed="true"]{color:var(--text);border-color:var(--c);background:color-mix(in srgb,var(--c) 10%,var(--bg))}
+.accent-dot[aria-pressed="true"] .accent-dot-chip{box-shadow:0 0 0 2px var(--bg),0 0 0 3.5px var(--c)}
+@media (scripting:none){.accent-row{display:none}}
+.mini{border:1px solid var(--line-strong);border-radius:10px;overflow:hidden;background:var(--panel)}
+.mini-bar{display:flex;align-items:center;justify-content:space-between;height:30px;padding:0 6px 0 10px;border-bottom:1px solid var(--line)}
+.mini-title{font-size:11px;color:var(--hint)}
+.mini-btn{font:600 11px/1 var(--sans);background:var(--accent);color:var(--on-accent);padding:5px 9px;border-radius:5px;transition:background-color .4s}
+.mini-tl{position:relative;height:74px;background:var(--lanes)}
+.mini-ruler{position:absolute;left:0;right:0;top:0;height:14px;border-bottom:1px solid var(--line);background:var(--widget)}
+.mini-clip{position:absolute;top:24px;height:38px;border-radius:4px;background:color-mix(in srgb,var(--clip-video) 45%,var(--lanes));border-top:3px solid var(--clip-video)}
+.mini-clip.c1{left:6%;width:28%}.mini-clip.c2{left:36%;width:30%}.mini-clip.c3{left:68%;width:26%}
+.mini-clip.sel{box-shadow:0 0 0 1.5px var(--accent);transition:box-shadow .4s}
+.mini-head{position:absolute;left:52%;top:2px;bottom:0;width:2px;background:var(--accent);transition:background-color .4s}
+.mini-head::before{content:"";position:absolute;left:-4px;top:0;width:10px;height:8px;background:inherit;clip-path:polygon(0 0,100% 0,100% 50%,50% 100%,0 50%)}
+.picker-note{font-size:13.5px;color:var(--hint);margin:16px 0 0}
+
+/* ------------------------------------------------------------ what's new */
+.news{display:grid;grid-template-columns:260px minmax(0,1fr);gap:28px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:clamp(22px,3vw,34px)}
+@media (max-width:860px){.news{grid-template-columns:minmax(0,1fr)}}
+.news-head h2{font-size:34px;letter-spacing:-.03em;margin:8px 0 6px}
+.news-date{display:block;font-size:13px;font-weight:400;color:var(--hint);letter-spacing:0;margin-top:6px}
+.news-head .btn{margin-top:14px}
+.btn .caret,.btn svg.caret{width:14px;height:14px}
+.news-body p{color:var(--muted)}
+.news-body ul{margin:0;padding:0;list-style:none;display:grid;gap:12px}
+.news-body li{position:relative;padding-left:20px;color:var(--muted);font-size:15.5px}
+.news-body li::before{content:"";position:absolute;left:2px;top:.62em;width:6px;height:6px;background:var(--accent);transition:background-color .4s}
+.news-body li strong{color:var(--text)}
+
+/* ------------------------------------------------------------ download */
+.files{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media (max-width:900px){.files{grid-template-columns:minmax(0,1fr)}}
+.file-pkg{grid-column:1/-1}
+.pkgs{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr) minmax(0,.8fr);gap:8px;width:100%;margin-top:4px}
+@media (max-width:1100px){.pkgs{grid-template-columns:minmax(0,1fr)}}
+.file{display:flex;flex-direction:column;align-items:flex-start;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);padding:20px;transition:border-color .25s}
+.file:hover,.file.is-you{border-color:var(--line-strong)}
+.file.is-you{box-shadow:inset 0 0 0 1px var(--accent-line)}
+.file-os{font-size:11.5px;color:var(--accent);margin:0 0 8px;transition:color .4s}
+.file h3{font-size:19px;margin-bottom:6px}
+.file p{font-size:14.5px;color:var(--muted)}
+.file .btn{margin-top:auto}
+.file-meta{font-size:11.5px;color:var(--faint);margin:12px 0 0;overflow-wrap:anywhere;line-height:1.6}
+.pkg{display:flex;align-items:center;gap:8px;min-width:0}
+.pkg code{flex:1;min-width:0;font-size:12px;line-height:1.5;padding:6px 8px;background:var(--bg)}
+.pkg .copy-btn{margin-top:2px}
+
+.verify{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:24px;margin-top:40px;align-items:start}
+@media (max-width:900px){.verify{grid-template-columns:minmax(0,1fr)}}
+.verify h3{font-size:22px}
+.verify-text p{color:var(--muted)}
+.verify-links{font-size:14.5px}
+.codebox{position:relative;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.codebox+.codebox{margin-top:10px}
+.codebox-h{display:block;font-size:11.5px;color:var(--faint);margin-bottom:6px}
+.codebox pre{margin:0;overflow-x:auto;padding-right:70px}
+.codebox code{background:none;border:0;padding:0;font-size:13px;line-height:1.7;white-space:pre;overflow-wrap:normal}
+.codebox .copy-btn{position:absolute;top:10px;right:10px}
+
+.honest{margin-top:40px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);padding:22px 24px}
+.honest ul{margin:12px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 32px}
+@media (max-width:860px){.honest ul{grid-template-columns:minmax(0,1fr)}}
+.honest li{position:relative;padding-left:20px;font-size:14.5px;color:var(--muted)}
+.honest li::before{content:"";position:absolute;left:2px;top:.6em;width:6px;height:6px;background:var(--warning)}
+
+/* ------------------------------------------------------------ open source */
+.oss{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;align-items:start}
+@media (max-width:900px){.oss{grid-template-columns:minmax(0,1fr)}}
+.oss-main h2{font-size:clamp(28px,3.2vw,40px);letter-spacing:-.03em;margin:10px 0 14px}
+.oss-main>p{color:var(--muted);max-width:560px}
+.oss-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+.oss-files{margin:16px 0 0;font-size:12.5px;line-height:1.8;color:var(--faint)}
+.oss-files a{color:var(--hint)}
+.oss-files a:hover{color:var(--accent)}
+.oss-size{color:var(--faint)}
+.oss-size::before{content:"("}.oss-size::after{content:")"}
+.oss-side{display:grid;gap:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);padding:20px 22px}
+.card h3{font-size:17px}
+.card p{font-size:14.5px;color:var(--muted);margin:0}
+
+.site-footer{margin-top:0}
+
+/* reduced motion: final, still states (animations are off globally in base.css) */
+@media (prefers-reduced-motion:reduce){
+  .js .reveal,.js .pal-swatches li,.js .pal-swatches .sw-chip{opacity:1;transform:none}
+}
+
+.nf{min-height:70vh;display:flex;flex-direction:column;justify-content:center;gap:6px;padding-top:40px;padding-bottom:80px}.nf h1{font-size:clamp(40px,7vw,80px);letter-spacing:-.04em;margin:8px 0 10px}.nf .btn{margin-top:18px}
+.nowrap{white-space:nowrap}
+html:not(.js) .term-tabs{display:none}
+
+/* ------------------------------------------------------------ back to the main site
+   A small squircle under the header's logo, in the empty top-left corner of the
+   hero: absolutely placed, so the header keeps its height and the hero does not
+   move; it scrolls away with the page. Left edge = the logo's left edge (the
+   header's gutter). Narrow screens keep only the arrow. Same tab. */
+.back-sq{position:absolute;z-index:1;left:var(--gut);top:12px;display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 11px 0 9px;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);color:var(--hint);font:400 12px/1 var(--mono);letter-spacing:.01em;text-decoration:none;white-space:nowrap;transition:color .15s,border-color .15s,background-color .15s}
+@supports (corner-shape:squircle){.back-sq{border-radius:15px;corner-shape:squircle}}
+.back-sq svg{width:12px;height:12px;fill:currentColor;flex:none;transition:transform .2s var(--ease-out)}
+.back-sq:hover{color:var(--accent);border-color:var(--accent-line);background:color-mix(in srgb,var(--accent) 8%,var(--bg))}
+.back-sq:hover svg{transform:translateX(-2px)}
+.back-sq:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:12px}
+@supports (corner-shape:squircle){.back-sq:focus-visible{border-radius:15px}}
+@media (max-width:560px){.back-sq{width:30px;padding:0;justify-content:center;top:10px}.back-text{display:none}}
+
+/* ------------------------------------------------------------ the entry gate
+   Hidden unless the inline script in <head> put "gate" on <html> (first plain
+   visit of this browser session, wide screen, JavaScript on). The composition
+   hangs from the top: the logo's art starts at 11.6% of the height and is about
+   a fifth of it tall (whole-pixel scale), the words follow. main.js runs the
+   boot sequence after Enter: glitch, TV-off, a typed boot log, a glitch burst
+   and a CRT turn-on that opens onto the page. Flat colours, hard edges, no
+   blur and no glow. */
+.entry-gate{display:none}
+html.gate .entry-gate,.entry-gate.run{display:block;position:fixed;inset:0;z-index:200;background:var(--bg);overflow:hidden;contain:strict}
+html.gate,html.gate-run{overflow:hidden}
+html.gate .hero .rise{animation-play-state:paused}
+.gate-card{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;text-align:center;padding:11.6vh 24px 0;padding-top:11.6svh}
+.gate-logo-box{display:flex}
+/* --u: one logo pixel. CSS gets close before main.js snaps it to whole physical pixels */
+.gate-logo{--u:6px;--u:round(down,min(20svh / 19,30vw / 32),1px);width:calc(var(--u) * 32);height:calc(var(--u) * 32);margin:calc(var(--u) * -6) 0 calc(var(--u) * -7);transform-origin:50% 48.4375%}
+.gate-sub{margin:clamp(18px,3.4svh,48px) 0 0;font-size:12.5px;line-height:20px;letter-spacing:.02em;color:var(--hint)}
+.gate-h{font-size:clamp(30px,min(3.6vw,5.4svh),58px);letter-spacing:-.03em;line-height:1.08;margin:clamp(10px,1.9svh,26px) 0 0}
+.gate-enter{min-width:240px;margin-top:clamp(20px,3.2svh,44px)}
+.gate-enter.press,.gate-enter.press:hover{background:var(--p-text);border-color:var(--p-text);color:var(--bg);transform:none;transition:none}
+
+/* the boot sequence's layers (built and driven by main.js) */
+.gate-fx{position:absolute;inset:0;pointer-events:none}
+.gate-fx>*{position:absolute}
+.gfx-layer{inset:0}
+.gfx-panel{display:none;left:0;right:0;height:calc(50% + 1px);background:var(--bg);will-change:transform}
+.gfx-panel.top{top:0;transform-origin:50% 0}
+.gfx-panel.bot{bottom:0;transform-origin:50% 100%}
+.entry-gate.open{background:transparent}
+.entry-gate.open .gate-card{visibility:hidden}
+.entry-gate.open .gfx-panel{display:block}
+.gfx-band{left:0;right:0;top:0;bottom:0;background:var(--p-text);opacity:0;transform:scaleY(0)}
+.gfx-edge{left:0;right:0;top:50%;height:1px;background:var(--p-mauve);opacity:0}
+.gfx-tv{height:2px;background:var(--p-text);opacity:0}
+.gfx-sweep{left:0;right:0;top:0;height:2px;background:var(--p-mauve);opacity:0}
+.gfx-sweep::before{content:"";position:absolute;left:0;right:0;bottom:2px;height:44px;background:color-mix(in srgb,var(--p-mauve) 9%,transparent)}
+.gfx-flash{inset:0;background:var(--p-text);opacity:0}
+.gfx-scan{inset:0;opacity:0;background:repeating-linear-gradient(to bottom,color-mix(in srgb,var(--p-text) 3.5%,transparent) 0 1px,transparent 1px 2px,color-mix(in srgb,#000 40%,transparent) 2px 3px,transparent 3px 4px)}
+.gate-term{left:50%;top:44%;width:56ch;margin:-5.7em 0 0 -28ch;font:400 16px/1.9 var(--mono);color:var(--text);text-align:left;visibility:hidden}
+.gt-l{margin:0;height:1.9em;white-space:pre;clip-path:inset(0 100% 0 0)}
+.gt-p{color:var(--p-mauve)}
+.gt-dots{color:var(--p-overlay0)}
+.gt-ok{color:var(--p-green)}
+.gt-cur{position:absolute;left:0;top:0;width:1ch;height:1.2em;margin-top:.35em;background:var(--p-mauve);opacity:0}
+/* the colour-split copies of the glitch */
+.gfx-tint,.gfx-tint *{color:var(--tint)!important}
+.gfx-tint .gt-cur,.btn.gfx-tint{background:var(--tint)!important;border-color:var(--tint)!important}
+.gfx-tint .gt-p,.gfx-tint .gt-dots,.gfx-tint .gt-ok{color:var(--tint)!important}
+
+/* if main.js never arrives, the gate steps aside by itself after a few seconds */
+html.gate:not(.gate-ready) .entry-gate{animation:gate-failsafe 0s 6s forwards}
+html.gate:not(.gate-ready){animation:gate-unlock 0s 6s forwards}
+@keyframes gate-failsafe{to{visibility:hidden;pointer-events:none}}
+@keyframes gate-unlock{to{overflow:visible}}
+@media (prefers-reduced-motion:reduce){
+  html.gate:not(.gate-ready) .entry-gate{animation:gate-failsafe 0s 6s forwards!important}
+  html.gate:not(.gate-ready){animation:gate-unlock 0s 6s forwards!important}
+}

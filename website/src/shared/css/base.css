@@ -1,0 +1,109 @@
+/* ------------------------------------------------------------ base (both sites) */
+:root{
+  --bg:var(--letterbox);            /* crust: the page */
+  --surface:var(--panel);           /* mantle: cards, bands */
+  --surface-2:var(--raised);        /* base: hover, raised */
+  --line:var(--border-subtle);      /* surface0: hairlines */
+  --line-strong:var(--border);      /* surface1: control outlines */
+  --muted:var(--text-secondary);    /* subtext1 */
+  --hint:var(--text-hint);          /* subtext0 */
+  --faint:var(--p-overlay2);        /* the faintest text that still passes AA on crust */
+  --accent-soft:color-mix(in srgb,var(--accent) 14%,transparent);
+  --accent-line:color-mix(in srgb,var(--accent) 45%,transparent);
+  --sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"Cascadia Mono","Consolas","DejaVu Sans Mono",monospace;
+  --r-s:6px;--r-m:10px;--r-l:14px;
+  --ease-out:cubic-bezier(.22,1,.36,1);
+  --ease-io:cubic-bezier(.65,0,.35,1);
+  --wrap:1180px;
+  --gut:clamp(18px,4vw,40px);
+}
+*,*::before,*::after{box-sizing:border-box}
+html{color-scheme:dark;scrollbar-gutter:stable}
+
+/* scrollbars: thin, a dark mantle track and an accent thumb, from the same
+   variables as the rest of the page, so the accent picker recolours them too.
+   Firefox (and anything without ::-webkit-scrollbar) uses the standard
+   properties; Chromium and Safari use the -webkit- rules, which also give the
+   thumb its hover colour. Every scroll area inherits them. */
+@supports not selector(::-webkit-scrollbar){
+  html{scrollbar-width:thin;scrollbar-color:var(--accent) var(--surface)}
+  *{scrollbar-width:thin}
+}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:var(--surface)}
+::-webkit-scrollbar-thumb{background:var(--accent);border:2px solid var(--surface);border-radius:999px;min-height:40px}
+::-webkit-scrollbar-thumb:hover{background:var(--accent-hover)}
+::-webkit-scrollbar-thumb:active{background:var(--accent-hover)}
+::-webkit-scrollbar-corner{background:var(--surface)}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-padding-top:76px}
+body{margin:0;background:var(--bg);color:var(--text);font:400 16.5px/1.65 var(--sans);font-feature-settings:"cv11","ss01";-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
+img,svg{display:block;max-width:100%}
+img{height:auto}
+h1,h2,h3,h4{font-weight:600;line-height:1.2;letter-spacing:-.018em;margin:0 0 .5em;color:var(--text)}
+p{margin:0 0 1em}
+a{color:var(--accent);text-decoration:underline;text-decoration-color:var(--accent-line);text-underline-offset:3px;text-decoration-thickness:1px;transition:color .15s,text-decoration-color .15s}
+a:hover{color:var(--accent-hover);text-decoration-color:currentColor}
+code,kbd,pre,.mono{font-family:var(--mono);font-size:.88em}
+code{background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:.08em .35em;color:var(--text);overflow-wrap:anywhere}
+strong{font-weight:600;color:var(--text)}
+::selection{background:color-mix(in srgb,var(--accent) 35%,transparent);color:var(--text)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.wrap{width:100%;max-width:var(--wrap);margin:0 auto;padding:0 var(--gut)}
+.pixel{image-rendering:pixelated;image-rendering:crisp-edges}
+.skip{position:absolute;left:12px;top:-60px;z-index:100;background:var(--accent);color:var(--on-accent);padding:8px 14px;border-radius:var(--r-s);font-weight:600;text-decoration:none;transition:top .15s}
+.skip:focus{top:12px;color:var(--on-accent)}
+
+/* mono accents */
+.mono-label{font:400 12.5px/1.4 var(--mono);letter-spacing:.02em;color:var(--hint);margin:0;text-transform:lowercase}
+.mono-label::before{content:"// ";color:var(--accent)}
+.badge{display:inline-flex;align-items:center;gap:8px;font:400 12.5px/1 var(--mono);color:var(--muted);border:1px solid var(--line-strong);background:var(--surface);border-radius:999px;padding:6px 11px 6px 9px}
+.badge .dot{width:7px;height:7px;border-radius:50%;background:var(--success);box-shadow:0 0 0 3px color-mix(in srgb,var(--success) 18%,transparent)}
+
+/* buttons */
+.btn{--h:44px;display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:var(--h);padding:0 18px;border-radius:var(--r-m);border:1px solid var(--line-strong);background:var(--surface);color:var(--text);font:600 15px/1 var(--sans);text-decoration:none;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s,transform .18s var(--ease-out);-webkit-tap-highlight-color:transparent}
+.btn:hover{background:var(--surface-2);border-color:var(--p-surface2);color:var(--text);transform:translateY(-1px)}
+.btn:active{transform:translateY(0)}
+.btn svg{width:18px;height:18px;flex:none}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover);color:var(--on-accent)}
+.btn-big{--h:56px;padding:0 26px;font-size:17px;border-radius:12px}
+.copy-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border-radius:var(--r-s);border:1px solid var(--line-strong);background:var(--surface);color:var(--hint);font:400 12px/1 var(--mono);cursor:pointer;transition:color .15s,border-color .15s,background-color .15s}
+.copy-btn:hover{color:var(--text);border-color:var(--p-surface2);background:var(--surface-2)}
+.copy-btn svg{width:14px;height:14px}
+.copy-btn.ok{color:var(--success);border-color:color-mix(in srgb,var(--success) 50%,transparent)}
+@media (scripting:none){.copy-btn,.js-only{display:none!important}}
+
+/* header */
+.site-header{position:sticky;top:0;z-index:50;background:var(--bg);border-bottom:1px solid transparent;transition:border-color .25s}
+.site-header.scrolled,.site-header.solid{border-bottom-color:var(--line)}
+.site-header .wrap{display:flex;align-items:center;gap:20px;height:60px;max-width:none}
+.brand{display:inline-flex;align-items:center;gap:10px;color:var(--text);text-decoration:none;font:600 15px/1 var(--sans);letter-spacing:-.01em}
+.brand:hover{color:var(--text)}
+.brand img{width:32px;height:32px}
+.brand .mono{font-size:12px;color:var(--faint);font-weight:400}
+.nav{display:flex;align-items:center;gap:4px;margin-left:auto}
+.nav a{color:var(--muted);text-decoration:none;font-size:14.5px;padding:8px 11px;border-radius:var(--r-s);transition:color .15s,background-color .15s}
+.nav a:hover{color:var(--text);background:var(--surface)}
+.nav .gh{display:inline-flex;align-items:center;gap:7px}
+.nav .gh svg{width:17px;height:17px}
+
+/* footer */
+.site-footer{border-top:1px solid var(--line);margin-top:0;padding:40px 0 48px;color:var(--hint);font-size:14.5px}
+.site-footer .wrap{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:20px 32px}
+.site-footer nav ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px}
+.site-footer a{color:var(--muted);text-decoration:none}
+.site-footer a:hover{color:var(--text)}
+.made{font:400 12.5px/1.6 var(--mono);color:var(--faint)}
+.made .heart{color:var(--accent)}
+
+@media (max-width:640px){
+  body{font-size:16px}
+  .nav a:not(.keep){display:none}
+}
+
+/* motion off: every animation shows its final, still state */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}

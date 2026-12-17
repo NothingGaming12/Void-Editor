@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+{{HEAD}}
+<script src="/assets/js/search-index.js" defer></script>
+<script src="/assets/js/docs.js" defer></script>
+</head>
+<body class="docs {{LAYOUT}}">
+<a class="skip" href="#content">Skip to content</a>
+<header class="site-header solid">
+  <div class="wrap">
+    <button type="button" class="menu-btn" id="menu-btn" aria-expanded="false" aria-controls="sidebar" hidden>
+      <span class="menu-icon" aria-hidden="true"><i></i><i></i><i></i></span><span class="sr-only">Pages</span>
+    </button>
+    <a class="brand" href="/">
+      <img class="pixel" src="/assets/img/logo-32.png" width="32" height="32" alt="">
+      <span>Void Editor</span><span class="mono brand-docs">docs</span>
+    </a>
+    <div class="search" id="search" role="search" hidden>
+      <label class="sr-only" for="q">Search the docs</label>
+      <input type="search" id="q" placeholder="Search the docs" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="q-results" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <ul id="q-results" class="q-results" role="listbox" aria-label="Search results" hidden></ul>
+    </div>
+    <nav class="nav" aria-label="Main">
+      <a href="{{LANDING_URL}}/#download">Download</a>
+      <a class="keep" href="{{LANDING_URL}}/">Website</a>
+      <a class="keep" href="{{GH}}">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<div class="shell">
+  <div class="sidebar" id="sidebar">
+    {{SIDEBAR}}
+  </div>
+  <div class="scrim" id="scrim" hidden></div>
+  <main class="content" id="content" tabindex="-1">
+    <article class="prose">
+{{CONTENT}}
+    </article>
+    <div class="page-foot">{{EDIT}}</div>
+    {{PREVNEXT}}
+  </main>
+  <div class="toc-col">
+    {{TOC}}
+  </div>
+</div>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <ul>
+        <li><a href="{{LANDING_URL}}/">Website</a></li>
+        <li><a href="{{GH}}">GitHub</a></li>
+        <li><a href="{{GH}}/issues">Issues</a></li>
+        <li><a href="{{GH}}/releases">Releases</a></li>
+        <li><a href="{{GH}}/security/policy">Security policy</a></li>
+      </ul>
+    </nav>
+    <p class="made">made by NothingGaming · docs for v{{VERSION}}</p>
+  </div>
+</footer>
+</body>
+</html>
