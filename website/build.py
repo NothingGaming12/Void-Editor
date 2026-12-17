@@ -49,7 +49,7 @@ DOCS_URL = "https://void-docs.nothing-gaming.site"
 # decision, made before the first paint so the page never flashes before the
 # gate: only a plain visit to / (no query, no #fragment) on a screen at least
 # 700 px wide, once per browser session (sessionStorage "void-gate", set by
-# main.js on Enter or skip). If storage is blocked the gate never shows.
+# main.js on Enter or Escape). If storage is blocked the gate never shows.
 INLINE_JS = {
     "docs": "document.documentElement.classList.add('js')",
     "landing": (
@@ -418,6 +418,13 @@ def build_landing(out: Path, landing_url: str, docs_url: str, palette, roles_raw
         values[f"URL_{key.upper()}"] = esc(asset["url"])
         values[f"SIZE_{key.upper()}"] = asset["mb"]
         values[f"NAME_{key.upper()}"] = esc(asset["name"])
+    # optional files an older release.json may lack: link the release page instead
+    for key, name in (("sums", "SHA256SUMS"), ("manifest", "SOURCE-MANIFEST.txt"), ("sources", "third-party sources"), ("appimage_sources", "AppImage sources")):
+        if key not in a:
+            values[f"URL_{key.upper()}"] = f"{GH}/releases/tag/v{esc(version)}"
+            values[f"SIZE_{key.upper()}"] = "on the release page"
+            values[f"NAME_{key.upper()}"] = name
+            note(f"release.json has no {key} file: its links point at the release page")
     page = fill(read(src / "index.html"), values, "landing/index.html")
     write(out / "index.html", page)
     write(

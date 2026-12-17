@@ -38,6 +38,8 @@ PATTERNS = {
     "appimage": r"^void-editor-(.+)-x86_64\.AppImage$",
     "sums": r"^SHA256SUMS$",
     "manifest": r"^SOURCE-MANIFEST\.txt$",
+    "sources": r"^void-editor-(.+)-third-party-sources\.tar$",
+    "appimage_sources": r"^void-editor-(.+)-appimage-sources\.tar$",
 }
 REQUIRED = ("setup", "zip", "appimage", "sums")
 

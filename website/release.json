@@ -1,5 +1,5 @@
 {
-  "_comment": "The newest published release. build.py checks it against CHANGELOG.md; the landing page's script swaps in a newer release from the GitHub API when one exists. Update after each release with tools/update-release.py (see README.md, After each release).",
+  "_comment": "The newest published release. build.py checks it against CHANGELOG.md; the landing page's script refreshes the version, date, download links and sizes from the GitHub API in the visitor's browser when it can. Update after each release with tools/update-release.py (see README.md, After each release).",
   "version": "1.0.0",
   "date": "2026-12-16",
   "assets": {
@@ -7,6 +7,8 @@
     "zip": { "name": "void-editor-1.0.0-windows-x64.zip", "size": 131385998 },
     "appimage": { "name": "void-editor-1.0.0-x86_64.AppImage", "size": 55007736 },
     "sums": { "name": "SHA256SUMS", "size": 1062 },
-    "manifest": { "name": "SOURCE-MANIFEST.txt", "size": 47404 }
+    "manifest": { "name": "SOURCE-MANIFEST.txt", "size": 47404 },
+    "sources": { "name": "void-editor-1.0.0-third-party-sources.tar", "size": 929116160 },
+    "appimage_sources": { "name": "void-editor-1.0.0-appimage-sources.tar", "size": 61757440 }
   }
 }

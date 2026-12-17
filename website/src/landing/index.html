@@ -10,13 +10,23 @@
      wide screen (the inline script in <head> decides; see main.js). Without
      JavaScript it never shows, and the page below is complete either way. -->
 <div class="entry-gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-h" aria-describedby="gate-sub">
-  <div class="gate-blocks" aria-hidden="true"></div>
   <div class="gate-card">
     <div class="gate-logo-box"><img class="pixel gate-logo" src="/assets/img/logo-32.png" width="256" height="256" alt=""></div>
-    <p class="gate-sub mono gate-txt" id="gate-sub">Void Editor, a fast native video editor</p>
-    <h2 class="gate-h gate-txt" id="gate-h">Want to enter the void?</h2>
-    <button type="button" class="btn btn-primary btn-big gate-enter gate-txt" id="gate-enter">Enter the void</button>
-    <button type="button" class="gate-skip gate-txt" id="gate-skip">skip</button>
+    <p class="gate-sub mono" id="gate-sub">Void Editor, a fast native video editor</p>
+    <h2 class="gate-h" id="gate-h">Want to enter the void?</h2>
+    <button type="button" class="btn btn-primary btn-big gate-enter" id="gate-enter">Enter the void</button>
+  </div>
+  <!-- the boot sequence after Enter: decoration only, typed by main.js -->
+  <div class="gate-fx" aria-hidden="true">
+    <div class="gate-term mono">
+      <p class="gt-l"><span class="gt-p">&gt;</span> entering the void...</p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> void-editor v{{VERSION}} (stable) <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> free and open source, GPL-3.0-or-later <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> account: none · telemetry: none <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> scrubbing: smooth <span class="gt-dots">........</span> <span class="gt-ok">ok</span></p>
+      <p class="gt-l"><span class="gt-p">&gt;</span> welcome.</p>
+      <span class="gt-cur"></span>
+    </div>
   </div>
 </div>
 
@@ -24,7 +34,6 @@
 
 <header class="site-header" id="header">
   <div class="wrap">
-    <a class="back-pill" href="https://nothing-gaming.site" aria-label="Back to NothingGaming's main site"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></svg><span class="back-text">NothingGaming</span></a>
     <a class="brand" href="#top" aria-label="Void Editor, back to the top">
       <img class="pixel" src="/assets/img/logo-32.png" width="32" height="32" alt="" data-pixel>
       <span>Void Editor</span>
@@ -44,6 +53,8 @@
 <!-- ============================================================ hero -->
 <section class="hero" id="top" aria-labelledby="hero-h">
   <div class="hero-dots" aria-hidden="true"></div>
+  <!-- back to the main site: under the header's logo, scrolls away with the page -->
+  <a class="back-sq" href="https://nothing-gaming.site" aria-label="Back to Nothing-Gaming"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></svg><span class="back-text">Nothing-Gaming</span></a>
   <div class="wrap hero-inner">
     <div class="stage" id="stage">
       <div class="logo-wrap">
@@ -375,6 +386,7 @@
           <a class="btn" href="{{GH}}/releases/tag/v{{VERSION}}" data-release-link>Third-party source code {{ICON_CARET}}</a>
           <a class="btn" href="{{GH}}/blob/main/THIRD-PARTY-LICENSES.md">Licences {{ICON_CARET}}</a>
         </div>
+        <p class="oss-files mono">direct: <a href="{{URL_SOURCES}}" data-asset="sources">third-party sources</a> <span class="oss-size" data-asset-size="sources">{{SIZE_SOURCES}}</span> · <a href="{{URL_APPIMAGE_SOURCES}}" data-asset="appimage_sources">AppImage sources</a> <span class="oss-size" data-asset-size="appimage_sources">{{SIZE_APPIMAGE_SOURCES}}</span> · <a href="{{URL_MANIFEST}}" data-asset="manifest">SOURCE-MANIFEST.txt</a></p>
       </div>
       <div class="oss-side">
         <div class="card reveal d1">
