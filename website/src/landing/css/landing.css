@@ -14,10 +14,11 @@ kbd{font:400 .85em/1 var(--mono);background:var(--surface-2);border:1px solid va
 /* ------------------------------------------------------------ hero
    Sized from the visible height: on desktops and laptops everything from the
    logo to the "other ways" row fits between the header (61 px) and the bottom
-   of the window, centred when there is room to spare. The logo's slot steps
+   of the window. The block hangs from the top (a small gap under the header,
+   scaled with the height); any room to spare falls below it. The logo's slot steps
    through whole multiples of 32 px by height (right without JS at 100 %); the
    script then picks the largest whole physical-pixel scale that still fits. */
-.hero{--logo:256px;position:relative;display:flex;flex-direction:column;justify-content:center;min-height:calc(100vh - 61px);min-height:calc(100svh - 61px);padding:clamp(12px,3vh,40px) 0 clamp(28px,5vh,64px);padding:clamp(12px,3svh,40px) 0 clamp(28px,5svh,64px);overflow:hidden;isolation:isolate}
+.hero{--logo:256px;position:relative;display:flex;flex-direction:column;justify-content:flex-start;min-height:calc(100vh - 61px);min-height:calc(100svh - 61px);padding:clamp(24px,3.6vh,48px) 0 clamp(32px,5vh,64px);padding:clamp(24px,3.6svh,48px) 0 clamp(32px,5svh,64px);overflow:hidden;isolation:isolate}
 .hero-dots{position:absolute;inset:0;z-index:-1;background-image:radial-gradient(circle at 1px 1px,var(--p-surface0) 1px,transparent 1.5px);background-size:28px 28px;-webkit-mask-image:radial-gradient(ellipse 70% 60% at 50% 42%,#000 20%,transparent 75%);mask-image:radial-gradient(ellipse 70% 60% at 50% 42%,#000 20%,transparent 75%);opacity:.9}
 .hero-inner{display:flex;flex-direction:column;align-items:center;text-align:center}
 .hero h1{font-size:clamp(34px,min(4.7vw,6.8vh),76px);font-size:clamp(34px,min(4.7vw,6.8svh),76px);line-height:1.04;letter-spacing:-.035em;margin:clamp(6px,1.2svh,12px) 0 clamp(10px,1.9svh,18px);max-width:15ch}
@@ -27,17 +28,21 @@ kbd{font:400 .85em/1 var(--mono);background:var(--surface-2);border:1px solid va
 .hero-badge{margin:0}
 
 /* the logo, still and crisp, on whole pixels; nothing behind it but the grid */
-.stage{display:flex;justify-content:center;margin:0 0 clamp(10px,2.4svh,28px);pointer-events:none}
+.stage{display:flex;justify-content:center;margin:0 0 clamp(14px,3svh,32px);pointer-events:none}
 .logo-wrap{display:flex}
-.logo{width:var(--logo);height:var(--logo);animation:logo-in 1.4s var(--ease-out) both}
+/* logo.png has 6 empty pixel rows above the art and 7 below: the margins take
+   them back out, so the spacing around the logo is what you see (main.js sets
+   the exact whole-pixel values) */
+.logo{width:var(--logo);height:var(--logo);margin:calc(var(--logo) * -.1875) 0 calc(var(--logo) * -.21875);animation:logo-in 1.4s var(--ease-out) both}
 @keyframes logo-in{from{opacity:0}to{opacity:1}}
-@media (max-height:700px){.hero{--logo:128px}}
-@media (min-height:701px) and (max-height:760px){.hero{--logo:160px}}
-@media (min-height:761px) and (max-height:840px){.hero{--logo:192px}}
-@media (min-height:841px) and (max-height:900px){.hero{--logo:224px}}
-@media (min-height:1001px){.hero{--logo:288px}}
-@media (min-height:1150px) and (min-width:1600px){.hero{--logo:320px}}
-@media (min-height:1280px) and (min-width:1600px){.hero{--logo:384px}}
+@media (max-height:700px){.hero{--logo:160px}}
+@media (min-height:701px) and (max-height:760px){.hero{--logo:192px}}
+@media (min-height:761px) and (max-height:840px){.hero{--logo:224px}}
+@media (min-height:841px) and (max-height:900px){.hero{--logo:256px}}
+@media (min-height:901px){.hero{--logo:288px}}
+@media (min-height:1001px){.hero{--logo:320px}}
+@media (min-height:1150px) and (min-width:1600px){.hero{--logo:384px}}
+@media (min-height:1280px) and (min-width:1600px){.hero{--logo:448px}}
 
 .rise{animation:rise 1s var(--ease-out) both}
 .r1{animation-delay:.25s}.r2{animation-delay:.35s}.r3{animation-delay:.47s}.r4{animation-delay:.6s}
@@ -143,8 +148,10 @@ kbd{font:400 .85em/1 var(--mono);background:var(--surface-2);border:1px solid va
 @keyframes rip-move{0%,48%{transform:none}64%,90%{transform:translateX(-67%)}100%{transform:none}}
 
 /* 3. captions, word by word */
-.ill-cap .cap-frame{position:absolute;inset:10px 10px 32px;border-radius:6px;background:linear-gradient(170deg,var(--p-sapphire) -20%,var(--p-mauve) 40%,var(--p-surface0) 110%);opacity:.95;display:flex;align-items:flex-end;justify-content:center}
-.ill-cap .cap{margin:0 0 10px;font:600 15px/1.2 var(--mono);color:#fff;text-shadow:0 1px 0 #000,0 0 4px #000a;letter-spacing:-.01em;white-space:nowrap}
+.ill-cap .cap-frame{position:absolute;inset:10px 10px 32px;border-radius:6px;background:linear-gradient(170deg,var(--p-sapphire) -20%,var(--p-mauve) 40%,var(--p-surface0) 110%);opacity:.95;display:flex;align-items:flex-end;justify-content:center;padding:0 14px 10px;container-type:inline-size}
+/* a short line that always keeps 14 px of air on each side: the words wrap before they touch the frame */
+.ill-cap .cap{margin:0;max-width:100%;font:600 13px/1.35 var(--mono);color:#fff;text-shadow:0 1px 0 #000,0 0 4px #000a;letter-spacing:-.02em;text-align:center;text-wrap:balance}
+@container (min-width:250px){.ill-cap .cap{font-size:14px}}
 .ill-cap .w{display:inline-block;position:relative;padding:1px 3px}
 .ill-cap .w::before{content:"";position:absolute;inset:0;border-radius:3px;background:var(--p-crust);opacity:0;z-index:-1}
 .ill-cap .cap{position:relative;z-index:0}
@@ -156,24 +163,21 @@ kbd{font:400 .85em/1 var(--mono);background:var(--surface-2);border:1px solid va
 @keyframes word-hl{0%{opacity:0}4%{opacity:.85}11%{opacity:.85}14%,100%{opacity:0}}
 
 /* 4. mosaic over a secret */
-.ill-blur .secret{position:absolute;left:0;right:0;top:44px;text-align:center;font-size:15px;color:var(--text)}
-.ill-blur .mosaic{position:absolute;left:50%;top:36px;width:132px;height:36px;margin-left:-66px;display:grid;grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(2,1fr);border-radius:3px;overflow:hidden;outline:1.5px solid var(--accent);outline-offset:2px;animation:mosaic 5.5s var(--ease-io) infinite}
+/* the address and the mosaic share one centred box, a little wider than the text, with room on both sides */
+.ill-blur .secret{position:absolute;left:14px;right:14px;top:44px;text-align:center;font-size:13px;line-height:20px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:clip}
+.ill-blur .mosaic{position:absolute;left:50%;top:38px;width:min(136px,calc(100% - 36px));height:32px;transform:translateX(-50%);display:grid;grid-template-columns:repeat(9,1fr);grid-template-rows:repeat(2,1fr);border-radius:3px;overflow:hidden;outline:1.5px solid var(--accent);outline-offset:2px;animation:mosaic 5.5s var(--ease-io) infinite}
 .ill-blur .mosaic i:nth-child(3n){background:var(--p-overlay0)}.ill-blur .mosaic i:nth-child(3n+1){background:var(--p-surface2)}.ill-blur .mosaic i:nth-child(3n+2){background:var(--p-overlay1)}
 .ill-blur .mosaic i:nth-child(4n){background:var(--p-subtext0)}.ill-blur .mosaic i:nth-child(5n){background:var(--p-surface1)}.ill-blur .mosaic i:nth-child(7n){background:var(--p-overlay2)}
-@keyframes mosaic{0%{transform:translateX(-120px)}30%,72%{transform:none}100%{transform:translateX(120px)}}
+@keyframes mosaic{0%{transform:translateX(-50%) translateX(-140px)}30%,72%{transform:translateX(-50%)}100%{transform:translateX(-50%) translateX(140px)}}
 
-/* 5. speed ramp: the dot rides the curve, slowing in the dip */
-.ill-ramp .curve{position:absolute;left:10px;right:10px;top:14px;width:calc(100% - 20px);height:90px}
+/* 5. speed ramp: the dot rides the curve itself (main.js walks the path with
+   getPointAtLength), slow in the dip and fast on the flat. Without JS, or with
+   reduced motion, it rests at the bottom of the dip. */
+.ill-ramp .curve{position:absolute;left:10px;right:10px;top:14px;width:calc(100% - 20px);height:90px;overflow:visible}
 .ill-ramp .curve path{stroke:var(--clip-zoom)}
 .ill-ramp .curve .curve-fill{stroke:none;fill:color-mix(in srgb,var(--clip-zoom) 12%,transparent)}
-.ill-ramp .rx{position:absolute;left:10px;right:10px;top:14px;height:90px}
-.ill-ramp .rx{transform:translateX(0);animation:ramp-x 4.8s linear infinite}
-.ill-ramp .ry{position:absolute;left:0;top:0;transform:translateY(70px);animation:ramp-y 4.8s linear infinite}
-.ill-ramp .rx,.ill-ramp .ry{will-change:transform}
-.ill-ramp .ry b{position:absolute;left:-6px;top:-6px;width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft);transition:background-color .4s}
-.ill-ramp .rx{width:100%}
-@keyframes ramp-x{0%{transform:translateX(0)}12%{transform:translateX(24%)}30%{transform:translateX(38%)}50%{transform:translateX(50%)}70%{transform:translateX(62%)}88%{transform:translateX(76%)}100%{transform:translateX(100%)}}
-@keyframes ramp-y{0%{transform:translateY(22px)}12%{transform:translateY(22px)}30%{transform:translateY(46px)}50%{transform:translateY(70px)}70%{transform:translateY(46px)}88%{transform:translateY(22px)}100%{transform:translateY(22px)}}
+.ill-ramp .dot{position:absolute;left:50%;top:84px;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--accent-soft);transition:background-color .4s}
+.ill-ramp .dot.walk{left:0;top:0;will-change:transform}
 
 /* 6. zoom and camera follow: the picture zooms and pans inside a fixed frame */
 .ill-zoom .scene{position:absolute;inset:10px 10px 32px;border-radius:6px;overflow:hidden;background:var(--p-base)}
@@ -391,3 +395,47 @@ html.lb-open{overflow:hidden}
 .nf{min-height:70vh;display:flex;flex-direction:column;justify-content:center;gap:6px;padding-top:40px;padding-bottom:80px}.nf h1{font-size:clamp(40px,7vw,80px);letter-spacing:-.04em;margin:8px 0 10px}.nf .btn{margin-top:18px}
 .nowrap{white-space:nowrap}
 html:not(.js) .term-tabs{display:none}
+
+/* ------------------------------------------------------------ back to the main site
+   A quiet pill before the logo, like the chips on nothing-gaming.site; phones
+   keep only the arrow. Same tab, same site family. */
+.back-pill{display:inline-flex;align-items:center;gap:7px;flex:none;height:28px;padding:0 11px 0 9px;margin-right:-6px;border:1px solid var(--line-strong);border-radius:999px;color:var(--hint);font:400 11px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;text-decoration:none;transition:color .15s,border-color .15s,background-color .15s}
+.back-pill svg{width:12px;height:12px;fill:currentColor;flex:none;transition:transform .2s var(--ease-out)}
+.back-pill:hover{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}
+.back-pill:hover svg{transform:translateX(-2px)}
+.back-pill:focus-visible{outline-offset:2px;border-radius:999px}
+@media (max-width:640px){.back-pill{width:30px;height:30px;padding:0;justify-content:center;margin-right:-8px}.back-text{display:none}}
+
+/* ------------------------------------------------------------ the entry gate
+   Hidden unless the inline script in <head> put "gate" on <html> (first plain
+   visit of this browser session, wide screen, JavaScript on). main.js runs it:
+   the logo falls toward you in whole-number steps until its dark centre fills
+   the screen, then that darkness breaks into square blocks from the middle out
+   and the page is underneath. */
+.entry-gate{display:none}
+html.gate .entry-gate,.entry-gate.run{display:flex;position:fixed;inset:0;z-index:200;align-items:center;justify-content:center;background:var(--bg);overflow:hidden;contain:strict}
+html.gate,html.gate-run{overflow:hidden}
+/* the scrollbar gutter (kept, so nothing shifts) is outside any fixed box: while the
+   window is the hole's colour, the root's background paints it the same */
+html.gate-hole{background:#271a33}
+html.gate .hero .rise{animation-play-state:paused}
+.gate-card{display:flex;flex-direction:column;align-items:center;text-align:center;padding:0 24px 4vh}
+.gate-logo-box{display:flex;margin-bottom:clamp(14px,2.6vh,26px)}
+.gate-logo{width:256px;height:256px;transform-origin:50% 43.75%}
+.gate-sub{margin:0 0 clamp(10px,1.6vh,16px);font-size:12.5px;letter-spacing:.02em;color:var(--hint)}
+.gate-h{font-size:clamp(30px,min(3.6vw,5.4vh),50px);letter-spacing:-.03em;line-height:1.08;margin:0 0 clamp(22px,3.6vh,34px)}
+.gate-enter{min-width:240px}
+.gate-skip{margin-top:14px;padding:6px 12px;border:0;border-radius:8px;background:none;color:var(--faint);font:400 12.5px/1 var(--mono);letter-spacing:.04em;cursor:pointer;transition:color .15s}
+.gate-skip:hover{color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.gate-blocks{position:absolute;inset:0;visibility:hidden;pointer-events:none}
+.gate-blocks i{position:absolute;display:block;background:var(--gate-hole)}
+.entry-gate{--gate-hole:#271a33} /* the logo's own hole colour (assets/logo/logo.png), not a theme role */
+/* if main.js never arrives, the gate steps aside by itself after a few seconds */
+html.gate:not(.gate-ready) .entry-gate{animation:gate-failsafe 0s 6s forwards}
+html.gate:not(.gate-ready){animation:gate-unlock 0s 6s forwards}
+@keyframes gate-failsafe{to{visibility:hidden;pointer-events:none}}
+@keyframes gate-unlock{to{overflow:visible}}
+@media (prefers-reduced-motion:reduce){
+  html.gate:not(.gate-ready) .entry-gate{animation:gate-failsafe 0s 6s forwards!important}
+  html.gate:not(.gate-ready){animation:gate-unlock 0s 6s forwards!important}
+}

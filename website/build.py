@@ -41,9 +41,23 @@ SLUG = "NothingGaming12/Void-Editor"
 GH = f"https://github.com/{SLUG}"
 LANDING_URL = "https://void.nothing-gaming.site"
 DOCS_URL = "https://void-docs.nothing-gaming.site"
-# The one inline script on every page. nginx/default.conf allows it by hash;
-# the build fails if the two disagree.
-INLINE_JS = "document.documentElement.classList.add('js')"
+# The one inline script on each site's pages, in <head>. nginx/default.conf
+# allows it by its SHA-256 (no 'unsafe-inline'); build() recomputes the hashes,
+# rewrites them in nginx/default.conf when a script changed, and writes the
+# final config to <out>/nginx/default.conf, which the Docker image uses.
+# Docs: marks that JavaScript runs. Landing: the same, plus the entry gate's
+# decision, made before the first paint so the page never flashes before the
+# gate: only a plain visit to / (no query, no #fragment) on a screen at least
+# 700 px wide, once per browser session (sessionStorage "void-gate", set by
+# main.js on Enter or skip). If storage is blocked the gate never shows.
+INLINE_JS = {
+    "docs": "document.documentElement.classList.add('js')",
+    "landing": (
+        "(function(c){c.add('js');try{if(location.pathname==='/'&&!location.search&&!location.hash"
+        "&&innerWidth>=700&&!sessionStorage.getItem('void-gate'))c.add('gate')}catch(e){}})"
+        "(document.documentElement.classList)"
+    ),
+}
 
 # Docs sidebar: groups in order. Guide pages not listed here go to Reference.
 GROUPS = [
@@ -270,7 +284,7 @@ def copy_common(out: Path) -> None:
         shutil.copy2(logo / f"png/void-editor-{n}.png", img / f"icon-{n}.png")
 
 
-def head_common(title: str, desc: str, canonical: str, og_image: str, site_name: str) -> str:
+def head_common(title: str, desc: str, canonical: str, og_image: str, site_name: str, site: str) -> str:
     return f"""<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title>
@@ -294,7 +308,7 @@ def head_common(title: str, desc: str, canonical: str, og_image: str, site_name:
 <meta name="twitter:title" content="{esc(title)}">
 <meta name="twitter:description" content="{esc(desc)}">
 <meta name="twitter:image" content="{esc(og_image)}">
-<script>{INLINE_JS}</script>
+<script>{INLINE_JS[site]}</script>
 <link rel="preload" href="/assets/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/css/site.css">"""
 
@@ -386,7 +400,7 @@ def build_landing(out: Path, landing_url: str, docs_url: str, palette, roles_raw
         "softwareHelp": {"@type": "CreativeWork", "url": docs_url + "/"},
     }
     values = {
-        "HEAD": head_common(title, desc, landing_url + "/", og, "Void Editor"),
+        "HEAD": head_common(title, desc, landing_url + "/", og, "Void Editor", "landing"),
         "JSONLD": json.dumps(jsonld, ensure_ascii=False).replace("</", "<\\/"),
         "VERSION": esc(version),
         "DATE": esc(date),
@@ -410,7 +424,7 @@ def build_landing(out: Path, landing_url: str, docs_url: str, palette, roles_raw
         out / "404.html",
         fill(
             read(src / "404.html"),
-            {**values, "HEAD": head_common("Not found – Void Editor", desc, landing_url + "/", og, "Void Editor")},
+            {**values, "HEAD": head_common("Not found – Void Editor", desc, landing_url + "/", og, "Void Editor", "landing")},
             "landing/404.html",
         ),
     )
@@ -589,7 +603,7 @@ def build_docs(out: Path, landing_url: str, docs_url: str, palette, roles_raw, a
         group = next(g for g, members in groups if stem in members)
         values = {
             **common,
-            "HEAD": head_common(f"{p['title']} – Void Editor docs", p["desc"], f"{docs_url}/{stem}/", og, "Void Editor docs"),
+            "HEAD": head_common(f"{p['title']} – Void Editor docs", p["desc"], f"{docs_url}/{stem}/", og, "Void Editor docs", "docs"),
             "SIDEBAR": sidebar(stem),
             "CONTENT": f'<p class="crumb mono-label">{esc(group.lower())}</p>' + p["body"],
             "TOC": toc,
@@ -625,7 +639,7 @@ def build_docs(out: Path, landing_url: str, docs_url: str, palette, roles_raw, a
         template,
         {
             **common,
-            "HEAD": head_common("Void Editor docs – install, edit, caption and export", home_desc, docs_url + "/", og, "Void Editor docs"),
+            "HEAD": head_common("Void Editor docs – install, edit, caption and export", home_desc, docs_url + "/", og, "Void Editor docs", "docs"),
             "SIDEBAR": sidebar(None),
             "CONTENT": home,
             "TOC": "",
@@ -640,7 +654,7 @@ def build_docs(out: Path, landing_url: str, docs_url: str, palette, roles_raw, a
         template,
         {
             **common,
-            "HEAD": head_common("Not found – Void Editor docs", home_desc, docs_url + "/", og, "Void Editor docs"),
+            "HEAD": head_common("Not found – Void Editor docs", home_desc, docs_url + "/", og, "Void Editor docs", "docs"),
             "SIDEBAR": sidebar(None),
             "CONTENT": '<p class="crumb mono-label">404</p><h1>Page not found</h1><p>That page doesn\'t exist, '
             'or it moved. Try the search above, or start from the <a href="/">docs home</a>.</p>',
@@ -709,18 +723,41 @@ def precompress(out: Path) -> None:
             (f.parent / (f.name + ".gz")).write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
 
 
-def check_csp_hash() -> None:
-    digest = base64.b64encode(hashlib.sha256(INLINE_JS.encode()).digest()).decode()
-    conf = read(WEB / "nginx/default.conf")
-    if f"'sha256-{digest}'" not in conf:
-        die(f"nginx/default.conf must allow the inline script with 'sha256-{digest}'")
+def csp_hash(site: str) -> str:
+    return "sha256-" + base64.b64encode(hashlib.sha256(INLINE_JS[site].encode()).digest()).decode()
+
+
+def sync_csp(out: Path) -> None:
+    """Put each site's inline-script hash into its server block's CSP.
+
+    The result goes to <out>/nginx/default.conf (what the Docker image serves
+    with); when the source file is out of date it is rewritten too, with a note,
+    so the change can be committed."""
+    src = WEB / "nginx/default.conf"
+    conf = read(src)
+    seen: set[str] = set()
+
+    def sub(m: re.Match) -> str:
+        site = "docs" if "void-docs." in m.group(2) else "landing"
+        seen.add(site)
+        return m.group(1) + csp_hash(site) + m.group(4)
+
+    fixed = re.sub(r"(server_name ([^;]+);.*?script-src 'self' ')(sha256-[A-Za-z0-9+/=]+)(')", sub, conf, flags=re.S)
+    if seen != {"landing", "docs"}:
+        die("nginx/default.conf: could not find both server blocks' script-src 'sha256-...'")
+    if "unsafe-inline" in fixed:
+        die("nginx/default.conf: the CSP must not allow 'unsafe-inline'")
+    if fixed != conf:
+        write(src, fixed)
+        note("the inline scripts changed: updated their hashes in nginx/default.conf (commit it)")
+    write(out / "nginx/default.conf", fixed)
 
 
 def build(out: Path, landing_url: str, docs_url: str) -> None:
-    check_csp_hash()
     palette, roles_raw, accents = load_theme()
     if out.exists():
         shutil.rmtree(out)
+    sync_csp(out)
     build_landing(out / "landing", landing_url, docs_url, palette, roles_raw, accents)
     build_docs(out / "docs", landing_url, docs_url, palette, roles_raw, accents)
     for site in ("landing", "docs"):

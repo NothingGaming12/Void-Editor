@@ -1,5 +1,5 @@
 {
-  "_comment": "The newest published release. build.py checks it against CHANGELOG.md; the landing page's script swaps in a newer release from the GitHub API when one exists. Update after each release (sizes: gh release view vX --json assets).",
+  "_comment": "The newest published release. build.py checks it against CHANGELOG.md; the landing page's script swaps in a newer release from the GitHub API when one exists. Update after each release with tools/update-release.py (see README.md, After each release).",
   "version": "1.0.0",
   "date": "2026-12-16",
   "assets": {

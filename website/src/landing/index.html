@@ -6,10 +6,25 @@
 <script src="/assets/js/main.js" defer></script>
 </head>
 <body>
+<!-- The entry gate: shown once per browser session on a plain visit to / on a
+     wide screen (the inline script in <head> decides; see main.js). Without
+     JavaScript it never shows, and the page below is complete either way. -->
+<div class="entry-gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-h" aria-describedby="gate-sub">
+  <div class="gate-blocks" aria-hidden="true"></div>
+  <div class="gate-card">
+    <div class="gate-logo-box"><img class="pixel gate-logo" src="/assets/img/logo-32.png" width="256" height="256" alt=""></div>
+    <p class="gate-sub mono gate-txt" id="gate-sub">Void Editor, a fast native video editor</p>
+    <h2 class="gate-h gate-txt" id="gate-h">Want to enter the void?</h2>
+    <button type="button" class="btn btn-primary btn-big gate-enter gate-txt" id="gate-enter">Enter the void</button>
+    <button type="button" class="gate-skip gate-txt" id="gate-skip">skip</button>
+  </div>
+</div>
+
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="site-header" id="header">
   <div class="wrap">
+    <a class="back-pill" href="https://nothing-gaming.site" aria-label="Back to NothingGaming's main site"><svg aria-hidden="true" focusable="false" viewBox="0 0 256 256"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></svg><span class="back-text">NothingGaming</span></a>
     <a class="brand" href="#top" aria-label="Void Editor, back to the top">
       <img class="pixel" src="/assets/img/logo-32.png" width="32" height="32" alt="" data-pixel>
       <span>Void Editor</span>
@@ -157,8 +172,8 @@
 
       <article class="feat reveal d1">
         <div class="ill ill-ramp" aria-hidden="true">
-          <svg class="curve" viewBox="0 0 240 90" preserveAspectRatio="none"><path d="M0 22 H62 C92 22 96 70 120 70 C144 70 148 22 178 22 H240" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/><path class="curve-fill" d="M0 22 H62 C92 22 96 70 120 70 C144 70 148 22 178 22 H240 V90 H0 Z"/></svg>
-          <span class="rx"><span class="ry"><b></b></span></span>
+          <svg class="curve" viewBox="0 0 240 90" preserveAspectRatio="none"><path class="curve-line" d="M0 22 H62 C92 22 96 70 120 70 C144 70 148 22 178 22 H240" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/><path class="curve-fill" d="M0 22 H62 C92 22 96 70 120 70 C144 70 148 22 178 22 H240 V90 H0 Z"/></svg>
+          <span class="dot"></span>
           <span class="ill-tag mono">slow-mo dip</span>
         </div>
         <h3>Speed ramps from presets</h3>

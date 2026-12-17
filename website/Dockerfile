@@ -17,7 +17,9 @@ RUN python website/build.py --out /out
 
 # ---- 2: serve them
 FROM nginx:alpine
-COPY website/nginx/default.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /out/ /usr/share/nginx/html/
+# build.py writes the config with the inline scripts' CSP hashes filled in
+COPY --from=build /out/nginx/default.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /out/landing/ /usr/share/nginx/html/landing/
+COPY --from=build /out/docs/ /usr/share/nginx/html/docs/
 EXPOSE 80
 HEALTHCHECK --interval=60s --timeout=5s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1

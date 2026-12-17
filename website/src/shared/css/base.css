@@ -19,6 +19,23 @@
   --gut:clamp(18px,4vw,40px);
 }
 *,*::before,*::after{box-sizing:border-box}
+html{color-scheme:dark;scrollbar-gutter:stable}
+
+/* scrollbars: thin, a dark mantle track and an accent thumb, from the same
+   variables as the rest of the page, so the accent picker recolours them too.
+   Firefox (and anything without ::-webkit-scrollbar) uses the standard
+   properties; Chromium and Safari use the -webkit- rules, which also give the
+   thumb its hover colour. Every scroll area inherits them. */
+@supports not selector(::-webkit-scrollbar){
+  html{scrollbar-width:thin;scrollbar-color:var(--accent) var(--surface)}
+  *{scrollbar-width:thin}
+}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:var(--surface)}
+::-webkit-scrollbar-thumb{background:var(--accent);border:2px solid var(--surface);border-radius:999px;min-height:40px}
+::-webkit-scrollbar-thumb:hover{background:var(--accent-hover)}
+::-webkit-scrollbar-thumb:active{background:var(--accent-hover)}
+::-webkit-scrollbar-corner{background:var(--surface)}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-padding-top:76px}
 body{margin:0;background:var(--bg);color:var(--text);font:400 16.5px/1.65 var(--sans);font-feature-settings:"cv11","ss01";-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
 img,svg{display:block;max-width:100%}

@@ -29,7 +29,7 @@
 /* layout */
 .shell{display:grid;grid-template-columns:250px minmax(0,1fr) 230px;gap:0 48px;max-width:1440px;margin:0 auto;padding:0 var(--gut)}
 .no-toc .shell{grid-template-columns:250px minmax(0,1fr) 0}
-.sidebar{position:sticky;top:60px;align-self:start;height:calc(100vh - 60px);overflow:auto;padding:28px 8px 40px 0;scrollbar-width:thin;scrollbar-color:var(--p-surface1) transparent}
+.sidebar{position:sticky;top:60px;align-self:start;height:calc(100vh - 60px);overflow:auto;padding:28px 8px 40px 0}
 .side-nav h2{margin:22px 0 6px 10px}
 .side-nav h2:first-child{margin-top:0}
 .side-nav ul{list-style:none;margin:0;padding:0}
