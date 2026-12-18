@@ -9,6 +9,9 @@ Notable changes to Void Editor.
 - **Dialogs stay below the title bar.** The Export dialog (Advanced, with a second 9:16 version), Preferences, Keyboard shortcuts and the other windows no longer open over the File / Edit / View / Help menus. In a short window or at a large interface scale, their contents scroll instead (#95).
 - **Fade handles no longer hide clip names.** A clip's label now starts after its fade-in handle and ends before its fade-out handle, so the first letters stay readable on audio and text clips with fades (#96).
 
+- **Export dialog close button in the corner.** The Export dialog's close button sat well inside the dialog with an empty strip to its right, and the form stopped short of the edge. The form now fits the dialog (which is a little narrower), so the button sits in the top right corner on the Simple and Advanced pages. The Report a bug window had the same, smaller, gap.
+- **Even letter spacing.** Text across the interface no longer has letters that sit closer to one neighbour than the other (most visible at 125 % and 150 % display scaling). Text sizes and layouts are unchanged, and exported captions are not affected.
+
 ## 1.0.0 (2026-12-16)
 
 First stable release: everything in [1.0.0-rc.1](https://github.com/NothingGaming12/Void-Editor/blob/main/CHANGELOG.md#100-rc1-2026-12-16), plus these changes since:

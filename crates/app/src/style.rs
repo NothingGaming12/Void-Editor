@@ -55,11 +55,12 @@ pub const TEXT_TITLE: f32 = tokens::text::TITLE;
 pub const TEXT_HEADING: f32 = tokens::text::HEADING;
 pub const TEXT_DISPLAY: f32 = tokens::text::DISPLAY;
 
-/// Grid-fit glyph stems horizontally as well as vertically. egui's default
-/// keeps the unhinted advance widths and only snaps vertically, which leaves
-/// vertical stems straddling two pixels: soft small text on a 1080p/1440p
-/// monitor. egui places glyphs from the shaper's advances anyway, so this
-/// changes sharpness, not layout.
+/// The hinting target of the bundled faces: "normal" smooth hinting that may
+/// grid-fit horizontally. In practice it renders exactly like egui's default
+/// and light hinting (pixel-identical screenshots, December 2026): the faces
+/// carry no TrueType instructions, and skrifa's auto-hinter fits vertically
+/// only. egui places glyphs from the shaper's advances either way, so this
+/// never changes layout.
 const HINTING: egui::epaint::text::HintingTarget =
     egui::epaint::text::HintingTarget::Smooth(egui::epaint::text::SmoothHinting {
         light: false,
@@ -73,12 +74,19 @@ const HINTING: egui::epaint::text::HintingTarget =
 /// both crisp (compared side by side on screenshots).
 pub const TEXT_GAMMA: f32 = 0.75;
 
-/// Text rendering: no sub-pixel binning (each glyph sits on whole pixels, so
-/// it is rasterized sharp instead of at a fractional offset) and
-/// [`TEXT_GAMMA`].
+/// Text rendering: hinting, sub-pixel binning and [`TEXT_GAMMA`].
+///
+/// **Sub-pixel binning stays on** (egui's default). Without it every glyph's
+/// position was rounded to a whole pixel on its own, up to half a pixel from
+/// where the layout put it, so two neighbouring gaps could differ by a whole
+/// pixel: letters bunched up or drifted apart ("Ma tch", "proj ect"), most
+/// visibly at fractional scales. With it each glyph is drawn at the nearest
+/// quarter pixel; the spacing error measured on the Export dialog fell from
+/// 0.17-0.34 px to 0.04-0.19 px (average, scales 1 to 2) with stems as sharp
+/// as before. Layout is unchanged (it comes from the shaper's advances).
 pub fn text_options(base: egui::epaint::text::TextOptions) -> egui::epaint::text::TextOptions {
     egui::epaint::text::TextOptions {
-        subpixel_binning: false,
+        subpixel_binning: true,
         font_hinting: true,
         color_transfer_function: egui::epaint::FontColorTransferFunction::Gamma(TEXT_GAMMA),
         ..base
@@ -342,7 +350,7 @@ mod tests {
         assert_eq!(f.families[&FontFamily::Name(SEMIBOLD.into())][0], "Inter SemiBold");
         assert_eq!(f.families[&FontFamily::Monospace][0], "JetBrains Mono");
         assert!(f.families[&FontFamily::Proportional].len() > 1);
-        // Crisp small text: grid-fitted both ways, whole-pixel glyphs, no smear on light fills.
+        // Hinted, evenly spaced (sub-pixel binning) small text, no smear on light fills.
         for name in ["Inter", "Inter SemiBold", "JetBrains Mono"] {
             assert_eq!(f.font_data[name].tweak.hinting_target, HINTING, "{name}");
         }
@@ -357,7 +365,7 @@ mod tests {
         });
         out.textures_delta.clear(); // no renderer in tests
         let o = ctx.global_style().visuals.text_options;
-        assert!(o.font_hinting && !o.subpixel_binning);
+        assert!(o.font_hinting && o.subpixel_binning);
         assert_eq!(o.color_transfer_function, egui::epaint::FontColorTransferFunction::Gamma(TEXT_GAMMA));
         // The coverage curve sits between egui's dark default (thick) and linear (thin).
         let half = o.color_transfer_function.alpha_from_coverage(0.5);
