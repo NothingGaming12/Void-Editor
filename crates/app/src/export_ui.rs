@@ -591,6 +591,24 @@ fn form_height(avail: f32) -> f32 {
     FORM_H.min((avail - 290.0).max(160.0))
 }
 
+/// Width of `text` laid out on one line in the button style.
+fn text_width(ui: &egui::Ui, text: egui::WidgetText) -> f32 {
+    text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x
+}
+
+/// Width of a text field that shares the rest of its form row with a
+/// widget `beside` points wide (Browse…, the `.mp4` suffix).
+///
+/// The fields had a fixed 270 points, which made the Folder row wider than
+/// the dialog: the vertical-only form then grew the window after its title
+/// row had been laid out, so the close button sat in the middle of the top
+/// edge with an empty strip right of it (and the scroll bar widened it
+/// again on the Advanced page). Sized from the row, the form fits the
+/// dialog whether or not the scroll bar's gutter is shown.
+fn field_width(ui: &egui::Ui, beside: f32) -> f32 {
+    (ui.available_width() - beside - ui.spacing().item_spacing.x).max(120.0)
+}
+
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.export.dialog.open {
         return;
@@ -635,7 +653,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
                     label(ui, "Folder");
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(270.0));
+                        let browse = text_width(ui, "Browse…".into()) + 2.0 * ui.spacing().button_padding.x;
+                        let w = field_width(ui, browse);
+                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(w));
                         if crate::widgets::button(ui, "Browse…").clicked() {
                             let current = PathBuf::from(d.folder.trim());
                             dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
@@ -650,16 +670,16 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         if d.name.trim().is_empty() {
                             d.name = default_name.clone();
                         }
+                        let ext = RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint);
+                        let w = field_width(ui, text_width(ui, ext.clone().into()));
                         let edit = ui.add(
-                            egui::TextEdit::singleline(&mut d.name)
-                                .desired_width(270.0)
-                                .hint_text(default_name.clone()),
+                            egui::TextEdit::singleline(&mut d.name).desired_width(w).hint_text(default_name.clone()),
                         );
                         if edit.changed() {
                             // The format supplies the extension; never keep a typed one.
                             d.name = base_name(&d.name).to_string();
                         }
-                        ui.label(RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint));
+                        ui.label(ext);
                     });
                     ui.end_row();
 
@@ -1156,7 +1176,8 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
     ui.end_row();
 
     label(ui, "Framing");
-    ui.horizontal(|ui| {
+    // Wraps rather than widening the dialog (see `field_width`).
+    ui.horizontal_wrapped(|ui| {
         ui.radio_value(&mut d.dual_fit, false, "Crop to fill");
         ui.radio_value(&mut d.dual_fit, true, "Fit over a blurred background");
     });
@@ -1177,6 +1198,11 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
                 "top to bottom"
             };
             ui.horizontal(|ui| {
+                // The rail (egui's 100 points at most) takes what the row leaves
+                // beside the value field (80 points) and the side, so the row fits.
+                let side_w = text_width(ui, side.into());
+                let gaps = 3.0 * ui.spacing().item_spacing.x;
+                ui.spacing_mut().slider_width = (ui.available_width() - 80.0 - side_w - gaps).clamp(60.0, 100.0);
                 crate::widgets::slider(ui, r, &mut d.dual_offset, -1.0..=1.0, "", false);
                 ui.label(side);
             });

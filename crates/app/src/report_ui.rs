@@ -142,9 +142,11 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let crash_dir = app.windows.report.crash_file.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let mut text = std::mem::take(&mut app.windows.report.text);
     crate::widgets::dialog_window(ctx, title, 680.0).title_bar(false).show(ctx, |ui| {
+        // The width first: set after the title row, it widened the window
+        // past the row, leaving the close button short of the corner.
+        ui.set_width(660.0);
         crate::widgets::window_title(ui, title, &mut keep_open);
         crate::widgets::dialog_spacing(ui);
-        ui.set_width(660.0);
         let hint = |t: String| egui::RichText::new(t).size(crate::style::TEXT_SMALL).color(r.text_hint);
         let intro = if live {
             "A background task stopped after an internal error; Void Editor kept running and the status bar says \
