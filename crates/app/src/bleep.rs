@@ -250,6 +250,11 @@ impl Default for BleepDialog {
 }
 
 impl BleepDialog {
+    /// The dialog is showing.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn open(&mut self) {
         self.open = true;
         self.error = None;

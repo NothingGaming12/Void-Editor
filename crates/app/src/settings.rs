@@ -91,6 +91,8 @@ pub struct Settings {
     pub update_latest_url: String,
     /// The release tag whose notice was dismissed.
     pub update_dismissed: String,
+    /// The release tag whose update pop-up was skipped ("Skip this version").
+    pub update_skipped: String,
     /// Offer to report a crash at the next start (off: "Don't ask again").
     pub crash_ask: bool,
     /// Show "Playing Void Editor" on the user's Discord profile through the
@@ -203,6 +205,7 @@ impl Default for Settings {
             update_latest: String::new(),
             update_latest_url: String::new(),
             update_dismissed: String::new(),
+            update_skipped: String::new(),
             crash_ask: true,
             discord_presence: true,
             discord_notice_shown: false,

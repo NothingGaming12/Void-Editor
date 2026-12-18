@@ -174,7 +174,7 @@ impl CaptionsDialog {
         self.installed.iter().any(|(x, ok)| *x == m && *ok)
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.job.as_ref().is_some_and(|j| !j.finished())
     }
 }

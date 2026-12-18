@@ -179,6 +179,12 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             }
             "report" => app.windows.report.open_bug(),
             "discord-notice" => app.windows.notices.discord = true,
+            "update-popup" => {
+                app.windows.notices.update.open = Some(crate::update::Release {
+                    tag: "v9.9.9".into(),
+                    url: format!("{}/tag/v9.9.9", crate::update::RELEASES_URL),
+                })
+            }
             "history" => {
                 use crate::keymap::Action;
                 for action in [Action::AddMarker, Action::Split, Action::ToggleSnap, Action::AddMarker] {

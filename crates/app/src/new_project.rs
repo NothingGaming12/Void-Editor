@@ -113,6 +113,11 @@ impl Default for NewProjectDialog {
 }
 
 impl NewProjectDialog {
+    /// The dialog is showing.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Open for a new project, starting in `folder` with the default `size`
     /// and frame rate (Preferences > General).
     pub fn open_new(&mut self, folder: PathBuf, size: (u32, u32), fps: i64) {

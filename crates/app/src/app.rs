@@ -699,6 +699,7 @@ impl eframe::App for EditorApp {
         crate::prefs_ui::show(self, &ctx);
         crate::keymap_presets::welcome(self, &ctx);
         crate::onboarding::show(self, &ctx);
+        crate::notices::step(self, &ctx);
         crate::notices::show(self, &ctx);
         crate::report_ui::show(self, &ctx);
         self.background_checks(&ctx);

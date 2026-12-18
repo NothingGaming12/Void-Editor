@@ -43,7 +43,7 @@ impl SilenceDialog {
         self.error = None;
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         self.job.as_ref().is_some_and(|j| !j.finished())
     }
 }

@@ -33,6 +33,13 @@ pub struct RampDialog {
     base: Speed,
 }
 
+impl RampDialog {
+    /// The dialog is showing.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
 /// The clip a ramp applies to: a selected footage or audio clip (under the
 /// playhead first), else the topmost video clip under the playhead. Text and
 /// stills have no speed.

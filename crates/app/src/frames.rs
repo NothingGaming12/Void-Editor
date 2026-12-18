@@ -36,6 +36,13 @@ pub struct FreezeDialog {
     target: Option<ClipId>,
 }
 
+impl FreezeDialog {
+    /// The dialog is showing.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
 /// What a running render is for.
 enum What {
     Freeze { clip: Box<Clip>, at: Time, hold: Time },

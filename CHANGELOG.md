@@ -5,6 +5,7 @@ Notable changes to Void Editor.
 ## Unreleased
 
 - **Discord presence.** While Void Editor is open, your Discord profile shows "Playing Void Editor", "Editing a video" and how long it has been open. Nothing about your projects is shown. It talks only to the Discord app on your computer (no network request from the editor), retries quietly when Discord isn't running, and clears when you quit. On by default; turn it off in Preferences > Privacy. A one-time note (on the welcome tour's last screen for new installs) says so.
+- **Update pop-up.** When the daily update check finds a newer release, a small window says so, with **Open release page**, **Later** (it asks again at the next start) and **Skip this version** (no pop-up for that version again; a later one shows it). It waits until the editor is idle (no export, render or caption job, no other dialog) and opens below the menu bar. The status bar notice stays, nothing is downloaded, and no extra request is made.
 
 ## 1.0.1 (2026-12-18)
 

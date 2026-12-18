@@ -2096,8 +2096,9 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             "When it is on, at most once a day a background thread makes one HTTPS GET to GitHub's releases address \
          for this project ({}) and compares the version. The request carries no id and no system information, only the program name and version \
          (void-editor/{}) as the User-Agent that GitHub requires. Like any web request it shows your IP \
-         address to GitHub. It never downloads or installs anything: a newer release only shows a notice with a link \
-         that opens the release page in your browser. Being offline, having no releases yet or being rate limited \
+         address to GitHub. It never downloads or installs anything: a newer release shows a small pop-up once per \
+         version (Open release page, Later, Skip this version) and a notice in the status bar; the link opens the \
+         release page in your browser. Being offline, having no releases yet or being rate limited \
          is ignored silently.",
             crate::update::api_url(env!("CARGO_PKG_VERSION")).trim_start_matches("https://"),
             env!("CARGO_PKG_VERSION")
