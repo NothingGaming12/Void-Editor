@@ -12,10 +12,10 @@ const SETTLE_FRAMES: u32 = 45;
 pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
-    /// `export-advanced`, `export-dual`, `queue`, `export-back` (Advanced then back to Simple),
+    /// `export-advanced`, `export-dual` (`-crop`: scrolled to the crop window; `-simple`), `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
-    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window),
+    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
     /// `properties` (the first clip selected: the properties card),
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
@@ -122,11 +122,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.export.dialog.open = true;
                 app.export.dialog.simple = matches!(ui.as_str(), "export" | "export-focus");
             }
-            "export-dual" => {
+            "export-dual" | "export-dual-crop" | "export-dual-simple" => {
                 app.export.dialog.open = true;
-                app.export.dialog.simple = false;
+                app.export.dialog.simple = ui == "export-dual-simple";
                 app.export.dialog.dual = true;
+                app.export.dialog.dual_fit = false;
                 app.export.dialog.dual_offset = 0.4;
+                if ui == "export-dual-crop" {
+                    // Scrolled to the crop window and the Range row under it.
+                    scroll_to(ctx, "export-crop");
+                }
             }
             "queue" => {
                 // A scratch queue: the real one lives in the user's cache.
@@ -141,6 +146,13 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
             "captions" => app.open_captions(),
+            // Statistics scrolled down to its rows of figures.
+            // Statistics scrolled to its rows of figures, or to the bottom (the switch).
+            "prefs-statistics-rows" | "prefs-statistics-bottom" => {
+                app.windows.prefs.open = true;
+                app.windows.prefs.section = crate::prefs_ui::Section::Statistics;
+                scroll_to(ctx, if ui == "prefs-statistics-rows" { "stats-rows" } else { "stats-footer" });
+            }
             // `prefs` (General), `prefs-<section>` (`prefs-storage`, `prefs-keyboard`, …)
             // or `prefs-search-<words>`.
             p if p == "prefs" || p.starts_with("prefs-") => {
@@ -169,7 +181,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
             "bleep" => app.windows.bleep.open(),
             "onboarding" | "onboarding-media" | "onboarding-timeline" | "onboarding-last" => {
-                app.windows.onboarding.start(app.keymap.preset(), true);
+                app.windows.onboarding.start(app.keymap.preset(), true, true);
                 app.windows.onboarding.step = match ui.as_str() {
                     "onboarding-media" => 1,
                     "onboarding-timeline" => 3,
@@ -178,6 +190,13 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 };
             }
             "report" => app.windows.report.open_bug(),
+            "discord-notice" => app.windows.notices.discord = true,
+            "update-popup" => {
+                app.windows.notices.update.open = Some(crate::update::Release {
+                    tag: "v9.9.9".into(),
+                    url: format!("{}/tag/v9.9.9", crate::update::RELEASES_URL),
+                })
+            }
             "history" => {
                 use crate::keymap::Action;
                 for action in [Action::AddMarker, Action::Split, Action::ToggleSnap, Action::AddMarker] {

@@ -241,6 +241,8 @@ pub enum Purpose {
     LocateLut(void_core::LutId),
     /// Relink this source to the chosen file.
     Locate(void_core::SourceId),
+    /// Preferences > Statistics: write the statistics as JSON there.
+    StatsExport,
 }
 
 impl Purpose {
@@ -258,6 +260,7 @@ impl Purpose {
                 | Purpose::SoundsFolder
                 | Purpose::ProjectsFolder
                 | Purpose::ModelsFolder
+                | Purpose::StatsExport
         )
     }
 }

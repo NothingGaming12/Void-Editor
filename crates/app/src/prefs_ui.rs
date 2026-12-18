@@ -35,8 +35,15 @@ use void_engine::export::{Container, Quality};
 pub const PREFS_SIZE: Vec2 = egui::vec2(900.0, 560.0);
 /// Width of the section list.
 const NAV_W: f32 = 180.0;
-/// Width of a setting's label column.
+/// Width of a setting's label column (less on a narrow page: [`label_col`]).
 const LABEL_W: f32 = 210.0;
+
+/// The label column for a page `ui.available_width()` wide: [`LABEL_W`],
+/// or 30 % of a narrower page (a large interface scale in a small window),
+/// so a wide control and its Reset button still fit beside it.
+fn label_col(ui: &egui::Ui) -> f32 {
+    (ui.available_width() * 0.3).clamp(140.0, LABEL_W)
+}
 
 /// The sections of the window, in list order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -52,11 +59,12 @@ pub enum Section {
     Storage,
     Appearance,
     Privacy,
+    Statistics,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 13] = [
         Section::General,
         Section::Playback,
         Section::Editing,
@@ -68,6 +76,7 @@ impl Section {
         Section::Storage,
         Section::Appearance,
         Section::Privacy,
+        Section::Statistics,
         Section::About,
     ];
 
@@ -84,6 +93,7 @@ impl Section {
             Section::Storage => "Storage",
             Section::Appearance => "Appearance",
             Section::Privacy => "Privacy",
+            Section::Statistics => "Statistics",
             Section::About => "About",
         }
     }
@@ -443,6 +453,13 @@ pub const ITEMS: &[Item] = &[
     ),
     row(
         S::Privacy,
+        "discord_presence",
+        "Discord",
+        "Through the Discord app on this computer (a local connection, not a network request): shows \"Playing Void Editor\" and for how long, nothing about your projects",
+        "discord rich presence profile status playing activity privacy social",
+    ),
+    row(
+        S::Privacy,
         "crash_ask",
         "Offer to report crashes",
         "After a crash, show the report at the next start. Nothing is ever sent by the program",
@@ -455,6 +472,21 @@ pub const ITEMS: &[Item] = &[
         "",
         "privacy network telemetry analytics data sent ip github update check now last checked bug report crash redact",
     )),
+    // Statistics: the numbers first, the switch as a footer below a rule.
+    block(row(
+        S::Statistics,
+        "statistics",
+        "Your statistics",
+        "",
+        "statistics stats usage time active editing hours sessions streak exports cuts undo projects captions chart days weekday copy summary export json reset",
+    )),
+    row(
+        S::Statistics,
+        "stats_enabled",
+        "Track statistics",
+        "Counts and times on this computer only (never sent, never in bug reports). Off: nothing is counted or written; what was counted is kept until you reset it",
+        "statistics stats usage time streak local counts tracking privacy",
+    ),
     // About
     block(row(
         S::About,
@@ -547,6 +579,8 @@ plain_fields!(
     reduce_animations,
     update_check,
     crash_ask,
+    discord_presence,
+    stats_enabled,
 );
 
 /// The export preferences' field behind an `export_*` key, as a string.
@@ -751,6 +785,8 @@ pub struct PrefsUi {
     message: Option<String>,
     /// The theme file's own accent (the "Theme" swatch), loaded once.
     theme_accent: Option<egui::Color32>,
+    /// Statistics: "Reset statistics" waits for confirmation.
+    pub stats_confirm_reset: bool,
 }
 
 impl Default for PrefsUi {
@@ -770,6 +806,7 @@ impl Default for PrefsUi {
             about_rx: None,
             message: None,
             theme_accent: None,
+            stats_confirm_reset: false,
         }
     }
 }
@@ -1039,6 +1076,13 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
     }
     let mut section = None;
     for item in shown {
+        // Statistics' switch is a footer under its numbers: a rule sets it apart.
+        if item.key == "stats_enabled" && section == Some(item.section) {
+            let gap = ui.spacing().item_spacing.y;
+            ui.add_space((crate::style::S12 - gap).max(0.0));
+            crate::widgets::rule(ui, theme);
+            ui.add_space((crate::style::S8 - gap).max(0.0));
+        }
         if section != Some(item.section) {
             section = Some(item.section);
             if searching || item.kind == Kind::Row || item.section == Section::Storage {
@@ -1058,6 +1102,9 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
             Kind::Row => setting_row(app, ui, theme, item),
             Kind::Block => block_item(app, ui, theme, item),
         }
+        if item.key == "stats_enabled" {
+            crate::screenshot::scroll_here(ui, "stats-footer");
+        }
     }
 }
 
@@ -1065,15 +1112,9 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
 fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     let r = &theme.roles;
     let changed_restart = item.restart && app.windows.prefs.started.differs(&app.settings, item.key);
+    let label_w = label_col(ui);
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ui.spacing().interact_size.y), egui::Sense::hover());
-        ui.painter().with_clip_rect(rect).text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            item.label,
-            egui::FontId::proportional(crate::style::TEXT_BODY),
-            r.text,
-        );
+        info_label(ui, label_w, item.label, r.text);
         let control_w = (ui.available_width() - crate::style::ICON_BUTTON - crate::style::S8).max(100.0);
         ui.allocate_ui_with_layout(
             Vec2::new(control_w, ui.spacing().interact_size.y),
@@ -1093,7 +1134,7 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
         }
     });
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        ui.add_space(label_w + ui.spacing().item_spacing.x);
         let mut hint = item.hint.to_string();
         if changed_restart {
             hint = format!("{hint}. Restart Void Editor to apply.");
@@ -1178,6 +1219,12 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     }
     if s.audio_device != before.audio_device {
         void_audio::set_preferred_device(Some(s.audio_device.clone()));
+    }
+    if s.discord_presence != before.discord_presence {
+        app.jobs.discord.set_enabled(s.discord_presence);
+    }
+    if s.stats_enabled != before.stats_enabled {
+        app.stats.set_enabled(s.stats_enabled);
     }
     app.settings.save();
 }
@@ -1595,6 +1642,14 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
         }
         "update_check" => toggle(app, ui, &ctx, s.update_check, "Check once a day", |s, v| s.update_check = v),
         "crash_ask" => toggle(app, ui, &ctx, s.crash_ask, "Ask at the next start", |s, v| s.crash_ask = v),
+        "stats_enabled" => {
+            toggle(app, ui, &ctx, s.stats_enabled, "Track statistics on this computer", |s, v| s.stats_enabled = v)
+        }
+        "discord_presence" => {
+            toggle(app, ui, &ctx, s.discord_presence, "Show Void Editor on my Discord profile", |s, v| {
+                s.discord_presence = v
+            })
+        }
         _ => {}
     }
 }
@@ -1625,8 +1680,9 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                 .iter()
                 .filter(|&&a| crate::shortcuts_ui::matches(&query, a, &app.keymap))
                 .count();
+            let label_w = label_col(ui);
             ui.horizontal(|ui| {
-                ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+                ui.add_space(label_w + ui.spacing().item_spacing.x);
                 let text = if hits > 0 {
                     format!("Show {hits} matching shortcut{}", if hits == 1 { "" } else { "s" })
                 } else {
@@ -1650,6 +1706,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
         "caption_models" => models(&mut app.windows.captions, ui, theme),
         "hw_detect" => hardware(app, ui, theme),
         "privacy" => privacy(app, ui, theme),
+        "statistics" => crate::stats_ui::page(app, ui, theme),
         "about" => about(app, ui, theme),
         key => cache_row(app, ui, theme, item, key),
     }
@@ -1733,9 +1790,13 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             ui.label(small("Not detected yet.".into(), r.text_hint));
         }
         Some(d) => {
-            for b in Backend::hardware().iter().copied().chain([Backend::Software]) {
+            let backends: Vec<Backend> = Backend::hardware().iter().copied().chain([Backend::Software]).collect();
+            let mut labels: Vec<&str> = backends.iter().map(|b| b.label()).collect();
+            labels.extend(["Decoding now", "Encoding"]);
+            let label_w = info_label_w(ui, &labels);
+            for b in backends {
                 ui.horizontal(|ui| {
-                    crate::widgets::row_label(ui, b.label(), r.text_hint);
+                    info_label(ui, label_w, b.label(), r.text_hint);
                     let codecs: Vec<&str> = d
                         .decode
                         .iter()
@@ -1778,14 +1839,15 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     }
     let decode = hw::decode_backend();
     let running = app.player_accel_label();
-    crate::widgets::value_row(ui, theme, "Decoding now", running);
+    let label_w = info_label_w(ui, &["Decoding now", "Encoding"]);
+    info_row(ui, theme, label_w, "Decoding now", running);
     if let Some(f) = &decode.fallback {
         ui.label(small(f.clone(), r.warning));
     }
     let encode = hw::expected_encoder(VideoCodec::H264, true);
     let encode_label =
         encode.as_ref().map_or("none".to_string(), |e| void_engine::export::encoder_label(e.backend, VideoCodec::H264));
-    crate::widgets::value_row(ui, theme, "Encoding", encode_label);
+    info_row(ui, theme, label_w, "Encoding", encode_label);
     if let Some(f) = encode.and_then(|e| e.fallback) {
         ui.label(small(f, r.warning));
     }
@@ -1939,15 +2001,9 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
     } else {
         size
     };
+    let label_w = label_col(ui);
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ui.spacing().interact_size.y), egui::Sense::hover());
-        ui.painter().with_clip_rect(rect).text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            item.label,
-            egui::FontId::proportional(crate::style::TEXT_BODY),
-            r.text,
-        );
+        info_label(ui, label_w, item.label, r.text);
         ui.add_sized(
             [150.0, ui.spacing().interact_size.y],
             egui::Label::new(RichText::new(size).font(crate::style::mono(crate::style::TEXT_SMALL)).color(r.text)),
@@ -1966,7 +2022,7 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
         }
     });
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        ui.add_space(label_w + ui.spacing().item_spacing.x);
         let text = match &path {
             Some(p) => format!("{note}. {}", p.display()),
             None => note.to_string(),
@@ -2050,13 +2106,39 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let text = |ui: &mut egui::Ui, t: &str| {
         ui.add(egui::Label::new(RichText::new(t).size(crate::style::TEXT_SMALL).color(r.text_secondary)).wrap());
     };
-    crate::widgets::section(ui, theme, "Nothing about you is collected");
+    crate::widgets::section(ui, theme, "Nothing about you is sent");
     text(
         ui,
         "Void Editor has no analytics, no telemetry, no accounts and no embedded tokens or webhooks. It never \
-         uploads your projects, footage, file names or settings. The only thing it can ever do on its own is the \
-         update check below, and you can turn that off.",
+         uploads your projects, footage, file names or settings. The update check below is the only network \
+         request it makes on its own, and you can turn it off.",
     );
+    crate::widgets::section(ui, theme, "Discord (a local connection)");
+    text(
+        ui,
+        "If the Discord app is running on this computer, Void Editor tells it, through Discord's local connection \
+         (no network request from Void Editor), to show \"Playing Void Editor\" with \"Editing a video\" and how \
+         long the editor has been open. Nothing else: no project, file or clip names. Discord then shows it on your \
+         profile. On by default; turn it off with the Discord switch above, which clears it at once.",
+    );
+    let state = match (app.settings.discord_presence, app.jobs.discord.state()) {
+        (false, _) | (_, crate::discord::State::Off) => "Off.",
+        (true, crate::discord::State::Waiting) => {
+            "The Discord app isn't running (or didn't answer); tried again every minute."
+        }
+        (true, crate::discord::State::Shown) => "Shown on your Discord profile now.",
+    };
+    ui.label(RichText::new(format!("Status: {state}")).size(crate::style::TEXT_SMALL).color(r.text_hint));
+    crate::widgets::section(ui, theme, "Statistics (stay on this computer)");
+    text(
+        ui,
+        "Preferences > Statistics counts how long the editor is open, edits and exports: counts, times and dates \
+         only, never names, paths or content. They are kept in a file on this computer, never sent and never put \
+         in bug reports. Switch them off, export them or reset them on that page.",
+    );
+    if crate::widgets::button(ui, "Open Statistics").clicked() {
+        app.windows.prefs.section = Section::Statistics;
+    }
     crate::widgets::section(ui, theme, "The update check (the one automatic request)");
     text(
         ui,
@@ -2064,8 +2146,9 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             "When it is on, at most once a day a background thread makes one HTTPS GET to GitHub's releases address \
          for this project ({}) and compares the version. The request carries no id and no system information, only the program name and version \
          (void-editor/{}) as the User-Agent that GitHub requires. Like any web request it shows your IP \
-         address to GitHub. It never downloads or installs anything: a newer release only shows a notice with a link \
-         that opens the release page in your browser. Being offline, having no releases yet or being rate limited \
+         address to GitHub. It never downloads or installs anything: a newer release shows a small pop-up once per \
+         version (Open release page, Later, Skip this version) and a notice in the status bar; the link opens the \
+         release page in your browser. Being offline, having no releases yet or being rate limited \
          is ignored silently.",
             crate::update::api_url(env!("CARGO_PKG_VERSION")).trim_start_matches("https://"),
             env!("CARGO_PKG_VERSION")
@@ -2084,7 +2167,8 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             ui.label(RichText::new("Asking GitHub…").color(r.text_hint));
         }
     });
-    crate::widgets::value_row(ui, theme, "Last checked", crate::update::ago(app.settings.update_last_check, now));
+    let label_w = info_label_w(ui, &["Last checked"]);
+    info_row(ui, theme, label_w, "Last checked", crate::update::ago(app.settings.update_last_check, now));
     if let Some(s) = &app.jobs.update_status {
         ui.label(RichText::new(s.as_str()).size(crate::style::TEXT_SMALL).color(r.text_hint));
     }
@@ -2129,6 +2213,51 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
+/// Width of `text` on one line in the body font.
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::FontId::proportional(crate::style::TEXT_BODY);
+    ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::PLACEHOLDER).size().x
+}
+
+/// A label column wide enough for every one of `labels` (at least the
+/// properties panel's, at most 45 % of the page; a longer label wraps).
+pub(crate) fn info_label_w(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let widest = labels.iter().map(|l| text_width(ui, l)).fold(0.0, f32::max);
+    (widest + crate::style::S8).min(ui.available_width() * 0.45).max(crate::style::LABEL_W)
+}
+
+/// A row label in a column `w` wide: wrapped onto more lines when it does
+/// not fit, never clipped.
+fn info_label(ui: &mut egui::Ui, w: f32, label: &str, color: egui::Color32) {
+    if text_width(ui, label) <= w {
+        // One line, centred on the row like the control beside it.
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ui.spacing().interact_size.y), egui::Sense::hover());
+        let font = egui::FontId::proportional(crate::style::TEXT_BODY);
+        ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, font, color);
+        return;
+    }
+    ui.allocate_ui_with_layout(Vec2::new(w, ui.spacing().interact_size.y), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(w);
+        ui.add(egui::Label::new(RichText::new(label).size(crate::style::TEXT_BODY).color(color)).wrap());
+    });
+}
+
+/// A read-only row: the label in a `label_w` column, the value after it
+/// (cut short with an ellipsis if it must be, the whole of it on hover).
+pub(crate) fn info_row(ui: &mut egui::Ui, theme: &Theme, label_w: f32, label: &str, value: impl Into<String>) {
+    let value = value.into();
+    ui.horizontal(|ui| {
+        info_label(ui, label_w, label, theme.roles.text_hint);
+        ui.add(
+            egui::Label::new(
+                RichText::new(&value).font(crate::style::mono(crate::style::TEXT_SMALL)).color(theme.roles.text),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&value);
+    });
+}
+
 /// About: version, licence, GPU / decoder / FFmpeg, links and folders.
 fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
@@ -2144,9 +2273,15 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         RichText::new("A simple, fast, native video editor. Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).")
             .color(r.text_hint),
     );
+    // One label column for the page, as wide as its longest label (the
+    // properties panel's narrow column clipped "FFmpeg libraries").
+    let label_w = info_label_w(
+        ui,
+        &["GPU", "Decoding", "FFmpeg libraries", "ffmpeg program", "Settings", "Data", "Local data", "Cache"],
+    );
     crate::widgets::section(ui, theme, "System");
-    crate::widgets::value_row(ui, theme, "GPU", &app.launch.gpu_info);
-    crate::widgets::value_row(ui, theme, "Decoding", app.player_accel_label());
+    info_row(ui, theme, label_w, "GPU", &app.launch.gpu_info);
+    info_row(ui, theme, label_w, "Decoding", app.player_accel_label());
     if let Some(d) = void_media::backend::detection() {
         ui.add(egui::Label::new(RichText::new(d.summary()).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap());
     }
@@ -2155,8 +2290,8 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     }
     match &app.windows.prefs.about {
         Some(a) => {
-            crate::widgets::value_row(ui, theme, "FFmpeg libraries", &a.ffmpeg_libs);
-            crate::widgets::value_row(ui, theme, "ffmpeg program", &a.ffmpeg_cli);
+            info_row(ui, theme, label_w, "FFmpeg libraries", &a.ffmpeg_libs);
+            info_row(ui, theme, label_w, "ffmpeg program", &a.ffmpeg_cli);
         }
         None => {
             ui.horizontal(|ui| {
@@ -2186,14 +2321,26 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let local = (local != data).then_some(("Local data", local));
     for (label, dir) in [("Settings", config), ("Data", data)].into_iter().chain(local).chain([("Cache", cache)]) {
         ui.horizontal(|ui| {
-            crate::widgets::row_label(ui, label, r.text_hint);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(dir.display().to_string()).font(crate::style::mono(crate::style::TEXT_SMALL)),
-                )
-                .truncate(),
+            info_label(ui, label_w, label, r.text_hint);
+            // The path takes what the Open button leaves (it used to push the
+            // button out of the page).
+            let open = egui::Button::new("Open").small();
+            let open_w = text_width(ui, "Open") + 2.0 * ui.spacing().button_padding.x;
+            let path_w = (ui.available_width() - open_w - ui.spacing().item_spacing.x).max(40.0);
+            let text = dir.display().to_string();
+            ui.allocate_ui_with_layout(
+                Vec2::new(path_w, ui.spacing().interact_size.y),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_width(path_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(&text).font(crate::style::mono(crate::style::TEXT_SMALL)))
+                            .truncate(),
+                    )
+                    .on_hover_text(&text);
+                },
             );
-            if crate::widgets::add_button_enabled(ui, dir.is_dir(), egui::Button::new("Open").small()).clicked() {
+            if crate::widgets::add_button_enabled(ui, dir.is_dir(), open).clicked() {
                 app.opener.open_folder(&dir);
             }
         });
@@ -2302,6 +2449,8 @@ mod tests {
         s.reduce_animations = true;
         s.update_check = false;
         s.crash_ask = false;
+        s.discord_presence = false;
+        s.stats_enabled = false;
         s.proxy_cache_gb = 99;
         s.reverse_cache_gb = 98;
         s.export.simple = false;

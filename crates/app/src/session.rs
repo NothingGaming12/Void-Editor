@@ -386,6 +386,7 @@ impl EditorApp {
             }
             Purpose::FramePng(at) => crate::frames::write_frame(self, &first, at, ctx),
             Purpose::Chapters => crate::markers_ui::write_chapters(&self.project, &mut self.status, &first),
+            Purpose::StatsExport => crate::stats_ui::write_export(self, first),
             Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
             Purpose::ProjectFolder => self.windows.new_project.set_folder(&first),
             Purpose::ProjectsFolder => {
@@ -520,6 +521,7 @@ impl EditorApp {
         self.load_file(f, Some(path.clone()), false);
         if self.save_to(&path) {
             self.status = Some(format!("Created {}", path.display()));
+            self.stats.record(crate::stats::Event::ProjectCreated);
         }
         self.settings.project_folder = Some(spec.parent.clone());
         self.settings.save();
@@ -549,6 +551,7 @@ impl EditorApp {
             Ok((f, notes)) => {
                 self.session.discard_autosave();
                 self.load_file(f, Some(path.to_path_buf()), false);
+                self.stats.record(crate::stats::Event::ProjectOpened);
                 let missing = self.session.relink.as_ref().map_or(0, |r| r.issues.len());
                 self.status = Some(format!(
                     "Opened {} ({:.0} ms){}{}",

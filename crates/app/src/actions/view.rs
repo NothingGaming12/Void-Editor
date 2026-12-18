@@ -11,7 +11,7 @@ pub(super) fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
     let at = app.player.position();
     match action {
         Action::WelcomeTour => {
-            app.windows.onboarding.start(app.keymap.preset(), app.settings.update_check);
+            app.windows.onboarding.start(app.keymap.preset(), app.settings.update_check, app.settings.discord_presence);
         }
         Action::ReportBug => app.windows.report.open_bug(),
         Action::KeymapPresets => {

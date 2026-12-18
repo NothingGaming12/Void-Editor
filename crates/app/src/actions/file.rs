@@ -36,6 +36,7 @@ impl EditorApp {
         let append = append || self.project.duration() == Time::ZERO;
         let mut errors = vec![];
         let mut notes = vec![];
+        let (mut imported, mut imported_secs) = (0u32, 0.0f64);
         for path in paths {
             match void_engine::probe_source_noted(&path) {
                 Ok((mut src, note)) => {
@@ -46,6 +47,8 @@ impl EditorApp {
                     if src.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Still) {
                         src.duration = Time::from_seconds(self.settings.image_seconds.clamp(0.1, 3600.0));
                     }
+                    imported += 1;
+                    imported_secs += src.duration.as_seconds();
                     let id = self.project.add_source(src);
                     self.register_media(id);
                     if append {
@@ -60,6 +63,9 @@ impl EditorApp {
         // knowing about, but it isn't an error: the import went ahead.
         errors.extend(notes);
         self.status = (!errors.is_empty()).then(|| errors.join("\n"));
+        if imported > 0 {
+            self.stats.record(crate::stats::Event::MediaImported(imported, imported_secs));
+        }
         self.commit();
     }
 
