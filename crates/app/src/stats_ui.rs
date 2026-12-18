@@ -309,7 +309,8 @@ fn sections(ui: &mut egui::Ui, theme: &Theme, d: &Data, today: i32) {
     );
 }
 
-/// Preferences > Statistics, below the "Track statistics" switch.
+/// Preferences > Statistics, above the "Track statistics" switch (a footer
+/// row below a rule). The tracking-off notice stays at the top.
 pub fn page(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
     let today = app.stats.today();

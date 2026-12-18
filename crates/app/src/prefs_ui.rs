@@ -472,14 +472,7 @@ pub const ITEMS: &[Item] = &[
         "",
         "privacy network telemetry analytics data sent ip github update check now last checked bug report crash redact",
     )),
-    // Statistics
-    row(
-        S::Statistics,
-        "stats_enabled",
-        "Track statistics",
-        "Counts and times on this computer only (never sent, never in bug reports). Off: nothing is counted or written; what was counted is kept until you reset it",
-        "statistics stats usage time streak local counts tracking privacy",
-    ),
+    // Statistics: the numbers first, the switch as a footer below a rule.
     block(row(
         S::Statistics,
         "statistics",
@@ -487,6 +480,13 @@ pub const ITEMS: &[Item] = &[
         "",
         "statistics stats usage time active editing hours sessions streak exports cuts undo projects captions chart days weekday copy summary export json reset",
     )),
+    row(
+        S::Statistics,
+        "stats_enabled",
+        "Track statistics",
+        "Counts and times on this computer only (never sent, never in bug reports). Off: nothing is counted or written; what was counted is kept until you reset it",
+        "statistics stats usage time streak local counts tracking privacy",
+    ),
     // About
     block(row(
         S::About,
@@ -1076,6 +1076,13 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
     }
     let mut section = None;
     for item in shown {
+        // Statistics' switch is a footer under its numbers: a rule sets it apart.
+        if item.key == "stats_enabled" && section == Some(item.section) {
+            let gap = ui.spacing().item_spacing.y;
+            ui.add_space((crate::style::S12 - gap).max(0.0));
+            crate::widgets::rule(ui, theme);
+            ui.add_space((crate::style::S8 - gap).max(0.0));
+        }
         if section != Some(item.section) {
             section = Some(item.section);
             if searching || item.kind == Kind::Row || item.section == Section::Storage {
@@ -1094,6 +1101,9 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
         match item.kind {
             Kind::Row => setting_row(app, ui, theme, item),
             Kind::Block => block_item(app, ui, theme, item),
+        }
+        if item.key == "stats_enabled" {
+            crate::screenshot::scroll_here(ui, "stats-footer");
         }
     }
 }

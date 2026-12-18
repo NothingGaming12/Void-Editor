@@ -15,7 +15,7 @@ pub struct Shot {
     /// `export-advanced`, `export-dual` (`-crop`: scrolled to the crop window; `-simple`), `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
-    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures),
+    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
     /// `properties` (the first clip selected: the properties card),
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
@@ -147,10 +147,11 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
             "captions" => app.open_captions(),
             // Statistics scrolled down to its rows of figures.
-            "prefs-statistics-rows" => {
+            // Statistics scrolled to its rows of figures, or to the bottom (the switch).
+            "prefs-statistics-rows" | "prefs-statistics-bottom" => {
                 app.windows.prefs.open = true;
                 app.windows.prefs.section = crate::prefs_ui::Section::Statistics;
-                scroll_to(ctx, "stats-rows");
+                scroll_to(ctx, if ui == "prefs-statistics-rows" { "stats-rows" } else { "stats-footer" });
             }
             // `prefs` (General), `prefs-<section>` (`prefs-storage`, `prefs-keyboard`, …)
             // or `prefs-search-<words>`.
