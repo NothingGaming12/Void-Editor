@@ -176,6 +176,12 @@ impl EditorApp {
             proxy_changes: None,
             use_proxies: settings.use_proxies,
             updates: crate::update::Updates::new(),
+            // Never in benches and screenshots (no thread, nothing shown).
+            discord: if bench.is_none() && std::env::args().all(|a| a != "--screenshot") {
+                crate::discord::Presence::start(settings.discord_presence)
+            } else {
+                crate::discord::Presence::disabled()
+            },
             update_status: None,
             hw_summary_sent: false,
         };
@@ -262,10 +268,18 @@ impl EditorApp {
                     keymap_exists,
                     app.settings.keymap_choice_stored,
                 ) {
-                    app.windows.onboarding.start(app.keymap.preset(), app.settings.update_check);
+                    app.windows.onboarding.start(
+                        app.keymap.preset(),
+                        app.settings.update_check,
+                        app.settings.discord_presence,
+                    );
                 } else {
                     crate::report_ui::offer_last_crash(&app.settings, &mut app.windows.report);
                 }
+                // Existing users hear about the Discord presence once (new
+                // installs read it on the welcome flow's last screen).
+                app.windows.notices.discord =
+                    crate::notices::discord_notice_due(app.settings.discord_notice_shown, app.windows.onboarding.open);
             }
         }
         if let Some(p) = project_path {
@@ -418,6 +432,8 @@ impl eframe::App for EditorApp {
             self.settings.window = self.view.chrome.memory;
             self.settings.save();
         }
+        // Clear the Discord presence (a local message to the Discord app).
+        self.jobs.discord.shutdown(std::time::Duration::from_secs(1));
         // A running queued export stops (partial file removed) and stays queued.
         self.export.queue.shutdown(std::time::Duration::from_secs(5));
         // Never leave a partial export behind (cleanup_stale is the backstop).
@@ -683,6 +699,7 @@ impl eframe::App for EditorApp {
         crate::prefs_ui::show(self, &ctx);
         crate::keymap_presets::welcome(self, &ctx);
         crate::onboarding::show(self, &ctx);
+        crate::notices::show(self, &ctx);
         crate::report_ui::show(self, &ctx);
         self.background_checks(&ctx);
         self.windows.show_cheat_sheet = open;

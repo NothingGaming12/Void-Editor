@@ -118,6 +118,8 @@ pub struct Background {
     pub use_proxies: bool,
     /// The daily update check (see `update`).
     pub updates: crate::update::Updates,
+    /// The Discord presence thread (Preferences > Privacy).
+    pub discord: crate::discord::Presence,
     /// What the last update check found, in words (Preferences > Privacy).
     pub update_status: Option<String>,
     /// The hardware detection summary was handed to the report module.
@@ -143,6 +145,8 @@ pub struct Windows {
     pub onboarding: crate::onboarding::Onboarding,
     /// The "Report a bug" and "crashed last time" dialog.
     pub report: crate::report_ui::ReportDialog,
+    /// One-time notices below the menu bar (the Discord note).
+    pub notices: crate::notices::Notices,
     /// The Preferences window (Ctrl+,).
     pub prefs: crate::prefs_ui::PrefsUi,
     pub shortcuts: crate::shortcuts_ui::ShortcutsUi,

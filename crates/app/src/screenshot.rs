@@ -169,7 +169,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             "keymap-welcome" => app.run(crate::keymap::Action::KeymapPresets, ctx),
             "bleep" => app.windows.bleep.open(),
             "onboarding" | "onboarding-media" | "onboarding-timeline" | "onboarding-last" => {
-                app.windows.onboarding.start(app.keymap.preset(), true);
+                app.windows.onboarding.start(app.keymap.preset(), true, true);
                 app.windows.onboarding.step = match ui.as_str() {
                     "onboarding-media" => 1,
                     "onboarding-timeline" => 3,
@@ -178,6 +178,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 };
             }
             "report" => app.windows.report.open_bug(),
+            "discord-notice" => app.windows.notices.discord = true,
             "history" => {
                 use crate::keymap::Action;
                 for action in [Action::AddMarker, Action::Split, Action::ToggleSnap, Action::AddMarker] {

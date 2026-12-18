@@ -4,6 +4,8 @@ Notable changes to Void Editor.
 
 ## Unreleased
 
+- **Discord presence.** While Void Editor is open, your Discord profile shows "Playing Void Editor", "Editing a video" and how long it has been open. Nothing about your projects is shown. It talks only to the Discord app on your computer (no network request from the editor), retries quietly when Discord isn't running, and clears when you quit. On by default; turn it off in Preferences > Privacy. A one-time note (on the welcome tour's last screen for new installs) says so.
+
 ## 1.0.1 (2026-12-18)
 
 Fixes since 1.0.0.

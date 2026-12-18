@@ -95,6 +95,8 @@ pub struct Onboarding {
     pub pick: Preset,
     /// The last screen's "check for updates" box.
     pub updates: bool,
+    /// The last screen's "show on my Discord profile" box.
+    pub discord: bool,
     pub rects: TourRects,
 }
 
@@ -108,11 +110,12 @@ pub fn should_start(onboarding_done: bool, keymap_file_exists: bool, keymap_choi
 
 impl Onboarding {
     /// Start (or restart) the flow at the first screen.
-    pub fn start(&mut self, current: Preset, updates: bool) {
+    pub fn start(&mut self, current: Preset, updates: bool, discord: bool) {
         self.open = true;
         self.step = 0;
         self.pick = current;
         self.updates = updates;
+        self.discord = discord;
     }
 
     pub fn current(&self) -> Step {
@@ -309,8 +312,15 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ui.label(small(
                     "One request to GitHub for the latest release. It sends nothing about you or your computer \
                      (GitHub sees your IP address, like any web request). It never downloads or installs anything. \
-                     Nothing else is ever sent automatically. See Preferences > Privacy.",
+                     It is the only automatic network request. See Preferences > Privacy.",
                 ));
+                ui.add_space(crate::style::S4);
+                crate::widgets::checkbox(
+                    ui,
+                    &mut app.windows.onboarding.discord,
+                    "Show Void Editor on my Discord profile",
+                );
+                ui.label(small(crate::notices::DISCORD_TEXT));
             }
         }
         crate::widgets::dialog_footer(ui, &theme, |ui| {
@@ -349,6 +359,9 @@ pub fn finish(app: &mut EditorApp) {
     app.settings.onboarding_done = true;
     app.settings.keymap_choice_stored = true;
     app.settings.update_check = app.windows.onboarding.updates;
+    app.settings.discord_presence = app.windows.onboarding.discord;
+    app.settings.discord_notice_shown = true;
+    app.jobs.discord.set_enabled(app.settings.discord_presence);
     app.settings.save();
     app.status = Some("Welcome tour: Help > Replay welcome tour shows it again".into());
 }
@@ -368,7 +381,7 @@ mod tests {
     #[test]
     fn steps_walk_forward_and_back_within_the_flow() {
         let mut o = Onboarding::default();
-        o.start(Preset::Premiere, false);
+        o.start(Preset::Premiere, false, true);
         assert!(o.open && o.pick == Preset::Premiere && o.current() == Step::Keys);
         o.back();
         assert_eq!(o.step, 0, "no step before the first");

@@ -93,6 +93,12 @@ pub struct Settings {
     pub update_dismissed: String,
     /// Offer to report a crash at the next start (off: "Don't ask again").
     pub crash_ask: bool,
+    /// Show "Playing Void Editor" on the user's Discord profile through the
+    /// local Discord app (see `discord`; Preferences > Privacy). On by default.
+    pub discord_presence: bool,
+    /// The one-time note about the Discord presence was shown (the welcome
+    /// flow's last screen, or the small notice for existing users).
+    pub discord_notice_shown: bool,
 
     // ---- Preferences window (all defaulted, so older files load) ----
     /// Size and frame rate of new projects (untitled ones and the New Project dialog).
@@ -198,6 +204,8 @@ impl Default for Settings {
             update_latest_url: String::new(),
             update_dismissed: String::new(),
             crash_ask: true,
+            discord_presence: true,
+            discord_notice_shown: false,
             project_width: 1920,
             project_height: 1080,
             project_fps: 60,
@@ -552,6 +560,17 @@ mod tests {
 
     /// Keys a newer build (or a hand edit) wrote survive a load and save,
     /// including whole tables, while known keys keep working.
+    #[test]
+    fn discord_presence_defaults_on_and_its_choices_persist() {
+        let d = Settings::default();
+        assert!(d.discord_presence && !d.discord_notice_shown, "on by default, the note not yet shown");
+        let old = Settings::from_toml("update_check = true").unwrap();
+        assert!(old.discord_presence && !old.discord_notice_shown, "an older file: on, note still to show");
+        let s = Settings { discord_presence: false, discord_notice_shown: true, ..Default::default() };
+        let back = Settings::from_toml(&s.to_toml()).unwrap();
+        assert!(!back.discord_presence && back.discord_notice_shown);
+    }
+
     #[test]
     fn unknown_keys_are_kept_on_save() {
         let text = r#"

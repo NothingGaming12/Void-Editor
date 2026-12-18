@@ -336,7 +336,7 @@ fn fallback_url(tag: &str) -> String {
 
 /// A top-level JSON value, as far as the checker cares.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Json {
+pub(crate) enum Json {
     Str(String),
     Bool(bool),
     Other,
@@ -345,7 +345,7 @@ enum Json {
 /// The top-level fields of a JSON object: strings and booleans decoded,
 /// everything else (numbers, nulls, nested objects and arrays) as `Other`.
 /// Tolerant: stops at the first thing it cannot read.
-fn json_fields(text: &str) -> Vec<(String, Json)> {
+pub(crate) fn json_fields(text: &str) -> Vec<(String, Json)> {
     let b: Vec<char> = text.trim_start().chars().collect();
     let mut out = vec![];
     let _ = json_object(&b, &mut 0, &mut out);

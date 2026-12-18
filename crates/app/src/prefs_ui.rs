@@ -443,6 +443,13 @@ pub const ITEMS: &[Item] = &[
     ),
     row(
         S::Privacy,
+        "discord_presence",
+        "Discord",
+        "Through the Discord app on this computer (a local connection, not a network request): shows \"Playing Void Editor\" and for how long, nothing about your projects",
+        "discord rich presence profile status playing activity privacy social",
+    ),
+    row(
+        S::Privacy,
         "crash_ask",
         "Offer to report crashes",
         "After a crash, show the report at the next start. Nothing is ever sent by the program",
@@ -547,6 +554,7 @@ plain_fields!(
     reduce_animations,
     update_check,
     crash_ask,
+    discord_presence,
 );
 
 /// The export preferences' field behind an `export_*` key, as a string.
@@ -1179,6 +1187,9 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     if s.audio_device != before.audio_device {
         void_audio::set_preferred_device(Some(s.audio_device.clone()));
     }
+    if s.discord_presence != before.discord_presence {
+        app.jobs.discord.set_enabled(s.discord_presence);
+    }
     app.settings.save();
 }
 
@@ -1595,6 +1606,11 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
         }
         "update_check" => toggle(app, ui, &ctx, s.update_check, "Check once a day", |s, v| s.update_check = v),
         "crash_ask" => toggle(app, ui, &ctx, s.crash_ask, "Ask at the next start", |s, v| s.crash_ask = v),
+        "discord_presence" => {
+            toggle(app, ui, &ctx, s.discord_presence, "Show Void Editor on my Discord profile", |s, v| {
+                s.discord_presence = v
+            })
+        }
         _ => {}
     }
 }
@@ -2054,9 +2070,25 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     text(
         ui,
         "Void Editor has no analytics, no telemetry, no accounts and no embedded tokens or webhooks. It never \
-         uploads your projects, footage, file names or settings. The only thing it can ever do on its own is the \
-         update check below, and you can turn that off.",
+         uploads your projects, footage, file names or settings. The update check below is the only network \
+         request it makes on its own, and you can turn it off.",
     );
+    crate::widgets::section(ui, theme, "Discord (a local connection)");
+    text(
+        ui,
+        "If the Discord app is running on this computer, Void Editor tells it, through Discord's local connection \
+         (no network request from Void Editor), to show \"Playing Void Editor\" with \"Editing a video\" and how \
+         long the editor has been open. Nothing else: no project, file or clip names. Discord then shows it on your \
+         profile. On by default; turn it off with the Discord switch above, which clears it at once.",
+    );
+    let state = match (app.settings.discord_presence, app.jobs.discord.state()) {
+        (false, _) | (_, crate::discord::State::Off) => "Off.",
+        (true, crate::discord::State::Waiting) => {
+            "The Discord app isn't running (or didn't answer); tried again every minute."
+        }
+        (true, crate::discord::State::Shown) => "Shown on your Discord profile now.",
+    };
+    ui.label(RichText::new(format!("Status: {state}")).size(crate::style::TEXT_SMALL).color(r.text_hint));
     crate::widgets::section(ui, theme, "The update check (the one automatic request)");
     text(
         ui,
@@ -2302,6 +2334,7 @@ mod tests {
         s.reduce_animations = true;
         s.update_check = false;
         s.crash_ask = false;
+        s.discord_presence = false;
         s.proxy_cache_gb = 99;
         s.reverse_cache_gb = 98;
         s.export.simple = false;
