@@ -14,6 +14,8 @@ pub fn offset_at(unix: i64) -> i64 {
 #[cfg(unix)]
 mod imp {
     pub fn offset_at(unix: i64) -> Option<i64> {
+        // `time_t` is 32 bits on some Unix targets, so the conversion is kept.
+        #[allow(clippy::useless_conversion)]
         let t: libc::time_t = unix.try_into().ok()?;
         // SAFETY: `tm` is plain data filled by localtime_r; both pointers are valid.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
