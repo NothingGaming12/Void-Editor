@@ -39,14 +39,24 @@ pub enum ScopeKind {
     Range,
 }
 
-/// A readable name for an audio track: `A2 · Mic` (the stream title of its
-/// first clip, else the file name).
+/// The source and audio stream of a track's first audio clip.
+fn first_stream(p: &Project, track: TrackId) -> Option<(&void_core::Source, &void_core::SourceAudio)> {
+    p.track(track)?.clips.iter().find_map(|c| {
+        let src = p.source(c.source)?;
+        let StreamRef::Audio(stream) = c.stream else { return None };
+        Some((src, src.audio.iter().find(|a| a.stream == stream)?))
+    })
+}
+
+/// A readable name for an audio track: `A2 · Mic`, or `A1 · Audio 1
+/// (stereo)` for a stream with no name of its own: the stream of its first
+/// clip, named as on the timeline ([`void_core::Source::audio_label`]).
 pub fn track_label(p: &Project, track: TrackId) -> String {
     let Some(t) = p.track(track) else { return "?".into() };
     let detail = t.clips.iter().find_map(|c| {
         let src = p.source(c.source)?;
         let StreamRef::Audio(stream) = c.stream else { return None };
-        src.audio.iter().find(|a| a.stream == stream).and_then(|a| a.title.clone()).or_else(|| Some(src.name.clone()))
+        Some(src.audio_label(stream).unwrap_or_else(|| src.name.clone()))
     });
     match detail {
         Some(d) => format!("{} · {d}", t.name),
@@ -54,23 +64,46 @@ pub fn track_label(p: &Project, track: TrackId) -> String {
     }
 }
 
-/// The track to offer first: the track of the selected audio clips, else one
-/// whose stream is titled like a microphone, else the first audio track.
+/// Words in a stream or file name that mean a microphone.
+const MIC_WORDS: [&str; 4] = ["mic", "voice", "commentary", "narrat"];
+
+fn sounds_like_mic(name: &str) -> bool {
+    let n = name.to_lowercase();
+    MIC_WORDS.iter().any(|w| n.contains(w))
+}
+
+/// The track to offer first:
+/// 1. the track of the selected audio clips;
+/// 2. else one whose stream's own name says microphone (`Mic`, `Voice`,
+///    `Commentary`, `Narration`, ...; muxer defaults like `SoundHandler` are
+///    no name);
+/// 3. else one with an unnamed stream whose file name says so (`voiceover.wav`);
+/// 4. else, when some tracks are mono and others are not, the first unnamed
+///    mono one (an OBS recording's clean mic, rather than the stereo mix of
+///    game and voice);
+/// 5. else the first audio track with clips.
 pub fn guess_track(p: &Project, selection: &BTreeSet<ClipId>) -> Option<TrackId> {
     let selected = selection
         .iter()
         .filter_map(|id| p.clip(*id))
         .find(|(_, c)| matches!(c.stream, StreamRef::Audio(_)))
         .map(|(t, _)| t.id);
-    selected.or_else(|| {
-        p.tracks_of(TrackKind::Audio)
-            .find(|t| {
-                let l = track_label(p, t.id).to_lowercase();
-                l.contains("mic") || l.contains("voice") || l.contains("narrat")
-            })
-            .or_else(|| p.tracks_of(TrackKind::Audio).find(|t| !t.clips.is_empty()))
-            .map(|t| t.id)
-    })
+    if selected.is_some() {
+        return selected;
+    }
+    let tracks: Vec<(TrackId, &void_core::Source, &void_core::SourceAudio)> =
+        p.tracks_of(TrackKind::Audio).filter_map(|t| first_stream(p, t.id).map(|(s, a)| (t.id, s, a))).collect();
+    let named_mic = tracks.iter().find(|(_, _, a)| a.name().is_some_and(sounds_like_mic));
+    let file_mic = || tracks.iter().find(|(_, s, a)| a.name().is_none() && sounds_like_mic(&s.name));
+    let mono = || {
+        let mixed = tracks.iter().any(|(_, _, a)| a.channels == 1) && tracks.iter().any(|(_, _, a)| a.channels > 1);
+        tracks.iter().find(|(_, _, a)| mixed && a.channels == 1 && a.name().is_none())
+    };
+    named_mic
+        .or_else(file_mic)
+        .or_else(mono)
+        .map(|(t, _, _)| *t)
+        .or_else(|| p.tracks_of(TrackKind::Audio).find(|t| !t.clips.is_empty()).map(|t| t.id))
 }
 
 /// The dialog's state.
@@ -653,6 +686,76 @@ mod tests {
         // A selected audio clip decides it.
         assert_eq!(guess_track(&p, &[ids[0]].into()), Some(game));
         assert_eq!(guess_track(&project(1920, 1080), &BTreeSet::new()), None);
+    }
+
+    /// A file with these audio streams `(channels, stored title)` on the
+    /// timeline: one audio track each, in order. Returns the tracks.
+    fn streams(p: &mut Project, name: &str, list: &[(u32, Option<&str>)]) -> Vec<TrackId> {
+        let src = p.add_source(Source {
+            id: 0,
+            path: format!("/{name}").into(),
+            name: name.into(),
+            duration: Time::from_seconds(30.0),
+            video: None,
+            audio: list
+                .iter()
+                .enumerate()
+                .map(|(i, &(channels, title))| SourceAudio {
+                    stream: i + 1,
+                    channels,
+                    sample_rate: 48_000,
+                    title: title.map(str::to_string),
+                })
+                .collect(),
+            fingerprint: None,
+        });
+        let ids = p.place_source_at(src, Time::ZERO, 0);
+        ids.iter().map(|id| p.clip(*id).unwrap().0.id).collect()
+    }
+
+    #[test]
+    fn tracks_are_named_like_their_timeline_clips() {
+        let mut p = project(1920, 1080);
+        let t = streams(&mut p, "rec.mp4", &[(2, Some("SoundHandler")), (1, Some("Mic")), (6, None)]);
+        assert_eq!(track_label(&p, t[0]), "A1 · Audio 1 (stereo)");
+        assert_eq!(track_label(&p, t[1]), "A2 · Mic");
+        assert_eq!(track_label(&p, t[2]), "A3 · Audio 3 (5.1)");
+        // The same stream names as the clips on the timeline.
+        let src = p.source(p.track(t[1]).unwrap().clips[0].source).unwrap();
+        assert_eq!(src.audio_clip_label(2), "rec.mp4 · Mic");
+        assert_eq!(src.audio_clip_label(1), "rec.mp4 · Audio 1 (stereo)");
+    }
+
+    #[test]
+    fn the_default_track_prefers_a_named_mic_then_an_unnamed_mono_stream() {
+        let guess = |list: &[(u32, Option<&str>)]| {
+            let mut p = project(1920, 1080);
+            let t = streams(&mut p, "rec.mp4", list);
+            let g = guess_track(&p, &BTreeSet::new()).unwrap();
+            t.iter().position(|x| *x == g).unwrap()
+        };
+        // A stream named like a microphone wins, whatever its layout.
+        assert_eq!(guess(&[(2, Some("Game")), (2, Some("Voice")), (1, None)]), 1);
+        assert_eq!(guess(&[(1, None), (2, Some("Commentary"))]), 1);
+        assert_eq!(guess(&[(2, Some("SoundHandler")), (1, Some("microphone"))]), 1);
+        assert_eq!(guess(&[(2, None), (1, Some("Narration"))]), 1);
+        // Unnamed (or only a muxer's default): the mono stream over the stereo mix.
+        assert_eq!(guess(&[(2, Some("SoundHandler")), (1, Some("SoundHandler"))]), 1);
+        assert_eq!(guess(&[(2, None), (1, None)]), 1);
+        assert_eq!(guess(&[(2, Some("Game")), (1, None)]), 1);
+        // Nothing to go by: the first track, as before.
+        assert_eq!(guess(&[(2, None)]), 0);
+        assert_eq!(guess(&[(1, None)]), 0);
+        assert_eq!(guess(&[(2, None), (2, None)]), 0);
+        assert_eq!(guess(&[(1, None), (1, None)]), 0);
+        assert_eq!(guess(&[(2, Some("Game")), (2, Some("Music"))]), 0);
+        // A named mono track that isn't a mic is not "unnamed mono".
+        assert_eq!(guess(&[(2, None), (1, Some("Music"))]), 0);
+        // A file named like a voice track, its stream unnamed.
+        let mut p = project(1920, 1080);
+        streams(&mut p, "game.mp4", &[(2, None)]);
+        let voice = streams(&mut p, "voiceover.wav", &[(2, Some("SoundHandler"))]);
+        assert_eq!(guess_track(&p, &BTreeSet::new()), Some(voice[0]));
     }
 
     #[test]

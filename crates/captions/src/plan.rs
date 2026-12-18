@@ -146,6 +146,29 @@ pub fn spans(pieces: &[Piece]) -> Vec<Span> {
     out
 }
 
+/// `piece` for a stream whose audio ends at `audio_end` source seconds,
+/// before the clip does (its video runs on): the captions it can get end where
+/// the audio does. Its timeline stretch is cut to where its source plays up to
+/// `audio_end` (the start of a reversed clip's stretch); its source range is
+/// kept, so a word that ends right at `audio_end` still belongs to it. `None`
+/// when the piece lies wholly past the end of the audio. A piece whose source
+/// ends by `audio_end` is returned as it is.
+pub fn clamp_to_audio(piece: &Piece, audio_end: f64) -> Option<Piece> {
+    let (lo, hi) = piece.source_range;
+    if hi <= audio_end {
+        return Some(piece.clone());
+    }
+    if lo >= audio_end {
+        return None;
+    }
+    let a = piece.clip.timeline_time(Time::from_seconds(lo));
+    let b = piece.clip.timeline_time(Time::from_seconds(audio_end));
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let (t0, t1) = piece.timeline;
+    let timeline = (a.max(t0), b.min(t1));
+    (timeline.1 > timeline.0).then(|| Piece { timeline, ..piece.clone() })
+}
+
 /// The words (source seconds) whose middle falls inside the piece's range.
 pub fn words_in<'a>(piece: &Piece, words: &'a [Word]) -> Vec<&'a Word> {
     words.iter().filter(|w| w.mid() >= piece.source_range.0 && w.mid() < piece.source_range.1).collect()
@@ -576,6 +599,82 @@ mod tests {
         let all: Vec<_> = pc.iter().flat_map(|piece| captions_for_piece(piece, &words, &layout, FPS)).collect();
         let n = all.iter().filter(|c| c.text.contains("straddling")).count();
         assert_eq!(n, 1, "{all:?}");
+    }
+
+    /// Audio that ends 1 s before the 60 s recording's video: the last words
+    /// are captioned, and no caption reaches past the end of the audio.
+    #[test]
+    fn captions_end_with_audio_that_ends_before_the_video() {
+        let (p, ids) = project();
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        // Audio covering the clip (or running on past it): the piece as it is.
+        for end in [60.0, 60.5, 100.0] {
+            let same = clamp_to_audio(&piece, end).unwrap();
+            assert_eq!((same.source_range, same.timeline), (piece.source_range, piece.timeline));
+        }
+        for audio in [59.99, 59.94, 59.0, 50.0] {
+            let cut = clamp_to_audio(&piece, audio).unwrap();
+            assert_eq!(cut.source_range, piece.source_range, "words at the very end still belong to it");
+            assert_eq!(cut.timeline, (t(0.0), t(audio)));
+            // The last word ends right at the end of the audio (its hold would run past it).
+            let words = vec![Word::new("almost", audio - 1.2, audio - 0.7), Word::new("done.", audio - 0.6, audio)];
+            let caps = captions_for_piece(&cut, &words, &Layout::landscape(), FPS);
+            assert_eq!(caps.len(), 1, "{audio}");
+            assert_eq!(caps[0].text, "almost done.");
+            let end = caps[0].start + caps[0].duration;
+            // At most up to the frame the audio ends on.
+            assert!(end <= t(audio) + Time::from_frame(1, FPS), "{audio}: {end:?}");
+            assert!(end <= t(60.0));
+            assert!(caps[0].words.iter().all(|w| w.end <= caps[0].duration));
+        }
+        // Without the clamp the hold runs past the end of the audio (what the fix prevents).
+        let words = vec![Word::new("done.", 58.4, 59.0)];
+        let caps = captions_for_piece(&piece, &words, &Layout::landscape(), FPS);
+        assert!(caps[0].start + caps[0].duration > t(59.0) + Time::from_frame(1, FPS));
+    }
+
+    #[test]
+    fn audio_end_cuts_trimmed_sped_up_and_reversed_clips_where_their_audio_plays() {
+        let (mut p, ids) = project();
+        // Head trimmed: source 10..60 at timeline 10..60; audio ends at 30.
+        p.trim(ids.mic_clip, Edge::Start, t(10.0), false);
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        assert_eq!(clamp_to_audio(&piece, 30.0).unwrap().timeline, (t(10.0), t(30.0)));
+        // Wholly past the end of the audio: nothing to caption.
+        assert!(clamp_to_audio(&piece, 10.0).is_none());
+        assert!(clamp_to_audio(&piece, 5.0).is_none());
+        // 2x: source 10..60 in 25 s at timeline 10; audio to 40 plays until 25.
+        p.set_speed(&[ids.mic_clip], Speed::from_f64(2.0));
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        assert_eq!(clamp_to_audio(&piece, 40.0).unwrap().timeline, (t(10.0), t(25.0)));
+        // Reversed: source 0..30 plays backwards over timeline 0..30, so the
+        // silent source 20..30 is the start of the clip.
+        let (mut p, ids) = project();
+        p.trim(ids.mic_clip, Edge::End, t(30.0), false);
+        p.set_reverse(&[ids.mic_clip], true);
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        let cut = clamp_to_audio(&piece, 20.0).unwrap();
+        assert!((cut.timeline.0.as_seconds() - 10.0).abs() < 1e-6 && cut.timeline.1 == t(30.0), "{cut:?}");
+        let caps = captions_for_piece(&cut, &[Word::new("late", 19.0, 20.0)], &Layout::landscape(), FPS);
+        assert!(caps[0].start >= t(10.0) - Time::from_frame(1, FPS), "{caps:?}");
+    }
+
+    /// Audio longer than the video: captions stay inside the clip's visible
+    /// range (a clip cut to the picture's 18 s of a recording with 25 s of
+    /// sound shows none of the words said after it).
+    #[test]
+    fn audio_longer_than_the_clip_stays_inside_the_clip() {
+        let (mut p, ids) = project();
+        p.trim(ids.mic_clip, Edge::End, t(18.0), false);
+        let piece = pieces(&p, &scope(ids.mic)).unwrap().remove(0);
+        assert_eq!(piece.source_range, (0.0, 18.0));
+        let words = vec![Word::new("before", 16.5, 17.2), Word::new("end", 17.4, 17.9), Word::new("after", 19.0, 19.5)];
+        let caps = captions_for_piece(&piece, &words, &Layout::landscape(), FPS);
+        assert!(caps.iter().all(|c| c.start + c.duration <= t(18.0)), "{caps:?}");
+        assert!(caps.iter().all(|c| !c.text.contains("after")));
+        // The audio running on past the clip changes nothing.
+        let same = clamp_to_audio(&piece, 25.0).unwrap();
+        assert_eq!(captions_for_piece(&same, &words, &Layout::landscape(), FPS), caps);
     }
 
     #[test]

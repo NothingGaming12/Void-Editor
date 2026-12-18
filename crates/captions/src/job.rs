@@ -226,13 +226,37 @@ pub fn quietest_cut(samples: &[f32], search: usize) -> usize {
     best.1
 }
 
-/// Decode `[lo, hi)` seconds of a file's stream as 16 kHz mono. Returns the
-/// time of the first sample actually decoded and the samples.
-fn decode(path: &std::path::Path, stream: usize, lo: f64, hi: f64, cancel: &AtomicBool) -> Result<(f64, Vec<f32>)> {
+/// Chunks that end this close to the span's end are its last, seconds.
+pub const END_SLACK_SECONDS: f64 = 0.05;
+
+/// The audio one read of `[lo, hi)` returned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decoded {
+    /// The source time of its first sample, seconds.
+    pub base: f64,
+    /// 16 kHz mono samples, at most up to `hi`.
+    pub pcm: Vec<f32>,
+    /// The stream ended before `hi`: there is no audio after these samples.
+    pub ended: bool,
+}
+
+impl Decoded {
+    /// Seconds of audio held.
+    pub fn seconds(&self) -> f64 {
+        self.pcm.len() as f64 / SAMPLE_RATE as f64
+    }
+}
+
+/// Decode `[lo, hi)` seconds of a file's stream as 16 kHz mono. `None` when
+/// the stream has no audio at or after `lo` (it ended before, or it holds
+/// none); a stream that ends inside the range returns what there is, marked
+/// [`Decoded::ended`].
+fn decode(path: &std::path::Path, stream: usize, lo: f64, hi: f64, cancel: &AtomicBool) -> Result<Option<Decoded>> {
     let mut dec = AudioDecoder::open(path, Some(stream), SAMPLE_RATE, 1)?;
     dec.seek(Time::from_seconds(lo))?;
     let mut base = None;
     let mut out: Vec<f32> = Vec::new();
+    let mut ended = true;
     while let Some(chunk) = dec.next_chunk()? {
         check(cancel)?;
         let t = chunk.time.as_seconds();
@@ -241,13 +265,74 @@ fn decode(path: &std::path::Path, stream: usize, lo: f64, hi: f64, cancel: &Atom
         // samples are contiguous from there, so just keep them.
         out.extend_from_slice(&chunk.samples);
         if b + out.len() as f64 / SAMPLE_RATE as f64 >= hi {
+            ended = false;
             break;
         }
     }
-    let base = base.ok_or_else(|| anyhow!("no audio in {} (stream {stream})", path.display()))?;
+    let Some(base) = base else { return Ok(None) };
     let max = ((hi - base).max(0.0) * SAMPLE_RATE as f64) as usize;
     out.truncate(max.max(1).min(out.len()));
-    Ok((base, out))
+    Ok(Some(Decoded { base, pcm: out, ended }))
+}
+
+/// How a span's audio was walked by [`walk_span`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Walked {
+    /// Where the stream's audio ends, source seconds, when that is before the
+    /// span's end (`None`: the audio covers the span). Nothing is heard past
+    /// it, so no caption may reach past it either.
+    pub audio_end: Option<f64>,
+    /// Any audio at all was found in the span.
+    pub found: bool,
+    /// Chunks handed on.
+    pub chunks: usize,
+}
+
+/// Walk `[lo, hi)` of a stream in chunks of at most [`CHUNK_SECONDS`]:
+/// `read(start, end)` decodes a range (see [`decode`]), `each(chunk, last)`
+/// gets each chunk's audio. A chunk that does not end the span is cut where
+/// it is quietest, and the next one starts there.
+///
+/// The end of the stream ends the walk: audio that stops before the clip's
+/// video does is the end of what can be heard, never an error. Requests stay
+/// inside the span; a read that comes back short (or empty, past the end of
+/// the stream) is taken as the end of the audio and recorded in
+/// [`Walked::audio_end`].
+pub fn walk_span(
+    lo: f64,
+    hi: f64,
+    mut read: impl FnMut(f64, f64) -> Result<Option<Decoded>>,
+    mut each: impl FnMut(Decoded, bool) -> Result<()>,
+) -> Result<Walked> {
+    let mut walked = Walked::default();
+    let mut start = lo;
+    while start < hi - END_SLACK_SECONDS {
+        let end = (start + CHUNK_SECONDS).min(hi);
+        let Some(mut chunk) = read(start, end)? else {
+            // Nothing from `start` on: the stream ended exactly there.
+            walked.audio_end = Some(start);
+            break;
+        };
+        walked.found = true;
+        let last = chunk.ended || end >= hi - END_SLACK_SECONDS;
+        if !last {
+            chunk.pcm.truncate(quietest_cut(&chunk.pcm, (SEARCH_SECONDS * SAMPLE_RATE as f64) as usize));
+        }
+        let (base, seconds) = (chunk.base, chunk.seconds());
+        if chunk.ended && base + seconds < hi {
+            walked.audio_end = Some((base + seconds).max(lo));
+        }
+        if seconds < 0.2 {
+            break;
+        }
+        each(chunk, last)?;
+        walked.chunks += 1;
+        if last {
+            break;
+        }
+        start = base + seconds;
+    }
+    Ok(walked)
 }
 
 fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>) -> Result<Vec<CaptionItem>> {
@@ -273,22 +358,24 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
     let mut chunk_no = 0usize;
     let mut items: Vec<CaptionItem> = vec![];
     let mut done_seconds = 0.0;
+    // The first span with no audio at all (for the message).
+    let mut no_audio: Option<&plan::Span> = None;
+    let mut heard_any = false;
     for span in &spans {
         check(cancel)?;
         let mut words: Vec<Word> = vec![];
-        let mut start = span.lo;
-        while start < span.hi - 0.05 {
+        // The range last asked for (the dump records it with each chunk).
+        let requested = std::cell::Cell::new((span.lo, span.lo));
+        let read = |start: f64, end: f64| {
             check(cancel)?;
-            let end = (start + CHUNK_SECONDS).min(span.hi);
-            let (base, mut pcm) = decode(&span.path, span.stream, start, end, cancel)?;
-            let last = end >= span.hi - 0.05;
-            if !last {
-                pcm.truncate(quietest_cut(&pcm, (SEARCH_SECONDS * SAMPLE_RATE as f64) as usize));
-            }
+            requested.set((start, end));
+            decode(&span.path, span.stream, start, end, cancel)
+        };
+        let walked = walk_span(span.lo, span.hi, read, |chunk, _last| {
+            check(cancel)?;
+            let (start, end) = requested.get();
+            let Decoded { base, pcm, .. } = chunk;
             let chunk_seconds = pcm.len() as f64 / SAMPLE_RATE as f64;
-            if chunk_seconds < 0.2 {
-                break;
-            }
             if let Some(d) = &dump {
                 d.audio(chunk_no, &span.path, span.stream, start, end, base, &pcm);
             }
@@ -357,16 +444,46 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
             words.extend(found.into_iter().map(|w| shifted(w, base)));
             done_seconds += chunk_seconds;
             progress.lock().reached(done_seconds);
-            start = base + chunk_seconds;
+            Ok(())
+        })?;
+        if !walked.found {
+            log::info!("captions: no audio in {} (stream {}) at {:.2} s", span.path.display(), span.stream, span.lo);
+            no_audio.get_or_insert(span);
+            continue;
+        }
+        heard_any = true;
+        if let Some(end) = walked.audio_end {
+            log::info!(
+                "captions: the audio of {} (stream {}) ends at {end:.2} s, before {:.2} s: nothing after it is captioned",
+                span.path.display(),
+                span.stream,
+                span.hi
+            );
+            // Progress counts the audio there is.
+            let mut g = progress.lock();
+            g.total_seconds = (g.total_seconds - (span.hi - end)).max(done_seconds);
+            g.reached(done_seconds);
         }
         for &i in &span.pieces {
+            // A clip whose audio ends early: its captions end with the audio.
+            let piece = match walked.audio_end {
+                Some(end) => match plan::clamp_to_audio(&pieces[i], end) {
+                    Some(p) => std::borrow::Cow::Owned(p),
+                    None => continue,
+                },
+                None => std::borrow::Cow::Borrowed(&pieces[i]),
+            };
             if let Some(d) = &dump {
-                let own: Vec<Word> = plan::words_in(&pieces[i], &words).into_iter().cloned().collect();
+                let own: Vec<Word> = plan::words_in(&piece, &words).into_iter().cloned().collect();
                 d.phrases(i, &crate::layout::phrases(&own, &layout));
             }
-            items.extend(plan::captions_for_piece(&pieces[i], &words, &layout, project.frame_rate));
+            items.extend(plan::captions_for_piece(&piece, &words, &layout, project.frame_rate));
         }
         progress.lock().captions = items.len();
+    }
+    // No audio anywhere in what was asked for: the same message as ever.
+    if let (false, Some(span)) = (heard_any, no_audio) {
+        return Err(anyhow!("no audio in {} (stream {})", span.path.display(), span.stream));
     }
     // One track: no caption may overlap the next, across pieces too.
     plan::tidy(&mut items);
@@ -621,6 +738,142 @@ mod tests {
                 assert!(w.start >= s.1 - 0.05 && w.end <= s.2 + 0.05, "{w:?} {s:?}");
             }
         }
+    }
+
+    /// A stand-in for [`decode`] on a stream holding `audio` seconds of sound:
+    /// what is there of `[start, end)`, `None` from the end of the stream on.
+    /// `short_by` seconds are left off each read that does not end the
+    /// stream, like a decoder that returns fewer samples than asked.
+    fn stream(audio: f64, short_by: f64) -> impl FnMut(f64, f64) -> Result<Option<Decoded>> {
+        move |start, end| {
+            if start >= audio {
+                return Ok(None);
+            }
+            let ended = audio < end;
+            let stop = if ended { audio } else { end - short_by };
+            let n = ((stop - start) * RATE).round() as usize;
+            Ok(Some(Decoded { base: start, pcm: vec![0.1; n], ended }))
+        }
+    }
+
+    /// Walk `[lo, hi)` over a stream of `audio` seconds: what was walked
+    /// and each chunk's (start, seconds, last).
+    fn walk(lo: f64, hi: f64, audio: f64, short_by: f64) -> (Walked, Vec<(f64, f64, bool)>) {
+        let mut got = vec![];
+        let w = walk_span(lo, hi, stream(audio, short_by), |c, last| {
+            got.push((c.base, c.seconds(), last));
+            Ok(())
+        })
+        .unwrap();
+        (w, got)
+    }
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    /// The bug report: the audio ends before the video by any amount. The walk
+    /// stops at the end of the audio, hands on all of it once, and says where
+    /// it ended; it never reads past it or fails.
+    #[test]
+    fn audio_shorter_than_the_video_ends_the_walk() {
+        for short in [0.01, 0.06, 1.0, 10.0] {
+            let (w, got) = walk(0.0, 22.0, 22.0 - short, 0.0);
+            assert_eq!(got.len(), 1, "{short}: {got:?}");
+            assert!(got[0].2, "the chunk that ends the audio is the last");
+            assert!(near(got[0].1, 22.0 - short), "{short}: {got:?}");
+            assert!(w.found);
+            assert!(near(w.audio_end.unwrap(), 22.0 - short), "{short}: {w:?}");
+        }
+    }
+
+    /// A recording longer than a chunk whose audio ends early, in the second
+    /// chunk or exactly where the first one was cut: the walk ends there too.
+    #[test]
+    fn a_long_recording_whose_audio_ends_early() {
+        let (w, got) = walk(0.0, 1300.0, 1250.0, 0.0);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got.iter().take(2).all(|c| !c.2) && got[2].2);
+        // Contiguous, and all the audio once.
+        assert!(got.windows(2).all(|p| near(p[0].0 + p[0].1, p[1].0)), "{got:?}");
+        assert!(near(got[2].0 + got[2].1, 1250.0));
+        assert!(near(w.audio_end.unwrap(), 1250.0));
+        // The audio ends inside the second chunk's range.
+        let mut asked = vec![];
+        let mut inner = stream(600.0, 0.0);
+        let read = |a: f64, b: f64| {
+            asked.push((a, b));
+            inner(a, b)
+        };
+        let w = walk_span(0.0, 700.0, read, |_, _| Ok(())).unwrap();
+        assert_eq!((w.found, w.chunks), (true, 2));
+        assert!(near(w.audio_end.unwrap(), 600.0), "{w:?}");
+        assert!(asked.iter().all(|&(a, b)| a < b && b <= 700.0), "never past the span: {asked:?}");
+        // The stream ends exactly where the first chunk was cut: the next read
+        // is empty, which ends the walk there.
+        let mut first = true;
+        let read = |a: f64, b: f64| {
+            if !std::mem::take(&mut first) {
+                return Ok(None);
+            }
+            Ok(Some(Decoded { base: a, pcm: vec![0.1; ((b - a) * RATE) as usize], ended: false }))
+        };
+        let w = walk_span(0.0, 700.0, read, |_, _| Ok(())).unwrap();
+        assert_eq!((w.found, w.chunks), (true, 1));
+        let end = w.audio_end.unwrap();
+        assert!(end > 560.0 && end < 600.0, "at the cut: {w:?}");
+    }
+
+    /// Audio that covers the video (or runs on past it) gives the very same
+    /// chunks as before: nothing is cut, no end is recorded.
+    #[test]
+    fn audio_covering_the_span_changes_nothing() {
+        for audio in [22.0, 22.04, 25.0, 100.0] {
+            let (w, got) = walk(0.0, 22.0, audio, 0.0);
+            assert_eq!(w.audio_end, None, "{audio}");
+            assert_eq!(got.len(), 1);
+            assert!(near(got[0].1, 22.0) || (audio < 22.0 && near(got[0].1, audio)), "{audio}: {got:?}");
+        }
+        // Longer than a chunk: cut in the quietest moment as ever.
+        let (w, got) = walk(0.0, 700.0, 800.0, 0.0);
+        assert_eq!((w.audio_end, got.len()), (None, 2));
+        assert!(near(got[1].0 + got[1].1, 700.0));
+    }
+
+    /// A trimmed clip: only its part of the audio is read, and the end of the
+    /// audio inside it (or before it) is found.
+    #[test]
+    fn trimmed_clips_read_only_their_part() {
+        let (w, got) = walk(5.0, 15.0, 30.0, 0.0);
+        assert_eq!((w.audio_end, got.len()), (None, 1));
+        assert!(near(got[0].0, 5.0) && near(got[0].1, 10.0));
+        let (w, got) = walk(5.0, 15.0, 10.0, 0.0);
+        assert!(near(w.audio_end.unwrap(), 10.0) && near(got[0].1, 5.0));
+        // Wholly past the end of the audio: nothing found, no error.
+        let (w, got) = walk(12.0, 20.0, 10.0, 0.0);
+        assert!(!w.found && got.is_empty());
+    }
+
+    /// No audio at all: nothing is found (the job then gives its "no audio"
+    /// message), and nothing fails along the way.
+    #[test]
+    fn empty_audio_finds_nothing() {
+        let (w, got) = walk(0.0, 10.0, 0.0, 0.0);
+        assert_eq!(w, Walked { audio_end: Some(0.0), found: false, chunks: 0 });
+        assert!(got.is_empty());
+    }
+
+    /// A decoder that returns fewer samples than asked (without saying the
+    /// stream ended) is read on from where it stopped, and the walk still
+    /// ends: at the end of the audio, or at the span's end.
+    #[test]
+    fn short_reads_are_tolerated() {
+        let (w, got) = walk(0.0, 1300.0, 1250.0, 3.0);
+        assert!(near(w.audio_end.unwrap(), 1250.0), "{w:?}");
+        assert!(got.windows(2).all(|p| near(p[0].0 + p[0].1, p[1].0)));
+        assert!(got.last().unwrap().2);
+        let (w, _) = walk(0.0, 1300.0, 2000.0, 0.01);
+        assert!(w.audio_end.is_none());
     }
 
     #[test]

@@ -169,10 +169,7 @@ impl TimelineView {
                         None => "Text".into(),
                     }
                 }
-                (Some(s), StreamRef::Audio(i)) => {
-                    let title = s.audio.iter().position(|a| a.stream == i).map(|n| format!(" · audio {}", n + 1));
-                    format!("{}{}", s.name, title.unwrap_or_default())
-                }
+                (Some(s), StreamRef::Audio(i)) => s.audio_clip_label(i),
                 (Some(s), _) => s.name.clone(),
                 (None, _) => "missing".into(),
             };
@@ -280,10 +277,7 @@ impl TimelineView {
         let room = rect.right().min(lanes.right()) - text_x - 4.0;
         if room > 21.0 {
             let name = project.source(first.source).map_or("missing".to_string(), |s| match first.stream {
-                StreamRef::Audio(i) => {
-                    let n = s.audio.iter().position(|a| a.stream == i).map_or(0, |n| n + 1);
-                    format!("{} · audio {n}", s.name)
-                }
+                StreamRef::Audio(i) => s.audio_clip_label(i),
                 _ => s.name.clone(),
             });
             let what = ramp.map_or("Speed ramp".to_string(), |r| {
