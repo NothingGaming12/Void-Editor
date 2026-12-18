@@ -2096,7 +2096,7 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let text = |ui: &mut egui::Ui, t: &str| {
         ui.add(egui::Label::new(RichText::new(t).size(crate::style::TEXT_SMALL).color(r.text_secondary)).wrap());
     };
-    crate::widgets::section(ui, theme, "Nothing about you is collected");
+    crate::widgets::section(ui, theme, "Nothing about you is sent");
     text(
         ui,
         "Void Editor has no analytics, no telemetry, no accounts and no embedded tokens or webhooks. It never \
