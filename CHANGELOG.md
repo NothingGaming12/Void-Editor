@@ -4,6 +4,10 @@ Notable changes to Void Editor.
 
 ## Unreleased
 
+## 1.0.2 (2026-12-18)
+
+Discord presence, an update pop-up, local statistics and layout fixes.
+
 - **Discord presence.** While Void Editor is open, your Discord profile shows "Playing Void Editor", "Editing a video" and how long it has been open. Nothing about your projects is shown. It talks only to the Discord app on your computer (no network request from the editor), retries quietly when Discord isn't running, and clears when you quit. On by default; turn it off in Preferences > Privacy. A one-time note (on the welcome tour's last screen for new installs) says so.
 - **Update pop-up.** When the daily update check finds a newer release, a small window says so, with **Open release page**, **Later** (it asks again at the next start) and **Skip this version** (no pop-up for that version again; a later one shows it). It waits until the editor is idle (no export, render or caption job, no other dialog) and opens below the menu bar. The status bar notice stays, nothing is downloaded, and no extra request is made.
 - **Export dialog: the crop preview no longer covers the Range row.** With "Also export a vertical 9:16 version" and "Crop to fill", the small crop preview hung below its row and overlapped the In to out / Whole timeline choice. It now sits inside its row at every window size and interface scale.
