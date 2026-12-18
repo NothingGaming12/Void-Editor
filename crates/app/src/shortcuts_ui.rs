@@ -218,12 +218,17 @@ impl ShortcutsUi {
         }
         let mut window_open = *open;
         let mut edit = false;
+        // Below the title bar, shorter (the list scrolls) in a short window.
+        let area = crate::widgets::dialog_area(ctx);
+        let size =
+            crate::widgets::fit_window_size(CHEAT_SHEET_SIZE + egui::vec2(0.0, crate::widgets::WINDOW_TITLE_H), area);
         egui::Window::new("Keyboard shortcuts")
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
-            .fixed_size(CHEAT_SHEET_SIZE + egui::vec2(0.0, crate::widgets::WINDOW_TITLE_H))
-            .max_size(CHEAT_SHEET_SIZE + egui::vec2(0.0, crate::widgets::WINDOW_TITLE_H))
+            .constrain_to(area)
+            .fixed_size(size)
+            .max_size(size)
             .show(ctx, |ui| {
                 crate::widgets::window_title(ui, "Keyboard shortcuts", &mut window_open);
                 edit = self.contents(ui, km, theme, false, CHEAT_SHEET_SIZE)

@@ -883,21 +883,28 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     // One size for every page, centred once when the window opens: the body
     // is laid out in an exact rectangle that no page can grow (long pages
     // scroll inside it), so switching pages never moves or resizes it.
-    let outer = PREFS_SIZE + Vec2::new(0.0, crate::widgets::WINDOW_TITLE_H);
+    // Below the title bar; in a window too short for the whole body, the
+    // body gets shorter (its pages scroll) rather than the window covering
+    // the menus.
+    let screen = crate::widgets::dialog_area(ctx);
+    let frame_h = ctx.global_style().spacing.window_margin.sum().y + 2.0;
+    let body_h = PREFS_SIZE.y.min(screen.height() - crate::widgets::WINDOW_TITLE_H - frame_h).max(120.0);
+    let outer = Vec2::new(PREFS_SIZE.x, body_h + crate::widgets::WINDOW_TITLE_H);
     egui::Window::new("Preferences")
-        .default_pos(ctx.content_rect().center() - outer / 2.0)
+        .default_pos(screen.center() - outer / 2.0)
+        .constrain_to(screen)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .fixed_size(outer)
         .show(ctx, |ui| {
             crate::widgets::window_title(ui, "Preferences", &mut open);
-            let area = Vec2::new(ui.available_width(), PREFS_SIZE.y);
+            let area = Vec2::new(ui.available_width(), body_h);
             let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Min)));
             ui.set_clip_rect(rect.intersect(ui.clip_rect()));
             let ui = &mut ui;
-            ui.allocate_ui_with_layout(Vec2::new(NAV_W, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(NAV_W, body_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(NAV_W);
                 nav(app, ui, &theme);
             });
@@ -908,9 +915,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             let page =
                 if app.windows.prefs.query.trim().is_empty() { app.windows.prefs.section as u64 } else { u64::MAX };
             let fade = crate::design::motion::fade_on_change(ui.ctx(), egui::Id::unique("prefs-page"), page);
-            ui.allocate_ui_with_layout(Vec2::new(body_w, PREFS_SIZE.y), Layout::top_down(Align::Min), |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(body_w, body_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(body_w);
-                ui.set_max_height(PREFS_SIZE.y);
+                ui.set_max_height(body_h);
                 if fade < 1.0 {
                     ui.multiply_opacity(fade);
                 }

@@ -141,7 +141,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let link = app.windows.report.link().clone();
     let crash_dir = app.windows.report.crash_file.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let mut text = std::mem::take(&mut app.windows.report.text);
-    crate::widgets::dialog_window(title, 680.0).title_bar(false).show(ctx, |ui| {
+    crate::widgets::dialog_window(ctx, title, 680.0).title_bar(false).show(ctx, |ui| {
         crate::widgets::window_title(ui, title, &mut keep_open);
         crate::widgets::dialog_spacing(ui);
         ui.set_width(660.0);

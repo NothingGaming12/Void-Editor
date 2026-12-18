@@ -583,6 +583,14 @@ fn fmt_eta(d: std::time::Duration) -> String {
 /// default text sizes). A second version's extra rows scroll inside it.
 const FORM_H: f32 = 528.0;
 
+/// The export form's height in a dialog area (below the title bar) `avail`
+/// points tall: [`FORM_H`], less in a short window so the whole dialog
+/// (title, switches, summary and buttons, about 200 points, plus a margin)
+/// fits under the title bar; its rows scroll. Never under 160 points.
+fn form_height(avail: f32) -> f32 {
+    FORM_H.min((avail - 290.0).max(160.0))
+}
+
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     if !app.export.dialog.open {
         return;
@@ -596,7 +604,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
     let mut start_now: Option<Start> = None;
     let theme = app.theme.clone();
-    crate::widgets::dialog_window("Export", 460.0).title_bar(false).show(ctx, |ui| {
+    crate::widgets::dialog_window(ctx, "Export", 460.0).title_bar(false).show(ctx, |ui| {
         crate::widgets::window_title(ui, "Export", &mut open);
         let d = &mut app.export.dialog;
         let dialogs = &app.dialogs;
@@ -615,7 +623,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             // One height for Simple, Advanced and Audio only (the tallest,
             // Advanced with a second version), so switching never resizes
             // the dialog; a taller form scrolls inside it.
-            let form_h = FORM_H.min((ui.ctx().content_rect().height() - 320.0).max(160.0));
+            let form_h = form_height(crate::widgets::dialog_area(ui.ctx()).height());
             let scroll = egui::ScrollArea::vertical()
                 .id_salt("export-form-scroll")
                 .auto_shrink([false, false])
@@ -1419,6 +1427,16 @@ fn start(
 #[allow(clippy::field_reassign_with_default)] // tests tweak one field of a default dialog
 mod tests {
     use super::*;
+
+    /// The form keeps its full height in a big window and shrinks (never
+    /// under 160) so the dialog fits under the title bar in a small one (#95).
+    #[test]
+    fn export_form_fits_the_space_below_the_title_bar() {
+        assert_eq!(form_height(950.0 - 32.0), FORM_H);
+        let small = form_height(633.0 - 32.0);
+        assert!(small < FORM_H && small + 210.0 <= 633.0 - 32.0, "{small}");
+        assert_eq!(form_height(300.0), 160.0);
+    }
     use void_core::{Project, Time};
 
     fn project() -> Project {
