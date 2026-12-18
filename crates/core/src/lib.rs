@@ -21,6 +21,7 @@ pub mod repair;
 pub mod shake;
 pub mod shape;
 pub mod shared;
+pub mod stream_name;
 pub mod text;
 pub mod time;
 pub mod transition;

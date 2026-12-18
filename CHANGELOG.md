@@ -2,6 +2,11 @@
 
 Notable changes to Void Editor.
 
+## Unreleased
+
+- **Auto captions work when a clip's audio ends before its video.** Recordings whose sound stops a little (or a lot) before the picture used to fail with "no audio in ..." and add no captions at all. The audio that exists is now transcribed, and the captions end where the audio ends (#93).
+- **Audio track names.** Timeline clips and the Auto captions dialog now show the name a file gives an audio stream (for example `Mic`), ignore generic defaults such as `SoundHandler` or `OBS Audio Handler`, and otherwise say `Audio 2 (mono)`. When no track is named like a microphone, Auto captions suggests an unnamed mono track over a stereo mix (#94).
+
 ## 1.0.0 (2026-12-16)
 
 First stable release: everything in [1.0.0-rc.1](https://github.com/NothingGaming12/Void-Editor/blob/main/CHANGELOG.md#100-rc1-2026-12-16), plus these changes since:
