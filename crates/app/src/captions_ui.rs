@@ -300,6 +300,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         let job = app.windows.captions.job.take().unwrap();
         match job.state() {
             JobState::Done => {
+                let seconds = job.progress.lock().total_seconds;
+                app.stats.record(crate::stats::Event::Captions(seconds));
                 let items = job.take_result().unwrap_or_default();
                 app.windows.captions.open = false;
                 app.add_captions(items);

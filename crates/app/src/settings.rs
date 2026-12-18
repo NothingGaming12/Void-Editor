@@ -101,6 +101,8 @@ pub struct Settings {
     /// The one-time note about the Discord presence was shown (the welcome
     /// flow's last screen, or the small notice for existing users).
     pub discord_notice_shown: bool,
+    /// Keep local usage statistics (Preferences > Statistics; see `stats`).
+    pub stats_enabled: bool,
 
     // ---- Preferences window (all defaulted, so older files load) ----
     /// Size and frame rate of new projects (untitled ones and the New Project dialog).
@@ -209,6 +211,7 @@ impl Default for Settings {
             crash_ask: true,
             discord_presence: true,
             discord_notice_shown: false,
+            stats_enabled: true,
             project_width: 1920,
             project_height: 1080,
             project_fps: 60,

@@ -71,6 +71,8 @@ mod shortcuts_ui;
 mod silence_ui;
 mod sounds_ui;
 mod state;
+mod stats;
+mod stats_ui;
 mod style;
 mod text_props;
 mod theme;

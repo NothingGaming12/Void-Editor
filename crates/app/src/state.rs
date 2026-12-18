@@ -133,6 +133,8 @@ pub struct Exports {
     pub queue: void_engine::queue::RenderQueue,
     /// The render queue window.
     pub show_queue: bool,
+    /// Finished exports already counted in the statistics.
+    pub counted: crate::stats_ui::Counted,
 }
 
 /// Dialogs, windows and confirmation prompts (other than export and the

@@ -30,6 +30,9 @@ pub struct EditorApp {
     pub selection: BTreeSet<ClipId>,
     pub(crate) history: History,
     pub settings: crate::settings::Settings,
+    /// Local usage statistics (Preferences > Statistics): counted through
+    /// one `record` call per event, written off the UI thread.
+    pub stats: crate::stats::Stats,
     pub keymap: Keymap,
     pub status: Option<String>,
     /// Project file, autosave, recovery and relink state.
@@ -194,6 +197,7 @@ impl EditorApp {
             queue,
             // Jobs left unfinished by the last session ask what to do.
             show_queue: bench.is_none() && std::env::args().all(|a| a != "--screenshot") && queue_held,
+            counted: Default::default(),
         };
         let view = crate::state::ViewState {
             timeline: TimelineView::default(),
@@ -226,6 +230,11 @@ impl EditorApp {
             ),
             selection: BTreeSet::new(),
             history: History::default(),
+            // Benches and screenshots read the file but never write it.
+            stats: crate::stats::Stats::open(
+                settings.stats_enabled,
+                bench.is_none() && std::env::args().all(|a| a != "--screenshot"),
+            ),
             settings,
             keymap: Keymap::load(),
             status: None,
@@ -332,6 +341,7 @@ impl EditorApp {
         self.close_live();
         let before = self.project.clone();
         if f(&mut self.project) {
+            self.count_edit(label, &before);
             self.history.push(label, before);
             self.status = None;
             self.commit();
@@ -343,6 +353,9 @@ impl EditorApp {
     /// [`Self::project`] with one change, which copied only what changed.
     pub fn apply_live(&mut self, label: &str, edited: Project, done: bool) {
         let before = std::mem::replace(&mut self.project, edited);
+        if done {
+            self.count_edit(label, &before);
+        }
         self.history.live(label, before, &self.project, done);
         self.commit();
     }
@@ -381,8 +394,18 @@ impl EditorApp {
     fn apply_edited(&mut self, label: &str, edited: Project) {
         self.close_live();
         let before = std::mem::replace(&mut self.project, edited);
+        self.count_edit(label, &before);
         self.history.push(label, before);
         self.commit();
+    }
+
+    /// The statistics hook of every edit: the events its undo label stands
+    /// for (see `stats::edit_events`), never anything about its content.
+    fn count_edit(&mut self, label: &str, before: &Project) {
+        let clips = |p: &Project| p.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+        for e in crate::stats::edit_events(label, (clips(before), clips(&self.project))) {
+            self.stats.record(e);
+        }
     }
 
     /// Which reversed clips are still waiting for their render (the timeline
@@ -434,6 +457,8 @@ impl eframe::App for EditorApp {
         }
         // Clear the Discord presence (a local message to the Discord app).
         self.jobs.discord.shutdown(std::time::Duration::from_secs(1));
+        // Write the statistics counted since the last write.
+        self.stats.shutdown(std::time::Duration::from_secs(1));
         // A running queued export stops (partial file removed) and stays queued.
         self.export.queue.shutdown(std::time::Duration::from_secs(5));
         // Never leave a partial export behind (cleanup_stale is the backstop).
@@ -486,6 +511,7 @@ impl eframe::App for EditorApp {
             }
         }
         self.close_abandoned_live(&ctx);
+        crate::stats_ui::frame(self, &ctx);
         self.handle_keys(&ctx);
         crate::camera_ui::step_countdown(self, &ctx);
         crate::camera_ui::step(self, &ctx);

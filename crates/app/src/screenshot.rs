@@ -15,7 +15,7 @@ pub struct Shot {
     /// `export-advanced`, `export-dual` (`-crop`: scrolled to the crop window; `-simple`), `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
-    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window),
+    /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures),
     /// `properties` (the first clip selected: the properties card),
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
@@ -146,6 +146,12 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
             "captions" => app.open_captions(),
+            // Statistics scrolled down to its rows of figures.
+            "prefs-statistics-rows" => {
+                app.windows.prefs.open = true;
+                app.windows.prefs.section = crate::prefs_ui::Section::Statistics;
+                scroll_to(ctx, "stats-rows");
+            }
             // `prefs` (General), `prefs-<section>` (`prefs-storage`, `prefs-keyboard`, …)
             // or `prefs-search-<words>`.
             p if p == "prefs" || p.starts_with("prefs-") => {

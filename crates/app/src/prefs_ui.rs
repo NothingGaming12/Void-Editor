@@ -59,11 +59,12 @@ pub enum Section {
     Storage,
     Appearance,
     Privacy,
+    Statistics,
     About,
 }
 
 impl Section {
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 13] = [
         Section::General,
         Section::Playback,
         Section::Editing,
@@ -75,6 +76,7 @@ impl Section {
         Section::Storage,
         Section::Appearance,
         Section::Privacy,
+        Section::Statistics,
         Section::About,
     ];
 
@@ -91,6 +93,7 @@ impl Section {
             Section::Storage => "Storage",
             Section::Appearance => "Appearance",
             Section::Privacy => "Privacy",
+            Section::Statistics => "Statistics",
             Section::About => "About",
         }
     }
@@ -469,6 +472,21 @@ pub const ITEMS: &[Item] = &[
         "",
         "privacy network telemetry analytics data sent ip github update check now last checked bug report crash redact",
     )),
+    // Statistics
+    row(
+        S::Statistics,
+        "stats_enabled",
+        "Track statistics",
+        "Counts and times on this computer only (never sent, never in bug reports). Off: nothing is counted or written; what was counted is kept until you reset it",
+        "statistics stats usage time streak local counts tracking privacy",
+    ),
+    block(row(
+        S::Statistics,
+        "statistics",
+        "Your statistics",
+        "",
+        "statistics stats usage time active editing hours sessions streak exports cuts undo projects captions chart days weekday copy summary export json reset",
+    )),
     // About
     block(row(
         S::About,
@@ -562,6 +580,7 @@ plain_fields!(
     update_check,
     crash_ask,
     discord_presence,
+    stats_enabled,
 );
 
 /// The export preferences' field behind an `export_*` key, as a string.
@@ -766,6 +785,8 @@ pub struct PrefsUi {
     message: Option<String>,
     /// The theme file's own accent (the "Theme" swatch), loaded once.
     theme_accent: Option<egui::Color32>,
+    /// Statistics: "Reset statistics" waits for confirmation.
+    pub stats_confirm_reset: bool,
 }
 
 impl Default for PrefsUi {
@@ -785,6 +806,7 @@ impl Default for PrefsUi {
             about_rx: None,
             message: None,
             theme_accent: None,
+            stats_confirm_reset: false,
         }
     }
 }
@@ -1190,6 +1212,9 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     }
     if s.discord_presence != before.discord_presence {
         app.jobs.discord.set_enabled(s.discord_presence);
+    }
+    if s.stats_enabled != before.stats_enabled {
+        app.stats.set_enabled(s.stats_enabled);
     }
     app.settings.save();
 }
@@ -1607,6 +1632,9 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
         }
         "update_check" => toggle(app, ui, &ctx, s.update_check, "Check once a day", |s, v| s.update_check = v),
         "crash_ask" => toggle(app, ui, &ctx, s.crash_ask, "Ask at the next start", |s, v| s.crash_ask = v),
+        "stats_enabled" => {
+            toggle(app, ui, &ctx, s.stats_enabled, "Track statistics on this computer", |s, v| s.stats_enabled = v)
+        }
         "discord_presence" => {
             toggle(app, ui, &ctx, s.discord_presence, "Show Void Editor on my Discord profile", |s, v| {
                 s.discord_presence = v
@@ -1668,6 +1696,7 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
         "caption_models" => models(&mut app.windows.captions, ui, theme),
         "hw_detect" => hardware(app, ui, theme),
         "privacy" => privacy(app, ui, theme),
+        "statistics" => crate::stats_ui::page(app, ui, theme),
         "about" => about(app, ui, theme),
         key => cache_row(app, ui, theme, item, key),
     }
@@ -2172,7 +2201,7 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
 
 /// A label column wide enough for every one of `labels` (at least the
 /// properties panel's, at most 45 % of the page; a longer label wraps).
-fn info_label_w(ui: &egui::Ui, labels: &[&str]) -> f32 {
+pub(crate) fn info_label_w(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let widest = labels.iter().map(|l| text_width(ui, l)).fold(0.0, f32::max);
     (widest + crate::style::S8).min(ui.available_width() * 0.45).max(crate::style::LABEL_W)
 }
@@ -2195,7 +2224,7 @@ fn info_label(ui: &mut egui::Ui, w: f32, label: &str, color: egui::Color32) {
 
 /// A read-only row: the label in a `label_w` column, the value after it
 /// (cut short with an ellipsis if it must be, the whole of it on hover).
-fn info_row(ui: &mut egui::Ui, theme: &Theme, label_w: f32, label: &str, value: impl Into<String>) {
+pub(crate) fn info_row(ui: &mut egui::Ui, theme: &Theme, label_w: f32, label: &str, value: impl Into<String>) {
     let value = value.into();
     ui.horizontal(|ui| {
         info_label(ui, label_w, label, theme.roles.text_hint);
@@ -2401,6 +2430,7 @@ mod tests {
         s.update_check = false;
         s.crash_ask = false;
         s.discord_presence = false;
+        s.stats_enabled = false;
         s.proxy_cache_gb = 99;
         s.reverse_cache_gb = 98;
         s.export.simple = false;

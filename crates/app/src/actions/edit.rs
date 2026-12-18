@@ -105,6 +105,7 @@ impl EditorApp {
         if let Some((label, before)) = self.history.undo(&self.project) {
             self.project = before;
             self.status = Some(format!("Undo: {label}"));
+            self.stats.record(crate::stats::Event::Undo);
             self.commit();
         }
     }
@@ -113,6 +114,7 @@ impl EditorApp {
         if let Some((label, after)) = self.history.redo(&self.project) {
             self.project = after;
             self.status = Some(format!("Redo: {label}"));
+            self.stats.record(crate::stats::Event::Redo);
             self.commit();
         }
     }

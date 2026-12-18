@@ -11,6 +11,7 @@ pub mod decode;
 pub mod frame;
 pub mod guard;
 pub mod hwaccel;
+pub mod localtime;
 pub mod paths;
 pub mod probe;
 pub mod process;
