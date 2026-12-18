@@ -450,9 +450,18 @@ mod tests {
         let before = count_children_named(program);
         let mut child = command(program).args(args).stdout(std::process::Stdio::null()).spawn().expect("spawn");
         assert_eq!(count_children_named(program), before + 1);
-        let _ = child.kill();
-        let _ = child.wait();
-        assert_eq!(count_children_named(program), before);
+        child.kill().expect("kill");
+        // Reap it. On Windows `wait` returns once the process object is signalled, but the process
+        // snapshot can keep listing the dead process for a moment while the system tears it down
+        // (seen on the CI runner), so a killed child stops being counted only eventually.
+        child.wait().expect("wait");
+        let mut last = count_children_named(program);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while last != before && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            last = count_children_named(program);
+        }
+        assert_eq!(last, before, "a killed `{program}` child was still counted after 5 s (before: {before})");
     }
 
     #[test]
