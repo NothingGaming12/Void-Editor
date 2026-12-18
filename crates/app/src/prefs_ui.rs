@@ -35,8 +35,15 @@ use void_engine::export::{Container, Quality};
 pub const PREFS_SIZE: Vec2 = egui::vec2(900.0, 560.0);
 /// Width of the section list.
 const NAV_W: f32 = 180.0;
-/// Width of a setting's label column.
+/// Width of a setting's label column (less on a narrow page: [`label_col`]).
 const LABEL_W: f32 = 210.0;
+
+/// The label column for a page `ui.available_width()` wide: [`LABEL_W`],
+/// or 30 % of a narrower page (a large interface scale in a small window),
+/// so a wide control and its Reset button still fit beside it.
+fn label_col(ui: &egui::Ui) -> f32 {
+    (ui.available_width() * 0.3).clamp(140.0, LABEL_W)
+}
 
 /// The sections of the window, in list order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -1073,15 +1080,9 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
 fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     let r = &theme.roles;
     let changed_restart = item.restart && app.windows.prefs.started.differs(&app.settings, item.key);
+    let label_w = label_col(ui);
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ui.spacing().interact_size.y), egui::Sense::hover());
-        ui.painter().with_clip_rect(rect).text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            item.label,
-            egui::FontId::proportional(crate::style::TEXT_BODY),
-            r.text,
-        );
+        info_label(ui, label_w, item.label, r.text);
         let control_w = (ui.available_width() - crate::style::ICON_BUTTON - crate::style::S8).max(100.0);
         ui.allocate_ui_with_layout(
             Vec2::new(control_w, ui.spacing().interact_size.y),
@@ -1101,7 +1102,7 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
         }
     });
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        ui.add_space(label_w + ui.spacing().item_spacing.x);
         let mut hint = item.hint.to_string();
         if changed_restart {
             hint = format!("{hint}. Restart Void Editor to apply.");
@@ -1641,8 +1642,9 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                 .iter()
                 .filter(|&&a| crate::shortcuts_ui::matches(&query, a, &app.keymap))
                 .count();
+            let label_w = label_col(ui);
             ui.horizontal(|ui| {
-                ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+                ui.add_space(label_w + ui.spacing().item_spacing.x);
                 let text = if hits > 0 {
                     format!("Show {hits} matching shortcut{}", if hits == 1 { "" } else { "s" })
                 } else {
@@ -1749,9 +1751,13 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             ui.label(small("Not detected yet.".into(), r.text_hint));
         }
         Some(d) => {
-            for b in Backend::hardware().iter().copied().chain([Backend::Software]) {
+            let backends: Vec<Backend> = Backend::hardware().iter().copied().chain([Backend::Software]).collect();
+            let mut labels: Vec<&str> = backends.iter().map(|b| b.label()).collect();
+            labels.extend(["Decoding now", "Encoding"]);
+            let label_w = info_label_w(ui, &labels);
+            for b in backends {
                 ui.horizontal(|ui| {
-                    crate::widgets::row_label(ui, b.label(), r.text_hint);
+                    info_label(ui, label_w, b.label(), r.text_hint);
                     let codecs: Vec<&str> = d
                         .decode
                         .iter()
@@ -1794,14 +1800,15 @@ fn hardware(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     }
     let decode = hw::decode_backend();
     let running = app.player_accel_label();
-    crate::widgets::value_row(ui, theme, "Decoding now", running);
+    let label_w = info_label_w(ui, &["Decoding now", "Encoding"]);
+    info_row(ui, theme, label_w, "Decoding now", running);
     if let Some(f) = &decode.fallback {
         ui.label(small(f.clone(), r.warning));
     }
     let encode = hw::expected_encoder(VideoCodec::H264, true);
     let encode_label =
         encode.as_ref().map_or("none".to_string(), |e| void_engine::export::encoder_label(e.backend, VideoCodec::H264));
-    crate::widgets::value_row(ui, theme, "Encoding", encode_label);
+    info_row(ui, theme, label_w, "Encoding", encode_label);
     if let Some(f) = encode.and_then(|e| e.fallback) {
         ui.label(small(f, r.warning));
     }
@@ -1955,15 +1962,9 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
     } else {
         size
     };
+    let label_w = label_col(ui);
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, ui.spacing().interact_size.y), egui::Sense::hover());
-        ui.painter().with_clip_rect(rect).text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            item.label,
-            egui::FontId::proportional(crate::style::TEXT_BODY),
-            r.text,
-        );
+        info_label(ui, label_w, item.label, r.text);
         ui.add_sized(
             [150.0, ui.spacing().interact_size.y],
             egui::Label::new(RichText::new(size).font(crate::style::mono(crate::style::TEXT_SMALL)).color(r.text)),
@@ -1982,7 +1983,7 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
         }
     });
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        ui.add_space(label_w + ui.spacing().item_spacing.x);
         let text = match &path {
             Some(p) => format!("{note}. {}", p.display()),
             None => note.to_string(),
@@ -2117,7 +2118,8 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             ui.label(RichText::new("Asking GitHub…").color(r.text_hint));
         }
     });
-    crate::widgets::value_row(ui, theme, "Last checked", crate::update::ago(app.settings.update_last_check, now));
+    let label_w = info_label_w(ui, &["Last checked"]);
+    info_row(ui, theme, label_w, "Last checked", crate::update::ago(app.settings.update_last_check, now));
     if let Some(s) = &app.jobs.update_status {
         ui.label(RichText::new(s.as_str()).size(crate::style::TEXT_SMALL).color(r.text_hint));
     }
@@ -2162,6 +2164,51 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     );
 }
 
+/// Width of `text` on one line in the body font.
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::FontId::proportional(crate::style::TEXT_BODY);
+    ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::PLACEHOLDER).size().x
+}
+
+/// A label column wide enough for every one of `labels` (at least the
+/// properties panel's, at most 45 % of the page; a longer label wraps).
+fn info_label_w(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let widest = labels.iter().map(|l| text_width(ui, l)).fold(0.0, f32::max);
+    (widest + crate::style::S8).min(ui.available_width() * 0.45).max(crate::style::LABEL_W)
+}
+
+/// A row label in a column `w` wide: wrapped onto more lines when it does
+/// not fit, never clipped.
+fn info_label(ui: &mut egui::Ui, w: f32, label: &str, color: egui::Color32) {
+    if text_width(ui, label) <= w {
+        // One line, centred on the row like the control beside it.
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ui.spacing().interact_size.y), egui::Sense::hover());
+        let font = egui::FontId::proportional(crate::style::TEXT_BODY);
+        ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, label, font, color);
+        return;
+    }
+    ui.allocate_ui_with_layout(Vec2::new(w, ui.spacing().interact_size.y), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(w);
+        ui.add(egui::Label::new(RichText::new(label).size(crate::style::TEXT_BODY).color(color)).wrap());
+    });
+}
+
+/// A read-only row: the label in a `label_w` column, the value after it
+/// (cut short with an ellipsis if it must be, the whole of it on hover).
+fn info_row(ui: &mut egui::Ui, theme: &Theme, label_w: f32, label: &str, value: impl Into<String>) {
+    let value = value.into();
+    ui.horizontal(|ui| {
+        info_label(ui, label_w, label, theme.roles.text_hint);
+        ui.add(
+            egui::Label::new(
+                RichText::new(&value).font(crate::style::mono(crate::style::TEXT_SMALL)).color(theme.roles.text),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&value);
+    });
+}
+
 /// About: version, licence, GPU / decoder / FFmpeg, links and folders.
 fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
@@ -2177,9 +2224,15 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         RichText::new("A simple, fast, native video editor. Licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).")
             .color(r.text_hint),
     );
+    // One label column for the page, as wide as its longest label (the
+    // properties panel's narrow column clipped "FFmpeg libraries").
+    let label_w = info_label_w(
+        ui,
+        &["GPU", "Decoding", "FFmpeg libraries", "ffmpeg program", "Settings", "Data", "Local data", "Cache"],
+    );
     crate::widgets::section(ui, theme, "System");
-    crate::widgets::value_row(ui, theme, "GPU", &app.launch.gpu_info);
-    crate::widgets::value_row(ui, theme, "Decoding", app.player_accel_label());
+    info_row(ui, theme, label_w, "GPU", &app.launch.gpu_info);
+    info_row(ui, theme, label_w, "Decoding", app.player_accel_label());
     if let Some(d) = void_media::backend::detection() {
         ui.add(egui::Label::new(RichText::new(d.summary()).size(crate::style::TEXT_SMALL).color(r.text_hint)).wrap());
     }
@@ -2188,8 +2241,8 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     }
     match &app.windows.prefs.about {
         Some(a) => {
-            crate::widgets::value_row(ui, theme, "FFmpeg libraries", &a.ffmpeg_libs);
-            crate::widgets::value_row(ui, theme, "ffmpeg program", &a.ffmpeg_cli);
+            info_row(ui, theme, label_w, "FFmpeg libraries", &a.ffmpeg_libs);
+            info_row(ui, theme, label_w, "ffmpeg program", &a.ffmpeg_cli);
         }
         None => {
             ui.horizontal(|ui| {
@@ -2219,14 +2272,26 @@ fn about(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let local = (local != data).then_some(("Local data", local));
     for (label, dir) in [("Settings", config), ("Data", data)].into_iter().chain(local).chain([("Cache", cache)]) {
         ui.horizontal(|ui| {
-            crate::widgets::row_label(ui, label, r.text_hint);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(dir.display().to_string()).font(crate::style::mono(crate::style::TEXT_SMALL)),
-                )
-                .truncate(),
+            info_label(ui, label_w, label, r.text_hint);
+            // The path takes what the Open button leaves (it used to push the
+            // button out of the page).
+            let open = egui::Button::new("Open").small();
+            let open_w = text_width(ui, "Open") + 2.0 * ui.spacing().button_padding.x;
+            let path_w = (ui.available_width() - open_w - ui.spacing().item_spacing.x).max(40.0);
+            let text = dir.display().to_string();
+            ui.allocate_ui_with_layout(
+                Vec2::new(path_w, ui.spacing().interact_size.y),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_width(path_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(&text).font(crate::style::mono(crate::style::TEXT_SMALL)))
+                            .truncate(),
+                    )
+                    .on_hover_text(&text);
+                },
             );
-            if crate::widgets::add_button_enabled(ui, dir.is_dir(), egui::Button::new("Open").small()).clicked() {
+            if crate::widgets::add_button_enabled(ui, dir.is_dir(), open).clicked() {
                 app.opener.open_folder(&dir);
             }
         });
