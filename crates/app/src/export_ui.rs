@@ -1187,9 +1187,13 @@ fn second_version_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme
         return;
     }
 
+    crate::screenshot::scroll_here(ui, "export-crop");
     label(ui, "Crop window");
-    ui.horizontal(|ui| {
-        ui.set_min_height(CROP_BOX.y + 10.0);
+    // Top-aligned in a row exactly as tall as the box. (`ui.horizontal`
+    // centres its items on a control-high row: the box hung below the row
+    // the grid reserved and covered the Range row under it.)
+    let row = egui::vec2(ui.available_width(), CROP_BOX.y);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Min), |ui| {
         crop_preview(ui, r, project, (w, h), d.dual_offset);
         ui.vertical(|ui| {
             let side = if project.width as f32 / project.height as f32 > w as f32 / h as f32 {

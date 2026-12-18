@@ -12,7 +12,7 @@ const SETTLE_FRAMES: u32 = 45;
 pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
-    /// `export-advanced`, `export-dual`, `queue`, `export-back` (Advanced then back to Simple),
+    /// `export-advanced`, `export-dual` (`-crop`: scrolled to the crop window; `-simple`), `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window),
@@ -122,11 +122,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.export.dialog.open = true;
                 app.export.dialog.simple = matches!(ui.as_str(), "export" | "export-focus");
             }
-            "export-dual" => {
+            "export-dual" | "export-dual-crop" | "export-dual-simple" => {
                 app.export.dialog.open = true;
-                app.export.dialog.simple = false;
+                app.export.dialog.simple = ui == "export-dual-simple";
                 app.export.dialog.dual = true;
+                app.export.dialog.dual_fit = false;
                 app.export.dialog.dual_offset = 0.4;
+                if ui == "export-dual-crop" {
+                    // Scrolled to the crop window and the Range row under it.
+                    scroll_to(ctx, "export-crop");
+                }
             }
             "queue" => {
                 // A scratch queue: the real one lives in the user's cache.
