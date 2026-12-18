@@ -48,6 +48,7 @@ pub fn show(
         .title_bar(false)
         .default_size(Vec2::new(560.0, 320.0))
         .default_pos(egui::pos2(ctx.content_rect().center().x - 280.0, 90.0))
+        .constrain_to(crate::widgets::dialog_area(ctx))
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {

@@ -232,7 +232,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         Step::Last => "You're all set".to_string(),
     };
     // One window for every step (its own id), so it opens once and then moves.
-    let mut window = crate::widgets::dialog_window(&title, 440.0).id(card_id).order(egui::Order::Tooltip);
+    let mut window = crate::widgets::dialog_window(ctx, &title, 440.0).id(card_id).order(egui::Order::Tooltip);
     let size = egui::AreaState::load(ctx, card_id).and_then(|s| s.size);
     let target = match (step, rect, size) {
         (Step::Tour(a), Some(rect), Some(size)) => {

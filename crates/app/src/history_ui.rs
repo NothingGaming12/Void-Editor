@@ -26,6 +26,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         .title_bar(false)
         .default_size(Vec2::new(280.0, 360.0))
         .default_pos(egui::pos2(ctx.content_rect().right() - 320.0, 80.0))
+        .constrain_to(crate::widgets::dialog_area(ctx))
         .resizable(true)
         .collapsible(false)
         .show(ctx, |ui| {

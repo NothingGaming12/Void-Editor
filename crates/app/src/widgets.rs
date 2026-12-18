@@ -609,8 +609,55 @@ fn segmented_impl<'t, T: PartialEq + Copy>(
 /// A non-modal dialog window that always fits its content: it shrinks again
 /// when the content gets smaller (the Export dialog's Advanced -> Simple),
 /// instead of keeping the largest size it ever had.
-pub fn dialog_window(title: &str, width: f32) -> egui::Window<'_> {
-    egui::Window::new(title).collapsible(false).resizable(false).auto_sized().min_width(width).max_width(width)
+///
+/// Like every floating window it is kept inside [`dialog_area`], so it never
+/// opens over the title bar and its menus.
+pub fn dialog_window<'a>(ctx: &egui::Context, title: &'a str, width: f32) -> egui::Window<'a> {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .auto_sized()
+        .min_width(width)
+        .max_width(width)
+        .constrain_to(dialog_area(ctx))
+}
+
+/// Where the top bar (the title bar with the menus, or the menu bar under
+/// the system's title bar) ended last frame; see [`dialog_area`].
+fn top_bar_key() -> egui::Id {
+    egui::Id::unique("void-top-bar-bottom")
+}
+
+/// Record the bottom of the top bar (called by the frame loop right after
+/// the bar is laid out) for [`dialog_area`].
+pub fn set_top_bar_bottom(ctx: &egui::Context, bottom: f32) {
+    ctx.data_mut(|d| d.insert_temp(top_bar_key(), bottom));
+}
+
+/// The part of the window floating windows (dialogs, Preferences, the
+/// render queue, ...) may use: everything below the top bar. egui keeps a
+/// window inside the whole window by default (`Context::content_rect`), so
+/// a window placed automatically opened at the very top, over the menus,
+/// and a tall one was pushed up over them (#95). Pass it to
+/// `Window::constrain_to` and size tall windows with it.
+pub fn dialog_area(ctx: &egui::Context) -> egui::Rect {
+    let bottom = ctx.data(|d| d.get_temp::<f32>(top_bar_key())).unwrap_or(crate::titlebar::HEIGHT);
+    below_top_bar(ctx.content_rect(), bottom)
+}
+
+/// `screen` below a top bar that ends at `bar_bottom` (clamped to the
+/// screen, so a bogus value never yields an empty or inverted rectangle).
+pub fn below_top_bar(screen: egui::Rect, bar_bottom: f32) -> egui::Rect {
+    let top = bar_bottom.clamp(screen.top(), (screen.bottom() - 1.0).max(screen.top()));
+    egui::Rect::from_min_max(egui::pos2(screen.left(), top), screen.max)
+}
+
+/// `want` (a window's outer size) made to fit inside `area`, for windows
+/// with a fixed size (Preferences, Keyboard shortcuts) whose contents
+/// scroll: a fixed size taller than the area would otherwise be pushed up
+/// over the title bar.
+pub fn fit_window_size(want: egui::Vec2, area: egui::Rect) -> egui::Vec2 {
+    want.min(area.size()).max(egui::Vec2::ZERO)
 }
 
 /// A modal dialog with the window frame (raised fill, outline, shadow, 12 px padding).
@@ -1064,7 +1111,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 title_drags(ui.ctx());
                 let mut open = true;
-                rect = dialog_window("Drag test", 300.0)
+                rect = dialog_window(ui.ctx(), "Drag test", 300.0)
                     .default_pos(egui::pos2(200.0, 150.0))
                     .title_bar(false)
                     .show(ui.ctx(), |ui| {
@@ -1139,6 +1186,56 @@ mod tests {
         assert_eq!(rects.last().unwrap().left_top(), moved.left_top() + Vec2::new(-20.0, -10.0));
     }
 
+    /// The area for floating windows starts under the top bar and is never
+    /// empty or inverted, whatever the bar reports (#95).
+    #[test]
+    fn dialog_area_is_below_the_top_bar() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 950.0));
+        assert_eq!(below_top_bar(screen, 32.0).top(), 32.0);
+        assert_eq!(below_top_bar(screen, 32.0).bottom(), 950.0);
+        assert_eq!(below_top_bar(screen, -5.0), screen);
+        assert!(below_top_bar(screen, 5000.0).height() >= 1.0);
+        let want = egui::vec2(900.0, 590.0);
+        assert_eq!(fit_window_size(want, below_top_bar(screen, 32.0)), want);
+        let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 420.0));
+        assert_eq!(fit_window_size(want, below_top_bar(small, 32.0)), egui::vec2(720.0, 388.0));
+    }
+
+    /// A tall dialog (the Export dialog's Advanced page) opens below the top
+    /// bar and stays inside the window, at large and small window sizes and
+    /// UI scales (#95).
+    #[test]
+    fn dialogs_open_below_the_title_bar() {
+        for (size, zoom) in
+            [([1600.0, 950.0], 1.0), ([1600.0, 950.0], 1.5), ([720.0, 420.0], 1.0), ([1280.0, 720.0], 1.25)]
+        {
+            let (ctx, theme) = context();
+            ctx.set_zoom_factor(zoom);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]) / zoom);
+            let mut rect = None;
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    set_top_bar_bottom(ui.ctx(), crate::titlebar::HEIGHT);
+                    let rows = ((dialog_area(ui.ctx()).height() - 200.0) / 20.0).clamp(4.0, 24.0) as usize;
+                    rect = dialog_window(ui.ctx(), "Export", 300.0)
+                        .show(ui.ctx(), |ui| {
+                            for i in 0..rows {
+                                ui.label(format!("row {i}"));
+                            }
+                            dialog_footer(ui, &theme, |ui| primary_button(ui, &theme, "Export"));
+                        })
+                        .map(|r| r.response.rect);
+                });
+                out.textures_delta.clear();
+            }
+            let rect = rect.expect("window shown");
+            let area = below_top_bar(ctx.content_rect(), crate::titlebar::HEIGHT);
+            assert!(rect.top() >= area.top() - 0.5, "{size:?} x{zoom}: {rect:?} over the bar");
+            assert!(rect.bottom() <= area.bottom() + 0.5 && rect.right() <= area.right() + 0.5, "{size:?}: {rect:?}");
+        }
+    }
+
     /// A dialog window shrinks back when its content does (Advanced -> Simple).
     #[test]
     fn dialog_windows_fit_their_content() {
@@ -1147,7 +1244,7 @@ mod tests {
             let mut rect = None;
             for _ in 0..3 {
                 let mut out = ctx.run_ui(Default::default(), |ui| {
-                    rect = dialog_window("Export", 300.0)
+                    rect = dialog_window(ui.ctx(), "Export", 300.0)
                         .show(ui.ctx(), |ui| {
                             for i in 0..rows {
                                 ui.label(format!("row {i}"));

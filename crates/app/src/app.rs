@@ -604,7 +604,9 @@ impl eframe::App for EditorApp {
         } else {
             (crate::style::TOP_BAR_H, bar(panel_fill))
         };
-        egui::Panel::top("menu").exact_size(top_h).frame(top_frame).show(ui, |ui| panels::menu_bar(self, ui));
+        let top = egui::Panel::top("menu").exact_size(top_h).frame(top_frame).show(ui, |ui| panels::menu_bar(self, ui));
+        // Floating windows stay below the bar and its menus (#95).
+        crate::widgets::set_top_bar_bottom(&ctx, top.response.rect.bottom());
         egui::Panel::bottom("status")
             .exact_size(crate::style::STATUS_BAR_H)
             .frame(bar(panel_fill))

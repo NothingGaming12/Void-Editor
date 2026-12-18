@@ -194,7 +194,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let (ready, n, removed) = (d.analysis.is_some(), d.cuts.len(), silence::total(&d.cuts));
     let (what, error) = (d.what.clone(), d.error.clone());
     let mut open = true;
-    crate::widgets::dialog_window("Remove silence", 380.0)
+    crate::widgets::dialog_window(ctx, "Remove silence", 380.0)
         .default_pos(egui::pos2(ctx.content_rect().right() - 420.0, 80.0))
         .title_bar(false)
         .show(ctx, |ui| {

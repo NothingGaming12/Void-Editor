@@ -157,8 +157,8 @@ impl TimelineView {
 
         // The label, light on the body (a ramp's is drawn once, over the run),
         // elided to the room it has.
-        let text_x = rect.left().max(lanes.left())
-            + if matches!(kind, ClipKind::Audio | ClipKind::Text) { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
+        let fades = matches!(kind, ClipKind::Audio | ClipKind::Text);
+        let text_x = rect.left().max(lanes.left()) + if fades { LABEL_INSET_FADES } else { 5.0 };
         let room = rect.right().min(lanes.right()) - text_x - 4.0;
         if room > 21.0 && ramp.is_none() {
             let label = match (source, clip.stream) {
@@ -185,10 +185,24 @@ impl TimelineView {
                 (true, true) => format!("{label}  reversed · preparing"),
             };
             let label = if offline { format!("{label}  offline") } else { label };
+            // Clear of the fade handles (#96): a fade-in handle over the
+            // label's start moves the label past it, a fade-out handle over
+            // its end shortens it.
+            let font = FontId::proportional(crate::style::TEXT_MICRO);
+            let handles = if fades && rect.width() > 4.0 * FADE_HANDLE {
+                let (first, last) = ramp.unwrap_or((true, true));
+                self.fade_handles(rect.left(), rect.right(), clip.fade_in, clip.fade_out, first, last)
+            } else {
+                (None, None)
+            };
+            let letters = label.chars().count();
+            let mut galley = look::label_galley(painter, label, font.clone(), look.label, room);
+            let (text_x, room) = label_span(text_x, text_x + room, galley.size().x, handles.0, handles.1);
+            if room < galley.size().x {
+                galley = look::label_galley(painter, galley.job.text.clone(), font, look.label, room);
+            }
             // Under about four letters of room only short labels show (no "w…").
-            if room >= MIN_ELIDED_LABEL || label.chars().count() as f32 * 6.0 <= room {
-                let font = FontId::proportional(crate::style::TEXT_MICRO);
-                let galley = look::label_galley(painter, label, font, look.label, room);
+            if room > 21.0 && (room >= MIN_ELIDED_LABEL || letters as f32 * 6.0 <= room) {
                 let y = rect.top() + (LABEL_H + 1.0 - galley.size().y) / 2.0;
                 painter.galley(Pos2::new(text_x, crate::pixels::round(y, ppp)), galley, look.label);
             }
@@ -272,7 +286,7 @@ impl TimelineView {
                 clipped.add(egui::Shape::line(pts, Stroke::new(1.5, crate::theme::with_alpha(look.label, 0.85))));
             }
         }
-        let inset = if kind == ClipKind::Audio { 2.0 * FADE_HANDLE_DRAW + 3.0 } else { 5.0 };
+        let inset = if kind == ClipKind::Audio { LABEL_INSET_FADES } else { 5.0 };
         let text_x = rect.left().max(lanes.left()) + inset;
         let room = rect.right().min(lanes.right()) - text_x - 4.0;
         if room > 21.0 {
@@ -284,10 +298,152 @@ impl TimelineView {
                 format!("{} {}", r.params.preset.label(), r.params.target.label())
             });
             let font = FontId::proportional(crate::style::TEXT_MICRO);
-            let galley = look::label_galley(&clipped, format!("{name}  {what}"), font, look.label, room);
-            let y = rect.top() + (LABEL_H + 1.0 - galley.size().y) / 2.0;
-            clipped.galley(Pos2::new(text_x, crate::pixels::round(y, clipped.pixels_per_point())), galley, look.label);
+            let mut galley = look::label_galley(&clipped, format!("{name}  {what}"), font.clone(), look.label, room);
+            // Clear of the run's fade handles (on its first and last pieces; #96).
+            let handles = if matches!(kind, ClipKind::Audio | ClipKind::Text) {
+                let wide = |c: &Clip| self.x(lanes, c.end()) - self.x(lanes, c.start) > 4.0 * FADE_HANDLE;
+                let (fade_in, _) =
+                    self.fade_handles(rect.left(), rect.right(), first.fade_in, Time::ZERO, wide(first), false);
+                let (_, fade_out) =
+                    self.fade_handles(rect.left(), rect.right(), Time::ZERO, last.fade_out, false, wide(last));
+                (fade_in, fade_out)
+            } else {
+                (None, None)
+            };
+            let (text_x, room) = label_span(text_x, text_x + room, galley.size().x, handles.0, handles.1);
+            if room < galley.size().x {
+                galley = look::label_galley(&clipped, galley.job.text.clone(), font, look.label, room);
+            }
+            if room > 21.0 {
+                let y = rect.top() + (LABEL_H + 1.0 - galley.size().y) / 2.0;
+                let at = Pos2::new(text_x, crate::pixels::round(y, clipped.pixels_per_point()));
+                clipped.galley(at, galley, look.label);
+            }
         }
         painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+    }
+}
+
+/// Where a clip label starts on a clip with fades: past the fade-in handle
+/// as it sits with no fade, so the label never moves for clips without one.
+const LABEL_INSET_FADES: f32 = 2.0 * FADE_HANDLE_DRAW + 3.0;
+/// Space between a fade handle's drawn square and the label beside it (the
+/// space a label has from the resting fade-in handle).
+const LABEL_HANDLE_GAP: f32 = LABEL_INSET_FADES - FADE_HANDLE - FADE_HANDLE_DRAW / 2.0;
+
+impl TimelineView {
+    /// The centres (x) of a clip's set fade handles, for keeping its label
+    /// clear of them: `(fade in, fade out)`, each `None` without a fade (a
+    /// handle at rest already sits clear of the label) or where no handle
+    /// is drawn (`first` / `last` false: inside a speed ramp). Same
+    /// positions as drawing and hit testing use.
+    fn fade_handles(
+        &self,
+        left: f32,
+        right: f32,
+        fade_in: Time,
+        fade_out: Time,
+        first: bool,
+        last: bool,
+    ) -> (Option<f32>, Option<f32>) {
+        let w = right - left;
+        let px = |len: Time| (len.as_seconds() as f32 * self.px_per_sec).min(w).max(FADE_HANDLE);
+        (
+            (first && fade_in > Time::ZERO).then(|| left + px(fade_in)),
+            (last && fade_out > Time::ZERO).then(|| right - px(fade_out)),
+        )
+    }
+}
+
+/// A clip label's start and room, clear of its fade handles (#96).
+/// `x..end` is where the label goes with no fades and `width` its laid-out
+/// width there; `fade_in` / `fade_out` are the set handles' centres
+/// ([`TimelineView::fade_handles`]). A handle that would cover the label
+/// moves its start past the handle (fade in) or ends it before the handle
+/// (fade out); a handle clear of the text changes nothing, so a long fade
+/// leaves a short label where it was. Returns `(start, room)`.
+pub(super) fn label_span(x: f32, end: f32, width: f32, fade_in: Option<f32>, fade_out: Option<f32>) -> (f32, f32) {
+    let half = FADE_HANDLE_DRAW / 2.0;
+    let (mut x, mut end) = (x, end);
+    let covers = |h: f32, x: f32, end: f32| {
+        h + half + LABEL_HANDLE_GAP > x && h - half - LABEL_HANDLE_GAP < (x + width).min(end)
+    };
+    if let Some(h) = fade_in
+        && covers(h, x, end)
+    {
+        x = h + half + LABEL_HANDLE_GAP;
+    }
+    if let Some(h) = fade_out
+        && covers(h, x, end)
+    {
+        if h - half - LABEL_HANDLE_GAP > x {
+            end = h - half - LABEL_HANDLE_GAP;
+        } else {
+            x = x.max(h + half + LABEL_HANDLE_GAP);
+        }
+    }
+    (x, (end - x).max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: f32 = 80.0;
+
+    /// No fades: the label stays where it always was.
+    #[test]
+    fn label_without_fades_keeps_its_place() {
+        assert_eq!(label_span(113.0, 300.0, W, None, None), (113.0, 187.0));
+    }
+
+    /// The handle at rest (a fade shorter than the grab size) already sits clear.
+    #[test]
+    fn a_tiny_fade_leaves_the_label_alone() {
+        let handle = 100.0 + FADE_HANDLE;
+        assert_eq!(label_span(100.0 + LABEL_INSET_FADES, 300.0, W, Some(handle), None), (113.0, 187.0));
+    }
+
+    /// A fade-in handle over the first letters moves the label past it,
+    /// with the same gap the resting handle has (issue #96).
+    #[test]
+    fn a_fade_in_handle_over_the_label_moves_it_past_the_handle() {
+        let handle = 120.0;
+        let (x, room) = label_span(113.0, 300.0, W, Some(handle), None);
+        assert!(x >= handle + FADE_HANDLE_DRAW / 2.0 + 1.0, "{x}");
+        assert_eq!(x, handle + FADE_HANDLE_DRAW / 2.0 + LABEL_HANDLE_GAP);
+        assert_eq!(x + room, 300.0);
+        // Continuous with the resting handle: a handle at rest gives the base start.
+        let rest = 100.0 + FADE_HANDLE;
+        assert_eq!(rest + FADE_HANDLE_DRAW / 2.0 + LABEL_HANDLE_GAP, 100.0 + LABEL_INSET_FADES);
+    }
+
+    /// A long fade whose handle sits past the end of the text changes nothing.
+    #[test]
+    fn a_handle_past_the_text_leaves_the_label_alone() {
+        assert_eq!(label_span(113.0, 300.0, W, Some(113.0 + W + 10.0), None), (113.0, 187.0));
+    }
+
+    /// A fade-out handle over the end of the text ends the label before it.
+    #[test]
+    fn a_fade_out_handle_over_the_label_shortens_it() {
+        let handle = 150.0;
+        let (x, room) = label_span(113.0, 300.0, W, None, Some(handle));
+        assert_eq!(x, 113.0);
+        assert!(x + room <= handle - FADE_HANDLE_DRAW / 2.0 - 1.0, "{room}");
+    }
+
+    /// A short clip with both fades: the label goes between or beside the
+    /// handles (with too little room it is not drawn), never under one.
+    #[test]
+    fn a_short_clip_with_two_fades_never_draws_under_a_handle() {
+        let (left, right) = (100.0, 150.0);
+        for fade in [8.0, 12.0, 20.0] {
+            let (hi, ho) = (left + fade, right - fade);
+            let (x, room) = label_span(left + LABEL_INSET_FADES, right - 4.0, W, Some(hi), Some(ho));
+            let half = FADE_HANDLE_DRAW / 2.0;
+            let clear = |h: f32| x + room <= h - half || x >= h + half;
+            assert!(room == 0.0 || (clear(hi) && clear(ho)), "{fade}: {x} {room}");
+        }
     }
 }
