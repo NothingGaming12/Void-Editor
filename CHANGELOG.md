@@ -4,11 +4,14 @@ Notable changes to Void Editor.
 
 ## Unreleased
 
+## 1.0.1 (2026-12-18)
+
+Fixes since 1.0.0.
+
 - **Auto captions work when a clip's audio ends before its video.** Recordings whose sound stops a little (or a lot) before the picture used to fail with "no audio in ..." and add no captions at all. The audio that exists is now transcribed, and the captions end where the audio ends (#93).
 - **Audio track names.** Timeline clips and the Auto captions dialog now show the name a file gives an audio stream (for example `Mic`), ignore generic defaults such as `SoundHandler` or `OBS Audio Handler`, and otherwise say `Audio 2 (mono)`. When no track is named like a microphone, Auto captions suggests an unnamed mono track over a stereo mix (#94).
 - **Dialogs stay below the title bar.** The Export dialog (Advanced, with a second 9:16 version), Preferences, Keyboard shortcuts and the other windows no longer open over the File / Edit / View / Help menus. In a short window or at a large interface scale, their contents scroll instead (#95).
 - **Fade handles no longer hide clip names.** A clip's label now starts after its fade-in handle and ends before its fade-out handle, so the first letters stay readable on audio and text clips with fades (#96).
-
 - **Export dialog close button in the corner.** The Export dialog's close button sat well inside the dialog with an empty strip to its right, and the form stopped short of the edge. The form now fits the dialog (which is a little narrower), so the button sits in the top right corner on the Simple and Advanced pages. The Report a bug window had the same, smaller, gap.
 - **Even letter spacing.** Text across the interface no longer has letters that sit closer to one neighbour than the other (most visible at 125 % and 150 % display scaling). Text sizes and layouts are unchanged, and exported captions are not affected.
 
