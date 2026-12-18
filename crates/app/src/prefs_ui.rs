@@ -2119,6 +2119,16 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
         (true, crate::discord::State::Shown) => "Shown on your Discord profile now.",
     };
     ui.label(RichText::new(format!("Status: {state}")).size(crate::style::TEXT_SMALL).color(r.text_hint));
+    crate::widgets::section(ui, theme, "Statistics (stay on this computer)");
+    text(
+        ui,
+        "Preferences > Statistics counts how long the editor is open, edits and exports: counts, times and dates \
+         only, never names, paths or content. They are kept in a file on this computer, never sent and never put \
+         in bug reports. Switch them off, export them or reset them on that page.",
+    );
+    if crate::widgets::button(ui, "Open Statistics").clicked() {
+        app.windows.prefs.section = Section::Statistics;
+    }
     crate::widgets::section(ui, theme, "The update check (the one automatic request)");
     text(
         ui,

@@ -18,7 +18,7 @@ Void Editor is at **1.0.1** (2026-12-18), a bug-fix release after the first stab
 | Export | Simple and Advanced dialog, background render queue, a second 9:16 / 16:9 version in one click, fit under a size limit, frame to PNG; always from the originals, decode-checked before it is accepted ([Export](export.md)) |
 | Projects | `.void` project files, autosave, crash recovery, relinking of moved media ([Projects](projects.md)) |
 | Interface | Preferences window, welcome tour, custom title bar with the menus in it (or the system's, for tiling window managers: Preferences > Appearance > Title bar), light on animation with a Reduce animations switch |
-| Privacy | Nothing is sent except the daily update check, which you can turn off; bug and crash reports are built on your computer and never sent by the program ([Privacy](privacy.md)) |
+| Privacy | The daily update check is the only automatic network request, and you can turn it off; Discord presence (a local connection, on by default) shows only that Void Editor is open and for how long; local statistics never leave your computer; bug and crash reports are built on your computer and never sent by the program ([Privacy](privacy.md)) |
 | Packages | AppImage (portable, glibc 2.28 and newer), AUR packaging for `void-editor` and `void-editor-git` (in the repository, not on the AUR yet), Windows installer (per user, no administrator rights, `.void` files open with a double click) and portable zip |
 
 ## Not yet

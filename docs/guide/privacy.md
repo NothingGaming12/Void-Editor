@@ -1,14 +1,18 @@
 # Privacy
 
-Void Editor collects nothing about you. There is no analytics, no telemetry, no account, and no embedded webhook, token or key. Your projects, footage, file names and settings are never uploaded.
+Void Editor sends nothing about you anywhere. There is no analytics, no telemetry, no account, and no embedded webhook, token or key. Your projects, footage, file names and settings are never uploaded.
 
 **The one automatic network request** is the update check, on by default:
 
 - At most once a day, in the background, it makes **one HTTPS GET** to `https://api.github.com/repos/NothingGaming12/Void-Editor/releases/latest` (done with the system `curl`) and compares the release tag with the running version. A pre-release version (such as `1.0.0-rc.1`) asks `https://api.github.com/repos/NothingGaming12/Void-Editor/releases?per_page=10` instead, so it also hears of the next pre-release. A stable version is never offered a pre-release.
 - It sends **no id and no system information**. The `User-Agent` is `void-editor/<version>`, which GitHub requires. Like any web request, it shows your **IP address to GitHub**.
-- It **never downloads or installs anything**. If a newer release exists, the status bar shows a small notice with the version; clicking it opens the release page in your browser.
+- It **never downloads or installs anything**. If a newer release exists, the status bar shows a small notice with the version, and a small pop-up appears once per new version with **Open release page** (opens it in your browser), **Later** (asks again at the next start) and **Skip this version** (stays quiet until a newer one). The pop-up never opens during an export, a render, a caption job or another dialog, and makes no request of its own.
 - Being offline, a repository with no releases (404), rate limits and timeouts are ignored silently.
 - **Turn it off** in Preferences > Privacy ("Check for updates"), on the last screen of the welcome tour, or with `update_check = false` in `settings.toml`. Preferences > Privacy also has **Check now** and shows when it last ran.
+
+**Discord shows that Void Editor is open (a local connection, on by default).** If the Discord desktop app is running on the same computer, Void Editor talks to it through Discord's local connection (a named pipe on Windows, a socket file on Linux), never over the network. It shows "Playing Void Editor", "Editing a video" and how long the editor has been open; nothing else, never a project, file, clip or export name. Discord then shows that on your profile. If Discord is not running nothing happens (the editor quietly tries again about once a minute). Turn it off in **Preferences > Privacy** ("Show Void Editor on my Discord profile"), which clears it at once; on a new install the welcome tour asks, and an existing install shows a one-time notice.
+
+**Local statistics stay on this computer.** **Preferences > Statistics** counts time open, active editing time, edits, exports, captions and imports: counts, times and dates only, never names, paths or content. They are kept in `statistics.toml` in the data folder (`~/.local/share/void-editor/`, `%APPDATA%\void-editor` on Windows), never sent and never included in bug or crash reports. Switch them off ("Track statistics on this computer"), export them as JSON or reset them on that page.
 
 **Bug reports are built locally and never sent by the program.** Help > Report a bug shows the exact text (version, commit, OS and kernel, GPU and driver, detected hardware backends, the last log lines, and your own words) in an editable box. Edit or delete anything, then choose **Open GitHub issue** (a prefilled new-issue page in your browser; you submit it there; a long log is shortened to fit the link and the note says so) or **Copy report**. Your home folder and user name are replaced by `~` and `<user>` by default.
 

@@ -15,7 +15,7 @@ A fast, native video editor written in Rust, built for smooth scrubbing and play
 - Offline auto captions (whisper.cpp), silence removal, sound-effects browser and text to speech
 - Background export queue, 16:9 and 9:16 in one click, and fit-under-a-size-limit export
 - Autosave, crash recovery and relinking of moved media
-- No telemetry and no account ([privacy](docs/guide/privacy.md))
+- No telemetry and no account: the daily update check is the only automatic network request; Discord presence and statistics stay local and can be turned off ([privacy](docs/guide/privacy.md))
 
 ## Install
 

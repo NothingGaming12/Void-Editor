@@ -77,7 +77,9 @@ pub fn edit_events(label: &str, clips: (usize, usize)) -> Vec<Event> {
     let removed = clips.0.saturating_sub(clips.1) as u32;
     match label {
         "Split" => vec![Event::Split],
-        "Place clip" | "Append clip" | "Add sound" | "Text to speech" if added > 0 => vec![Event::ClipsAdded(added)],
+        "Place clip" | "Append clip" | "Add sound" | "Text to speech" | "Paste" | "Duplicate" if added > 0 => {
+            vec![Event::ClipsAdded(added)]
+        }
         "Delete" | "Ripple delete" | "Remove media" | "Delete track" if removed > 0 => {
             vec![Event::ClipsDeleted(removed)]
         }
