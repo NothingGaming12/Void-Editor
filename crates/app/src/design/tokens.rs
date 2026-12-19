@@ -88,6 +88,8 @@ pub mod text {
     pub const TITLE: f32 = 14.0;
     pub const HEADING: f32 = 16.0;
     pub const DISPLAY: f32 = 20.0;
+    /// One big number: the export progress percentage.
+    pub const FIGURE: f32 = 30.0;
 }
 
 /// Effects quality (`effects_quality` in settings.toml): how much depth
@@ -188,6 +190,41 @@ impl Elevation {
             Quality::Medium => Some(ShadowSpec { alpha: full.alpha * 0.75, ..full }),
             Quality::High => Some(full),
         }
+    }
+}
+
+/// One layer of an accent glow: a blurred rounded rectangle the size of
+/// the surface grown by `spread`, with a `blur` px penumbra, filled with the
+/// accent at `alpha`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GlowLayer {
+    pub blur: f32,
+    pub spread: f32,
+    pub alpha: f32,
+}
+
+/// Most layers [`glow`] returns.
+pub const GLOW_LAYERS: usize = 3;
+
+/// The soft accent glow behind the Export dialog (the one exception to "no
+/// glows", design-system.md section 7): wide and faint outside, a little
+/// brighter close to the edge. Medium uses 0.75 of the alpha like shadows;
+/// Low draws none.
+pub fn glow(q: Quality) -> &'static [GlowLayer] {
+    const HIGH: [GlowLayer; GLOW_LAYERS] = [
+        GlowLayer { blur: 72.0, spread: 10.0, alpha: 0.10 },
+        GlowLayer { blur: 36.0, spread: 4.0, alpha: 0.14 },
+        GlowLayer { blur: 14.0, spread: 0.0, alpha: 0.18 },
+    ];
+    const MEDIUM: [GlowLayer; GLOW_LAYERS] = [
+        GlowLayer { blur: 72.0, spread: 10.0, alpha: 0.10 * 0.75 },
+        GlowLayer { blur: 36.0, spread: 4.0, alpha: 0.14 * 0.75 },
+        GlowLayer { blur: 14.0, spread: 0.0, alpha: 0.18 * 0.75 },
+    ];
+    match q {
+        Quality::Low => &[],
+        Quality::Medium => &MEDIUM,
+        Quality::High => &HIGH,
     }
 }
 

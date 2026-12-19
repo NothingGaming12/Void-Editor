@@ -54,6 +54,7 @@ pub const TEXT_BODY: f32 = tokens::text::BODY;
 pub const TEXT_TITLE: f32 = tokens::text::TITLE;
 pub const TEXT_HEADING: f32 = tokens::text::HEADING;
 pub const TEXT_DISPLAY: f32 = tokens::text::DISPLAY;
+pub const TEXT_FIGURE: f32 = tokens::text::FIGURE;
 
 /// The hinting target of the bundled faces: "normal" smooth hinting that may
 /// grid-fit horizontally. In practice it renders exactly like egui's default

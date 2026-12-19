@@ -1,9 +1,12 @@
 //! The export dialog and export progress.
 //!
-//! Two layouts over one set of settings: **Simple** (quality named by file
-//! size, no numbers) and **Advanced** (codec, rate mode, bitrate, container,
-//! audio codec). Output size and frame rate are plain dropdowns, with "Match
-//! project" as the default. The same dialog exports a video or only its mixed
+//! **Basic** rows (Video or Audio only, quality, file name, folder) and a
+//! collapsed **Advanced** section with everything else (encoding by quality
+//! or a custom codec and bitrate, container, size, frame rate, size limit,
+//! audio, encoder, framing, second version, range, chapters). Output size
+//! and frame rate are plain dropdowns, with "Match project" as the default.
+//! The dialog opens centred over a soft accent glow; while it exports it
+//! shows a percentage, a bar and the time left (`crate::export_progress`). The same dialog exports a video or only its mixed
 //! audio. [`ExportDialog::settings`] turns the form into the engine's
 //! [`ExportSettings`]; everything else here is layout.
 
@@ -119,6 +122,15 @@ pub struct ExportDialog {
     /// Waiting for "replace existing file?" confirmation, and for what.
     confirm_replace: Option<Start>,
     pub job: Option<ExportJob>,
+    /// The Advanced section is open. Not saved: it starts collapsed every
+    /// time the dialog opens (reset when it closes).
+    pub(crate) advanced_open: bool,
+    /// Kept in the middle of the editor window: set each time the dialog
+    /// opens, cleared once the user moves it by its title row.
+    centered: bool,
+    /// What the progress view shows for the running job (monotonic
+    /// percentage, smoothed time left).
+    pub view: crate::export_progress::ProgressView,
 }
 
 /// What a confirmed export does.
@@ -189,6 +201,9 @@ impl Default for ExportDialog {
             fit_custom_mb: 10.0,
             confirm_replace: None,
             job: None,
+            advanced_open: false,
+            centered: true,
+            view: Default::default(),
         }
     }
 }
@@ -556,40 +571,65 @@ fn fmt_len(seconds: f64) -> String {
     }
 }
 
-/// One-line progress for the transport bar while the dialog is closed.
-pub fn status_line(export: &crate::state::Exports) -> Option<String> {
+/// One-line progress for the transport bar while the dialog is closed:
+/// "Exporting 42% · About 3 min left" (never frame counts).
+pub fn status_line(export: &crate::state::Exports, now: f64) -> Option<String> {
     let job = export.dialog.job.as_ref()?;
     let p = job.progress.lock();
     match &p.phase {
         Phase::Done | Phase::Cancelled | Phase::Failed(_) => None,
-        _ => Some(format!(
-            "Exporting {:.0}%{}",
-            p.fraction() * 100.0,
-            p.eta().map(|e| format!(" · {}", fmt_eta(e))).unwrap_or_default()
+        phase => Some(format!(
+            "Exporting {}% · {}",
+            export.dialog.view.percent(),
+            remaining_label(phase, &export.dialog.view, now)
         )),
     }
 }
 
-fn fmt_eta(d: std::time::Duration) -> String {
-    let s = d.as_secs();
-    if s >= 3600 {
-        format!("{}:{:02}:{:02} left", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02} left", s / 60, s % 60)
+/// The line under the progress bar: "Preparing…" before the export has
+/// started its audio or video, then "Calculating…", the time left, and
+/// "Finishing…" at 100%.
+fn remaining_label(phase: &Phase, view: &crate::export_progress::ProgressView, now: f64) -> String {
+    match phase {
+        Phase::Preparing => "Preparing…".to_string(),
+        _ => view.remaining(now).label(),
     }
 }
 
-/// Height of the export form: the tallest page (Advanced, 523 points at the
-/// default text sizes). A second version's extra rows scroll inside it.
-const FORM_H: f32 = 528.0;
+/// Feed the running job's progress to [`ExportDialog::view`]; called every
+/// frame (open or closed dialog: the transport bar shows it too).
+pub fn track(export: &mut crate::state::Exports, now: f64) {
+    let d = &mut export.dialog;
+    let Some(job) = &d.job else { return };
+    let p = job.progress.lock();
+    if !matches!(p.phase, Phase::Cancelled | Phase::Failed(_)) {
+        d.view.update(now, crate::export_progress::overall_fraction(&p));
+    }
+}
+
+/// Largest height of the export form (Basic and an open Advanced section
+/// with a second version scroll inside it).
+const FORM_H: f32 = 600.0;
 
 /// The export form's height in a dialog area (below the title bar) `avail`
-/// points tall: [`FORM_H`], less in a short window so the whole dialog
-/// (title, switches, summary and buttons, about 200 points, plus a margin)
-/// fits under the title bar; its rows scroll. Never under 160 points.
+/// points tall: at most [`FORM_H`], less in a short window so the whole dialog
+/// (title, summary and buttons, about 200 points, plus a margin) fits under
+/// the title bar; its rows scroll. Never under 160 points.
 fn form_height(avail: f32) -> f32 {
     FORM_H.min((avail - 290.0).max(160.0))
 }
+
+/// Width of the Export dialog in a roomy window.
+const DIALOG_W: f32 = 580.0;
+
+/// Width of the dialog in a dialog area `avail` points wide: [`DIALOG_W`],
+/// narrower in a small window so it never hangs off the side, never under 360.
+fn dialog_width(avail: f32) -> f32 {
+    DIALOG_W.min(avail - 2.0 * crate::style::S16).max(360.0)
+}
+
+/// Width of the label column, the same in Basic and Advanced so their rows line up.
+const LABEL_W: f32 = 108.0;
 
 /// Width of `text` laid out on one line in the button style.
 fn text_width(ui: &egui::Ui, text: egui::WidgetText) -> f32 {
@@ -609,7 +649,44 @@ fn field_width(ui: &egui::Ui, beside: f32) -> f32 {
     (ui.available_width() - beside - ui.spacing().item_spacing.x).max(120.0)
 }
 
+/// The Export window's id, given to the window explicitly so its glow is
+/// painted into the very same layer (a separate layer would draw over it).
+fn window_id() -> egui::Id {
+    egui::Id::unique("export-dialog")
+}
+
+/// The Export window's layer.
+fn window_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Middle, window_id())
+}
+
+/// What the collapsed Advanced section is set to, in a few words, so
+/// nothing that applies is invisible: "H.264 · whole timeline · size limit".
+fn advanced_summary(d: &ExportDialog, has_marks: bool) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if d.audio_only {
+        if !d.simple && !d.audio_format.lossless() {
+            parts.push("custom bitrate");
+        }
+    } else {
+        parts.push(if d.simple { "H.264" } else { d.codec.label() });
+        if !d.simple {
+            parts.push("custom bitrate");
+        }
+        if d.fit_size {
+            parts.push("size limit");
+        }
+        if d.dual {
+            parts.push("second version");
+        }
+    }
+    parts.push(if d.use_marks && has_marks { "in to out" } else { "whole timeline" });
+    parts.join(" · ")
+}
+
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
+    let now = ctx.input(|i| i.time);
+    track(&mut app.export, now);
     if !app.export.dialog.open {
         return;
     }
@@ -622,48 +699,73 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let default_name = if app.session.path.is_some() { app.session.name() } else { "export".to_string() };
     let mut start_now: Option<Start> = None;
     let theme = app.theme.clone();
-    crate::widgets::dialog_window(ctx, "Export", 460.0).title_bar(false).show(ctx, |ui| {
+
+    // Centred in the editor window each time it opens, and kept there while
+    // it grows or shrinks (Advanced) until the user moves it by its title.
+    let layer = window_layer();
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        app.export.dialog.centered = true;
+    }
+    if crate::widgets::title_dragged(ctx, layer) {
+        app.export.dialog.centered = false;
+    }
+    let area = crate::widgets::dialog_area(ctx);
+    let mut window =
+        crate::widgets::dialog_window(ctx, "Export", dialog_width(area.width())).id(window_id()).title_bar(false);
+    if app.export.dialog.centered {
+        window = window.pivot(egui::Align2::CENTER_CENTER).current_pos(area.center());
+    }
+    let glow = crate::widgets::Glow::reserve(ctx, layer);
+    let mut opacity = 1.0;
+
+    let shown = window.show(ctx, |ui| {
+        opacity = ui.opacity();
         crate::widgets::window_title(ui, "Export", &mut open);
         let d = &mut app.export.dialog;
         let dialogs = &app.dialogs;
         let busy = d.busy();
         crate::widgets::dialog_spacing(ui);
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal(|ui| {
-                let was_simple = d.simple;
-                crate::widgets::segmented(ui, &theme, &mut d.simple, &[(true, "Simple"), (false, "Advanced")]);
-                if was_simple && !d.simple && d.bitrate.is_none() {
-                    // Advanced starts from what Simple was about to use.
-                    d.bitrate = Some((d.mbps(&d.output(&project)) * 4.0).round() / 4.0);
-                }
-            });
-            ui.add_space(4.0);
-            // One height for Simple, Advanced and Audio only (the tallest,
-            // Advanced with a second version), so switching never resizes
-            // the dialog; a taller form scrolls inside it.
+        ui.spacing_mut().item_spacing.y = crate::style::S8;
+        ui.add_space(crate::style::S8);
+        let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
+        if busy {
+            progress_view(ui, &theme, d, now);
+        } else {
+            // One scroll area for both sections, at most `form_height` tall
+            // (less in a short window); it shrinks to fit the Basic rows.
             let form_h = form_height(crate::widgets::dialog_area(ui.ctx()).height());
             let scroll = egui::ScrollArea::vertical()
                 .id_salt("export-form-scroll")
-                .auto_shrink([false, false])
-                .max_height(form_h)
-                .min_scrolled_height(form_h);
+                .auto_shrink([false, true])
+                .max_height(form_h);
             scroll.show(ui, |ui| {
-                egui::Grid::new("export-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
-
-                    label(ui, "Folder");
+                let grid = |id: &str| egui::Grid::new(id).num_columns(2).spacing([16.0, 10.0]).min_col_width(LABEL_W);
+                grid("export-basic").show(ui, |ui| {
+                    label(ui, "Export");
                     ui.horizontal(|ui| {
-                        let browse = text_width(ui, "Browse…".into()) + 2.0 * ui.spacing().button_padding.x;
-                        let w = field_width(ui, browse);
-                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(w));
-                        if crate::widgets::button(ui, "Browse…").clicked() {
-                            let current = PathBuf::from(d.folder.trim());
-                            dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
-                                crate::file_dialog::pick_folder("Export to", Some(&current)).into_iter().collect()
-                            });
-                        }
+                        crate::widgets::segmented(
+                            ui,
+                            &theme,
+                            &mut d.audio_only,
+                            &[(false, "Video"), (true, "Audio only")],
+                        );
                     });
                     ui.end_row();
+                    // Video and Audio only: the rows below the switch
+                    // cross-fade in.
+                    let fade = crate::design::motion::fade_on_change(
+                        ui.ctx(),
+                        egui::Id::unique("export-page"),
+                        d.audio_only as u64,
+                    );
+                    if fade < 1.0 {
+                        ui.multiply_opacity(fade);
+                    }
+                    if d.audio_only {
+                        audio_basic_rows(d, ui, &r);
+                    } else {
+                        quality_row(d, ui, &r, &project);
+                    }
 
                     label(ui, "File name");
                     ui.horizontal(|ui| {
@@ -683,71 +785,46 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     });
                     ui.end_row();
 
-                    label(ui, "Export");
+                    label(ui, "Folder");
                     ui.horizontal(|ui| {
-                        crate::widgets::segmented(
-                            ui,
-                            &theme,
-                            &mut d.audio_only,
-                            &[(false, "Video"), (true, "Audio only")],
-                        );
-                    });
-                    ui.end_row();
-                    // Simple, Advanced and Audio only: the rows below the
-                    // switch cross-fade in (the dialog keeps its size).
-                    let page = d.simple as u64 | (d.audio_only as u64) << 1;
-                    let fade = crate::design::motion::fade_on_change(ui.ctx(), egui::Id::unique("export-page"), page);
-                    if fade < 1.0 {
-                        ui.multiply_opacity(fade);
-                    }
-
-                    if d.audio_only {
-                        audio_only_rows(d, ui, &r);
-                    } else {
-                        video_rows(d, ui, &theme, &project);
-                    }
-
-                    label(ui, "Range");
-                    let has_marks = marks.is_some();
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(has_marks, |ui| {
-                                ui.radio(d.use_marks && has_marks, "In to out").clicked().then(|| d.use_marks = true)
-                            })
-                            .response
-                            .on_disabled_hover_text(
-                                "Set in and out marks on the timeline (I and O) to export just that part.",
-                            );
-                            if ui.radio(!(d.use_marks && has_marks), "Whole timeline").clicked() {
-                                d.use_marks = false;
-                            }
-                        });
-                        if !has_marks {
-                            ui.label(
-                                RichText::new("No in/out marks set. Press I and O on the timeline to export a range.")
-                                    .size(crate::style::TEXT_SMALL)
-                                    .color(r.text_disabled),
-                            );
+                        let browse = text_width(ui, "Browse…".into()) + 2.0 * ui.spacing().button_padding.x;
+                        let w = field_width(ui, browse);
+                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(w));
+                        if crate::widgets::button(ui, "Browse…").clicked() {
+                            let current = PathBuf::from(d.folder.trim());
+                            dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
+                                crate::file_dialog::pick_folder("Export to", Some(&current)).into_iter().collect()
+                            });
                         }
                     });
                     ui.end_row();
-
-                    if !project.markers.is_empty() {
-                        label(ui, "Chapters");
-                        crate::widgets::checkbox(
-                            ui,
-                            &mut d.chapters,
-                            "Also write the markers as YouTube chapters (.txt)",
-                        )
-                        .on_hover_text(
-                            "A text file next to the export, named like it, with one `0:00 Name` line per marker.",
-                        );
-                        ui.end_row();
-                    }
                 });
+
+                ui.add_space(crate::style::S4);
+                let summary = advanced_summary(d, marks.is_some());
+                if crate::widgets::disclosure(ui, &theme, "Advanced", &summary, &mut d.advanced_open).changed()
+                    && d.advanced_open
+                {
+                    ui.scroll_to_cursor(Some(egui::Align::Min));
+                }
+                if d.advanced_open {
+                    ui.add_space(crate::style::S4);
+                    grid("export-advanced").show(ui, |ui| {
+                        mode_row(d, ui, &theme, &project);
+                        if d.audio_only {
+                            audio_advanced_rows(d, ui, &r);
+                        } else {
+                            video_rows(d, ui, &theme, &project);
+                        }
+                        range_rows(d, ui, &r, &project, marks.is_some());
+                    });
+                }
             });
-        });
-        ui.separator();
+        }
+        if !busy {
+            ui.add_space(crate::style::S4);
+            ui.separator();
+        }
 
         let (bytes, seconds) = d.estimate(&project, marks);
         let detail = if d.audio_only {
@@ -756,16 +833,21 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             let p = d.output(&project);
             format!(" · {}×{} @ {} fps", p.width, p.height, p.rate_label())
         };
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("About {}", fmt_size(bytes)))
-                    .font(crate::style::semibold(crate::style::TEXT_BODY))
-                    .color(r.text),
+        let summary = (!busy).then(|| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("About {}", fmt_size(bytes)))
+                        .font(crate::style::semibold(crate::style::TEXT_BODY))
+                        .color(r.text),
+                );
+                ui.label(RichText::new(format!("· {}{detail}", fmt_len(seconds))).color(r.text_hint));
+            })
+        });
+        if let Some(summary) = summary {
+            summary.response.on_hover_text(
+                "Estimated from the bitrate and the length. Variable bitrate often comes out a little smaller.",
             );
-            ui.label(RichText::new(format!("· {}{detail}", fmt_len(seconds))).color(r.text_hint));
-        })
-        .response
-        .on_hover_text("Estimated from the bitrate and the length. Variable bitrate often comes out a little smaller.");
+        }
         let plans = if d.audio_only { vec![] } else { d.fit_plans(&project, marks) };
         let fit_blocked = plans.iter().any(|p| p.is_err());
         if !d.busy() {
@@ -779,10 +861,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ui.label(RichText::new(format!("{prefix}{text}")).size(crate::style::TEXT_SMALL).color(colour));
             }
         }
-        ui.add_space(4.0);
 
         if let Some(job) = &d.job {
-            let p = job.progress.lock().clone();
+            let p = job.progress.lock();
             match &p.phase {
                 Phase::Done => {
                     ui.label(
@@ -799,30 +880,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                             .selectable(true),
                     );
                 }
-                phase => {
-                    let text = match phase {
-                        Phase::Preparing => match p.reversing {
-                            Some(f) => format!("Rendering reversed clips… {:.0}%", f * 100.0),
-                            None => "Preparing…".to_string(),
-                        },
-                        Phase::Audio => "Mixing audio…".to_string(),
-                        Phase::Finishing => "Finishing file…".to_string(),
-                        _ => format!(
-                            "{}/{} frames · {:.0} fps{} · {}",
-                            p.frames_done,
-                            p.frames_total,
-                            p.fps(),
-                            p.eta().map(|e| format!(" · {}", fmt_eta(e))).unwrap_or_default(),
-                            p.encoder
-                        ),
-                    };
-                    ui.add(crate::widgets::progress_bar(ui, &theme, p.fraction()).show_percentage());
-                    ui.label(RichText::new(text).size(crate::style::TEXT_SMALL).color(r.text_hint));
-                    if let Some(fit) = &p.fit {
-                        ui.label(RichText::new(fit).size(crate::style::TEXT_SMALL).color(r.text_hint));
-                    }
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                }
+                _ => {}
             }
         }
 
@@ -894,6 +952,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             }
         });
     });
+    if let Some(shown) = &shown {
+        let corner = ctx.global_style().visuals.window_corner_radius;
+        glow.paint(ctx, shown.response.rect, corner, r.accent, opacity);
+    }
     if std::mem::take(&mut app.export.dialog.report_bug) {
         app.opener.open_url(void_media::backend::BUG_REPORT_URL);
     }
@@ -916,23 +978,127 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     }
     if !open {
         app.export.dialog.open = false; // export keeps running; progress shows in the transport bar
+        app.export.dialog.advanced_open = false; // collapsed again next time
         app.remember_export_settings();
     }
 }
 
-/// Rows of the form for a video export.
-fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &void_core::Project) {
+/// The running export: a big percentage, a smooth bar and the time left
+/// under it (no frame counts), the file it writes above, and the size-limit
+/// note when one applies.
+fn progress_view(ui: &mut egui::Ui, theme: &crate::theme::Theme, d: &ExportDialog, now: f64) {
     let r = &theme.roles;
-    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
+    let Some(job) = &d.job else { return };
+    let (phase, fit) = {
+        let p = job.progress.lock();
+        (p.phase.clone(), p.fit.clone())
+    };
+    let name = job.settings.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    ui.add_space(crate::style::S8);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(format!("Exporting {name}")).color(r.text_hint));
+        ui.add_space(crate::style::S4);
+        ui.label(
+            RichText::new(format!("{}%", d.view.percent()))
+                .font(crate::style::semibold(crate::style::TEXT_FIGURE))
+                .color(r.text),
+        );
+        ui.add_space(crate::style::S6);
+        ui.add(
+            crate::widgets::progress_bar(ui, theme, d.view.fraction())
+                .desired_height(crate::style::S8)
+                .corner_radius(crate::design::tokens::radius::corners(crate::design::tokens::radius::MD)),
+        );
+        ui.add_space(crate::style::S6);
+        ui.label(RichText::new(remaining_label(&phase, &d.view, now)).color(r.text_secondary));
+        if let Some(fit) = fit {
+            ui.label(RichText::new(fit).size(crate::style::TEXT_SMALL).color(r.text_hint));
+        }
+    });
+    ui.add_space(crate::style::S12);
+    // The time left counts down between engine updates.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+}
+
+/// Quality of a video export: the dropdown, or with a custom bitrate (set in
+/// Advanced) what it is.
+fn quality_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles, project: &void_core::Project) {
+    ui.label(RichText::new("Quality").color(r.text_hint));
     if d.simple {
-        label(ui, "Quality");
-        crate::widgets::combo("quality").selected_text(d.quality.label()).width(200.0).show_ui(ui, |ui| {
+        crate::widgets::combo("quality").selected_text(d.quality.label()).width(240.0).show_ui(ui, |ui| {
             for q in Quality::ALL {
                 ui.selectable_value(&mut d.quality, q, q.label()).on_hover_text(q.hint());
             }
         });
-        ui.end_row();
     } else {
+        let mbps = d.mbps(&d.output(project));
+        ui.label(RichText::new(format!("Custom: {mbps:.2} Mbit/s {} (Advanced)", d.codec.label())).color(r.text))
+            .on_hover_text("Set under Advanced. Choose By quality there to pick a quality instead.");
+    }
+    ui.end_row();
+}
+
+/// "Encoding: By quality / Custom bitrate" (Advanced): whether the bitrate
+/// comes from the quality choice (and H.264) or from the codec and bitrate rows.
+fn mode_row(d: &mut ExportDialog, ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &void_core::Project) {
+    if d.audio_only && d.audio_format.lossless() {
+        return;
+    }
+    ui.label(RichText::new("Encoding").color(theme.roles.text_hint));
+    ui.horizontal(|ui| {
+        let was_simple = d.simple;
+        crate::widgets::segmented(ui, theme, &mut d.simple, &[(true, "By quality"), (false, "Custom bitrate")]);
+        if was_simple && !d.simple && d.bitrate.is_none() {
+            // The custom bitrate starts from what the quality was about to use.
+            d.bitrate = Some((d.mbps(&d.output(project)) * 4.0).round() / 4.0);
+        }
+    });
+    ui.end_row();
+}
+
+/// Range and chapters (Advanced, video and audio).
+fn range_rows(
+    d: &mut ExportDialog,
+    ui: &mut egui::Ui,
+    r: &crate::theme::Roles,
+    project: &void_core::Project,
+    has_marks: bool,
+) {
+    ui.label(RichText::new("Range").color(r.text_hint));
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(has_marks, |ui| {
+                ui.radio(d.use_marks && has_marks, "In to out").clicked().then(|| d.use_marks = true)
+            })
+            .response
+            .on_disabled_hover_text("Set in and out marks on the timeline (I and O) to export just that part.");
+            if ui.radio(!(d.use_marks && has_marks), "Whole timeline").clicked() {
+                d.use_marks = false;
+            }
+        });
+        if !has_marks {
+            ui.label(
+                RichText::new("No in/out marks set. Press I and O on the timeline to export a range.")
+                    .size(crate::style::TEXT_SMALL)
+                    .color(r.text_disabled),
+            );
+        }
+    });
+    ui.end_row();
+
+    if !project.markers.is_empty() {
+        ui.label(RichText::new("Chapters").color(r.text_hint));
+        crate::widgets::checkbox(ui, &mut d.chapters, "Also write the markers as YouTube chapters (.txt)")
+            .on_hover_text("A text file next to the export, named like it, with one `0:00 Name` line per marker.");
+        ui.end_row();
+    }
+}
+
+/// The Advanced rows of a video export (Quality is in Basic).
+fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &void_core::Project) {
+    let r = &theme.roles;
+    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
+    if !d.simple {
         label(ui, "Container");
         crate::widgets::combo("container").selected_text(d.container.label()).show_ui(ui, |ui| {
             for c in Container::ALL {
@@ -1321,8 +1487,9 @@ fn audio_bitrate(d: &mut ExportDialog, ui: &mut egui::Ui, format: AudioFormat) {
     }
 }
 
-/// Rows of the form for an audio-only export.
-fn audio_only_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles) {
+/// The Basic rows of an audio-only export: the format and, unless it is
+/// lossless or the bitrate is custom (Advanced), the quality.
+fn audio_basic_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles) {
     let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(r.text_hint));
     let named = |f: AudioFormat| match f {
         AudioFormat::Mp3 => "MP3 (small, plays anywhere)",
@@ -1345,17 +1512,28 @@ fn audio_only_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Ro
     if d.audio_format.lossless() {
         return;
     }
+    label(ui, "Quality");
     if d.simple {
-        label(ui, "Quality");
-        crate::widgets::combo("quality").selected_text(d.quality.label()).width(200.0).show_ui(ui, |ui| {
+        crate::widgets::combo("quality").selected_text(d.quality.label()).width(240.0).show_ui(ui, |ui| {
             for q in Quality::ALL {
                 ui.selectable_value(&mut d.quality, q, q.label());
             }
         });
     } else {
-        label(ui, "Bitrate");
-        ui.horizontal(|ui| audio_bitrate(d, ui, d.audio_format));
+        let kbps = d.audio_kbps.unwrap_or_else(|| d.audio_format.default_kbps(1));
+        ui.label(RichText::new(format!("Custom: {kbps} kbit/s (Advanced)")).color(r.text))
+            .on_hover_text("Set under Advanced. Choose By quality there to pick a quality instead.");
     }
+    ui.end_row();
+}
+
+/// The Advanced rows of an audio-only export: the custom bitrate.
+fn audio_advanced_rows(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles) {
+    if d.simple || d.audio_format.lossless() {
+        return;
+    }
+    ui.label(RichText::new("Bitrate").color(r.text_hint));
+    ui.horizontal(|ui| audio_bitrate(d, ui, d.audio_format));
     ui.end_row();
 }
 
@@ -1450,6 +1628,7 @@ fn start(
         settings.chapters = Some(chapters_text(&project, marks.filter(|_| d.use_marks)));
     }
     let ctx = ctx.clone();
+    d.view = Default::default();
     d.job = Some(export::start_export(project, settings, move || ctx.request_repaint()));
 }
 

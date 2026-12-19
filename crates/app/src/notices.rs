@@ -25,8 +25,9 @@ pub struct Notices {
 /// How long the editor must stay idle before the update pop-up opens.
 pub const IDLE_FOR: Duration = Duration::from_secs(2);
 
-/// The update pop-up: shown once per run for a newer release, until that
-/// version is skipped.
+/// The update pop-up: shown at every start (once per run) while a newer
+/// release is known, until that version is skipped. "Later" closes it for
+/// this run only; "Open release page" leaves it open.
 #[derive(Default)]
 pub struct UpdatePopup {
     /// The release shown in the open pop-up.
@@ -83,9 +84,14 @@ impl UpdatePopup {
         self.shown.as_deref()
     }
 
-    /// Close the pop-up after `choice`; returns the tag to remember as
-    /// skipped (settings.toml) for [`UpdateChoice::Skip`].
+    /// Act on `choice`: [`UpdateChoice::Later`] and [`UpdateChoice::Skip`]
+    /// close the pop-up (Later until the next start); [`UpdateChoice::Open`]
+    /// leaves it open (opening the page is not a dismissal). Returns the tag
+    /// to remember as skipped (settings.toml) for Skip.
     pub fn close(&mut self, choice: UpdateChoice) -> Option<String> {
+        if choice == UpdateChoice::Open {
+            return None;
+        }
         let release = self.open.take()?;
         (choice == UpdateChoice::Skip).then_some(release.tag)
     }
@@ -227,6 +233,7 @@ fn update(app: &mut EditorApp, ctx: &egui::Context) {
         (None, true) => return,
     };
     if choice == UpdateChoice::Open {
+        // The pop-up stays: only Later (or its close button) and Skip close it.
         app.opener.open_url(&release.url);
     }
     if let Some(tag) = app.windows.notices.update.close(choice) {
@@ -276,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn the_update_popup_shows_once_per_version_and_skip_is_remembered() {
+    fn the_update_popup_shows_once_per_run_and_skip_is_remembered() {
         let r = rel("v1.0.3");
         assert!(update_popup_due(true, Some(&r), "", None), "a new version");
         assert!(!update_popup_due(false, Some(&r), "", None), "\"Check once a day\" off: never");
@@ -296,17 +303,59 @@ mod tests {
         assert!(!update_popup_due(true, Some(&r), "", p.shown()), "not again this run");
         let next_run = UpdatePopup::default();
         assert!(update_popup_due(true, Some(&r), "", next_run.shown()), "again at the next start");
-        // Open release page closes it like Later.
+        // Open release page leaves it open; Later then closes it.
         let mut p = UpdatePopup::default();
         p.tick(Some(r.clone()), true, false, t0);
         p.tick(Some(r.clone()), true, false, t0 + IDLE_FOR);
         assert_eq!(p.close(UpdateChoice::Open), None);
+        assert!(p.open.is_some(), "opening the page does not dismiss it");
+        assert_eq!(p.close(UpdateChoice::Later), None);
+        assert!(p.open.is_none());
         // Skip: the tag to remember.
         let mut p = UpdatePopup::default();
         p.tick(Some(r.clone()), true, false, t0);
         p.tick(Some(r.clone()), true, false, t0 + IDLE_FOR);
         assert_eq!(p.close(UpdateChoice::Skip).as_deref(), Some("v1.0.3"));
         assert_eq!(p.close(UpdateChoice::Skip), None, "nothing open, nothing to skip");
+    }
+
+    /// One editor run: a fresh pop-up state, ticked until idle long enough;
+    /// returns whether it opened, and the pop-up.
+    fn run(r: &Release, skipped: &str) -> (bool, UpdatePopup) {
+        let t0 = Instant::now();
+        let mut p = UpdatePopup::default();
+        for k in 0..3 {
+            let due = Some(r.clone()).filter(|r| update_popup_due(true, Some(r), skipped, p.shown()));
+            p.tick(due, true, false, t0 + IDLE_FOR * k);
+        }
+        (p.open.is_some(), p)
+    }
+
+    #[test]
+    fn the_update_popup_shows_at_every_start_until_skipped() {
+        let r = rel("v1.1.0");
+        let mut skipped = String::new();
+        // Later at three starts in a row: it is back at each next start.
+        for start in 0..3 {
+            let (opened, mut p) = run(&r, &skipped);
+            assert!(opened, "start {start}");
+            // Opening the release page keeps it up; Later closes it for this run.
+            assert_eq!(p.close(UpdateChoice::Open), None);
+            assert!(p.open.is_some());
+            assert_eq!(p.close(UpdateChoice::Later), None, "Later is for this run only");
+            let due_again = update_popup_due(true, Some(&r), &skipped, p.shown());
+            assert!(!due_again, "not again in the same run after Later");
+        }
+        // Skip: never again for this version, at any start.
+        let (_, mut p) = run(&r, &skipped);
+        skipped = p.close(UpdateChoice::Skip).expect("skip names the version");
+        for _ in 0..3 {
+            assert!(!run(&r, &skipped).0, "a skipped version stays quiet");
+        }
+        // A still newer version shows again, and keeps showing until skipped too.
+        let newer = rel("v1.2.0");
+        assert!(run(&newer, &skipped).0);
+        assert!(run(&newer, &skipped).0);
     }
 
     #[test]

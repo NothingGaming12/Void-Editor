@@ -12,7 +12,7 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 | [timeline-and-playback.md](timeline-and-playback.md) | the video worker, scrub logic, frame cache, edit ops, links, ripple, undo, cut-heavy playback, pre-roll, the drag release-frame flash |
 | [proxies.md](proxies.md) | proxy format, generation, cache keys, playback source policy |
 | [audio.md](audio.md) | mixer, waveforms, meter, bleep, text to speech, sound browser, silence removal |
-| [export.md](export.md) | export pipeline, dialog, encoders, render queue, dual export, size limit fitting, the `export/` module split (R8) |
+| [export.md](export.md) | export pipeline, dialog, encoders, render queue, dual export, size limit fitting, the `export/` module split (R8), the 1.1 Basic / Advanced dialog with glow and percentage progress |
 | [projects-and-media.md](projects-and-media.md) | the `.void` format and migrations, autosave, relink, media types, stills, onboarding, update check and pop-up, Discord presence, local statistics, reports, load robustness, runtime safety (worker panics, cache limits and in-use files, locks between windows, the lock-test fork guard), undo snapshots sharing structure (R10), opening a project no longer marking it unsaved (W7) |
 | [layers-and-crop.md](layers-and-crop.md) | multi-track compositing, transforms, tracks, crop |
 | [speed-and-reverse.md](speed-and-reverse.md) | clip speed, speed ramps, reversed clips |

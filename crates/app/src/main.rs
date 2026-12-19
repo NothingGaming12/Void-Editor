@@ -32,6 +32,7 @@ mod crop_props;
 mod design;
 mod discord;
 mod effects_props;
+mod export_progress;
 mod export_ui;
 mod file_dialog;
 mod fill_props;

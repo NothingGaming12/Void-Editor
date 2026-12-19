@@ -37,7 +37,7 @@ Both hold the same files: the editor, FFmpeg, Rubber Band, the C++ runtime and t
 |---|---|---|
 | Administrator rights | not needed, installs for you only | not needed |
 | Goes to | `%LOCALAPPDATA%\Programs\Void Editor` (you can change it) | wherever you unzip it |
-| Start menu | yes, and a desktop shortcut if you tick it | no |
+| Start menu | yes, and a desktop shortcut (ticked by default) | no |
 | Double-click a `.void` project | opens in Void Editor | no |
 | Update | run the newer installer | replace the folder |
 | Remove | Settings > Apps > Installed apps | delete the folder |
@@ -47,13 +47,13 @@ Settings, caches and caption models are in the same place for both ([below](#whe
 ## Using the installer
 
 1. Run `void-editor-1.0.0-windows-x64-setup.exe`. Windows will probably [warn you about it](#windows-protected-your-pc).
-2. Accept the licence (GPL-3.0), keep or change the folder, tick the desktop shortcut if you want one, and choose Install.
+2. Accept the licence (GPL-3.0), keep or change the folder, untick the desktop shortcut if you don't want one, and choose Install.
 
 **Updating:** close the editor and run the newer installer; it replaces the old version in the same folder. An older installer refuses to run over a newer version: uninstall first if you really want to go back.
 
 **Uninstalling** asks whether to also remove your settings, caches and downloaded caption models. The default is No. Your projects are never deleted, and neither are autosaves: any `.void` file in the data folder stays even if you choose Yes.
 
-From a script: `/VERYSILENT` installs without questions (`/DIR="C:\path"` and `/TASKS=desktopicon` are optional). `unins000.exe /VERYSILENT` in the install folder uninstalls and keeps your data; add `/REMOVEDATA=1` to remove it.
+From a script: `/VERYSILENT` installs without questions (`/DIR="C:\path"` is optional; the desktop shortcut is made unless you add `/MERGETASKS="!desktopicon"`). `unins000.exe /VERYSILENT` in the install folder uninstalls and keeps your data; add `/REMOVEDATA=1` to remove it.
 
 ## Using the portable zip
 
