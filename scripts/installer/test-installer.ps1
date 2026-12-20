@@ -166,7 +166,8 @@ end;
     Check 'PATH has no ffmpeg' (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue))
 
     # --- Install ---------------------------------------------------------------
-    Check 'install: exit code 0' ((Run-Setup $setup 'install' @("/DIR=`"$app`"", '/TASKS=desktopicon')) -eq 0)
+    # No /TASKS: the default tasks, which include the desktop shortcut.
+    Check 'install: exit code 0' ((Run-Setup $setup 'install' @("/DIR=`"$app`"")) -eq 0)
     $want = Get-ChildItem $stage -Recurse -File
     $bad = @($want | Where-Object {
             $to = Join-Path $app $_.FullName.Substring($stage.Length + 1)
@@ -235,9 +236,9 @@ end;
 
     # --- Uninstall, removing data; .void owned by another program --------------------
     New-Item "$classes\.void" -Value 'Other.Program' | Out-Null
-    $null = Run-Setup $setup 'install-again' @("/DIR=`"$app`"")
+    $null = Run-Setup $setup 'install-again' @("/DIR=`"$app`"", '/MERGETASKS="!desktopicon"')
     Check 'foreign .void: another program''s default is left alone' ((Get-Item "$classes\.void").GetValue('') -eq 'Other.Program')
-    Check 'install again: no desktop shortcut unless asked' (-not (Test-Path $deskLnk))
+    Check 'install again: no desktop shortcut when unticked' (-not (Test-Path $deskLnk))
     $autosave = Join-Path $data.DATA 'autosave\session-1-1.void'
     New-Item -ItemType Directory -Force (Split-Path $autosave), "$WorkDir\outside" | Out-Null
     Copy-Item $Project $autosave

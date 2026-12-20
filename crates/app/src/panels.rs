@@ -1218,7 +1218,7 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                 }
             }
-            if let Some(line) = crate::export_ui::status_line(&app.export) {
+            if let Some(line) = crate::export_ui::status_line(&app.export, ui.ctx().input(|i| i.time)) {
                 if ui.link(small(line, r.accent)).on_hover_text("Show export").clicked() {
                     app.export.dialog.open = true;
                 }

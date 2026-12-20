@@ -4,6 +4,13 @@ Notable changes to Void Editor.
 
 ## Unreleased
 
+- **Export dialog: simpler, larger, centred.** The dialog now opens in the middle of the editor window every time (it can still be moved by its title, and it never opens partly off-screen, whatever the window size or interface scale). It is wider with roomier rows, and shows only what most exports need: Video or Audio only, quality, size limit, file name and folder. Everything else (encoding by quality or a custom codec and bitrate, container, resolution, frame rate, audio, encoder, framing, the second version, range and chapters) is in a collapsed **Advanced** section whose header sums up what it is set to. No option was removed and no export default changed. A soft glow in the accent colour sits behind the dialog (none at Low effects quality).
+- **Export dialog: the first drag is smooth.** Dragging the dialog by its title no longer makes it jump on the first frame after each opening.
+- **File names with spaces.** Space can be typed in the File name field (each space was removed as you typed it). Characters the file system can't take are replaced with `-` instead of blocking the export, and on Windows trailing dots are dropped and device names such as `CON` get a `_`.
+- **Export progress: percentage and time left.** While exporting, the dialog shows a large percentage, a smooth bar and the time left under it ("About 3 min left"), and the status bar shows "Exporting 42% · About 3 min left". Frame counts are gone. The estimate is averaged so it doesn't jump around, says "Calculating…" for the first couple of seconds, and the percentage never goes backwards; at 100% it says "Finishing…" until the file is done.
+- **Update pop-up stays until you dismiss it.** When a newer release is known, the pop-up appears at every start until you choose **Skip this version** (a still newer version shows it again). **Later** closes it until the next start, and **Open release page** now leaves it open. It still waits for an idle editor and the Discord note, the status bar notice stays, and the daily check is still the only automatic network request.
+- **Windows installer: desktop shortcut ticked by default.** Untick it on the Select Additional Tasks page if you don't want one; the Start menu entry is unchanged.
+
 ## 1.0.2 (2026-12-18)
 
 Discord presence, an update pop-up, local statistics and layout fixes.

@@ -8,7 +8,7 @@
 ; The file list is the zip's staging folder, so both ship the same files.
 ;
 ; Per user, never elevated: it writes only to the install folder, the user's
-; Start menu (and desktop if asked) and these keys under HKCU\Software:
+; Start menu (and desktop unless that task is unticked) and these keys under HKCU\Software:
 ;   Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1
 ;   Classes\.void, Classes\VoidEditor.Project, Classes\Applications\void-editor.exe
 ;
@@ -79,7 +79,7 @@ SolidCompression=yes
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 ; An upgrade drops the previous version's libraries: FFmpeg's DLL names change
 ; with its version, so old ones would be left behind.

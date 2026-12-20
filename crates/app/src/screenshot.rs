@@ -121,10 +121,12 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             "export" | "export-advanced" | "export-back" | "export-focus" => {
                 app.export.dialog.open = true;
                 app.export.dialog.simple = matches!(ui.as_str(), "export" | "export-focus");
+                app.export.dialog.advanced_open = !matches!(ui.as_str(), "export" | "export-focus");
             }
             "export-dual" | "export-dual-crop" | "export-dual-simple" => {
                 app.export.dialog.open = true;
                 app.export.dialog.simple = ui == "export-dual-simple";
+                app.export.dialog.advanced_open = true;
                 app.export.dialog.dual = true;
                 app.export.dialog.dual_fit = false;
                 app.export.dialog.dual_offset = 0.4;
@@ -143,6 +145,14 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                     let _ = app.export.queue.add(&project, "Episode 12", s, false);
                 }
                 app.export.show_queue = true;
+            }
+            // A real export of the loaded media into the temp folder, with the
+            // dialog showing its progress.
+            "export-progress" => {
+                let path = std::env::temp_dir().join(format!("void-export-shot-{}.mp4", std::process::id()));
+                let project = app.player.project().clone();
+                crate::export_ui::start_bench(&mut app.export.dialog, project, path, ctx);
+                app.export.dialog.open = true;
             }
             "shortcuts" => app.run(crate::keymap::Action::CheatSheet, ctx),
             "captions" => app.open_captions(),

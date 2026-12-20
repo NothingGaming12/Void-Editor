@@ -10,7 +10,7 @@ Contents: [1 Principles](#1-principles) · [2 Colour](#2-colour) · [3 Typograph
 
 ## 1. Principles
 
-1. **The picture is the hero.** Chrome recedes: flat, low-chroma purple-dark surfaces, one accent, nothing drawn over the video. No translucency, gradients, glows or sheen.
+1. **The picture is the hero.** Chrome recedes: flat, low-chroma purple-dark surfaces, one accent, nothing drawn over the video. No translucency, gradients, glows or sheen (one exception: the Export dialog's soft accent glow, [section 7](#7-borders-and-elevation)).
 2. **Calm and compact.** Small radii (2-6 px), tight but regular spacing on a 2/4 px scale, 22 px controls. Density comes from consistent rhythm, not from cramming: every row in a panel has the same height, every gap is a token.
 3. **Crisp or nothing.** Icons and hairlines land on whole physical pixels at every scale factor ([section 6](#6-icons)). A blurry or ragged edge is a bug.
 4. **Depth by tone and thin lines.** Surfaces are separated by a 1 px border and one step of tone; only things that float (menus, tooltips, dialogs) get a soft, small shadow.
@@ -92,6 +92,7 @@ Faces in the repo: **Inter** Regular and SemiBold and **JetBrains Mono** Regular
 | `TITLE` | 14 | Inter SemiBold | panel section titles, window titles |
 | `HEADING` | 16 | Inter SemiBold | dialog headings |
 | `DISPLAY` | 20 | Inter SemiBold | start screen, onboarding |
+| `FIGURE` | 30 | Inter SemiBold | one big number: the export percentage |
 | mono | 12 | JetBrains Mono | numbers in fields |
 | timecode | 14 | JetBrains Mono | transport clock |
 
@@ -200,6 +201,8 @@ Mean blur over the set (fraction of ink in partly covered pixels, lower is crisp
 | `Dialog` | 1 px `border` | 16 / 4 / 0.35 | dialogs, windows |
 
 At Medium quality shadows use 0.75 of the alpha; at Low none (the border carries the edge). Borders are always 1 physical-pixel-aligned lines.
+
+**The one glow:** the Export dialog sits on a soft accent glow (`tokens::glow`: three blurred rounded rectangles, blur 72 / 36 / 14 px, spread 10 / 4 / 0, accent at 0.10 / 0.14 / 0.18 alpha; 0.75 of that at Medium, none at Low). It is painted into the dialog's own layer under its frame (`widgets::Glow`: placeholders reserved before the window is laid out, filled with this frame's rectangle after), so it never covers other windows, takes no input and costs no allocation. No other surface glows.
 
 ## 8. Components
 

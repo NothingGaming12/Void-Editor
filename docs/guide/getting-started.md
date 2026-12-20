@@ -59,10 +59,10 @@ The captions appear as text clips on a track above your video. Click one to chan
 ## 5. Export
 
 1. Press **Ctrl+M** or the **Export** button at the top right.
-2. In **Simple** mode pick *Small file*, *Balanced* or *High quality*, a folder and a file name.
-3. Click **Export**. It runs in the background with a progress bar, so you can keep working. The finished file is checked before it is kept; if anything goes wrong, no broken file is left behind.
+2. Pick *Small file*, *Balanced* or *High quality*, a file name and a folder. Everything else is under **Advanced**.
+3. Click **Export**. It runs in the background with a percentage and the time left, so you can keep working. The finished file is checked before it is kept; if anything goes wrong, no broken file is left behind.
 
-For YouTube, *Balanced* or *High quality* at "Match project" size is right. For Discord, tick **Size limit** and pick *Discord 10 MB*. For a vertical Short from a normal video, tick **Also export a vertical 9:16 version**. More in [Export](export.md).
+For YouTube, *Balanced* or *High quality* at "Match project" size is right. For Discord, tick **Size limit** and pick *Discord 10 MB*. For a vertical Short from a normal video, tick (under **Advanced**) **Also export a vertical 9:16 version**. More in [Export](export.md).
 
 ## Where your files are
 

@@ -756,6 +756,103 @@ pub fn dialog_spacing(ui: &mut Ui) {
     ui.spacing_mut().button_padding = Vec2::new(style::S12, style::S4);
 }
 
+/// A disclosure row that opens and closes a section below it: a caret from
+/// the icon set, a semibold title and, while closed, `summary` (what the
+/// hidden rows are set to) in hint text at the right. Click or Space /
+/// Enter toggles `open`; the response reports `changed()` then.
+pub fn disclosure(ui: &mut Ui, theme: &Theme, title: &str, summary: &str, open: &mut bool) -> Response {
+    let r = &theme.roles;
+    let h = ui.spacing().interact_size.y;
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+    if resp.clicked() {
+        *open = !*open;
+        resp.mark_changed();
+    }
+    let was_open = *open;
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), was_open, title));
+    let i = crate::design::motion::interact(ui.ctx(), &resp);
+    if i.hover > 0.0 {
+        let radius = crate::design::tokens::radius::corners(crate::design::tokens::radius::SM);
+        ui.painter().rect_filled(rect, radius, r.widget.gamma_multiply(i.hover));
+    }
+    let p = ui.painter();
+    let icon = if *open { Icon::ChevronDown } else { Icon::ChevronRight };
+    let size = crate::design::tokens::icon::SM;
+    let ink = crate::theme::mix(r.text_secondary, r.text, i.hover);
+    let icon_at = egui::pos2(rect.left() + style::S4 + size / 2.0, rect.center().y);
+    icons::paint_sized(p, icon_at, size, icon, ink);
+    let text_x = icon_at.x + size / 2.0 + style::S6;
+    let galley = p.layout_no_wrap(title.to_owned(), style::semibold(style::TEXT_BODY), r.text);
+    let title_right = text_x + galley.size().x;
+    p.galley(egui::pos2(text_x, rect.center().y - galley.size().y / 2.0), galley, r.text);
+    if !*open && !summary.is_empty() {
+        let room = rect.right() - style::S4 - (title_right + style::S16);
+        let job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping::truncate_at_width(room.max(0.0)),
+            ..egui::text::LayoutJob::simple_singleline(
+                summary.to_owned(),
+                egui::FontId::proportional(style::TEXT_SMALL),
+                r.text_hint,
+            )
+        };
+        let galley = p.layout_job(job);
+        let at = egui::pos2(rect.right() - style::S4 - galley.size().x, rect.center().y - galley.size().y / 2.0);
+        p.galley(at, galley, r.text_hint);
+    }
+    resp
+}
+
+/// The soft accent glow under a window ([`crate::design::tokens::glow`]).
+///
+/// Its shapes go into the window's own layer, under the window's frame:
+/// [`Glow::reserve`] adds placeholders to the layer before the window is
+/// shown, and [`Glow::paint`] fills them with this frame's rectangle after,
+/// so the glow never covers another window, follows a moving or resizing
+/// window without lag, takes no input, and allocates nothing per frame.
+pub struct Glow {
+    layer: egui::LayerId,
+    slots: [Option<egui::layers::ShapeIdx>; crate::design::tokens::GLOW_LAYERS],
+}
+
+impl Glow {
+    /// Reserve the glow's place in `layer` (the window's: `Order::Middle`
+    /// and the window's id). Call before showing the window.
+    pub fn reserve(ctx: &egui::Context, layer: egui::LayerId) -> Self {
+        let layers = crate::design::tokens::glow(crate::design::effects(ctx).quality);
+        let painter = ctx.layer_painter(layer);
+        let mut slots = [None; crate::design::tokens::GLOW_LAYERS];
+        for (slot, _) in slots.iter_mut().zip(layers) {
+            *slot = Some(painter.add(egui::Shape::Noop));
+        }
+        Self { layer, slots }
+    }
+
+    /// Fill the glow around `rect` (the window's outer rectangle) with
+    /// corner radius `corner`, in `accent` at `opacity` (the window's
+    /// fade-in, so the glow appears with it).
+    pub fn paint(
+        self,
+        ctx: &egui::Context,
+        rect: egui::Rect,
+        corner: egui::CornerRadius,
+        accent: Color32,
+        opacity: f32,
+    ) {
+        let layers = crate::design::tokens::glow(crate::design::effects(ctx).quality);
+        let painter = ctx.layer_painter(self.layer);
+        for (slot, l) in self.slots.iter().zip(layers) {
+            let Some(idx) = slot else { continue };
+            let shadow = egui::epaint::Shadow {
+                offset: [0, 0],
+                blur: l.blur.round().clamp(0.0, 255.0) as u8,
+                spread: l.spread.round().clamp(0.0, 255.0) as u8,
+                color: crate::theme::with_alpha(accent, l.alpha * opacity.clamp(0.0, 1.0)),
+            };
+            painter.set(*idx, shadow.as_shape(rect, corner));
+        }
+    }
+}
+
 /// Dialog footer: a rule, then the buttons right-aligned. `buttons` adds them
 /// right to left, so add the primary button first and Cancel after it.
 pub fn dialog_footer<R>(ui: &mut Ui, theme: &Theme, buttons: impl FnOnce(&mut Ui) -> R) -> R {
@@ -933,6 +1030,11 @@ pub fn window_title(ui: &mut Ui, title: &str, open: &mut bool) {
 /// Id salt of a window's title-row drag widget, and the key of the drag in progress.
 const TITLE_DRAG: &str = "void-title-drag";
 
+/// Whether the user is moving the window on `layer` by its [`window_title`] row.
+pub fn title_dragged(ctx: &egui::Context, layer: egui::LayerId) -> bool {
+    ctx.dragged_id() == Some(layer.id.with(TITLE_DRAG))
+}
+
 /// A window being moved by its title row: where the press was and where the
 /// window's top-left corner was then.
 #[derive(Clone, Copy)]
@@ -940,6 +1042,38 @@ struct TitleDrag {
     layer: egui::LayerId,
     origin: egui::Pos2,
     left_top: egui::Pos2,
+}
+
+/// Opens `window` (the one on `layer`, with a [`window_title`] row) in the
+/// middle of [`dialog_area`] and keeps it there while it grows or shrinks,
+/// until the user takes it by its title row; from then on it stays where
+/// they put it until it closes. `centered` is that state: it is set again
+/// whenever the window wasn't shown last frame.
+///
+/// While centred the area is pivoted at the window's centre; a moved window
+/// is pivoted at its top-left corner. egui keeps the stored pivot *point*
+/// when a window changes its pivot, so on the frame the user takes the
+/// window the stored position is rewritten as its top-left corner. Without
+/// that the old centre was read as the corner and the window jumped by half
+/// its size for one frame on the first drag.
+pub fn centre_until_moved<'a>(
+    ctx: &egui::Context,
+    window: egui::Window<'a>,
+    layer: egui::LayerId,
+    centered: &mut bool,
+) -> egui::Window<'a> {
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        *centered = true;
+    } else if *centered && title_dragged(ctx, layer) {
+        *centered = false;
+        if let Some(mut state) = egui::AreaState::load(ctx, layer.id) {
+            let left_top = state.left_top_pos();
+            state.pivot = egui::Align2::LEFT_TOP;
+            state.set_left_top_pos(left_top);
+            ctx.memory_mut(|m| m.areas_mut().set_state(layer, state));
+        }
+    }
+    if *centered { window.pivot(egui::Align2::CENTER_CENTER).current_pos(dialog_area(ctx).center()) } else { window }
 }
 
 /// Moves the window whose title row is being dragged (see [`window_title`]).
@@ -1262,6 +1396,94 @@ mod tests {
         let simple_again = height(5);
         assert!(advanced > simple + 100.0, "{simple} {advanced}");
         assert!((simple_again - simple).abs() < 1.0, "kept the advanced size: {simple} -> {simple_again}");
+    }
+
+    /// One frame of a centred, titled dialog with `rows` rows, after
+    /// `events`; `open: false` draws nothing. Returns its rectangle.
+    fn centred_frame(
+        ctx: &egui::Context,
+        rows: usize,
+        open: bool,
+        centered: &mut bool,
+        events: Vec<egui::Event>,
+    ) -> egui::Rect {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("centre-test"));
+        let mut rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            title_drags(&ctx);
+            if !open {
+                return;
+            }
+            let window = dialog_window(&ctx, "Export", 300.0).id(layer.id).title_bar(false);
+            let window = centre_until_moved(&ctx, window, layer, centered);
+            let shown = window.show(&ctx, |ui| {
+                window_title(ui, "Export", &mut true);
+                for i in 0..rows {
+                    ui.label(format!("row {i}"));
+                }
+            });
+            rect = shown.expect("window shown").response.rect;
+        });
+        out.textures_delta.clear();
+        rect
+    }
+
+    /// The first drag of a centred dialog moves it by the drag and nothing
+    /// else (it used to jump by half its size for a frame); after that it
+    /// stays put while it grows, and the next opening centres it again.
+    #[test]
+    fn a_centred_dialog_moves_smoothly_from_the_first_drag_frame() {
+        let (ctx, _) = context();
+        let mut centered = false;
+        let mut frame = |rows, open, events| {
+            let rect = centred_frame(&ctx, rows, open, &mut centered, events);
+            (rect, centered)
+        };
+        let settle = |frame: &mut dyn FnMut(usize, bool, Vec<egui::Event>) -> (egui::Rect, bool), rows| {
+            (0..4).map(|_| frame(rows, true, vec![]).0).last().unwrap()
+        };
+        let near = |a: egui::Pos2, b: egui::Pos2| (a - b).length() < 1.0;
+        let area = dialog_area(&ctx);
+        let small = settle(&mut frame, 3);
+        let start = settle(&mut frame, 12);
+        let middle = below_top_bar(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0)),
+            crate::titlebar::HEIGHT,
+        )
+        .center();
+        assert!(near(small.center(), middle) && near(start.center(), middle), "{small:?} {start:?} {area:?}");
+
+        let press = egui::pos2(start.left() + 100.0, start.top() + 14.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(12, true, vec![egui::Event::PointerMoved(press)]);
+        let (on_press, _) = frame(12, true, vec![button(press, true)]);
+        assert!(near(on_press.min, start.min), "the press moves nothing: {start:?} {on_press:?}");
+        for step in 1..=5 {
+            let by = Vec2::new(14.0, 9.0) * step as f32;
+            let (rect, centered) = frame(12, true, vec![egui::Event::PointerMoved(press + by)]);
+            assert!(near(rect.min, start.min + by), "frame {step}: {rect:?}, wanted {:?}", start.min + by);
+            assert!(!centered);
+        }
+        let end = press + Vec2::new(70.0, 45.0);
+        frame(12, true, vec![button(end, false)]);
+        let grown = settle(&mut frame, 16);
+        assert!(near(grown.min, start.min + Vec2::new(70.0, 45.0)), "stays where it was put: {grown:?}");
+
+        frame(12, false, vec![]);
+        frame(12, false, vec![]);
+        let again = settle(&mut frame, 12);
+        assert!(near(again.center(), start.center()), "centred again: {again:?}");
     }
 
     fn key(ctx: &egui::Context, key: egui::Key) {
