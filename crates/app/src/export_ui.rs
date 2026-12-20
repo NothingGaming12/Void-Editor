@@ -1,8 +1,8 @@
 //! The export dialog and export progress.
 //!
-//! **Basic** rows (Video or Audio only, quality, file name, folder) and a
+//! **Basic** rows (Video or Audio only, quality, size limit, file name, folder) and a
 //! collapsed **Advanced** section with everything else (encoding by quality
-//! or a custom codec and bitrate, container, size, frame rate, size limit,
+//! or a custom codec and bitrate, container, resolution, frame rate,
 //! audio, encoder, framing, second version, range, chapters). Output size
 //! and frame rate are plain dropdowns, with "Match project" as the default.
 //! The dialog opens centred over a soft accent glow; while it exports it
@@ -43,6 +43,62 @@ fn base_name(name: &str) -> &str {
     match name.rsplit_once('.') {
         Some((stem, ext)) if MEDIA_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) => stem.trim_end(),
         _ => name,
+    }
+}
+
+/// Device names Windows refuses as a file name, with or without an extension.
+fn reserved_on_windows(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || upper
+            .strip_prefix("COM")
+            .or_else(|| upper.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+}
+
+/// `name` made writable as a file name, changing only what the file system
+/// can't take. Spaces inside the name stay; spaces around it are trimmed.
+/// On Windows `< > : " / \ | ? *` and control characters become `-`,
+/// trailing dots go, and a reserved device name gets a `_` ("CON" to
+/// "CON_"). Elsewhere only `/` and NUL become `-`. May return an empty
+/// string (the caller falls back to the default name).
+fn safe_file_name(name: &str, windows: bool) -> String {
+    let illegal = |c: char| {
+        if windows { c.is_control() || r#"<>:"/\|?*"#.contains(c) } else { c == '/' || c == '\0' }
+    };
+    let name: String = name.chars().map(|c| if illegal(c) { '-' } else { c }).collect();
+    if !windows {
+        return name.trim().to_string();
+    }
+    let name = name.trim_start().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let (stem, rest) = name.split_at(name.find('.').unwrap_or(name.len()));
+    if reserved_on_windows(stem.trim_end()) { format!("{}_{rest}", stem.trim_end()) } else { name.to_string() }
+}
+
+/// What a typed or pasted name is written as, without its media extension
+/// (the format supplies that). Empty if nothing is left.
+fn clean_name(name: &str) -> String {
+    let windows = cfg!(windows);
+    safe_file_name(base_name(&safe_file_name(name, windows)), windows)
+}
+
+/// Id of the File name text field.
+fn name_field_id() -> egui::Id {
+    egui::Id::unique("export-file-name")
+}
+
+/// The File name text field. The buffer is left exactly as typed while the
+/// field has focus: tidying it on every key trimmed each space the moment it
+/// was typed. It is tidied ([`clean_name`]) when the field is left, and an
+/// empty, unfocused field shows `default_name` again.
+fn name_field(ui: &mut egui::Ui, name: &mut String, default_name: &str, width: f32) {
+    let id = name_field_id();
+    if name.trim().is_empty() && !ui.memory(|m| m.has_focus(id)) {
+        *name = default_name.to_string();
+    }
+    let edit = ui.add(egui::TextEdit::singleline(name).id(id).desired_width(width).hint_text(default_name));
+    if edit.lost_focus() {
+        *name = clean_name(name);
     }
 }
 
@@ -370,11 +426,11 @@ impl ExportDialog {
         }
     }
 
-    /// The file name without extension; `default_name` (the project's name)
-    /// when the field is empty. A typed or pasted media extension is dropped.
+    /// The file name without extension, as it is written ([`clean_name`]);
+    /// `default_name` (the project's name) when nothing is left of the field.
     fn stem(&self, default_name: &str) -> String {
-        let typed = base_name(&self.name);
-        if typed.is_empty() { base_name(default_name) } else { typed }.to_string()
+        let typed = clean_name(&self.name);
+        if typed.is_empty() { clean_name(default_name) } else { typed }
     }
 
     /// Full output path.
@@ -383,14 +439,9 @@ impl ExportDialog {
     }
 
     /// Why the output can't be written, if it can't.
-    fn path_problem(&self, default_name: &str) -> Option<&'static str> {
-        if self.folder.trim().is_empty() || !Path::new(self.folder.trim()).is_dir() {
-            Some("The folder doesn't exist.")
-        } else if self.stem(default_name).contains(['/', '\\', '\0']) {
-            Some("The file name can't contain slashes.")
-        } else {
-            None
-        }
+    fn path_problem(&self) -> Option<&'static str> {
+        let folder = self.folder.trim();
+        (folder.is_empty() || !Path::new(folder).is_dir()).then_some("The folder doesn't exist.")
     }
 
     /// Output size, frame rate and the bitrate that goes with them.
@@ -661,7 +712,7 @@ fn window_layer() -> egui::LayerId {
 }
 
 /// What the collapsed Advanced section is set to, in a few words, so
-/// nothing that applies is invisible: "H.264 · whole timeline · size limit".
+/// nothing that applies is invisible: "H.264 · second version · whole timeline".
 fn advanced_summary(d: &ExportDialog, has_marks: bool) -> String {
     let mut parts: Vec<&str> = Vec::with_capacity(5);
     if d.audio_only {
@@ -672,9 +723,6 @@ fn advanced_summary(d: &ExportDialog, has_marks: bool) -> String {
         parts.push(if d.simple { "H.264" } else { d.codec.label() });
         if !d.simple {
             parts.push("custom bitrate");
-        }
-        if d.fit_size {
-            parts.push("size limit");
         }
         if d.dual {
             parts.push("second version");
@@ -700,21 +748,12 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     let mut start_now: Option<Start> = None;
     let theme = app.theme.clone();
 
+    let layer = window_layer();
+    let width = dialog_width(crate::widgets::dialog_area(ctx).width());
+    let window = crate::widgets::dialog_window(ctx, "Export", width).id(window_id()).title_bar(false);
     // Centred in the editor window each time it opens, and kept there while
     // it grows or shrinks (Advanced) until the user moves it by its title.
-    let layer = window_layer();
-    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
-        app.export.dialog.centered = true;
-    }
-    if crate::widgets::title_dragged(ctx, layer) {
-        app.export.dialog.centered = false;
-    }
-    let area = crate::widgets::dialog_area(ctx);
-    let mut window =
-        crate::widgets::dialog_window(ctx, "Export", dialog_width(area.width())).id(window_id()).title_bar(false);
-    if app.export.dialog.centered {
-        window = window.pivot(egui::Align2::CENTER_CENTER).current_pos(area.center());
-    }
+    let window = crate::widgets::centre_until_moved(ctx, window, layer, &mut app.export.dialog.centered);
     let glow = crate::widgets::Glow::reserve(ctx, layer);
     let mut opacity = 1.0;
 
@@ -765,22 +804,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         audio_basic_rows(d, ui, &r);
                     } else {
                         quality_row(d, ui, &r, &project);
+                        size_limit_row(d, ui, &r);
                     }
 
                     label(ui, "File name");
                     ui.horizontal(|ui| {
-                        if d.name.trim().is_empty() {
-                            d.name = default_name.clone();
-                        }
                         let ext = RichText::new(format!(".{}", d.ext())).monospace().color(r.text_hint);
                         let w = field_width(ui, text_width(ui, ext.clone().into()));
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut d.name).desired_width(w).hint_text(default_name.clone()),
-                        );
-                        if edit.changed() {
-                            // The format supplies the extension; never keep a typed one.
-                            d.name = base_name(&d.name).to_string();
-                        }
+                        name_field(ui, &mut d.name, &default_name, w);
                         ui.label(ext);
                     });
                     ui.end_row();
@@ -886,7 +917,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 
         // Buttons at the right (added right to left); notes fill the left.
         crate::widgets::dialog_footer(ui, &theme, |ui| {
-            let problem = d.path_problem(&default_name);
+            let problem = d.path_problem();
             let ready =
                 problem.is_none() && project.duration() > void_core::Time::ZERO && offline_count == 0 && !fit_blocked;
             let jobs = d.jobs(&project, marks, &default_name);
@@ -1148,7 +1179,6 @@ fn video_rows(d: &mut ExportDialog, ui: &mut egui::Ui, theme: &crate::theme::The
     }
 
     size_rows(d, ui, r, project);
-    size_limit_row(d, ui, r);
 
     if !d.simple {
         label(ui, "Audio codec");
@@ -1765,12 +1795,97 @@ mod tests {
         d.audio_only = true;
         d.audio_format = AudioFormat::Flac;
         assert_eq!(d.path(""), dir.join("clip.final.flac"));
-        assert_eq!(d.path_problem(""), None);
+        assert_eq!(d.path_problem(), None);
         d.name = "a/b".into();
-        assert!(d.path_problem("").is_some());
+        assert_eq!(d.path(""), dir.join("a-b.flac"), "a slash is replaced, never a subfolder");
         d.name = "ok".into();
         d.set_folder(&dir.join("void-no-such-folder-xyz"));
-        assert!(d.path_problem("").is_some());
+        assert!(d.path_problem().is_some());
+    }
+
+    #[test]
+    fn file_names_keep_spaces_and_replace_only_what_the_file_system_refuses() {
+        for windows in [true, false] {
+            for kept in ["my cool video", "Été à Zürich 動画 🎬", "clip.final", "a - b (2)", "console", "COM0"]
+            {
+                assert_eq!(safe_file_name(kept, windows), kept);
+            }
+            assert_eq!(safe_file_name("  my cool video  ", windows), "my cool video");
+            assert_eq!(safe_file_name("a/b\0c", windows), "a-b-c");
+            assert_eq!(safe_file_name("   ", windows), "");
+        }
+        assert_eq!(safe_file_name(r#"a<b>c:d"e/f\g|h?i*j"#, true), "a-b-c-d-e-f-g-h-i-j");
+        assert_eq!(safe_file_name("tab\there\u{1}", true), "tab-here-");
+        assert_eq!(safe_file_name("name. . ", true), "name");
+        assert_eq!(safe_file_name("...", true), "");
+        for (name, safe) in
+            [("CON", "CON_"), ("prn", "prn_"), ("Aux", "Aux_"), ("nul.final", "nul_.final"), ("com1", "com1_")]
+        {
+            assert_eq!(safe_file_name(name, true), safe);
+        }
+        assert_eq!(safe_file_name("LPT9", true), "LPT9_");
+        // Linux takes everything but "/" and NUL, as before.
+        assert_eq!(safe_file_name(r#"a<b>:"\|?*."#, false), r#"a<b>:"\|?*."#);
+        assert_eq!(safe_file_name("CON", false), "CON");
+    }
+
+    #[test]
+    fn a_name_with_nothing_left_falls_back_to_the_default() {
+        let mut d = ExportDialog::default();
+        d.name = "   ".into();
+        assert_eq!(d.stem("my project"), "my project");
+        d.name = " .mp4 ".into();
+        assert_eq!(d.stem("my project"), "my project");
+        assert_eq!(clean_name("clip.mp4 "), "clip");
+    }
+
+    #[test]
+    fn a_name_with_spaces_reaches_every_job() {
+        let dir = std::env::temp_dir();
+        let mut d = ExportDialog::default();
+        d.set_folder(&dir);
+        d.name = "my cool video".into();
+        d.dual = true;
+        let jobs = d.jobs(&project(), None, "export");
+        assert_eq!(jobs[0].path, dir.join("my cool video.mp4"));
+        assert_eq!(jobs[1].path, dir.join("my cool video-vertical.mp4"));
+    }
+
+    /// Run the File name field for one frame with `events`.
+    fn type_frame(ctx: &egui::Context, name: &mut String, events: Vec<egui::Event>) {
+        let input = egui::RawInput { events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| name_field(ui, name, "export", 300.0));
+        out.textures_delta.clear();
+    }
+
+    /// Space could not be typed: the field was trimmed on every key.
+    #[test]
+    fn spaces_can_be_typed_in_the_file_name() {
+        let ctx = egui::Context::default();
+        let mut name = String::new();
+        type_frame(&ctx, &mut name, vec![]);
+        assert_eq!(name, "export", "an empty field shows the default");
+        ctx.memory_mut(|m| m.request_focus(name_field_id()));
+        type_frame(&ctx, &mut name, vec![]);
+        // Select all, then type one character per frame, as a keyboard does.
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        type_frame(&ctx, &mut name, vec![select_all]);
+        for c in " my cool video ".chars() {
+            type_frame(&ctx, &mut name, vec![egui::Event::Text(c.to_string())]);
+        }
+        assert_eq!(name, " my cool video ");
+        // While it has focus the editor's shortcuts stay off (`handle_keys`).
+        assert!(ctx.egui_wants_keyboard_input());
+        ctx.memory_mut(|m| m.surrender_focus(name_field_id()));
+        type_frame(&ctx, &mut name, vec![]);
+        type_frame(&ctx, &mut name, vec![]);
+        assert_eq!(name, "my cool video", "tidied once the field is left");
     }
 
     #[test]

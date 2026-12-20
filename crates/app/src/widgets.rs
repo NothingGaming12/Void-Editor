@@ -1044,6 +1044,38 @@ struct TitleDrag {
     left_top: egui::Pos2,
 }
 
+/// Opens `window` (the one on `layer`, with a [`window_title`] row) in the
+/// middle of [`dialog_area`] and keeps it there while it grows or shrinks,
+/// until the user takes it by its title row; from then on it stays where
+/// they put it until it closes. `centered` is that state: it is set again
+/// whenever the window wasn't shown last frame.
+///
+/// While centred the area is pivoted at the window's centre; a moved window
+/// is pivoted at its top-left corner. egui keeps the stored pivot *point*
+/// when a window changes its pivot, so on the frame the user takes the
+/// window the stored position is rewritten as its top-left corner. Without
+/// that the old centre was read as the corner and the window jumped by half
+/// its size for one frame on the first drag.
+pub fn centre_until_moved<'a>(
+    ctx: &egui::Context,
+    window: egui::Window<'a>,
+    layer: egui::LayerId,
+    centered: &mut bool,
+) -> egui::Window<'a> {
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        *centered = true;
+    } else if *centered && title_dragged(ctx, layer) {
+        *centered = false;
+        if let Some(mut state) = egui::AreaState::load(ctx, layer.id) {
+            let left_top = state.left_top_pos();
+            state.pivot = egui::Align2::LEFT_TOP;
+            state.set_left_top_pos(left_top);
+            ctx.memory_mut(|m| m.areas_mut().set_state(layer, state));
+        }
+    }
+    if *centered { window.pivot(egui::Align2::CENTER_CENTER).current_pos(dialog_area(ctx).center()) } else { window }
+}
+
 /// Moves the window whose title row is being dragged (see [`window_title`]).
 /// Call once at the start of every frame, before any window is shown, so
 /// the window is laid out at the pointer's position this frame (no lag).
@@ -1364,6 +1396,94 @@ mod tests {
         let simple_again = height(5);
         assert!(advanced > simple + 100.0, "{simple} {advanced}");
         assert!((simple_again - simple).abs() < 1.0, "kept the advanced size: {simple} -> {simple_again}");
+    }
+
+    /// One frame of a centred, titled dialog with `rows` rows, after
+    /// `events`; `open: false` draws nothing. Returns its rectangle.
+    fn centred_frame(
+        ctx: &egui::Context,
+        rows: usize,
+        open: bool,
+        centered: &mut bool,
+        events: Vec<egui::Event>,
+    ) -> egui::Rect {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("centre-test"));
+        let mut rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            title_drags(&ctx);
+            if !open {
+                return;
+            }
+            let window = dialog_window(&ctx, "Export", 300.0).id(layer.id).title_bar(false);
+            let window = centre_until_moved(&ctx, window, layer, centered);
+            let shown = window.show(&ctx, |ui| {
+                window_title(ui, "Export", &mut true);
+                for i in 0..rows {
+                    ui.label(format!("row {i}"));
+                }
+            });
+            rect = shown.expect("window shown").response.rect;
+        });
+        out.textures_delta.clear();
+        rect
+    }
+
+    /// The first drag of a centred dialog moves it by the drag and nothing
+    /// else (it used to jump by half its size for a frame); after that it
+    /// stays put while it grows, and the next opening centres it again.
+    #[test]
+    fn a_centred_dialog_moves_smoothly_from_the_first_drag_frame() {
+        let (ctx, _) = context();
+        let mut centered = false;
+        let mut frame = |rows, open, events| {
+            let rect = centred_frame(&ctx, rows, open, &mut centered, events);
+            (rect, centered)
+        };
+        let settle = |frame: &mut dyn FnMut(usize, bool, Vec<egui::Event>) -> (egui::Rect, bool), rows| {
+            (0..4).map(|_| frame(rows, true, vec![]).0).last().unwrap()
+        };
+        let near = |a: egui::Pos2, b: egui::Pos2| (a - b).length() < 1.0;
+        let area = dialog_area(&ctx);
+        let small = settle(&mut frame, 3);
+        let start = settle(&mut frame, 12);
+        let middle = below_top_bar(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0)),
+            crate::titlebar::HEIGHT,
+        )
+        .center();
+        assert!(near(small.center(), middle) && near(start.center(), middle), "{small:?} {start:?} {area:?}");
+
+        let press = egui::pos2(start.left() + 100.0, start.top() + 14.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(12, true, vec![egui::Event::PointerMoved(press)]);
+        let (on_press, _) = frame(12, true, vec![button(press, true)]);
+        assert!(near(on_press.min, start.min), "the press moves nothing: {start:?} {on_press:?}");
+        for step in 1..=5 {
+            let by = Vec2::new(14.0, 9.0) * step as f32;
+            let (rect, centered) = frame(12, true, vec![egui::Event::PointerMoved(press + by)]);
+            assert!(near(rect.min, start.min + by), "frame {step}: {rect:?}, wanted {:?}", start.min + by);
+            assert!(!centered);
+        }
+        let end = press + Vec2::new(70.0, 45.0);
+        frame(12, true, vec![button(end, false)]);
+        let grown = settle(&mut frame, 16);
+        assert!(near(grown.min, start.min + Vec2::new(70.0, 45.0)), "stays where it was put: {grown:?}");
+
+        frame(12, false, vec![]);
+        frame(12, false, vec![]);
+        let again = settle(&mut frame, 12);
+        assert!(near(again.center(), start.center()), "centred again: {again:?}");
     }
 
     fn key(ctx: &egui::Context, key: egui::Key) {
