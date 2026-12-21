@@ -129,6 +129,13 @@ impl Store {
         Some(self.dir.as_ref()?.join(format!("{stem}.{}", file::EXTENSION)))
     }
 
+    /// The folder has a theme file spelled exactly `stem` (upper and lower case included).
+    fn lists(&self, stem: &str) -> bool {
+        let name = format!("{stem}.{}", file::EXTENSION);
+        let entries = self.dir.as_ref().and_then(|d| std::fs::read_dir(d).ok());
+        entries.is_some_and(|e| e.flatten().any(|e| e.file_name().to_str() == Some(name.as_str())))
+    }
+
     /// Add `data` as a new custom theme under a free name; returns its file
     /// stem. Never overwrites a file.
     pub fn add(&mut self, mut data: ThemeData) -> Result<String, String> {
@@ -150,8 +157,10 @@ impl Store {
             new = file_stem(&data.name);
         }
         self.write(&new, &data)?;
-        // Where file names ignore case, a change of case is the same file.
-        if new.to_lowercase() != stem.to_lowercase()
+        // Where file names ignore case, a change of case is still the one file
+        // just written: the old name goes only if the folder lists both.
+        if new != stem
+            && (new.to_lowercase() != stem.to_lowercase() || (self.lists(stem) && self.lists(&new)))
             && let Some(old) = self.path_of(stem)
             && let Err(e) = std::fs::remove_file(&old)
         {

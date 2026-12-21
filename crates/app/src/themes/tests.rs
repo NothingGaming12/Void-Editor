@@ -405,6 +405,7 @@ fn custom_themes_are_added_renamed_and_deleted() {
     d.name = "fjord".into();
     let stem = s.save("Fjord", d).unwrap();
     assert_eq!(s.get(&stem).unwrap().data.name, "fjord", "only the case changed");
+    assert_eq!(s.customs.iter().filter(|c| c.stem.eq_ignore_ascii_case("fjord")).count(), 1, "one file, not two");
     // Renaming onto another theme never replaces it.
     let mut d = s.get("Nord 3").unwrap().data.clone();
     d.name = "fjord".into();
