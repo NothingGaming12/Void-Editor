@@ -329,6 +329,9 @@ fn garbage_never_panics() {
         inputs.push((0..n).map(|_| next() as u8).collect());
         let mut v = valid.clone();
         for _ in 0..1 + next() % 6 {
+            if v.is_empty() {
+                break;
+            }
             let i = next() % v.len();
             match next() % 8 {
                 0..3 => v[i] = next() as u8,
@@ -464,7 +467,10 @@ fn the_documentation_matches_the_format() {
     let t = file::parse(example.as_bytes()).expect("the example loads");
     assert!(ThemeData::weak_contrast(&t.resolve()).is_empty(), "the example is readable");
     for t in TOKENS {
-        let section = doc.split(&format!("### `[{}]`", t.group.key())).nth(1).expect(t.group.key());
+        let section = doc
+            .split(&format!("### `[{}]`", t.group.key()))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no section {}", t.group.key()));
         let row = format!("| `{}` |", t.key);
         assert!(section.split("\n### ").next().unwrap().contains(&row), "{}.{}", t.group.key(), t.key);
     }

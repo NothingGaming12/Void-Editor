@@ -2137,6 +2137,12 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     if crate::widgets::button(ui, "Open Statistics").clicked() {
         app.windows.prefs.section = Section::Statistics;
     }
+    crate::widgets::section(ui, theme, "Themes (files on this computer)");
+    text(
+        ui,
+        "Your themes are files in the settings folder. The editor never downloads or uploads themes: you import and \
+         export them yourself. A theme holds only colours, a few numbers and texts, and nothing in it is opened or run.",
+    );
     crate::widgets::section(ui, theme, "The update check (the one automatic request)");
     text(
         ui,

@@ -442,6 +442,9 @@ pub fn contrast_pairs(t: &Theme) -> Vec<(&'static str, Color32, Color32)> {
         ("Success text on dialogs", r.success, r.raised),
     ]);
     pairs.extend(crate::theme::ClipKind::ALL.map(|k| ("Clip labels", r.on_fill, t.clip_band(k))));
+    // Labels of zoom, blur, shake and transition blocks sit on the body (timeline::look).
+    let on_body = if t.light { r.text } else { r.on_fill };
+    pairs.extend(crate::theme::ClipKind::ALL.map(|k| ("Block labels", on_body, t.clip_fill(k))));
     pairs
 }
 

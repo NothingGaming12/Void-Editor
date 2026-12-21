@@ -60,7 +60,13 @@ pub(crate) fn color_button_with(
         .data_mut(|d| d.get_temp::<egui::ecolor::Hsva>(id))
         .filter(|h| h.to_srgba_unmultiplied() == *c)
         .unwrap_or_else(|| egui::ecolor::Hsva::from_srgba_unmultiplied(*c));
-    let changed = egui::color_picker::color_edit_button_hsva(ui, &mut hsva, alpha).changed();
+    let button = egui::color_picker::color_edit_button_hsva(ui, &mut hsva, alpha);
+    let changed = button.changed();
+    // Themes with strong outlines outline this too (a black colour on a black panel).
+    let (edge, panel) = (ui.visuals().widgets.inactive.bg_stroke, ui.visuals().panel_fill);
+    if crate::theme::contrast(edge.color, panel) >= 3.0 {
+        ui.painter().rect_stroke(button.rect, crate::style::RADIUS, edge, egui::StrokeKind::Inside);
+    }
     if changed {
         *c = hsva.to_srgba_unmultiplied();
     }

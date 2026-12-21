@@ -125,6 +125,56 @@ impl ThemesUi {
         });
     }
 
+    /// Add the theme the import question is about: as a new theme, or over
+    /// the custom theme `replace`. Returns its file stem.
+    fn finish_import(&mut self, replace: Option<String>) -> Option<String> {
+        let data = self.import.take()?.theme.ok()?.0;
+        let result = match replace {
+            None => self.store().add(data),
+            Some(stem) => self.store().replace(&stem, &data).map(|()| stem),
+        };
+        match result {
+            Ok(stem) => Some(stem),
+            Err(e) => {
+                self.message = Some((e, true));
+                None
+            }
+        }
+    }
+
+    /// Write the theme editor's draft; its file stem (a new name renames the
+    /// file). On failure the draft says why and stays as it is.
+    fn save_draft(&mut self) -> Option<String> {
+        let mut d = self.editor.take()?;
+        d.data.name = file::clean_to(&d.data.name, file::MAX_NAME);
+        d.data.author = file::clean_to(&d.data.author, file::MAX_AUTHOR);
+        d.data.description = file::clean_to(&d.data.description, file::MAX_DESCRIPTION);
+        let result = if d.data.name.is_empty() {
+            Err("Give the theme a name.".to_string())
+        } else {
+            self.store().save(&d.stem, d.data.clone())
+        };
+        let saved = match result {
+            Ok(stem) => {
+                // The name as saved (another theme may already have had it).
+                if let Some(c) = self.store().get(&stem) {
+                    d.data.name = c.data.name.clone();
+                }
+                d.error = None;
+                d.saved = d.data.clone();
+                d.stem = stem.clone();
+                Some(stem)
+            }
+            Err(e) => {
+                d.error = Some(e);
+                None
+            }
+        };
+        d.closing = false;
+        self.editor = Some(d);
+        saved
+    }
+
     /// The user chose where to export `data`.
     pub fn write_export(&mut self, path: &Path, data: &ThemeData) {
         let path = crate::file_dialog::with_extension(path.to_path_buf(), FILTER);
@@ -571,21 +621,18 @@ fn import(app: &mut EditorApp, ctx: &egui::Context) {
         None if modal.should_close() => Choice::Cancel,
         None => return,
     };
-    let Some(Import { theme: Ok(picked), .. }) = app.windows.themes.import.take() else { return };
-    let data = picked.0;
-    let name = data.name.clone();
-    let result = match choice {
-        Choice::Cancel => return,
-        Choice::Add => app.windows.themes.store().add(data),
-        Choice::Replace(stem) => app.windows.themes.store().replace(&stem, &data).map(|()| stem),
-    };
-    match result {
-        Ok(stem) => {
-            let name = app.windows.themes.store().get(&stem).map_or(name, |c| c.data.name.clone());
-            select(app, ctx, store::custom_id(&stem));
-            app.windows.themes.message = Some((format!("Imported \"{name}\"."), false));
+    let replace = match choice {
+        Choice::Cancel => {
+            app.windows.themes.import = None;
+            return;
         }
-        Err(e) => app.windows.themes.message = Some((e, true)),
+        Choice::Add => None,
+        Choice::Replace(stem) => Some(stem),
+    };
+    if let Some(stem) = app.windows.themes.finish_import(replace) {
+        let name = app.windows.themes.store().get(&stem).map_or(stem.clone(), |c| c.data.name.clone());
+        select(app, ctx, store::custom_id(&stem));
+        app.windows.themes.message = Some((format!("Imported \"{name}\"."), false));
     }
 }
 
@@ -661,34 +708,10 @@ fn editor(app: &mut EditorApp, ctx: &egui::Context) {
 
 /// Write the draft; true when it worked.
 fn save(app: &mut EditorApp) -> bool {
-    let state = &mut app.windows.themes;
-    let Some(mut d) = state.editor.take() else { return false };
-    d.data.name = file::clean_to(&d.data.name, file::MAX_NAME);
-    d.data.author = file::clean_to(&d.data.author, file::MAX_AUTHOR);
-    d.data.description = file::clean_to(&d.data.description, file::MAX_DESCRIPTION);
-    let result = if d.data.name.is_empty() {
-        Err("Give the theme a name.".to_string())
-    } else {
-        state.store().save(&d.stem, d.data.clone())
-    };
-    let ok = result.is_ok();
-    match result {
-        Ok(stem) => {
-            // The name as saved (another theme may already have had it).
-            if let Some(c) = state.store().get(&stem) {
-                d.data.name = c.data.name.clone();
-            }
-            d.error = None;
-            d.saved = d.data.clone();
-            app.settings.theme = store::custom_id(&stem);
-            app.settings.save();
-            d.stem = stem;
-        }
-        Err(e) => d.error = Some(e),
-    }
-    d.closing = false;
-    app.windows.themes.editor = Some(d);
-    ok
+    let Some(stem) = app.windows.themes.save_draft() else { return false };
+    app.settings.theme = store::custom_id(&stem);
+    app.settings.save();
+    true
 }
 
 /// Name, author, description and base.
@@ -739,12 +762,16 @@ fn sections(ui: &mut egui::Ui, theme: &Theme, d: &mut Draft) {
                     if let Some(set) = d.data.colors[i] {
                         c = set;
                     }
+                    let at = egui::Rect::from_min_size(ui.cursor().min, ui.spacing().interact_size);
                     let picked = crate::text_props::color_button_with(
                         ui,
                         "theme-colour",
                         &mut c,
                         egui::color_picker::Alpha::OnlyBlend,
                     ) != crate::text_props::Change::None;
+                    // Many of these are the colour of the window behind them.
+                    let edge = Stroke::new(1.0, theme.roles.border);
+                    ui.painter().rect_stroke(at, style::RADIUS, edge, egui::StrokeKind::Inside);
                     if hex_field(ui, token.label, &mut c) || picked {
                         d.data.colors[i] = Some(c);
                     }
@@ -864,4 +891,130 @@ fn footer(ui: &mut egui::Ui, theme: &Theme, d: &mut Draft, action: &mut Option<E
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(name: &str) -> (ThemesUi, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("void-themes-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (ThemesUi { store: Some(Store::open(Some(dir.clone()))), ..Default::default() }, dir)
+    }
+
+    /// Runs `f` for one frame; returns what it returns.
+    fn frame<R>(ctx: &egui::Context, events: Vec<egui::Event>, mut f: impl FnMut(&mut egui::Ui) -> R) -> R {
+        let mut out = None;
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 900.0)));
+        let input = egui::RawInput { events, screen_rect, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| out = Some(f(ui)));
+        output.textures_delta.clear();
+        out.expect("ran")
+    }
+
+    #[test]
+    fn a_draft_is_written_only_by_save_and_renames_its_file() {
+        let (mut ui, dir) = state("save");
+        let stem = ui.store().add(ThemeData::new("Dusk", BaseLook::Dark)).unwrap();
+        let data = ui.store().get(&stem).unwrap().data.clone();
+        ui.editor = Some(Draft::new(stem.clone(), data));
+        let d = ui.editor.as_mut().unwrap();
+        assert!(!d.unsaved());
+        d.data.colors[0] = Some([1, 2, 3, 255]);
+        d.data.name = "Dawn".into();
+        d.update();
+        assert!(d.unsaved());
+        assert_eq!(ui.draft_theme().unwrap().roles.letterbox, Color32::from_rgb(1, 2, 3), "shown before it is saved");
+        assert_eq!(file::load(&dir.join("Dusk.toml")).unwrap().colors[0], None, "not written yet");
+        assert_eq!(ui.save_draft().as_deref(), Some("Dawn"));
+        assert!(!dir.join("Dusk.toml").exists());
+        assert_eq!(file::load(&dir.join("Dawn.toml")).unwrap().colors[0], Some([1, 2, 3, 255]));
+        let d = ui.editor.as_mut().unwrap();
+        assert!(!d.unsaved());
+        // No name: refused with a message, the file and the draft stay.
+        d.data.name = "  ".into();
+        assert_eq!(ui.save_draft(), None);
+        assert!(ui.editor.as_ref().unwrap().error.is_some());
+        assert!(dir.join("Dawn.toml").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn importing_asks_first_and_never_overwrites_by_itself() {
+        let (mut ui, dir) = state("import");
+        let from = dir.with_extension("files");
+        let _ = std::fs::remove_dir_all(&from);
+        let mut data = ThemeData::new("Dusk", BaseLook::Light);
+        data.colors[1] = Some([9, 8, 7, 255]);
+        ui.write_export(&from.join("dusk"), &data);
+        assert_eq!(ui.message.as_ref().map(|m| m.1), Some(false), "{:?}", ui.message);
+        let path = from.join("dusk.toml");
+        ui.offer_import(&path);
+        assert!(ui.store().customs.is_empty(), "only offered");
+        assert_eq!(ui.finish_import(None).as_deref(), Some("Dusk"));
+        assert_eq!(ui.store().get("Dusk").unwrap().data, data, "the same theme after export and import");
+        // Again: a copy beside it, or over it when the user says so.
+        ui.offer_import(&path);
+        assert_eq!(ui.finish_import(None).as_deref(), Some("Dusk 2"));
+        ui.offer_import(&path);
+        assert_eq!(ui.finish_import(Some("Dusk".into())).as_deref(), Some("Dusk"));
+        assert_eq!(ui.store().customs.len(), 2);
+        // A file that is no theme: a reason to show, nothing added.
+        std::fs::write(from.join("bad.toml"), [0xff, 0, 1]).unwrap();
+        ui.offer_import(&from.join("bad.toml"));
+        assert!(ui.import.as_ref().unwrap().theme.is_err());
+        assert_eq!(ui.finish_import(None), None);
+        assert_eq!(ui.store().customs.len(), 2);
+        let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(from));
+    }
+
+    #[test]
+    fn the_hex_field_changes_the_colour_once_it_reads_as_one() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let mut c = [0, 0, 0, 255];
+        let mut id = None;
+        for _ in 0..2 {
+            frame(&ctx, vec![], |ui| {
+                id = Some(ui.make_persistent_id("hex"));
+                hex_field(ui, "Accent", &mut c)
+            });
+        }
+        ctx.memory_mut(|m| m.request_focus(id.unwrap()));
+        frame(&ctx, vec![], |ui| hex_field(ui, "Accent", &mut c));
+        for _ in 0..9 {
+            let pressed = |pressed| egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            frame(&ctx, vec![pressed(true), pressed(false)], |ui| hex_field(ui, "Accent", &mut c));
+        }
+        assert_eq!(c, [0, 0, 0, 255], "half a colour changes nothing");
+        assert!(!frame(&ctx, vec![egui::Event::Text("#C186f".into())], |ui| hex_field(ui, "Accent", &mut c)));
+        assert!(frame(&ctx, vec![egui::Event::Text("9".into())], |ui| hex_field(ui, "Accent", &mut c)));
+        assert_eq!(c, [0xc1, 0x86, 0xf9, 255]);
+    }
+
+    #[test]
+    fn the_editor_draws_every_section_without_changing_the_theme() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        for p in presets::all() {
+            let mut d = Draft::new("x".into(), p.data.clone());
+            d.open = [true; Group::ALL.len() + 1];
+            for _ in 0..3 {
+                frame(&ctx, vec![], |ui| {
+                    head(ui, &p.theme, &mut d.data);
+                    sections(ui, &p.theme, &mut d);
+                    contrast_note(ui, &p.theme, &d.weak);
+                    footer(ui, &p.theme, &mut d, &mut None);
+                });
+            }
+            assert!(!d.unsaved(), "{} changed by being shown", p.id);
+        }
+    }
 }

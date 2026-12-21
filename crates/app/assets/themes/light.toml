@@ -17,7 +17,7 @@ scrim = "#2a2438"
 normal = "#221c30"
 secondary = "#453d58"
 dim = "#5a516e"
-disabled = "#8a829c"
+disabled = "#766d8a"
 on_accent = "#ffffff"
 on_destructive = "#ffffff"
 

@@ -121,6 +121,9 @@ pub struct Theme {
     pub overlay: Roles,
     /// Dark text on light surfaces.
     pub light: bool,
+    /// Text and panels are (nearly) pure black and white: the theme asks for
+    /// the most contrast, so labels are never dimmed.
+    pub black_and_white: bool,
     /// The palette the roles were picked from (for swatches in Preferences).
     pub palette: BTreeMap<String, Color32>,
     pub clip_fill_mix: f32,
@@ -262,7 +265,8 @@ impl Theme {
         (self.primary, self.primary_hover) = deep_fills(r.accent, r.on_fill);
         // Black and white themes ask for the most contrast there is: their
         // clip labels get WCAG AAA (7:1) too.
-        let ratio = if contrast(r.text, r.panel) > 20.0 { 7.1 } else { 4.6 };
+        self.black_and_white = contrast(r.text, r.panel) > 20.0;
+        let ratio = if self.black_and_white { 7.1 } else { 4.6 };
         self.clip_bands = ClipKind::ALL.map(|k| clip_band(kind_color(r, k), r.on_fill, ratio));
         self.danger_fill = deep_fills(r.danger, r.on_fill).0;
         self.accent_fill = mix(r.panel, r.accent, self.accent_fill_mix);
@@ -332,6 +336,7 @@ impl Theme {
             name: file.name.clone().unwrap_or_default(),
             overlay: roles.clone(),
             light: false,
+            black_and_white: false,
             palette: file.palette.iter().filter_map(|(k, v)| Some((k.clone(), parse_hex(v)?))).collect(),
             clip_fill_mix: style("clip_fill_mix", 0.6),
             selection_alpha: style("selection_alpha", 0.2),

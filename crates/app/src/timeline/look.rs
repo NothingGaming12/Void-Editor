@@ -60,7 +60,8 @@ pub(super) fn paint(theme: &Theme, kind: ClipKind, hover: f32, selected: f32, di
         band = mix(band, r.lanes, DIM_MIX);
         stripe = mix(stripe, r.lanes, DIM_MIX);
         // A dimmed band is pale on a light theme: dark text reads on it, not light.
-        label = if theme.light { r.text } else { mix(label, r.lanes, 0.35) };
+        let dim = if theme.black_and_white { 0.0 } else { 0.35 };
+        label = if theme.light { r.text } else { mix(label, r.lanes, dim) };
         border = mix(border, r.lanes, 0.4);
         ink = mix(ink, r.lanes, DIM_MIX);
     }
