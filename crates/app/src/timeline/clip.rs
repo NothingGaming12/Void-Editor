@@ -39,10 +39,13 @@ impl TimelineView {
         let offline = self.offline.contains(&clip.source);
         let hover = self.motion.hover_of(clip.id);
         let sel = self.motion.selected_of(clip.id, selected);
-        let mut look = look::paint(theme, kind, hover, sel, !audible);
+        let source = project.source(clip.source);
+        let still = |s: &void_core::Source| s.video.as_ref().is_some_and(|v| v.kind != void_core::VideoKind::Video);
+        let colour = if kind == ClipKind::Video && source.is_some_and(still) { ClipKind::Image } else { kind };
+        let mut look = look::paint(theme, colour, hover, sel, !audible);
         if offline {
             look.body = crate::theme::mix(look.body, r.danger, 0.22);
-            look.border = crate::theme::mix(r.danger, r.accent, sel);
+            look.border = crate::theme::mix(r.danger, r.selection, sel);
         }
         // A speed ramp's pieces draw as one clip: square inner corners, one
         // label, outline and speed curve over the whole run (see `draw_ramp`).
@@ -62,7 +65,6 @@ impl TimelineView {
             None => rect.left(),
         };
 
-        let source = project.source(clip.source);
         // Filmstrip: thumbnails tiled across the clip body below the label.
         if kind == ClipKind::Video
             && rect.width() > 24.0
@@ -107,7 +109,7 @@ impl TimelineView {
         // handles used to drag them.
         if matches!(kind, ClipKind::Audio | ClipKind::Text) && rect.width() > 4.0 * FADE_HANDLE {
             let shade = crate::theme::with_alpha(r.letterbox, 0.45);
-            let curve = Stroke::new(1.0, crate::theme::with_alpha(look.label, 0.75));
+            let curve = Stroke::new(1.0, crate::theme::with_alpha(look.line, 0.75));
             let top = rect.top() + 2.0;
             let fade_px = |len: Time| (len.as_seconds() as f32 * self.px_per_sec).min(rect.width());
             for (len, from_left) in [(clip.fade_in, true), (clip.fade_out, false)] {
@@ -150,7 +152,8 @@ impl TimelineView {
                 }
                 let lit = self.hovered.fade_handle == Some((clip.id, edge));
                 let handle = crate::pixels::square(Pos2::new(x, top + 4.0), FADE_HANDLE_DRAW, ppp);
-                let fill = if lit { r.text } else { crate::theme::mix(r.text_secondary, look.band, 0.2) };
+                let idle = if theme.light { r.on_fill } else { r.text_secondary };
+                let fill = if lit { r.on_fill } else { crate::theme::mix(idle, look.band, 0.2) };
                 painter.rect_filled(handle, 1.0, crate::theme::with_alpha(fill, shown));
             }
         }
@@ -267,7 +270,7 @@ impl TimelineView {
         let (lo, hi) = (lo.ln(), hi.ln().max(lo.ln() + 1e-6));
         let y = |s: f64| body.bottom() - ((s.ln() - lo) / (hi - lo)) as f32 * body.height();
         if body.height() > 6.0 && x1 - x0 > 12.0 {
-            let faint = Stroke::new(1.0, crate::theme::with_alpha(look.label, 0.35));
+            let faint = Stroke::new(1.0, crate::theme::with_alpha(look.line, 0.35));
             let yb = y(base);
             let mut x = rect.left();
             while x < rect.right() {
@@ -283,7 +286,7 @@ impl TimelineView {
                 .filter(|p| p.x >= lanes.left() - 50.0 && p.x <= lanes.right() + 50.0)
                 .collect();
             if pts.len() >= 2 {
-                clipped.add(egui::Shape::line(pts, Stroke::new(1.5, crate::theme::with_alpha(look.label, 0.85))));
+                clipped.add(egui::Shape::line(pts, Stroke::new(1.5, crate::theme::with_alpha(look.line, 0.85))));
             }
         }
         let inset = if kind == ClipKind::Audio { LABEL_INSET_FADES } else { 5.0 };

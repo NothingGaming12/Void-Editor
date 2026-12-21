@@ -334,7 +334,7 @@ fn window_button(
             ui.painter().rect_filled(rect, 0.0, fill.gamma_multiply(i.hover));
         }
         let rest = crate::theme::mix(r.text_hint, r.text_secondary, focus);
-        let ink = crate::theme::mix(rest, r.text, i.hover);
+        let ink = crate::theme::mix(rest, if close { r.on_fill } else { r.text }, i.hover);
         // The close cross is drawn a size smaller so its arms span what the
         // square and the bar span (Phosphor's X fills more of its cell).
         let glyph = if close { crate::design::tokens::icon::SM } else { crate::design::tokens::icon::MD };

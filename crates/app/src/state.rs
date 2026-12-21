@@ -151,6 +151,8 @@ pub struct Windows {
     pub notices: crate::notices::Notices,
     /// The Preferences window (Ctrl+,).
     pub prefs: crate::prefs_ui::PrefsUi,
+    /// Preferences > Appearance's theme list and the theme editor.
+    pub themes: crate::themes::ui::ThemesUi,
     pub shortcuts: crate::shortcuts_ui::ShortcutsUi,
     /// The undo history window.
     pub show_history: bool,

@@ -22,7 +22,7 @@ impl TimelineView {
         let (theme, base, body) = (cx.theme, cx.base, cx.area.body);
         let r = &theme.roles;
         let mut action = None;
-        rows_painter.rect_filled(header, 0.0, r.panel);
+        rows_painter.rect_filled(header, 0.0, r.track_header);
         // Effect lanes (zoom, blur) sit on the panel colour; tracks on `lanes`.
         rows_painter.rect_filled(lane, 0.0, if track.is_some() { r.lanes } else { r.panel });
         // A thin strip in the track type's colour down the header's left edge.
@@ -30,7 +30,7 @@ impl TimelineView {
             let kind = if t.kind == TrackKind::Audio { ClipKind::Audio } else { ClipKind::Video };
             let w = crate::pixels::round(2.0, rows_painter.pixels_per_point());
             let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + w, header.bottom()));
-            rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.panel, theme.clip_color(kind), 0.6));
+            rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.track_header, theme.clip_color(kind), 0.6));
         }
         let (name, color) = match track {
             // The zoom lane's header holds the add-track buttons.

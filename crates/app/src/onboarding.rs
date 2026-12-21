@@ -174,7 +174,7 @@ fn highlight(ctx: &egui::Context, theme: &crate::theme::Theme, hole: Rect, opaci
     let screen = ctx.content_rect();
     let mut p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("tour-dim")));
     p.set_opacity(opacity);
-    let dim = theme.roles.letterbox.gamma_multiply(0.62);
+    let dim = theme.roles.scrim.gamma_multiply(0.62);
     let hole = hole.intersect(screen);
     for r in [
         Rect::from_min_max(screen.min, Pos2::new(screen.max.x, hole.min.y)),

@@ -1,0 +1,60 @@
+# Void Editor theme (built in). Format: docs/themes.md
+theme_version = 1
+name = "Gruvbox Dark"
+author = "Void Editor, after Gruvbox"
+description = "Warm retro browns with a yellow accent."
+base = "dark"
+
+[background]
+window = "#1d2021"
+panel = "#242424"
+popup = "#282828"
+input = "#1d2021"
+shadow = "#101212"
+scrim = "#101212"
+
+[text]
+normal = "#ebdbb2"
+secondary = "#d5c4a1"
+dim = "#bdae93"
+disabled = "#8d8072"
+on_accent = "#fbf1c7"
+on_destructive = "#1d2021"
+
+[accent]
+accent = "#fabd2f"
+hover = "#fbd26a"
+
+[border]
+normal = "#504945"
+subtle = "#3c3836"
+
+[timeline]
+track = "#282828"
+tick_minor = "#7c6f64"
+tick_major = "#928374"
+clip_border = "#665c54"
+clip_hover = "#a89984"
+marker = "#fbf1c7"
+
+[clip]
+video = "#83a598"
+audio = "#8ec07c"
+text = "#fe8019"
+shape = "#b8bb26"
+zoom = "#d3869b"
+blur = "#7fb3b8"
+shake = "#fb7a66"
+transition = "#d8a657"
+
+[status]
+success = "#b8bb26"
+warning = "#fabd2f"
+error = "#fb8b7c"
+info = "#83a598"
+proxy_building = "#fe9a45"
+
+[widget]
+idle = "#3c3836"
+hover = "#4a4441"
+active = "#564e49"

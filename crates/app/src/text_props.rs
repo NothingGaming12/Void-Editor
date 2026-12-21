@@ -45,13 +45,22 @@ pub(crate) fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: i
 /// colour). The picker's hue/saturation state is kept between frames: the
 /// 8-bit colour alone loses the hue at black, white and grey.
 pub(crate) fn color_button(ui: &mut egui::Ui, salt: &str, c: &mut Rgba) -> Change {
+    color_button_with(ui, salt, c, egui::color_picker::Alpha::OnlyBlend)
+}
+
+/// [`color_button`], with or without an opacity slider.
+pub(crate) fn color_button_with(
+    ui: &mut egui::Ui,
+    salt: &str,
+    c: &mut Rgba,
+    alpha: egui::color_picker::Alpha,
+) -> Change {
     let id = ui.make_persistent_id(("text-colour", salt));
     let mut hsva: egui::ecolor::Hsva = ui
         .data_mut(|d| d.get_temp::<egui::ecolor::Hsva>(id))
         .filter(|h| h.to_srgba_unmultiplied() == *c)
         .unwrap_or_else(|| egui::ecolor::Hsva::from_srgba_unmultiplied(*c));
-    let changed =
-        egui::color_picker::color_edit_button_hsva(ui, &mut hsva, egui::color_picker::Alpha::OnlyBlend).changed();
+    let changed = egui::color_picker::color_edit_button_hsva(ui, &mut hsva, alpha).changed();
     if changed {
         *c = hsva.to_srgba_unmultiplied();
     }

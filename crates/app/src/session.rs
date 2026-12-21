@@ -387,6 +387,8 @@ impl EditorApp {
             Purpose::FramePng(at) => crate::frames::write_frame(self, &first, at, ctx),
             Purpose::Chapters => crate::markers_ui::write_chapters(&self.project, &mut self.status, &first),
             Purpose::StatsExport => crate::stats_ui::write_export(self, first),
+            Purpose::ImportTheme => self.windows.themes.offer_import(&first),
+            Purpose::ExportTheme(data) => self.windows.themes.write_export(&first, &data),
             Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
             Purpose::ProjectFolder => self.windows.new_project.set_folder(&first),
             Purpose::ProjectsFolder => {

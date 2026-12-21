@@ -81,10 +81,25 @@ impl EditorApp {
         self.status = Some(format!("Proxy quality {}: regenerating proxies", res.label()));
     }
 
-    /// Load the theme with the chosen accent and apply the appearance
-    /// preferences (start-up, F5 and Preferences > Appearance).
+    /// Load the chosen theme and accent and apply the appearance preferences
+    /// (F5 and Preferences > Appearance). While the theme editor is open its
+    /// draft stays the look.
     pub fn reload_theme(&mut self, ctx: &egui::Context) {
-        self.theme = std::sync::Arc::new(Theme::load_with_accent(&self.settings.accent));
+        self.windows.themes.reload();
+        let theme = match self.windows.themes.draft_theme() {
+            Some(t) => t,
+            None => {
+                let chosen = crate::themes::store::choose(&self.settings);
+                self.windows.notices.theme = chosen.problem;
+                chosen.theme
+            }
+        };
+        self.set_theme(ctx, theme);
+    }
+
+    /// Paint the interface with `theme` from now on.
+    pub fn set_theme(&mut self, ctx: &egui::Context, theme: Theme) {
+        self.theme = std::sync::Arc::new(theme);
         crate::style::apply_look(ctx, &self.theme, self.settings.look());
     }
 }

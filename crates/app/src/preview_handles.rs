@@ -301,7 +301,7 @@ fn eyedropper(tools: &mut crate::state::Tools, theme: &crate::theme::Theme, ui: 
         tools.pick_request = Some([(p.x - screen.left()) / screen.width(), (p.y - screen.top()) / screen.height()]);
     }
     let painter = ui.painter_at(screen);
-    let roles = &theme.roles;
+    let roles = &theme.overlay;
     let galley = painter.layout_no_wrap(
         "Click the colour to key out (Esc cancels)".to_string(),
         egui::FontId::proportional(11.0),
@@ -481,7 +481,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     let texts = text_sizes(&app.player, &project, t);
     let sel = selected_layer(&app.project, &app.selection, t);
     if let Some(r) = sel.and_then(|id| screen_rect(&project, id, canvas, &texts)) {
-        let roles = &app.theme.roles;
+        let roles = &app.theme.overlay;
         let painter = ui.painter_at(screen.expand(HANDLE));
         // While cropping, the whole picture is outlined faintly: the crop's limits.
         if let Some(d) = app.tools.transform_drag

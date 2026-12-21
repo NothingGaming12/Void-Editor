@@ -11,6 +11,7 @@
 //! [`ExportSettings`]; everything else here is layout.
 
 use crate::app::EditorApp;
+use crate::fs_util::safe_file_name;
 use egui::RichText;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,35 +45,6 @@ fn base_name(name: &str) -> &str {
         Some((stem, ext)) if MEDIA_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) => stem.trim_end(),
         _ => name,
     }
-}
-
-/// Device names Windows refuses as a file name, with or without an extension.
-fn reserved_on_windows(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || upper
-            .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"))
-            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
-}
-
-/// `name` made writable as a file name, changing only what the file system
-/// can't take. Spaces inside the name stay; spaces around it are trimmed.
-/// On Windows `< > : " / \ | ? *` and control characters become `-`,
-/// trailing dots go, and a reserved device name gets a `_` ("CON" to
-/// "CON_"). Elsewhere only `/` and NUL become `-`. May return an empty
-/// string (the caller falls back to the default name).
-fn safe_file_name(name: &str, windows: bool) -> String {
-    let illegal = |c: char| {
-        if windows { c.is_control() || r#"<>:"/\|?*"#.contains(c) } else { c == '/' || c == '\0' }
-    };
-    let name: String = name.chars().map(|c| if illegal(c) { '-' } else { c }).collect();
-    if !windows {
-        return name.trim().to_string();
-    }
-    let name = name.trim_start().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
-    let (stem, rest) = name.split_at(name.find('.').unwrap_or(name.len()));
-    if reserved_on_windows(stem.trim_end()) { format!("{}_{rest}", stem.trim_end()) } else { name.to_string() }
 }
 
 /// What a typed or pasted name is written as, without its media extension
@@ -985,7 +957,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     });
     if let Some(shown) = &shown {
         let corner = ctx.global_style().visuals.window_corner_radius;
-        glow.paint(ctx, shown.response.rect, corner, r.accent, opacity);
+        glow.paint(ctx, shown.response.rect, corner, r.glow, opacity);
     }
     if std::mem::take(&mut app.export.dialog.report_bug) {
         app.opener.open_url(void_media::backend::BUG_REPORT_URL);
@@ -1037,6 +1009,7 @@ fn progress_view(ui: &mut egui::Ui, theme: &crate::theme::Theme, d: &ExportDialo
         ui.add_space(crate::style::S6);
         ui.add(
             crate::widgets::progress_bar(ui, theme, d.view.fraction())
+                .fill(theme.primary())
                 .desired_height(crate::style::S8)
                 .corner_radius(crate::design::tokens::radius::corners(crate::design::tokens::radius::MD)),
         );
@@ -1447,7 +1420,7 @@ fn crop_preview(
     );
     let p = ui.painter();
     p.rect_filled(frame, 2.0, r.lanes);
-    let dim = r.letterbox.gamma_multiply(0.75);
+    let dim = r.scrim.gamma_multiply(0.75);
     let bars = [
         egui::Rect::from_min_max(frame.min, egui::pos2(lit.left(), frame.bottom())),
         egui::Rect::from_min_max(egui::pos2(lit.right(), frame.top()), frame.max),

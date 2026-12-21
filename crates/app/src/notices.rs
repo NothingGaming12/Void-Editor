@@ -1,8 +1,8 @@
-//! Small notices that float below the menu bar: the Discord presence note
-//! (shown once after the update that added it) and the update pop-up (a
-//! newer release was found by the daily check).
+//! Small notices that float below the menu bar: a chosen theme that can't be
+//! used, the Discord presence note (shown once after the update that added
+//! it) and the update pop-up (a newer release was found by the daily check).
 //!
-//! One at a time, the Discord note first: the update pop-up waits until no
+//! One at a time, the theme note, then the Discord note first: the update pop-up waits until no
 //! other notice is open, and then for the editor to be idle (no export,
 //! render or caption job, no other dialog, no gesture or typing) so it never
 //! takes over in the middle of something.
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// What is showing, or waiting to show.
 #[derive(Default)]
 pub struct Notices {
+    /// Why the chosen theme can't be used (the default one is shown).
+    pub theme: Option<String>,
     /// The Discord note is open.
     pub discord: bool,
     /// The update pop-up's state.
@@ -103,6 +105,7 @@ impl UpdatePopup {
 pub fn editor_idle(app: &EditorApp, ctx: &egui::Context) -> bool {
     let w = &app.windows;
     let dialogs = w.prefs.open
+        || w.themes.busy()
         || w.onboarding.open
         || w.welcome.open
         || w.report.open
@@ -149,7 +152,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         return;
     }
     let idle = editor_idle(app, ctx);
-    let other = app.windows.notices.discord;
+    let other = app.windows.notices.discord || app.windows.notices.theme.is_some();
     if app.windows.notices.update.tick(due, idle, other, Instant::now()) {
         ctx.request_repaint();
     } else if app.windows.notices.update.open.is_none() {
@@ -177,7 +180,9 @@ fn discord_seen(app: &mut EditorApp) {
 
 /// Draw the open notice (call every frame; cheap when none is open).
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
-    if app.windows.notices.discord {
+    if app.windows.notices.theme.is_some() {
+        theme_problem(app, ctx);
+    } else if app.windows.notices.discord {
         discord(app, ctx);
     } else if app.windows.notices.update.open.is_some() {
         update(app, ctx);
@@ -238,6 +243,44 @@ fn update(app: &mut EditorApp, ctx: &egui::Context) {
     }
     if let Some(tag) = app.windows.notices.update.close(choice) {
         app.settings.update_skipped = tag;
+        app.settings.save();
+    }
+}
+
+/// The chosen theme is gone or damaged. Shown once: closing it chooses the
+/// default theme, so the next start is quiet. The theme's file is left alone.
+fn theme_problem(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(problem) = app.windows.notices.theme.clone() else { return };
+    let theme = app.theme.clone();
+    let r = &theme.roles;
+    let mut open = true;
+    let (mut prefs, mut dismiss) = (false, false);
+    let area = crate::widgets::dialog_area(ctx);
+    crate::widgets::dialog_window(ctx, "Theme", 400.0)
+        .id(egui::Id::unique("theme-notice"))
+        .title_bar(false)
+        .default_pos(egui::pos2(area.center().x - 200.0, area.top() + crate::style::S16))
+        .show(ctx, |ui| {
+            crate::widgets::window_title(ui, "Theme", &mut open);
+            crate::widgets::dialog_spacing(ui);
+            ui.add(egui::Label::new(egui::RichText::new(problem).color(r.text)).wrap());
+            let text = "The default theme is used instead. Nothing in the themes folder was changed.";
+            ui.add(egui::Label::new(egui::RichText::new(text).color(r.text_secondary)).wrap());
+            crate::widgets::dialog_footer(ui, &theme, |ui| {
+                if crate::widgets::primary_button(ui, &theme, "Choose a theme").clicked() {
+                    prefs = true;
+                }
+                if crate::widgets::button(ui, "Dismiss").clicked() {
+                    dismiss = true;
+                }
+            });
+        });
+    if prefs {
+        app.windows.prefs.open_at(crate::prefs_ui::Section::Appearance);
+    }
+    if prefs || dismiss || !open {
+        app.windows.notices.theme = None;
+        app.settings.theme = crate::themes::presets::DEFAULT.into();
         app.settings.save();
     }
 }

@@ -1,0 +1,63 @@
+# Void Editor theme (built in). Format: docs/themes.md
+theme_version = 1
+name = "Dracula"
+author = "Void Editor, after Dracula"
+description = "Vivid colours on dark slate, with a purple accent."
+base = "dark"
+
+[background]
+window = "#1e1f29"
+panel = "#242631"
+popup = "#282a36"
+input = "#1e1f29"
+shadow = "#121319"
+scrim = "#121319"
+
+[text]
+normal = "#f8f8f2"
+secondary = "#dcdde6"
+dim = "#b0b7d3"
+disabled = "#7c88b5"
+on_accent = "#f8f8f2"
+on_destructive = "#1e1f29"
+
+[accent]
+accent = "#bd93f9"
+hover = "#d2b5ff"
+
+[border]
+normal = "#4d5069"
+subtle = "#383a4a"
+
+[timeline]
+track = "#282a36"
+tick_minor = "#6272a4"
+tick_major = "#7c88b5"
+clip_border = "#565a75"
+clip_hover = "#a3abcd"
+marker = "#f1fa8c"
+
+[clip]
+video = "#8be9fd"
+audio = "#50fa7b"
+text = "#ffb86c"
+shape = "#f1fa8c"
+zoom = "#ff79c6"
+blur = "#7fb8ff"
+shake = "#ff8f8f"
+transition = "#e0b3ff"
+
+[status]
+success = "#50fa7b"
+warning = "#f1fa8c"
+error = "#ff8585"
+info = "#8be9fd"
+proxy_building = "#ffb86c"
+
+[widget]
+idle = "#383a4a"
+hover = "#44475a"
+active = "#50546b"
+
+[style]
+accent_fill_mix = 0.16

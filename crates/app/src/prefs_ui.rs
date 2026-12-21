@@ -412,13 +412,21 @@ pub const ITEMS: &[Item] = &[
     block(row(S::Storage, "cache_queue", "Export queue", "", "cache disk space clear render queue snapshots")),
     block(row(S::Storage, "cache_sounds", "Sound library index", "", "cache disk space clear sfx sounds index")),
     // Appearance
-    row(
+    block(row(
+        S::Appearance,
+        "theme",
+        "Theme",
+        "",
+        "theme themes dark light mode colour color palette skin nothing catppuccin mocha nord gruvbox dracula tokyo \
+         night high contrast new edit duplicate delete import export custom",
+    )),
+    block(row(
         S::Appearance,
         "accent",
         "Accent colour",
-        "Playhead, selection and focus colour, from the palette",
-        "accent color colour theme palette mauve",
-    ),
+        "",
+        "accent color colour theme palette mauve custom picker playhead selection focus reset",
+    )),
     row(S::Appearance, "ui_scale", "Interface scale", "Size of the whole interface", "ui scale zoom size dpi hidpi"),
     row(S::Appearance, "font_scale", "Text size", "Size of body text, buttons and numbers", "font text size"),
     row(S::Appearance, "compact", "Compact mode", "Tighter spacing in panels and lists", "compact dense spacing"),
@@ -570,6 +578,7 @@ plain_fields!(
     caption_language,
     caption_gpu,
     sounds_folder,
+    theme,
     accent,
     ui_scale,
     font_scale,
@@ -812,6 +821,11 @@ impl Default for PrefsUi {
 }
 
 impl PrefsUi {
+    /// The default theme's accent (with the user's `theme.toml`), loaded once.
+    pub fn theme_accent(&mut self) -> egui::Color32 {
+        *self.theme_accent.get_or_insert_with(|| crate::theme::Theme::load().roles.accent)
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.confirm_reset_all = false;
@@ -1085,7 +1099,7 @@ fn body(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, shown: &[&'static
         }
         if section != Some(item.section) {
             section = Some(item.section);
-            if searching || item.kind == Kind::Row || item.section == Section::Storage {
+            if searching || item.kind == Kind::Row || matches!(item.section, Section::Storage | Section::Appearance) {
                 if searching {
                     crate::widgets::section(ui, theme, item.section.title());
                 } else {
@@ -1189,7 +1203,11 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     app.launch.default_fps = void_core::Rational::new(s.project_fps.clamp(1, 240), 1);
     app.session.recent_max = s.recent_projects;
     app.session.autosave_interval = s.autosave_interval();
-    if s.accent != before.accent || s.font_scale != before.font_scale || s.compact != before.compact {
+    if s.theme != before.theme
+        || s.accent != before.accent
+        || s.font_scale != before.font_scale
+        || s.compact != before.compact
+    {
         app.reload_theme(ctx);
     }
     if s.ui_scale != before.ui_scale {
@@ -1579,31 +1597,6 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 app.panels.sounds.set_folder(s.sounds_folder.as_deref());
             }
         }
-        "accent" => {
-            for (name, label, _) in crate::theme::ACCENTS {
-                let colour = if name.is_empty() {
-                    *app.windows.prefs.theme_accent.get_or_insert_with(|| crate::theme::Theme::load().roles.accent)
-                } else {
-                    theme.palette.get(*name).copied().unwrap_or(theme.roles.accent)
-                };
-                let on = s.accent == *name;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
-                let p = ui.painter();
-                p.circle_filled(rect.center(), 7.0, colour);
-                if on || resp.hovered() {
-                    p.circle_stroke(
-                        rect.center(),
-                        9.5,
-                        egui::Stroke::new(1.5, if on { theme.roles.text } else { theme.roles.border }),
-                    );
-                }
-                let tip = if name.is_empty() { "The theme file's accent".to_string() } else { label.to_string() };
-                if resp.on_hover_text(tip).clicked() && !on {
-                    let v = name.to_string();
-                    change(app, &ctx, |s| s.accent = v);
-                }
-            }
-        }
         "ui_scale" => {
             let mut v = s.ui_scale;
             let options: Vec<(f32, String)> =
@@ -1673,6 +1666,11 @@ fn toggle(
 /// list, the cache rows and About.
 fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     match item.key {
+        "theme" => crate::themes::ui::theme_block(app, ui, theme),
+        "accent" => {
+            let label_w = label_col(ui);
+            crate::themes::ui::accent_block(app, ui, theme, label_w);
+        }
         "keyboard" if !app.windows.prefs.query.trim().is_empty() => {
             // While searching: point at the Keyboard page, filtered the same way.
             let query = app.windows.prefs.query.trim().to_lowercase();
@@ -2229,7 +2227,7 @@ pub(crate) fn info_label_w(ui: &egui::Ui, labels: &[&str]) -> f32 {
 
 /// A row label in a column `w` wide: wrapped onto more lines when it does
 /// not fit, never clipped.
-fn info_label(ui: &mut egui::Ui, w: f32, label: &str, color: egui::Color32) {
+pub(crate) fn info_label(ui: &mut egui::Ui, w: f32, label: &str, color: egui::Color32) {
     if text_width(ui, label) <= w {
         // One line, centred on the row like the control beside it.
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ui.spacing().interact_size.y), egui::Sense::hover());
@@ -2441,6 +2439,7 @@ mod tests {
         s.caption_language = "de".into();
         s.caption_gpu = false;
         s.sounds_folder = Some("/s".into());
+        s.theme = "nord".into();
         s.accent = "blue".into();
         s.ui_scale = 1.5;
         s.font_scale = 1.2;
@@ -2466,7 +2465,8 @@ mod tests {
             vec![void_core::CaptionStyle::builtin(void_core::BuiltinCaptionStyle::Karaoke, [1920, 1080])];
         s.sound_favourites = vec!["/s/a.wav".into()];
         s.extra.insert("future".into(), toml::Value::Boolean(true));
-        let rows: Vec<_> = ITEMS.iter().filter(|i| i.kind == Kind::Row).collect();
+        let has_value = |i: &&Item| i.kind == Kind::Row || matches!(i.key, "theme" | "accent");
+        let rows: Vec<_> = ITEMS.iter().filter(has_value).collect();
         for item in &rows {
             assert!(!is_default(&s, item.key), "{} wasn't changed by the test", item.key);
         }

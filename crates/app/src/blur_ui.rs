@@ -229,7 +229,8 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
 
     // Draw from the block as it is now (after this frame's edits).
     let Some(block) = selected(&app.project, &app.selection).cloned() else { return };
-    let roles = &app.theme.roles;
+    // Over the picture: the fixed overlay colours (themes never dim or wash it out).
+    let roles = &app.theme.overlay;
     let painter = ui.painter_at(screen.expand(HANDLE));
     let color = roles.clip_blur;
     let active = app.tools.blur_region.min(block.regions.len() - 1);

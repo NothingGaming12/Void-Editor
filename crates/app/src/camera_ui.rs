@@ -302,7 +302,7 @@ pub fn countdown_overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         Tick::Showing(n) => n,
         Tick::Done => return,
     };
-    let roles = &app.theme.roles;
+    let roles = &app.theme.overlay;
     let painter = ui.painter_at(canvas);
     let to_screen = |f: [f32; 2]| canvas.min + Vec2::new(f[0] * canvas.width(), f[1] * canvas.height());
     if let Some(f) = c.pointer {
@@ -345,7 +345,7 @@ pub fn overlay(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
     {
         take.recorder.sample(shown, p);
     }
-    let roles = &app.theme.roles;
+    let roles = &app.theme.overlay;
     let painter = ui.painter_at(canvas);
     let to_screen = |f: [f32; 2]| canvas.min + Vec2::new(f[0] * canvas.width(), f[1] * canvas.height());
     // The path so far.

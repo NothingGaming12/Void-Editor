@@ -256,10 +256,9 @@ pub fn paint(
         return;
     }
     let painter = ui.painter_at(screen);
-    let roles = &theme.roles;
-    let primary = theme.primary();
+    let (primary, on_primary) = (theme.primary(), theme.roles.on_fill);
     let ppp = ui.ctx().pixels_per_point();
-    let stroke = Stroke::new(1.0 / ppp, roles.accent);
+    let stroke = Stroke::new(1.0 / ppp, theme.overlay.accent);
     let font = egui::FontId::proportional(crate::style::TEXT_MICRO);
     for l in lines {
         let (a, b, anchor) = match l.axis {
@@ -277,10 +276,10 @@ pub fn paint(
         }
         painter.line_segment([a, b], stroke);
         if let Some(text) = label(l, canvas_px) {
-            let galley = painter.layout_no_wrap(text, font.clone(), roles.text);
+            let galley = painter.layout_no_wrap(text, font.clone(), on_primary);
             let r = Rect::from_min_size(anchor, galley.size()).expand2(Vec2::new(3.0, 1.0));
             painter.rect_filled(r, 2.0, primary);
-            painter.galley(anchor, galley, roles.text);
+            painter.galley(anchor, galley, on_primary);
         }
     }
 }

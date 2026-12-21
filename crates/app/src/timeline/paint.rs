@@ -39,13 +39,13 @@ impl TimelineView {
         let rows_painter = painter.with_clip_rect(body);
         // Every transition, found once for all rows.
         let transitions = project.transitions();
-        // Gaps between rows show `letterbox`, separating tracks; the header
+        // Gaps between rows show `timeline`, separating tracks; the header
         // column runs on to the bottom under the last row.
-        rows_painter.rect_filled(body, 0.0, r.letterbox);
+        rows_painter.rect_filled(body, 0.0, r.timeline);
         if let Some(last) = layout.last().filter(|l| l.rect.bottom() < body.bottom()) {
             let below =
                 Rect::from_min_max(Pos2::new(body.left(), last.rect.bottom()), Pos2::new(lanes_x, body.bottom()));
-            rows_painter.rect_filled(below, 0.0, r.panel);
+            rows_painter.rect_filled(below, 0.0, r.track_header);
         }
         let empty = project.tracks.iter().all(|t| t.clips.is_empty());
         for row in layout {
@@ -182,8 +182,8 @@ impl TimelineView {
         }
         if let Some(rect) = live.select_box {
             let rect = crate::pixels::snap_rect(rect.intersect(body), painter.pixels_per_point());
-            rows_painter.rect_filled(rect, 0.0, crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.4));
-            rows_painter.rect_stroke(rect, 0.0, Stroke::new(1.0, r.accent), StrokeKind::Inside);
+            rows_painter.rect_filled(rect, 0.0, crate::theme::with_alpha(r.selection, theme.selection_alpha * 0.4));
+            rows_painter.rect_stroke(rect, 0.0, Stroke::new(1.0, r.selection), StrokeKind::Inside);
         }
         self.marker_hover_line(painter, theme, cx.area, base);
         if let Some(t) = live.snap_line {
@@ -207,7 +207,7 @@ impl TimelineView {
                 painter.rect_filled(
                     Rect::from_min_max(Pos2::new(xa, body.top()), Pos2::new(xb, body.bottom())),
                     0.0,
-                    crate::theme::with_alpha(r.accent, theme.selection_alpha * 0.3),
+                    crate::theme::with_alpha(r.selection, theme.selection_alpha * 0.3),
                 );
             }
             for (t, set) in [(a, base.in_point.is_some()), (b, base.out_point.is_some())] {
@@ -215,8 +215,22 @@ impl TimelineView {
                 if set && x >= lanes.left() && x <= lanes.right() {
                     // Full strength in the ruler, faint over the tracks (a
                     // strong line there reads as a second playhead).
-                    look::vline(painter, x, ruler.top(), ruler.bottom(), 1.0, crate::theme::with_alpha(r.accent, 0.8));
-                    look::vline(painter, x, body.top(), body.bottom(), 1.0, crate::theme::with_alpha(r.accent, 0.25));
+                    look::vline(
+                        painter,
+                        x,
+                        ruler.top(),
+                        ruler.bottom(),
+                        1.0,
+                        crate::theme::with_alpha(r.selection, 0.8),
+                    );
+                    look::vline(
+                        painter,
+                        x,
+                        body.top(),
+                        body.bottom(),
+                        1.0,
+                        crate::theme::with_alpha(r.selection, 0.25),
+                    );
                 }
             }
         }
@@ -256,10 +270,10 @@ impl TimelineView {
         }
         let ppp = painter.pixels_per_point();
         let lit = self.motion.tween(&self.motion.playhead, crate::design::tokens::dur::MOVE);
-        let color = crate::theme::mix(r.accent, r.accent_hover, lit);
+        let color = crate::theme::mix(r.playhead, cx.theme.playhead_hover(), lit);
         if lit > 0.0 {
             // A soft halo while the head is hovered.
-            look::vline(painter, x, ruler.top(), body.bottom(), 3.0, crate::theme::with_alpha(r.accent, 0.22 * lit));
+            look::vline(painter, x, ruler.top(), body.bottom(), 3.0, crate::theme::with_alpha(r.playhead, 0.22 * lit));
         }
         look::vline(painter, x, ruler.top(), body.bottom(), 1.0, color);
         // A tab with a point, sitting in the ruler, centred on the line's pixel column.

@@ -1,5 +1,11 @@
-//! Data-driven theme: a named palette plus a role → colour mapping, loaded from
-//! TOML. UI code only ever uses [`Theme`] roles, never literal colours.
+//! The active colours of the interface. UI code only ever uses [`Theme`]
+//! roles, never literal colours.
+//!
+//! This module holds the resolved [`Theme`] (what the UI paints with), the
+//! default "Nothing" theme and its older override file `theme.toml` (a named
+//! palette plus a role to colour mapping). Built-in presets, theme files and
+//! the theme editor are in [`crate::themes`]; every one of them ends up as a
+//! [`Theme`]. Nothing here reaches the picture or an export.
 
 use egui::{Color32, Stroke};
 use serde::Deserialize;
@@ -8,6 +14,10 @@ use std::path::PathBuf;
 
 /// Neutral image tint (multiplies by 1): draws textures unmodified. Not a colour choice.
 pub const NO_TINT: Color32 = Color32::WHITE;
+
+/// Width of the keyboard focus ring and of a selected clip's outline, points.
+pub const FOCUS_WIDTH: f32 = 1.5;
+pub const SELECTION_WIDTH: f32 = 2.0;
 
 /// The built-in default theme (also the fallback for missing keys).
 pub const DEFAULT_THEME: &str = include_str!("../assets/theme.toml");
@@ -24,17 +34,20 @@ struct ThemeFile {
 }
 
 macro_rules! roles {
-    ($($name:ident),* $(,)?) => {
-        /// Resolved role colours. (Some roles are for features landing in later
-        /// phases: proxy status, text clips, zoom and blur lane blocks.)
-        #[derive(Clone, Debug)]
-        // `gridline` is a theme-file key that nothing paints yet.
+    ($($name:ident),* $(,)?; $($alias:ident = $of:ident),* $(,)?) => {
+        /// Resolved role colours: plain `Copy` values, read by the paint code
+        /// every frame. The second group follows another role unless a theme
+        /// sets it (`playhead` = `accent`, ...).
+        #[derive(Clone, Debug, PartialEq)]
+        // `gridline`, `highlight` and `info` are theme-file keys that nothing paints yet.
         #[allow(dead_code)]
-        pub struct Roles { $(pub $name: Color32,)* }
+        pub struct Roles { $(pub $name: Color32,)* $(pub $alias: Color32,)* }
 
         impl Roles {
             fn resolve(lookup: impl Fn(&str) -> Option<Color32>) -> Result<Self, String> {
-                Ok(Self { $($name: lookup(stringify!($name)).ok_or(concat!("missing role `", stringify!($name), "`"))?,)* })
+                Ok(Self { $($name: lookup(stringify!($name)).ok_or(concat!("missing role `", stringify!($name), "`"))?,)*
+                    $($alias: lookup(stringify!($alias)).or_else(|| lookup(stringify!($of)))
+                        .ok_or(concat!("missing role `", stringify!($of), "`"))?,)* })
             }
         }
     };
@@ -79,27 +92,56 @@ roles!(
     proxy_building,
     info,
     highlight,
-    shadow,
+    shadow;
+    // Dimming behind dialogs and the darker shade of pressed fills.
+    scrim = letterbox,
+    // Text on accent fills, clip labels and the close button.
+    on_fill = text,
+    // Behind the timeline's tracks; the ruler; the track headers.
+    timeline = letterbox,
+    ruler = panel,
+    track_header = panel,
+    // The accent family.
+    focus = accent,
+    glow = accent,
+    selection = accent,
+    playhead = accent,
+    clip_image = clip_video,
+    destructive = danger,
 );
 
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub name: String,
     pub roles: Roles,
+    /// The colours of everything drawn over the video picture (handles, zoom
+    /// and blur frames, the proxy tag, guides). Equal to [`Theme::roles`] in
+    /// a dark theme; a light theme keeps a dark backing with light text and a
+    /// bright accent there, so overlays stay readable on any footage.
+    pub overlay: Roles,
+    /// Dark text on light surfaces.
+    pub light: bool,
     /// The palette the roles were picked from (for swatches in Preferences).
     pub palette: BTreeMap<String, Color32>,
     pub clip_fill_mix: f32,
     pub selection_alpha: f32,
     pub accent_fill_mix: f32,
+    /// Width of the keyboard focus ring, points.
+    pub focus_width: f32,
+    /// Outline of a selected clip or block, points.
+    pub selection_width: f32,
+    /// [`Theme::accent_fill`] and [`Theme::accent_pressed`].
+    pub(crate) accent_fill: Color32,
+    pub(crate) accent_pressed: Color32,
     /// Fill of accent-filled controls that carry text (primary buttons,
     /// progress bars, guide labels): the accent's hue, deep enough for
     /// `text` to read on it at 4.5:1 or more. See [`Theme::primary`].
-    primary: Color32,
+    pub(crate) primary: Color32,
     /// [`Theme::primary`] while hovered: a little lighter, still 4.5:1.
-    primary_hover: Color32,
+    pub(crate) primary_hover: Color32,
     /// The title bar's close button under the pointer: the danger colour's
     /// hue at a depth where light `text` reads at 5:1 (a restrained red).
-    danger_fill: Color32,
+    pub(crate) danger_fill: Color32,
     /// The label band of each [`ClipKind`] on the timeline: the kind's hue,
     /// deep enough for light `text` to read at 4.5:1 (see [`Theme::clip_band`]).
     clip_bands: [Color32; ClipKind::ALL.len()],
@@ -109,6 +151,7 @@ pub struct Theme {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ClipKind {
     Video,
+    Image,
     Audio,
     Text,
     Zoom,
@@ -119,8 +162,9 @@ pub enum ClipKind {
 }
 
 impl ClipKind {
-    pub const ALL: [ClipKind; 8] = [
+    pub const ALL: [ClipKind; 9] = [
         ClipKind::Video,
+        ClipKind::Image,
         ClipKind::Audio,
         ClipKind::Text,
         ClipKind::Zoom,
@@ -137,12 +181,16 @@ const CLIP_DEEP_SAT: f32 = 0.42;
 
 /// A clip kind's label band: the kind's hue at saturation at most
 /// [`CLIP_DEEP_SAT`] and the highest lightness (at most 0.36) where `text`
-/// still reads at 4.6:1 (like [`Theme::primary`] for the accent).
-fn clip_band(kind: Color32, text: Color32) -> Color32 {
+/// still reads at `ratio` (like [`Theme::primary`] for the accent). With dark
+/// `text` it is the darkest light shade instead.
+fn clip_band(kind: Color32, text: Color32, ratio: f32) -> Color32 {
     let (h, s, _) = hsl(kind);
     let s = s.min(CLIP_DEEP_SAT);
+    if is_dark_ink(text) {
+        return lighten_until(h, s, 0.6, text, ratio);
+    }
     let mut l = 0.36;
-    while l > 0.05 && contrast(text, from_hsl(h, s, l)) < 4.6 {
+    while l > 0.05 && contrast(text, from_hsl(h, s, l)) < ratio {
         l -= 0.005;
     }
     from_hsl(h, s, l)
@@ -196,9 +244,56 @@ impl Theme {
     /// Use the custom colour `c` as the accent (Preferences' custom accent):
     /// hover = a quarter of the way from `c` to the text colour.
     pub fn set_custom_accent(&mut self, c: Color32) {
-        self.roles.accent = c;
-        self.roles.accent_hover = mix(c, self.roles.text, 0.25);
-        (self.primary, self.primary_hover) = deep_fills(c, self.roles.text);
+        let r = &mut self.roles;
+        let old = std::mem::replace(&mut r.accent, c);
+        for follows in [&mut r.focus, &mut r.glow, &mut r.selection, &mut r.playhead] {
+            if *follows == old {
+                *follows = c;
+            }
+        }
+        r.accent_hover = mix(c, r.text, 0.25);
+        self.derive();
+    }
+
+    /// Recompute everything derived from the roles: the deep fills, the clip
+    /// bands, the light flag and the overlay colours.
+    pub(crate) fn derive(&mut self) {
+        let r = &self.roles;
+        (self.primary, self.primary_hover) = deep_fills(r.accent, r.on_fill);
+        // Black and white themes ask for the most contrast there is: their
+        // clip labels get WCAG AAA (7:1) too.
+        let ratio = if contrast(r.text, r.panel) > 20.0 { 7.1 } else { 4.6 };
+        self.clip_bands = ClipKind::ALL.map(|k| clip_band(kind_color(r, k), r.on_fill, ratio));
+        self.danger_fill = deep_fills(r.danger, r.on_fill).0;
+        self.accent_fill = mix(r.panel, r.accent, self.accent_fill_mix);
+        self.accent_pressed = mix(r.accent, r.scrim, 0.18);
+        self.derive_overlay();
+    }
+
+    /// The light flag and [`Theme::overlay`].
+    fn derive_overlay(&mut self) {
+        self.light = luminance(self.roles.panel) > luminance(self.roles.text);
+        self.overlay = self.roles.clone();
+        if self.light {
+            let fixed = Self::nothing().roles.clone();
+            let accent = bright_on(self.roles.accent, fixed.letterbox);
+            self.overlay = Roles {
+                accent,
+                accent_hover: mix(accent, fixed.text, 0.25),
+                focus: accent,
+                glow: accent,
+                selection: accent,
+                playhead: accent,
+                ..fixed
+            };
+        }
+    }
+
+    /// The default theme as built in: the "nothing" palette, ignoring any user file.
+    pub fn nothing() -> &'static Self {
+        static NOTHING: std::sync::LazyLock<Theme> =
+            std::sync::LazyLock::new(|| Theme::parse(DEFAULT_THEME, None).expect("built-in theme is valid"));
+        &NOTHING
     }
 
     /// The built-in theme, ignoring any user file.
@@ -232,21 +327,28 @@ impl Theme {
             return Err(bad.join("; "));
         }
         let roles = Roles::resolve(lookup)?;
-        let (primary, primary_hover) = deep_fills(roles.accent, roles.text);
-        let clip_bands = ClipKind::ALL.map(|k| clip_band(kind_color(&roles, k), roles.text));
-        let danger_fill = deep_fills(roles.danger, roles.text).0;
-        Ok(Self {
+        let style = |key: &str, default: f32| file.style.get(key).copied().unwrap_or(default);
+        let mut theme = Self {
             name: file.name.clone().unwrap_or_default(),
-            roles,
-            primary,
-            primary_hover,
-            danger_fill,
-            clip_bands,
+            overlay: roles.clone(),
+            light: false,
             palette: file.palette.iter().filter_map(|(k, v)| Some((k.clone(), parse_hex(v)?))).collect(),
-            clip_fill_mix: file.style.get("clip_fill_mix").copied().unwrap_or(0.6),
-            selection_alpha: file.style.get("selection_alpha").copied().unwrap_or(0.2),
-            accent_fill_mix: file.style.get("accent_fill_mix").copied().unwrap_or(0.25),
-        })
+            clip_fill_mix: style("clip_fill_mix", 0.6),
+            selection_alpha: style("selection_alpha", 0.2),
+            accent_fill_mix: style("accent_fill_mix", 0.25),
+            focus_width: FOCUS_WIDTH,
+            selection_width: SELECTION_WIDTH,
+            // Filled in by `derive`.
+            accent_fill: roles.accent,
+            accent_pressed: roles.accent,
+            primary: roles.accent,
+            primary_hover: roles.accent,
+            danger_fill: roles.danger,
+            clip_bands: [roles.accent; ClipKind::ALL.len()],
+            roles,
+        };
+        theme.derive();
+        Ok(theme)
     }
 
     pub fn clip_color(&self, kind: ClipKind) -> Color32 {
@@ -263,6 +365,7 @@ impl Theme {
 fn kind_color(r: &Roles, kind: ClipKind) -> Color32 {
     match kind {
         ClipKind::Video => r.clip_video,
+        ClipKind::Image => r.clip_image,
         ClipKind::Audio => r.clip_audio,
         ClipKind::Text => r.clip_text,
         ClipKind::Zoom => r.clip_zoom,
@@ -283,21 +386,33 @@ impl Theme {
 
     /// Translucent accent for selections and ranges.
     pub fn selection_fill(&self) -> Color32 {
-        with_alpha(self.roles.accent, self.selection_alpha)
+        with_alpha(self.roles.selection, self.selection_alpha)
     }
 
     /// Quiet accent background: active toggles, selected rows, the active segment.
     pub fn accent_fill(&self) -> Color32 {
-        mix(self.roles.panel, self.roles.accent, self.accent_fill_mix)
+        self.accent_fill
     }
 
     /// Accent while pressed: a little darker (design system, section 2.2).
     pub fn accent_pressed(&self) -> Color32 {
-        mix(self.roles.accent, self.roles.letterbox, 0.18)
+        self.accent_pressed
+    }
+
+    /// The playhead while its head is hovered or dragged.
+    pub fn playhead_hover(&self) -> Color32 {
+        let r = &self.roles;
+        if r.playhead == r.accent { r.accent_hover } else { mix(r.playhead, r.text, 0.25) }
+    }
+
+    /// The filled part of a progress bar. On a light theme it is a pale
+    /// accent: the bar's text (the accent) runs over both its parts.
+    pub fn progress_fill(&self) -> Color32 {
+        if self.light { mix(self.roles.field, self.roles.accent, 0.25) } else { self.primary }
     }
 
     /// The fill of an accent control that carries text: primary buttons,
-    /// progress bars, guide labels. Its label is `roles.text`.
+    /// progress bars, guide labels. Its label is `roles.on_fill`.
     ///
     /// Not the accent itself: dark text on the bright accent renders thinner
     /// and grainier than the light text everywhere else (egui rasterizes all
@@ -316,7 +431,7 @@ impl Theme {
 
     /// [`Theme::primary`] while pressed.
     pub fn primary_pressed(&self) -> Color32 {
-        mix(self.primary, self.roles.letterbox, 0.18)
+        mix(self.primary, self.roles.scrim, 0.18)
     }
 
     /// A deep fill in the danger colour's hue that light `text` reads on at
@@ -328,7 +443,7 @@ impl Theme {
 
     /// [`Theme::danger_fill`] while pressed.
     pub fn danger_pressed(&self) -> Color32 {
-        mix(self.danger_fill, self.roles.letterbox, 0.18)
+        mix(self.danger_fill, self.roles.scrim, 0.18)
     }
 
     /// egui widget colours derived from the roles (sizes and fonts: [`crate::style`]).
@@ -342,7 +457,7 @@ impl Theme {
     /// `widgets::focus_ring`; a pressed button shows no accent.
     pub fn visuals(&self) -> egui::Visuals {
         let r = &self.roles;
-        let mut v = egui::Visuals::dark();
+        let mut v = if self.light { egui::Visuals::light() } else { egui::Visuals::dark() };
         v.override_text_color = None;
         v.panel_fill = r.panel;
         v.window_fill = r.raised;
@@ -423,8 +538,15 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 /// hover shade (see [`Theme::primary`]): `accent`'s hue at a saturation of
 /// at most 0.55, at the highest HSL lightness where `text` reads at 5:1
 /// (hover: 4.5:1, at most 0.04 lighter).
+///
+/// A theme with dark text on its fills gets the mirror image: the darkest
+/// light shade it reads on.
 fn deep_fills(accent: Color32, text: Color32) -> (Color32, Color32) {
     let (h, s, l) = hsl(accent);
+    if is_dark_ink(text) {
+        let base = lighten_until(h, s, l, text, 5.0);
+        return (base, mix(base, Color32::WHITE, 0.2));
+    }
     let s = s.min(0.55);
     let at = |l: f32| from_hsl(h, s, l);
     let fits = |l: f32, ratio: f32| contrast(text, at(l)) >= ratio;
@@ -437,6 +559,35 @@ fn deep_fills(accent: Color32, text: Color32) -> (Color32, Color32) {
         hover -= 0.005;
     }
     (at(base), at(hover))
+}
+
+/// Ink that needs a light fill under it (black reads better on it than white would).
+fn is_dark_ink(c: Color32) -> bool {
+    luminance(c) < 0.18
+}
+
+/// Hue `h`, saturation `s` at the first lightness from `l` up where `ink` reads at `ratio`.
+fn lighten_until(h: f32, s: f32, mut l: f32, ink: Color32, ratio: f32) -> Color32 {
+    while l < 1.0 && contrast(ink, from_hsl(h, s, l)) < ratio {
+        l += 0.005;
+    }
+    from_hsl(h, s, l.min(1.0))
+}
+
+/// `c`, lightened as far as it takes to stand out on the dark `back` (4.5:1).
+fn bright_on(c: Color32, back: Color32) -> Color32 {
+    let (h, s, l) = hsl(c);
+    if contrast(c, back) >= 4.5 { c } else { lighten_until(h, s, l, back, 4.5) }
+}
+
+/// `c`, darkened as far as it takes to read as ink on the light `back`
+/// (4.5:1): the palette's pastel accents on a light theme.
+pub(crate) fn deep_on(c: Color32, back: Color32) -> Color32 {
+    let (h, s, mut l) = hsl(c);
+    while l > 0.05 && contrast(from_hsl(h, s, l), back) < 4.5 {
+        l -= 0.005;
+    }
+    if contrast(c, back) >= 4.5 { c } else { from_hsl(h, s, l) }
 }
 
 /// Hue (0..1), saturation and lightness of `c`.
@@ -496,7 +647,8 @@ pub fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0).round() as u8)
 }
 
-fn parse_hex(s: &str) -> Option<Color32> {
+/// `#rrggbb`.
+pub(crate) fn parse_hex(s: &str) -> Option<Color32> {
     let h = s.strip_prefix('#')?;
     if h.len() != 6 {
         return None;

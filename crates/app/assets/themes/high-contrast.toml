@@ -1,0 +1,71 @@
+# Void Editor theme (built in). Format: docs/themes.md
+theme_version = 1
+name = "High contrast"
+author = "Void Editor"
+description = "Black and white with strong outlines, a thick focus ring and a thick selection."
+base = "dark"
+
+[background]
+window = "#000000"
+panel = "#000000"
+popup = "#000000"
+input = "#000000"
+shadow = "#000000"
+scrim = "#000000"
+
+[text]
+normal = "#ffffff"
+secondary = "#ffffff"
+dim = "#e2e2e2"
+disabled = "#a8a8a8"
+on_accent = "#ffffff"
+on_destructive = "#000000"
+
+[accent]
+accent = "#ffd60a"
+hover = "#ffe666"
+selection = "#3d3400"
+focus = "#00e5ff"
+button = "#004f9e"
+button_hover = "#0055a8"
+
+[border]
+normal = "#ffffff"
+subtle = "#8c8c8c"
+
+[timeline]
+track = "#0a0a0a"
+tick_minor = "#b0b0b0"
+tick_major = "#ffffff"
+playhead = "#ffffff"
+clip_border = "#b8b8b8"
+clip_hover = "#ffffff"
+marker = "#ffffff"
+
+[clip]
+video = "#5cb8ff"
+audio = "#4dffc3"
+text = "#ffae42"
+shape = "#9dff57"
+zoom = "#ff8cf0"
+blur = "#59e6ff"
+shake = "#ff9d9d"
+transition = "#d9b8ff"
+
+[status]
+success = "#5dff7a"
+warning = "#ffd60a"
+error = "#ff9c9c"
+info = "#59e6ff"
+proxy_building = "#ffae42"
+
+[widget]
+idle = "#1f1f1f"
+hover = "#333333"
+active = "#454545"
+
+[style]
+focus_width = 3.0
+selection_width = 3.0
+accent_fill_mix = 0.24
+selection_alpha = 0.3

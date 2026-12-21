@@ -16,7 +16,7 @@ const PLAYHEAD_HOVER_PX: f32 = 7.0;
 impl TimelineView {
     pub(super) fn draw_ruler(&self, painter: &egui::Painter, theme: &Theme, ruler: Rect, project: &Project) {
         let r = &theme.roles;
-        painter.rect_filled(ruler, 0.0, r.panel);
+        painter.rect_filled(ruler, 0.0, r.ruler);
         let fps = project.frame_rate.as_f64();
         // Smallest "nice" major step at least 90 px apart.
         let frame = 1.0 / fps;
@@ -112,7 +112,7 @@ impl TimelineView {
             let label = crate::theme::mix(r.text_secondary, r.text, lit);
             let galley = super::look::label_galley(&clipped, m.name.clone(), font.clone(), label, room);
             let pos = Pos2::new(c + FLAG_W + 3.0, ruler.bottom() - galley.size().y - 0.5);
-            clipped.rect_filled(Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(2.0, 0.0)), 0.0, r.panel);
+            clipped.rect_filled(Rect::from_min_size(pos, galley.size()).expand2(egui::vec2(2.0, 0.0)), 0.0, r.ruler);
             clipped.galley(pos, galley, label);
         }
     }
