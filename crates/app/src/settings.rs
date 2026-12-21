@@ -148,7 +148,11 @@ pub struct Settings {
     pub queue_show_on_add: bool,
     /// Whisper models folder; `None` = `~/.local/share/void-editor/models`.
     pub caption_models_folder: Option<PathBuf>,
-    /// Accent colour: a palette name (`mauve`, `blue`, …); empty = the theme's.
+    /// The interface theme: a built-in one's id (`themes::presets`), or
+    /// `custom/<file name>` for one in the themes folder.
+    pub theme: String,
+    /// Accent colour over the theme's: a palette name (`mauve`, `blue`, …) or
+    /// `#rrggbb`; empty = the theme's own.
     pub accent: String,
     /// Interface scale (egui zoom factor).
     pub ui_scale: f32,
@@ -231,6 +235,7 @@ impl Default for Settings {
             queue_restore: "ask".into(),
             queue_show_on_add: false,
             caption_models_folder: None,
+            theme: crate::themes::presets::DEFAULT.into(),
             accent: String::new(),
             ui_scale: 1.0,
             font_scale: 1.0,

@@ -1,0 +1,60 @@
+# Void Editor theme (built in). Format: docs/themes.md
+theme_version = 1
+name = "Catppuccin Mocha"
+author = "Void Editor, after Catppuccin"
+description = "Soft pastels on deep blue greys, with a mauve accent."
+base = "dark"
+
+[background]
+window = "#11111b"
+panel = "#181825"
+popup = "#1e1e2e"
+input = "#11111b"
+shadow = "#0b0b12"
+scrim = "#0b0b12"
+
+[text]
+normal = "#cdd6f4"
+secondary = "#bac2de"
+dim = "#a6adc8"
+disabled = "#7f849c"
+on_accent = "#f1f4fd"
+on_destructive = "#11111b"
+
+[accent]
+accent = "#cba6f7"
+hover = "#b4befe"
+
+[border]
+normal = "#45475a"
+subtle = "#313244"
+
+[timeline]
+track = "#1e1e2e"
+tick_minor = "#6c7086"
+tick_major = "#7f849c"
+clip_border = "#585b70"
+clip_hover = "#9399b2"
+marker = "#f5e0dc"
+
+[clip]
+video = "#89b4fa"
+audio = "#94e2d5"
+text = "#fab387"
+shape = "#a6e3a1"
+zoom = "#f5c2e7"
+blur = "#74c7ec"
+shake = "#eba0ac"
+transition = "#f2cdcd"
+
+[status]
+success = "#a6e3a1"
+warning = "#f9e2af"
+error = "#f38ba8"
+info = "#74c7ec"
+proxy_building = "#fab387"
+
+[widget]
+idle = "#313244"
+hover = "#45475a"
+active = "#515469"

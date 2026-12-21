@@ -1,0 +1,60 @@
+# Void Editor theme (built in). Format: docs/themes.md
+theme_version = 1
+name = "Tokyo Night"
+author = "Void Editor, after Tokyo Night"
+description = "City lights on midnight blue."
+base = "dark"
+
+[background]
+window = "#13141c"
+panel = "#16161e"
+popup = "#1a1b26"
+input = "#13141c"
+shadow = "#0b0b10"
+scrim = "#0b0b10"
+
+[text]
+normal = "#c8d1f7"
+secondary = "#a9b1d6"
+dim = "#949dc6"
+disabled = "#646d97"
+on_accent = "#eef1fd"
+on_destructive = "#13141c"
+
+[accent]
+accent = "#7aa2f7"
+hover = "#a3bffa"
+
+[border]
+normal = "#3b4261"
+subtle = "#292e42"
+
+[timeline]
+track = "#1a1b26"
+tick_minor = "#565f89"
+tick_major = "#6a74a0"
+clip_border = "#4a5272"
+clip_hover = "#8f99c4"
+marker = "#e0af68"
+
+[clip]
+video = "#7aa2f7"
+audio = "#73daca"
+text = "#ff9e64"
+shape = "#9ece6a"
+zoom = "#bb9af7"
+blur = "#7dcfff"
+shake = "#f7768e"
+transition = "#d6a6e0"
+
+[status]
+success = "#9ece6a"
+warning = "#e0af68"
+error = "#f98a9f"
+info = "#7dcfff"
+proxy_building = "#ff9e64"
+
+[widget]
+idle = "#292e42"
+hover = "#343a54"
+active = "#3f4666"

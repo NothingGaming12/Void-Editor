@@ -1,0 +1,63 @@
+# Void Editor theme (built in). Format: docs/themes.md
+theme_version = 1
+name = "Nord"
+author = "Void Editor, after Nord"
+description = "Cool arctic blues and quiet colours."
+base = "dark"
+
+[background]
+window = "#242933"
+panel = "#2b303b"
+popup = "#2e3440"
+input = "#242933"
+shadow = "#171a21"
+scrim = "#171a21"
+
+[text]
+normal = "#eceff4"
+secondary = "#d8dee9"
+dim = "#b4bdcc"
+disabled = "#7b879d"
+on_accent = "#f4f7fb"
+on_destructive = "#20242d"
+
+[accent]
+accent = "#88c0d0"
+hover = "#8fd0c8"
+
+[border]
+normal = "#4c566a"
+subtle = "#3b4252"
+
+[timeline]
+track = "#2e3440"
+tick_minor = "#66718a"
+tick_major = "#7b879d"
+clip_border = "#596479"
+clip_hover = "#97a3b8"
+marker = "#eceff4"
+
+[clip]
+video = "#81a1c1"
+audio = "#8fbcbb"
+text = "#e0a083"
+shape = "#a3be8c"
+zoom = "#c79fc0"
+blur = "#88c0d0"
+shake = "#dc8f96"
+transition = "#d8b9c6"
+
+[status]
+success = "#a3be8c"
+warning = "#ebcb8b"
+error = "#e79aa1"
+info = "#88c0d0"
+proxy_building = "#e0a083"
+
+[widget]
+idle = "#3b4252"
+hover = "#434c5e"
+active = "#4c566a"
+
+[style]
+accent_fill_mix = 0.18

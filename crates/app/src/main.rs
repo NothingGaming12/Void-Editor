@@ -77,6 +77,7 @@ mod stats_ui;
 mod style;
 mod text_props;
 mod theme;
+mod themes;
 mod thumbs;
 mod timeline;
 mod titlebar;
@@ -169,7 +170,7 @@ fn main() -> Result<()> {
     if let Some(out) = icon_sheet {
         // Every icon at every UI size, enlarged, for judging crispness (no window).
         let settings = settings::Settings::load();
-        icons::sheet::write(&theme::Theme::load_with_accent(&settings.accent), &out, sheet_zoom)?;
+        icons::sheet::write(&themes::store::choose(&settings).theme, &out, sheet_zoom)?;
         println!("wrote {}", out.display());
         return Ok(());
     }

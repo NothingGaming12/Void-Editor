@@ -51,7 +51,11 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | [Phosphor Icons](https://phosphoricons.com) | MIT | [`crates/app/assets/icons/`](crates/app/assets/icons/LICENSE) |
 | `custom-*.svg` icons | CC0 1.0 (drawn for Void Editor) | same folder |
 | Void Editor logo | Part of this project | `assets/logo/` |
-| [Catppuccin Mocha](https://github.com/catppuccin/catppuccin) colour palette (basis of the theme) | MIT | `crates/app/assets/theme.toml` |
+| [Catppuccin Mocha](https://github.com/catppuccin/catppuccin) colour palette (basis of the default theme, and the Catppuccin Mocha theme), Copyright (c) 2021 Catppuccin | MIT | `crates/app/assets/theme.toml`, `crates/app/assets/themes/catppuccin.toml` |
+| [Nord](https://github.com/nordtheme/nord) colour palette, Copyright (c) 2016-present Sven Greb | MIT | `crates/app/assets/themes/nord.toml` |
+| [Gruvbox](https://github.com/morhetz/gruvbox) colour palette by Pavel Pertsev (the README states MIT/X11; the repository has no licence file) | MIT/X11 | `crates/app/assets/themes/gruvbox.toml` |
+| [Dracula](https://github.com/dracula/dracula-theme) colour palette, Copyright (c) 2023 Dracula Theme | MIT | `crates/app/assets/themes/dracula.toml` |
+| [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme) colour palette, Copyright (c) 2018-present Enkia | MIT | `crates/app/assets/themes/tokyo-night.toml` |
 
 ## Models
 

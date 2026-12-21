@@ -17,6 +17,7 @@ pub struct Shot {
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
     /// `properties` (the first clip selected: the properties card),
+    /// `theme-editor` (a copy of the chosen theme), `theme-import`, `theme-notice`,
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
     /// keyboard focus rings), `hover-toolbar` (the pointer over a tool bar button).
@@ -200,6 +201,19 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 };
             }
             "report" => app.windows.report.open_bug(),
+            "theme-editor" => {
+                let id = app.settings.theme.clone();
+                app.windows.themes.open_for_screenshot(&id);
+            }
+            // The import question for the file in `VOID_SHOT_THEME`.
+            "theme-import" => {
+                if let Some(path) = std::env::var_os("VOID_SHOT_THEME") {
+                    app.windows.themes.offer_import(std::path::Path::new(&path));
+                }
+            }
+            "theme-notice" => {
+                app.windows.notices.theme = Some("Your theme \"Sunset\" was not found in the themes folder.".into())
+            }
             "discord-notice" => app.windows.notices.discord = true,
             "update-popup" => {
                 app.windows.notices.update.open = Some(crate::update::Release {

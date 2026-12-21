@@ -31,6 +31,8 @@ pub(super) struct Paint {
     /// The full-colour stripe along the top (the accent while selected).
     pub(super) stripe: Color32,
     pub(super) label: Color32,
+    /// Lines over the body: fade and speed curves.
+    pub(super) line: Color32,
     pub(super) border: Color32,
     pub(super) border_w: f32,
     /// The kind's own colour (curves, waveforms), dimmed with the clip.
@@ -44,24 +46,30 @@ pub(super) fn paint(theme: &Theme, kind: ClipKind, hover: f32, selected: f32, di
     let kind_color = theme.clip_color(kind);
     let mut body = theme.clip_fill(kind);
     body = mix(body, r.text, HOVER_BODY_MIX * hover);
-    body = mix(body, r.accent, SELECTED_BODY_MIX * selected);
+    body = mix(body, r.selection, SELECTED_BODY_MIX * selected);
     // Selected: the band takes the accent's deep fill (light text keeps 5:1 on it).
     let mut band = mix(theme.clip_band(kind), r.text, HOVER_BODY_MIX * hover);
     band = mix(band, theme.primary(), selected);
-    let mut stripe = mix(kind_color, r.accent, selected);
-    let mut label = r.text;
+    let mut stripe = mix(kind_color, r.selection, selected);
+    let mut label = r.on_fill;
     let idle_border = mix(r.clip_border, r.clip_hover, hover);
-    let mut border = mix(idle_border, r.accent, selected);
+    let mut border = mix(idle_border, r.selection, selected);
     let mut ink = kind_color;
     if dim {
         body = mix(body, r.lanes, DIM_MIX);
         band = mix(band, r.lanes, DIM_MIX);
         stripe = mix(stripe, r.lanes, DIM_MIX);
-        label = mix(label, r.lanes, 0.35);
+        // A dimmed band is pale on a light theme: dark text reads on it, not light.
+        let dim = if theme.black_and_white { 0.0 } else { 0.35 };
+        label = if theme.light { r.text } else { mix(label, r.lanes, dim) };
         border = mix(border, r.lanes, 0.4);
         ink = mix(ink, r.lanes, DIM_MIX);
     }
-    Paint { body, band, stripe, label, border, border_w: 1.0 + selected, ink }
+    // Lines drawn over the body (fades, speed curves): the label's ink, or
+    // dark on the pale body of a light theme.
+    let line = if theme.light { r.text } else { label };
+    let border_w = 1.0 + (theme.selection_width - 1.0) * selected;
+    Paint { body, band, stripe, label, line, border, border_w, ink }
 }
 
 /// The top of a clip or block: the kind's stripe and the label band under

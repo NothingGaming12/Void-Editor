@@ -243,6 +243,10 @@ pub enum Purpose {
     Locate(void_core::SourceId),
     /// Preferences > Statistics: write the statistics as JSON there.
     StatsExport,
+    /// Preferences > Appearance: check the chosen theme file and offer to add it.
+    ImportTheme,
+    /// Preferences > Appearance: write this theme there.
+    ExportTheme(Box<crate::themes::ThemeData>),
 }
 
 impl Purpose {
@@ -261,6 +265,8 @@ impl Purpose {
                 | Purpose::ProjectsFolder
                 | Purpose::ModelsFolder
                 | Purpose::StatsExport
+                | Purpose::ImportTheme
+                | Purpose::ExportTheme(_)
         )
     }
 }

@@ -107,15 +107,15 @@ pub fn primary_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
 /// [`primary_button`] at least `min_width` wide (a row of equal buttons).
 pub fn primary_button_sized(ui: &mut Ui, theme: &Theme, text: &str, min_width: f32) -> Response {
     let r = &theme.roles;
-    let fills = [theme.primary(), theme.primary_hover(), theme.primary_pressed(), r.text];
-    filled_button(ui, text, fills, r.text, true, min_width)
+    let fills = [theme.primary(), theme.primary_hover(), theme.primary_pressed(), r.on_fill];
+    filled_button(ui, text, fills, r.on_fill, true, min_width)
 }
 
 /// A destructive action: quiet until hovered, then filled in the danger colour.
 pub fn danger_button(ui: &mut Ui, theme: &Theme, text: &str) -> Response {
     let r = &theme.roles;
-    let pressed = crate::theme::mix(r.danger, r.letterbox, 0.18);
-    filled_button(ui, text, [r.widget, r.danger, pressed, r.danger], r.on_accent, false, 0.0)
+    let pressed = crate::theme::mix(r.destructive, r.scrim, 0.18);
+    filled_button(ui, text, [r.widget, r.destructive, pressed, r.destructive], r.on_accent, false, 0.0)
 }
 
 /// A progress bar on the accent's deep fill (light text on it reads at
@@ -139,7 +139,7 @@ pub fn progress_bar(ui: &Ui, theme: &Theme, fraction: f32) -> egui::ProgressBar 
         ctx.data_mut(|d| d.insert_temp(target_id, f));
     }
     let shown = motion::ease(ctx, id, f, tokens::dur::MOVE, tokens::Easing::STANDARD);
-    egui::ProgressBar::new(shown).fill(theme.primary())
+    egui::ProgressBar::new(shown).fill(theme.progress_fill())
 }
 
 /// A small busy indicator (14 px): an arc turning once a second on a faint
@@ -204,12 +204,12 @@ pub fn file_drop_highlight(ctx: &egui::Context, theme: &Theme) {
     let edge = window.shrink(style::S4);
     p.rect_stroke(edge, tokens::radius::LG, Stroke::new(2.0, r.accent.gamma_multiply(shown)), StrokeKind::Inside);
     let text = "Drop to import media, or to open a project";
-    let galley = p.layout_no_wrap(text.to_owned(), style::semibold(style::TEXT_BODY), r.text);
+    let galley = p.layout_no_wrap(text.to_owned(), style::semibold(style::TEXT_BODY), r.on_fill);
     let chip =
         egui::Rect::from_center_size(window.center(), galley.size() + Vec2::new(2.0 * style::S16, 2.0 * style::S8));
     let chip = crate::pixels::snap_rect(chip, ctx.pixels_per_point());
     p.rect_filled(chip, tokens::radius::MD, theme.primary().gamma_multiply(shown));
-    p.galley_with_override_text_color(chip.center() - galley.size() / 2.0, galley, r.text.gamma_multiply(shown));
+    p.galley_with_override_text_color(chip.center() - galley.size() / 2.0, galley, r.on_fill.gamma_multiply(shown));
 }
 
 /// The glyph size of `icon` in a bar button: play / pause are the large
@@ -672,7 +672,7 @@ pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
         motion::start_pop(ctx, id);
     }
     let (_, opacity) = motion::pop_in(ctx, id);
-    let dim = crate::theme::with_alpha(ctx.global_style().visuals.extreme_bg_color, 0.45 * opacity);
+    let dim = crate::themes::scrim(ctx, opacity);
     ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, id.with("modal-dim"))).rect_filled(
         ctx.content_rect(),
         0.0,
@@ -1151,12 +1151,12 @@ pub fn focus_ring(ctx: &egui::Context, theme: &Theme) {
     if !rect.is_positive() {
         return;
     }
-    let ring = Stroke::new(1.5, theme.roles.accent);
+    let ring = Stroke::new(theme.focus_width, theme.roles.focus);
     let radius = style::RADIUS + 1.0;
     // The same band as an outside stroke 1 px off the control, kept inside
     // the window: a control flush with the window's edge (the title bar's
     // window buttons) still shows its whole ring.
-    let band = rect.expand(2.5).intersect(ctx.content_rect());
+    let band = rect.expand(1.0 + theme.focus_width).intersect(ctx.content_rect());
     ctx.layer_painter(resp.layer_id).rect_stroke(band, radius, ring, StrokeKind::Inside);
 }
 

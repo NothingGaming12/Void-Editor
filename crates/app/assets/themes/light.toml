@@ -1,0 +1,65 @@
+# Void Editor theme (built in). Format: docs/themes.md
+theme_version = 1
+name = "Light"
+author = "Void Editor"
+description = "Dark text on light greys, with the mauve accent deepened."
+base = "light"
+
+[background]
+window = "#dcdae3"
+panel = "#f3f2f7"
+popup = "#fbfaff"
+input = "#ffffff"
+shadow = "#2a2438"
+scrim = "#2a2438"
+
+[text]
+normal = "#221c30"
+secondary = "#453d58"
+dim = "#5a516e"
+disabled = "#766d8a"
+on_accent = "#ffffff"
+on_destructive = "#ffffff"
+
+[accent]
+accent = "#7a35c4"
+hover = "#5f22a3"
+
+[border]
+normal = "#b3acc4"
+subtle = "#d2cddd"
+
+[timeline]
+track = "#e7e5ee"
+tick_minor = "#9a92ad"
+tick_major = "#6f667f"
+clip_border = "#a59db8"
+clip_hover = "#5f5675"
+marker = "#a3185f"
+
+[clip]
+video = "#2f6fc4"
+audio = "#0e7f74"
+text = "#b45a12"
+shape = "#3d8128"
+zoom = "#b8368f"
+blur = "#0f7ea6"
+shake = "#b8404f"
+transition = "#96527a"
+
+[status]
+success = "#23712f"
+warning = "#805300"
+error = "#b3203c"
+info = "#0f6f94"
+proxy_building = "#a04c0a"
+
+[widget]
+idle = "#e2dfea"
+hover = "#d6d2e1"
+active = "#c8c3d6"
+
+[style]
+clip_fill_mix = 0.3
+accent_fill_mix = 0.16
+selection_alpha = 0.18

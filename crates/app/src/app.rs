@@ -109,7 +109,9 @@ impl EditorApp {
         crate::report::set_gpu(&gpu_info);
         // Remove partial files and temp audio from exports killed last time.
         void_engine::export::cleanup_stale();
-        let theme = std::sync::Arc::new(Theme::load_with_accent(&settings.accent));
+        // A chosen theme that is gone or damaged falls back to the default, with a notice.
+        let chosen = crate::themes::store::choose(&settings);
+        let (theme, theme_problem) = (std::sync::Arc::new(chosen.theme), chosen.problem);
         crate::style::install_fonts(&cc.egui_ctx);
         crate::style::apply_look(&cc.egui_ctx, &theme, settings.look());
         if (settings.ui_scale - 1.0).abs() > f32::EPSILON {
@@ -287,6 +289,7 @@ impl EditorApp {
                 }
                 // Existing users hear about the Discord presence once (new
                 // installs read it on the welcome flow's last screen).
+                app.windows.notices.theme = theme_problem;
                 app.windows.notices.discord =
                     crate::notices::discord_notice_due(app.settings.discord_notice_shown, app.windows.onboarding.open);
             }
@@ -723,6 +726,7 @@ impl eframe::App for EditorApp {
             self.windows.prefs.open_at(crate::prefs_ui::Section::Keyboard);
         }
         crate::prefs_ui::show(self, &ctx);
+        crate::themes::ui::show(self, &ctx);
         crate::keymap_presets::welcome(self, &ctx);
         crate::onboarding::show(self, &ctx);
         crate::notices::step(self, &ctx);

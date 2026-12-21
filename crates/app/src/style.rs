@@ -181,6 +181,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 /// [`apply`] with the appearance preferences.
 pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     let r = &theme.roles;
+    crate::themes::set_scrim(ctx, r.scrim);
     let f = look.font_scale.clamp(0.75, 1.5);
     let mut style = (*ctx.global_style()).clone();
     style.visuals = theme.visuals();

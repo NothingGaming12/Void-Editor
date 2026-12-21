@@ -1,7 +1,7 @@
 //! Drawing the boxes on the lanes: zoom, shake and blur blocks, transitions
 //! and fades from / to black. Every box follows the clip recipe of
 //! [`look::paint`]: a deep body of its kind's colour, the kind's stripe on
-//! top (the accent while selected), a light label, and an outline that
+//! top (the accent while selected), a label that reads on it, and an outline that
 //! lights on hover.
 
 use super::*;
@@ -32,9 +32,9 @@ impl TimelineView {
             return;
         }
         let font = FontId::proportional(crate::style::TEXT_MICRO);
-        let galley = look::label_galley(painter, text, font, look.label, room);
+        let galley = look::label_galley(painter, text, font, look.line, room);
         let y = crate::pixels::round(y, painter.pixels_per_point());
-        painter.with_clip_rect(rect.intersect(painter.clip_rect())).galley(Pos2::new(x, y), galley, look.label);
+        painter.with_clip_rect(rect.intersect(painter.clip_rect())).galley(Pos2::new(x, y), galley, look.line);
     }
 
     /// A fade box: the picture's opacity ramp drawn as a diagonal, and its

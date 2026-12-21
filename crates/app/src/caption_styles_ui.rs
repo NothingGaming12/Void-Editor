@@ -114,7 +114,7 @@ pub fn gallery(
             ui.painter().rect_filled(rect, 4.0, bg);
             // Dark backdrop for the sample, like a video frame.
             let sample = Rect::from_min_max(rect.min + Vec2::new(3.0, 3.0), rect.max - Vec2::new(3.0, 15.0));
-            ui.painter().rect_filled(sample, 3.0, r.lanes);
+            ui.painter().rect_filled(sample, 3.0, theme.overlay.lanes);
             let mut art = ui.new_child(egui::UiBuilder::new().max_rect(sample));
             if !usable {
                 art.set_opacity(0.35);

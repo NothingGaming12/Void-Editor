@@ -23,7 +23,7 @@ Contents: [1 Principles](#1-principles) · [2 Colour](#2-colour) · [3 Typograph
 
 ### 2.1 Palette
 
-The "nothing" palette (`crates/app/assets/theme.toml`) in the Catppuccin Mocha layout is the only source of colour:
+The "nothing" palette (`crates/app/assets/theme.toml`) in the Catppuccin Mocha layout is the source of the default theme's colours (other themes: [2.4](#24-themes-and-tokens)):
 
 | Name | Hex | Name | Hex |
 |---|---|---|---|
@@ -74,11 +74,28 @@ Roles live in `[roles]` of the theme file (a palette name or `#rrggbb`); mixes a
 
 **Clips per kind** (slice 2, [section 15](#15-restyle-slice-2-design-restyle-2)): body = `mix(lanes, kind, clip_fill_mix 0.60)`, a 2 px full-colour kind stripe on top, then a label band `Theme::clip_band(kind)` (the kind's hue, saturation ≤ 0.42, the highest lightness ≤ 0.36 where `text` reads at 4.6:1) carrying light `text`: video blue, audio teal, text peach, zoom pink, blur sapphire, shake maroon, shape green (was sky: too close to audio's teal), transition flamingo. Selection turns the stripe to the accent and the band to `Theme::primary`, adds a 2 px accent outline and never hides the kind (the body keeps its colour). **Markers** have their own role `marker` (rosewater), so the accent means only "selected" in the lanes.
 
-**Light theme** (later, `design-prefs`): a second palette file with the same names, so every role resolves without code changes (lavender-tinted whites; accent `#8b4fd6`, 4.6:1 on base; kind colours at about 45 % lightness; `on_accent` becomes base).
+**Light theme:** `crates/app/assets/themes/light.toml`, one of the built-in themes ([2.4](#24-themes-and-tokens)).
 
 ### 2.3 Accent picker
 
-Settings key `accent`: a palette name from `theme::ACCENTS` (`mauve`, `lavender`, `blue`, …; empty = the theme file's own) or a custom `#rrggbb`. A custom accent derives its hover as `mix(accent, text, 0.25)`; the other states derive as above. Plumbing and tests are in place; the Preferences control (swatches plus a custom colour) arrives with `design-prefs`.
+Settings key `accent`: a palette name from `theme::ACCENTS` (`mauve`, `lavender`, `blue`, …; empty = the theme file's own) or a custom `#rrggbb`. A custom accent derives its hover as `mix(accent, text, 0.25)`; the other states derive as above. In a theme other than Nothing the override replaces the whole accent group and everything in it is derived again; on a light theme a palette accent is deepened until it reads there, and a custom colour is used exactly. The control (swatches, a colour picker, Reset accent) is `themes::ui::accent_block`.
+
+### 2.4 Themes and tokens
+
+`crates/app/src/themes/` is the theme manager. **`themes::TOKENS` is the one list of interface colours**, grouped by purpose (background, text, accent, border, timeline, clip, status, widget). The theme file format ([docs/themes.md](themes.md)), the theme editor and the tests all follow it, and each token sets one field of `Theme` or `Roles`.
+
+To add an interface colour:
+
+1. Add the role in `theme.rs` (`roles!`). If older themes should keep their look, make it an alias of the role it used to share.
+2. Add a `token!` line in `themes/mod.rs` with a label, a hint and what it is when a theme leaves it out: `Base` (the base's colour), `Same(group, key)` (follows another token) or `Derived` (computed in `Theme::derive`). New tokens in a released format must be `Same` or `Derived`, or have a value that suits every existing theme, because existing files don't have them.
+3. Add its row to `docs/themes.md` (a test checks), and its text and background pair to `themes::contrast_pairs` if text sits on it.
+4. Paint with `theme.roles.<role>`. Never spell a colour in UI code.
+
+Rules the presets keep, checked by `every_preset_is_readable`: every text pair at least 4.5:1 (High contrast 7:1), focus ring 3:1 (High contrast 7:1), playhead 3:1.
+
+**Painted over the video** (selection frames, zoom, blur and crop handles, guides, the proxy tag, the F3 overlay, the crop dim): use `theme.overlay`, not `theme.roles`. In a dark theme the two are equal. In a light theme the overlay keeps a dark backing with light text and a brightened accent, because the footage under it doesn't change with the theme. The preview picture itself, thumbnails, colour-picker swatches and caption style samples are content and have no theme colours.
+
+**Per frame** nothing is resolved or cloned: `Theme` sits in one `Arc`, replaced when the theme changes.
 
 ## 3. Typography
 
@@ -304,7 +321,7 @@ What landed (everything except the timeline's own drawing and the custom title b
 - **Panels**: media list and properties share the header row; a media row's remove button shows while the row is hovered or selected (an invisible button takes no clicks; Remove is also in the row's menu). The master meter starts silent (it started at 0 dB and fell for three seconds after launch, repainting meanwhile).
 - **Start screen**: one centred column (at most 520 wide): title and subtitle centred, then New project (primary), Open and Import as one centred row of equal-width buttons, then the recent projects as rows the width of the column (name on the left, the folder on the right shortened in the middle, a remove button that fades in on hover).
 - **Dialogs**: unchanged structure; the keyboard shortcuts list lines its labels up with the key caps and its group titles are `text` with 12 px above (they were accent).
-- **Light theme**: not in the repo yet (it arrives with `design-prefs`); every new colour here is a role, and the contrast test covers the new state pairs (text on a chosen segment, on buttons, in fields, on selected rows; the accent ring on panel and raised), so the light palette will be checked by the same test.
+- **Light theme**: not part of that slice (it came with the theme manager, [2.4](#24-themes-and-tokens)); every new colour here is a role, and the contrast test covers the new state pairs (text on a chosen segment, on buttons, in fields, on selected rows; the accent ring on panel and raised), so the light palette will be checked by the same test.
 - **Screenshot targets** added for reviewing states: `menu-file`, `media-menu`, `track-menu`, `export-focus` (three Tabs), `hover-toolbar` (synthetic input in `raw_input_hook`, screenshot runs only).
 
 ### Follow-up (same branch)

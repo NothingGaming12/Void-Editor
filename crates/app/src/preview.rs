@@ -165,6 +165,8 @@ impl EditorApp {
                 );
             }
         }
+        // On the picture: the overlay colours, dark behind light text in every theme.
+        let r = &self.theme.overlay;
         // Not full quality? Say so (proxy frames: scrubbing, or heavy sources in playback).
         if self.player.showing_proxy() {
             let label = format!("proxy {}", self.jobs.proxies.resolution().label());

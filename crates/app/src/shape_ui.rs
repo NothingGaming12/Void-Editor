@@ -340,7 +340,7 @@ pub fn interact(
 pub fn paint(app: &EditorApp, ui: &egui::Ui, screen_rect: Rect, canvas: Rect, t: Time) {
     let project = &app.project;
     let selected = selected_at(project, &app.selection, t);
-    let roles = &app.theme.roles;
+    let roles = &app.theme.overlay;
     let painter = ui.painter_at(screen_rect.expand(HANDLE));
     for id in &selected {
         let Some(s) = project.clip(*id).and_then(|(_, c)| c.shape.as_ref()) else { continue };

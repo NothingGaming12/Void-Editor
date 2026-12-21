@@ -340,7 +340,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
     // Draw from the block as it is now (after this frame's edits).
     let Some(block) = selected(&app.project, &app.selection).cloned() else { return };
     let rects = handles(&block, t, canvas);
-    let roles = &app.theme.roles;
+    let roles = &app.theme.overlay;
     let painter = ui.painter_at(canvas.expand(HANDLE));
     let dim = crate::theme::with_alpha(roles.letterbox, 0.55);
     let to_screen = |f: [f32; 2]| canvas.min + Vec2::new(f[0] * canvas.width(), f[1] * canvas.height());
