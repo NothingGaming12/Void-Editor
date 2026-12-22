@@ -1,7 +1,7 @@
 //! The playhead at the end of the timeline: it stands exactly at the end of
 //! the last clip while the picture stays on the last frame, and editing,
 //! stepping and playing work from there. The tests that need a picture skip
-//! themselves without ffmpeg.
+//! themselves without ffmpeg (or, for text, without fonts).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -155,6 +155,10 @@ fn playing_stops_at_the_exact_end_on_the_last_frame() {
 
 #[test]
 fn text_stays_on_screen_at_the_end() {
+    if !void_text::fonts_available() {
+        eprintln!("SKIPPED: no fonts installed");
+        return;
+    }
     let mut p = Project::new(FPS, 320, 180);
     p.add_text(TextClip::new("The end"), Time::ZERO, frame(30), 0);
     let mut player = player(&p);
