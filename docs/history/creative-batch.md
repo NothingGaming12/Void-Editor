@@ -45,3 +45,19 @@ New kinds are stored by **stable text id**, so a later build can add more withou
 - **Glitch** is a pass over the text's layer (`EffectOp::Glitch`, `fs_glitch`), from `Clip::text_effects`, which is `None` for any other text: those layers take the old path untouched. The flicker is opacity from `text_at`.
 - **Limits:** lengths stay at 5 s at most, so a slow typewriter on a long text is capped; the shake's sideways reach is a share of the width, so it is smaller on a vertical canvas; the preview may show a glitching text a frame before its first picture is rasterized, as for any text.
 - **Bench:** `void-bench text` also writes `text-fx.void`, `text-fx-tall.void` (1080x1920) and `caption-words.void`.
+
+## Results (Windows 11, RX 9070 XT, D3D11VA, 2026-12-21)
+
+| `--bench-play 20 --bench-start 0` | Presented | LATE | UI p95 / max | Frames > 20 ms |
+|---|---|---|---|---|
+| 1080p60 OBS clip, main | 1141 | 0 | 8.79-8.97 / 15.4 ms | 0 |
+| same, stage A / B / C | 1140 / 1140 / 1140 | 0 / 0 / 0 | 8.97 / 8.76 / 8.90 ms (max 16.0 / 12.3 / 12.8) | 0 / 0 / 0 |
+| `fx-all` (blur, sharpen, grain, aberration, vignette, glow on one clip; 14 s) | 840 of 840 | 0 | 8.80 ms | - |
+| `fx-stack` (the same on two decoded layers) | 889 of 1140 | 2 | 8.87 ms | 14 |
+| two decoded layers, no new effect (`color-two-60`), main / stage A | 669 / 683 of 840 | 3 / 4 | 9.06 / 8.91 ms | - |
+| `trans-new`, 0-25 s | 1439 of 1440 | 0 | 8.68 / 18.7 ms | 0 |
+| `text-fx` / `caption-words` | 1140 / 1140 | 0 / 0 | 8.62 / 8.64 ms (max 16.8 / 17.3) | 0 / 0 |
+
+GPU time per 1080p frame: blur 0.64, sharpen 0.66, grain 0.52, aberration 0.53, all together 0.86 ms. Two 1080p60 layers decoded at once drop frames on main as well (D3D11VA read-back), effects or not.
+
+Projects without the new features: 35 generated v20 projects give the same frame hashes as main at 1080p and at 1080x1920, and 8 of them exported with AMF H.264 are byte-identical files. libx264 can't be compared this way: main's own export differs from run to run.
