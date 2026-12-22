@@ -61,6 +61,8 @@ pub struct Settings {
     pub lut_folder: Option<PathBuf>,
     /// Starred sounds, as absolute paths.
     pub sound_favourites: Vec<String>,
+    /// Volume of the previews in the Sounds tab, percent.
+    pub sound_preview_volume: u32,
     /// Export dialog: last folder, file name and every option. Kept here so a
     /// new project starts from them instead of a default path.
     pub export: void_core::file::ExportPrefs,
@@ -199,6 +201,7 @@ impl Default for Settings {
             sounds_folder: None,
             lut_folder: None,
             sound_favourites: vec![],
+            sound_preview_volume: 100,
             export: Default::default(),
             ramp: Default::default(),
             camera_rate: 100,

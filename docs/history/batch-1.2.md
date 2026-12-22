@@ -12,3 +12,16 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - **Portable zip: no self-update.** A running exe and its DLLs can only be renamed, not replaced, so a swap is a dozen renames with a rollback that can't be tested here; the pop-up opens the release page instead.
 - **Restart rules:** automatic only when `editor_idle`, nothing is unsaved and no export, queue, caption, silence or frame job runs. There is no "Don't save" in this path.
 - **Testing by hand** (debug builds): `VOID_UPDATE_SOURCE=<folder>` with `latest.json`, `SHA256SUMS` and the asset replaces GitHub, `VOID_UPDATE_AUTO=1` clicks the button. Release builds contain neither.
+
+## B. Sound effects library
+- **Synthesized, not collected.** `engine::sound_pack` makes all 67 sounds in code (48 kHz, 16-bit mono, 5.4 MB written out). No licences to check, no binary files in the repository, and every package carries the pack because it is part of the program. The same bytes come out every time (a test holds that).
+- **Installed on first use:** opening the Library writes the missing files to `<local data>/sounds/library` on the scan thread, then the existing `SoundLibrary` lists them. Existing files are left alone.
+- **One browser.** The tab got a `Place` (Library, My sounds, My folder); list, search, favourites, previews and drag are the old code. Someone who already had a folder keeps seeing it first.
+- **My sounds** are copies in `<local data>/sounds/mine`, checked by extension, size (10 MB) and by decoding them, each inside `guard::catch`.
+- **Placing copies.** `place_sound`, the one place clicks and drags go through, first copies a library or My sounds file into the project's media folder (an identical copy is reused), so projects never point into the editor's own folders. Sounds of My folder are used in place, as before.
+
+## C. Fixes
+- **#97 captions under a zoom:** `Project::outside_zoom` is the one rule, asked by the preview (`ShownLayer::outside_zoom`), the export and the preview handles. Only generated captions (`caption_set != 0`); other text zooms as before. `ZoomBlock::zoom_captions` brings the old look back per block, like the blur's "Blur text too". This and ducking share format 22.
+- **Encoder probe:** `run_with_timeout` did not tie its child to the editor, and after the kill it waited without a limit for the process and for its error output. A process stuck in a driver call can't be killed until the call returns, so the editor's thread hung with it. It is now spawned with `spawn_tied` and given one second to go after the kill. The audio-only export and espeak-ng are tied too.
+- **#100:** the Windows child count asks `process_alive` for each match, so a child that has exited but is still in the snapshot is not counted.
+- **#98:** `--screenshot` waits for thumbnails, waveforms and proxies (`busy()` on each) and the sound list, up to 30 s.

@@ -5,6 +5,10 @@ Notable changes to Void Editor.
 ## Unreleased
 
 - **Update now.** When a newer version exists, the update pop-up has an **Update now** button: it downloads the new version with a progress bar, checks it against the release's checksums, installs it and restarts the editor with your project open again. The status bar notice and Preferences > Privacy open the same pop-up. Works for the AppImage (the file is replaced under its own name, so shortcuts keep working) and the Windows installer. It never restarts over unsaved work or a running export or caption job, a failed or cancelled update leaves your version as it was, and an AppImage that doesn't start properly is replaced by the previous one. The portable zip, Scoop, Arch packages and source builds show how to update them instead. The daily check is still the only automatic network request. See [Updating](docs/guide/updating.md).
+- **Sound library.** The Sounds tab comes with 67 sound effects in nine categories (whooshes, impacts, risers, clicks, notifications and more), free to use in any video. **My sounds** keeps copies of your own files (up to 10 MB each) for every project, **My folder** is the folder browser from before, and previews have a volume. Sounds you use from the library or My sounds are copied next to your project, so it keeps working after an update. See [Audio](docs/guide/audio.md).
+- **Captions stay put under a zoom** ([#97](https://github.com/NothingGaming12/Void-Editor/issues/97)). A zoom block no longer zooms generated captions, which could push them out of the frame. **This changes how existing projects with captions under a zoom look**; tick **Zoom captions too** on the zoom block to get the old look back. Other text zooms as before.
+- **A hung encoder check can't outlive the editor.** The test of each hardware encoder is stopped after its time limit even when the driver hangs, and ends with the editor on Linux and Windows.
+- **Newer project format (22).** Projects saved by this version can't be opened in 1.1.0 or older; older projects open and look as before (except captions under a zoom, above).
 
 ## 1.1.0 (2026-12-22)
 

@@ -387,7 +387,7 @@ pub const ITEMS: &[Item] = &[
         S::Sounds,
         "sounds_folder",
         "Sound effects folder",
-        "The folder the Sounds tab lists (searched recursively)",
+        "The folder the Sounds tab lists under My folder (searched recursively)",
         "sfx sound effects library folder",
     ),
     // Storage
@@ -1219,9 +1219,7 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     }
     if s.sounds_folder != before.sounds_folder {
         app.panels.sounds.stop_preview(&app.player);
-        if app.panels.sounds.has_library() || s.sounds_folder.is_none() {
-            app.panels.sounds.set_folder(s.sounds_folder.as_deref());
-        }
+        app.panels.sounds.folder_changed(s.sounds_folder.as_deref());
     }
     if s.export_encoder != before.export_encoder {
         // Encoding takes effect at once (the next export, proxy or reversed
@@ -1594,7 +1592,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 app.opener.open_folder(p);
             }
             if s.sounds_folder.is_some() && crate::widgets::button(ui, "Rescan").clicked() {
-                app.panels.sounds.set_folder(s.sounds_folder.as_deref());
+                app.panels.sounds.folder_changed(s.sounds_folder.as_deref());
             }
         }
         "ui_scale" => {

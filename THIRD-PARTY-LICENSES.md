@@ -65,6 +65,10 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 >
 > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## Sound effects
+
+The sound library contains no third-party material: every sound is synthesized by `crates/engine/src/sound_pack.rs`, part of Void Editor, when the library is first opened. The generated sounds are dedicated to the public domain (CC0 1.0).
+
 ## Models
 
 **No model is bundled.** Auto captions download one on request, after a confirmation, from [ggerganov/whisper.cpp on Hugging Face](https://huggingface.co/ggerganov/whisper.cpp): OpenAI's Whisper weights (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`) converted to ggml, released under the MIT license.

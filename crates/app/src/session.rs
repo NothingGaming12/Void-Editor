@@ -392,6 +392,7 @@ impl EditorApp {
             Purpose::ImportTheme => self.windows.themes.offer_import(&first),
             Purpose::ExportTheme(data) => self.windows.themes.write_export(&first, &data),
             Purpose::SoundsFolder => crate::sounds_ui::folder_chosen(self, &first),
+            Purpose::AddSounds => crate::sounds_ui::add_files(self, paths, ctx),
             Purpose::ProjectFolder => self.windows.new_project.set_folder(&first),
             Purpose::ProjectsFolder => {
                 self.settings.project_folder = Some(first.clone());
