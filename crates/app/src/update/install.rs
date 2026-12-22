@@ -256,9 +256,9 @@ pub struct Prepared {
 pub(super) enum How {
     /// `staged` lies next to `target`, so replacing it is one rename.
     AppImage { staged: Staged, target: PathBuf },
-    /// `held` keeps the checked file from being changed until it runs.
+    /// `_held` keeps the checked file from being changed until it runs.
     #[cfg_attr(not(windows), allow(dead_code))]
-    Installer { setup: PathBuf, held: File },
+    Installer { setup: PathBuf, _held: File },
 }
 
 /// What the updater is doing.
@@ -412,7 +412,7 @@ fn prepare(
             if sha256::of_reader(&held).map_err(|e| fail(e.to_string()))? != want {
                 return Err(damaged());
             }
-            How::Installer { setup: file, held }
+            How::Installer { setup: file, _held: held }
         }
     };
     if cancel.load(Ordering::SeqCst) {

@@ -25,7 +25,7 @@ Void Editor is at **1.1.0** (2026-12-22), after 1.0.2 and 1.0.1 (both 2026-12-18
 
 On the `batch-1.2` branch, not in a release yet:
 
-- One-click updates for the AppImage, the Windows installer and the portable zip ([Updating](updating.md)). The Windows side has not been tried on a real machine.
+- One-click updates for the AppImage and the Windows installer; the portable zip opens the release page ([Updating](updating.md)). The Windows side has not been tried on a real machine.
 - A built-in sound effects library and My sounds, and music ducking ([Audio](audio.md)).
 - Version history and project templates ([Projects](projects.md)).
 - Your own words and corrections for auto captions, and captions that stay put under a zoom ([Overlays](overlays-and-text.md)).
