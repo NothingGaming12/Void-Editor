@@ -43,7 +43,7 @@ fn recent_file() -> PathBuf {
     data_dir().join("recent.txt")
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -59,6 +59,8 @@ pub enum Pending {
     Open(Option<PathBuf>),
     /// Restart into the downloaded update (after "Save and restart").
     Update,
+    /// Open a version from the version history as a new project.
+    OpenVersion(PathBuf),
 }
 
 /// State of the relink window.
@@ -93,6 +95,8 @@ pub struct AutosaveStats {
 
 enum Msg {
     Write(PathBuf, Box<ProjectFile>),
+    /// Keep a version (see `versions`) in this folder.
+    Version(PathBuf, Box<ProjectFile>, crate::versions::Summary),
     Delete(PathBuf),
     Flush(Sender<()>),
 }
@@ -102,15 +106,18 @@ enum Msg {
 struct Writer {
     tx: Sender<Msg>,
     stats: Arc<Mutex<AutosaveStats>>,
+    /// Versions written so far.
+    versions: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Writer {
     fn new() -> Self {
         let (tx, rx) = crossbeam_channel::unbounded::<Msg>();
         let stats = Arc::new(Mutex::new(AutosaveStats::default()));
-        let st = stats.clone();
-        void_media::guard::spawn("autosave", "autosave", move || writer(rx, st)).expect("spawn autosave thread");
-        Self { tx, stats }
+        let versions: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let (st, vs) = (stats.clone(), versions.clone());
+        void_media::guard::spawn("autosave", "autosave", move || writer(rx, st, vs)).expect("spawn autosave thread");
+        Self { tx, stats, versions }
     }
 
     /// Wait (bounded) until everything queued is written or deleted.
@@ -122,7 +129,7 @@ impl Writer {
     }
 }
 
-fn writer(rx: Receiver<Msg>, stats: Arc<Mutex<AutosaveStats>>) {
+fn writer(rx: Receiver<Msg>, stats: Arc<Mutex<AutosaveStats>>, versions: Arc<std::sync::atomic::AtomicU64>) {
     for msg in rx {
         match msg {
             Msg::Write(path, file) => {
@@ -148,6 +155,18 @@ fn writer(rx: Receiver<Msg>, stats: Arc<Mutex<AutosaveStats>>) {
                     log::error!("{e}");
                 }
             }
+            Msg::Version(dir, file, summary) => {
+                let write = || crate::versions::write(&dir, &file, &summary, unix_now(), crate::versions::LIMITS);
+                match void_media::guard::catch("keeping a version", write) {
+                    Ok(Ok(true)) => {
+                        versions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Ok(Ok(false)) => {}
+                    // The project itself is safe: only noted in the log.
+                    Ok(Err(e)) => log::warn!("version history {}: {e}", dir.display()),
+                    Err(e) => log::warn!("version history {}: {e}", dir.display()),
+                }
+            }
             Msg::Delete(path) => {
                 let _ = std::fs::remove_file(path);
             }
@@ -166,6 +185,9 @@ pub struct Session {
     autosaved: u64,
     last_change: Instant,
     last_autosave: Instant,
+    /// The revision and time of the last version kept (`versions`).
+    versioned: u64,
+    last_version: Instant,
     pub autosave_path: PathBuf,
     writer: Writer,
     pub recent: Vec<PathBuf>,
@@ -197,6 +219,8 @@ impl Session {
             autosaved: 0,
             last_change: Instant::now(),
             last_autosave: Instant::now(),
+            versioned: 0,
+            last_version: Instant::now(),
             autosave_path: autosave_dir().join(name),
             writer: Writer::new(),
             recent: load_recent(),
@@ -234,6 +258,11 @@ impl Session {
 
     pub fn autosave_stats(&self) -> AutosaveStats {
         self.writer.stats.lock().clone()
+    }
+
+    /// Counts up with every version kept, so the window reads its list again.
+    pub fn versions_written(&self) -> u64 {
+        self.writer.versions.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Remove this session's autosave (after a save, or a deliberate discard).
@@ -454,6 +483,7 @@ impl EditorApp {
                 self.session.mark_saved();
                 self.session.discard_autosave();
                 self.session.add_recent(path);
+                self.keep_version(f, crate::versions::Kind::Saved);
                 self.status =
                     Some(format!("Saved {} ({:.0} ms)", file_name(path), started.elapsed().as_secs_f64() * 1000.0));
                 true
@@ -484,6 +514,7 @@ impl EditorApp {
             }
             Pending::Close => self.close_project(),
             Pending::Update => crate::update_ui::restart(self, ctx),
+            Pending::OpenVersion(path) => self.open_version_copy(&path),
             Pending::Create(spec) => self.create_project(&spec),
             Pending::Open(Some(path)) => self.open_path(&path),
             Pending::Open(None) => {
@@ -603,6 +634,9 @@ impl EditorApp {
         if !unsaved {
             self.session.mark_saved();
         }
+        // What was opened needs no version: it is in the file.
+        self.session.versioned = self.session.revision;
+        self.session.last_version = Instant::now();
         if let Some(p) = path.as_deref().filter(|_| !restored) {
             self.session.add_recent(p);
         }
@@ -659,8 +693,53 @@ impl EditorApp {
         self.session.relink = Some(Relink { issues, ..Default::default() });
     }
 
-    /// Autosave when due (call every frame).
+    /// Queue a version of the saved project's state `f`, if they are kept.
+    fn keep_version(&mut self, f: ProjectFile, kind: crate::versions::Kind) {
+        self.session.versioned = self.session.revision;
+        self.session.last_version = Instant::now();
+        let Some(path) = self.session.path.as_deref().filter(|_| self.settings.version_history) else { return };
+        let dir = crate::versions::dir_of(&crate::versions::root(), path);
+        let summary = crate::versions::Summary::of(kind, &f.project, self.last_edit());
+        let _ = self.session.writer.tx.send(Msg::Version(dir, Box::new(f), summary));
+    }
+
+    /// Keep a version of the current state of the project saved at `path`
+    /// before returning, whatever the setting says.
+    pub(crate) fn keep_version_now(&mut self, path: &Path, kind: crate::versions::Kind) -> std::io::Result<()> {
+        // Versions still queued come first.
+        self.session.writer.flush(Duration::from_secs(3));
+        let mut f = self.project_file();
+        f.set_relative_paths(path);
+        let summary = crate::versions::Summary::of(kind, &f.project, self.last_edit());
+        let dir = crate::versions::dir_of(&crate::versions::root(), path);
+        crate::versions::write(&dir, &f, &summary, unix_now(), crate::versions::LIMITS).map(|_| ())
+    }
+
+    /// The last edit's name ("" when nothing was edited yet).
+    fn last_edit(&self) -> &str {
+        let n = self.history.position();
+        n.checked_sub(1).and_then(|i| self.history.steps().get(i).copied()).unwrap_or("")
+    }
+
+    /// The open project makes way for a copy: its autosave goes.
+    pub(crate) fn discard_for_copy(&mut self) {
+        self.session.discard_autosave();
+    }
+
+    /// Autosave when due, and keep a version every few minutes of changes
+    /// (call every frame).
     pub fn autosave_tick(&mut self, ctx: &egui::Context) {
+        let s = &self.session;
+        if s.dirty()
+            && s.versioned != s.revision
+            && s.last_version.elapsed() >= crate::versions::EVERY
+            && let Some(p) = s.path.clone()
+            && !self.history.is_live()
+        {
+            let mut f = self.project_file();
+            f.set_relative_paths(&p);
+            self.keep_version(f, crate::versions::Kind::Automatic);
+        }
         let s = &self.session;
         if !s.dirty() || s.autosaved == s.revision {
             return;

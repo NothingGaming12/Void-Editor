@@ -178,6 +178,13 @@ pub const ITEMS: &[Item] = &[
     ),
     row(
         S::General,
+        "version_history",
+        "Version history",
+        "Keeps versions of saved projects to go back to (File > Version history), in the data folder",
+        "versions snapshots backup restore undo",
+    ),
+    row(
+        S::General,
         "recent_projects",
         "Recent projects",
         "How many the start screen lists",
@@ -553,6 +560,7 @@ plain_fields!(
     project_fps,
     project_folder,
     autosave_seconds,
+    version_history,
     recent_projects,
     proxy_cache_gb,
     reverse_cache_gb,
@@ -1354,6 +1362,9 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             if number(ui, &mut v, 5..=3600, " s", 1.0, 0) {
                 change(app, &ctx, |s| s.autosave_seconds = v);
             }
+        }
+        "version_history" => {
+            toggle(app, ui, &ctx, s.version_history, "At each save and every 5 minutes", |s, v| s.version_history = v)
         }
         "proxy_cache_gb" => {
             let mut v = s.proxy_cache_gb;
@@ -2421,6 +2432,7 @@ mod tests {
         s.project_height = 1920;
         s.project_fps = 30;
         s.autosave_seconds = 90;
+        s.version_history = false;
         s.project_folder = Some("/p".into());
         s.language = "xx".into();
         s.recent_projects = 3;

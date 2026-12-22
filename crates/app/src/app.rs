@@ -714,6 +714,7 @@ impl eframe::App for EditorApp {
         crate::frames::show(self, &ctx);
         crate::ramp_ui::show(self, &ctx);
         crate::history_ui::show(self, &ctx);
+        crate::versions_ui::show(self, &ctx);
         crate::frames::poll(self);
         crate::panels::remove_media_prompt(self, &ctx);
         crate::panels::delete_track_prompt(self, &ctx);

@@ -85,6 +85,8 @@ mod transition_ui;
 mod tts;
 mod update;
 mod update_ui;
+mod versions;
+mod versions_ui;
 mod widgets;
 mod zoom_ui;
 

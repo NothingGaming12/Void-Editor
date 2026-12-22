@@ -838,6 +838,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::OpenProject, "Open project…")),
                         Some((Action::Save, "Save")),
                         Some((Action::SaveAs, "Save as…")),
+                        Some((Action::VersionHistory, "Version history…")),
                         None,
                         Some((Action::Import, "Import media…")),
                         Some((Action::Export, "Export…")),

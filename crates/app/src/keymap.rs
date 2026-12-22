@@ -128,6 +128,7 @@ actions! {
     ReportBug,       "report_bug",        "Help",     "Report a bug (builds a report on your computer; nothing is sent)", [];
     NewProject,      "new_project",       "File",     "New project…",                     ["Ctrl+N"];
     OpenProject,     "open_project",      "File",     "Open project…",                    ["Ctrl+O"];
+    VersionHistory,  "version_history",   "File",     "Version history", [];
     CloseProject,    "close_project",     "File",     "Close project", [];
     Save,            "save",              "File",     "Save project",                     ["Ctrl+S"];
     SaveAs,          "save_as",           "File",     "Save project as…",                 ["Ctrl+Shift+S"];

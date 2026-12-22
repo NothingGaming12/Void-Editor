@@ -35,3 +35,9 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 | One layer: presented / due, longest step | 542 / 661, 367 ms | 539 / 540, 4.9 ms |
 | Scrub behind the playhead, forward p50 / p95 | 83 / 117 ms | 83 / 117 ms |
 | Export of the two-layer project | 1.70x | 2.10x, byte-identical |
+
+## D. Version history
+- **Store** (`app::versions`): one complete `.void` file per version in `<local data>/versions/<name>-<FNV of the path>/<unix>-<n>-<pid>.void`, with one comment line first for the list (kind, clips, seconds, last edit). No index file, so nothing can get out of step; a file without a readable first line is listed as damaged.
+- **When:** after every save, and every 5 minutes while the project differs from the last version. Written by the autosave thread, after the save itself; a failure is only logged, since the project is safe. A state equal to the newest version is not written again. Untitled projects have the autosave only.
+- **Restore** goes through `load_file` like crash recovery (media jobs restart, undo history starts anew, the project is unsaved). The current state is written first, on the UI thread; if that fails nothing is restored. **Open as copy** resolves media from the project's folder, then loads without a path; it asks about unsaved changes first.
+- **Limits:** `LIMITS`, `surplus` (all for 3 h, hourly for 2 days, then daily; 100 versions, 100 MB) and `clean_all` (500 MB over all projects, oldest first). The version just written is never deleted.

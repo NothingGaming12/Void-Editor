@@ -15,7 +15,7 @@ pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-dual` (`-crop`: scrolled to the crop window; `-simple`), `queue`, `export-back` (Advanced then back to Simple),
-    /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
+    /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `versions`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
     /// `properties` (the first clip selected: the properties card), `properties-<y>` (the same,
@@ -252,6 +252,23 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.run(crate::keymap::Action::RemoveSilence, ctx);
             }
             "sounds" => app.show_sounds_for_screenshot(),
+            // Of the open project; two are taken for it, and `-restored` goes back to the first.
+            "versions" | "versions-restored" => {
+                if let Some(p) = app.session.path.clone() {
+                    let _ = app.keep_version_now(&p, crate::versions::Kind::Saved);
+                    app.run(crate::keymap::Action::AddMarker, ctx);
+                    let _ = app.keep_version_now(&p, crate::versions::Kind::Automatic);
+                    app.player.seek(void_core::Time::from_seconds(1.0));
+                    app.run(crate::keymap::Action::AddMarker, ctx);
+                    let dir = crate::versions::dir_of(&crate::versions::root(), &p);
+                    if ui == "versions-restored"
+                        && let Some(first) = crate::versions::list(&dir).last()
+                    {
+                        app.restore_version(&first.path);
+                    }
+                }
+                app.windows.versions.open = true;
+            }
             "caption-style" | "caption-words" => {
                 // One word-timed caption, selected, in the Karaoke style (its
                 // words shown as spoken, the panel at the word options).

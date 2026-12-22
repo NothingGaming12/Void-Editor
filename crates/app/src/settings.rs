@@ -113,6 +113,8 @@ pub struct Settings {
     pub project_fps: i64,
     /// Autosave at least this often while there are unsaved changes, seconds.
     pub autosave_seconds: u32,
+    /// Keep versions of saved projects (File > Version history).
+    pub version_history: bool,
     /// How many recent projects the start screen lists.
     pub recent_projects: usize,
     /// Size limit of the proxy cache, GB: the least recently used proxies
@@ -223,6 +225,7 @@ impl Default for Settings {
             project_height: 1080,
             project_fps: 60,
             autosave_seconds: crate::session::AUTOSAVE_INTERVAL.as_secs() as u32,
+            version_history: true,
             recent_projects: 10,
             proxy_cache_gb: (void_engine::disk_cache::DEFAULT_PROXY_LIMIT / void_engine::disk_cache::GB) as u32,
             reverse_cache_gb: (void_engine::disk_cache::DEFAULT_REVERSE_LIMIT / void_engine::disk_cache::GB) as u32,

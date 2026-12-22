@@ -111,6 +111,7 @@ pub fn editor_idle(app: &EditorApp, ctx: &egui::Context) -> bool {
         || w.report.open
         || w.show_cheat_sheet
         || w.show_history
+        || w.versions.open
         || w.new_project.is_open()
         || w.tts.is_open()
         || w.bleep.is_open()

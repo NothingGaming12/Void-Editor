@@ -159,6 +159,8 @@ pub struct Windows {
     /// Preferences > Appearance's theme list and the theme editor.
     pub themes: crate::themes::ui::ThemesUi,
     pub shortcuts: crate::shortcuts_ui::ShortcutsUi,
+    /// The version history window.
+    pub versions: crate::versions_ui::VersionsUi,
     /// The undo history window.
     pub show_history: bool,
     pub(crate) show_cheat_sheet: bool,

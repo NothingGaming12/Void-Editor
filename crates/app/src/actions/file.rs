@@ -12,6 +12,7 @@ pub(super) fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         Action::Import => app.open_import_dialog(),
         Action::NewProject => app.open_new_project_dialog(),
         Action::CloseProject => app.request(crate::session::Pending::Close, ctx),
+        Action::VersionHistory => app.windows.versions.open = !app.windows.versions.open,
         Action::OpenProject => app.request(crate::session::Pending::Open(None), ctx),
         Action::Save => {
             app.save(None);
