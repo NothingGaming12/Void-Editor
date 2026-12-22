@@ -57,6 +57,14 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | [Dracula](https://github.com/dracula/dracula-theme) colour palette, Copyright (c) 2023 Dracula Theme | MIT | `crates/app/assets/themes/dracula.toml` |
 | [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme) colour palette, Copyright (c) 2018-present Enkia | MIT | `crates/app/assets/themes/tokyo-night.toml` |
 
+The palettes above are MIT-licensed by the copyright holders named in the table. The licence they ask to travel with copies:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Models
 
 **No model is bundled.** Auto captions download one on request, after a confirmation, from [ggerganov/whisper.cpp on Hugging Face](https://huggingface.co/ggerganov/whisper.cpp): OpenAI's Whisper weights (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`) converted to ggml, released under the MIT license.

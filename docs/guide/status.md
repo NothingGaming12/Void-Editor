@@ -1,6 +1,6 @@
 # Status
 
-Void Editor is at **1.0.2** (2026-12-18), after 1.0.1 (2026-12-18) and the first stable release, 1.0.0 (2026-12-16). Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) page ([Linux](install-linux.md), [Windows](install-windows.md)); you can also [build from source](building.md).
+Void Editor is at **1.1.0** (2026-12-22), after 1.0.2 and 1.0.1 (both 2026-12-18) and the first stable release, 1.0.0 (2026-12-16). Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) page ([Linux](install-linux.md), [Windows](install-windows.md)); you can also [build from source](building.md).
 
 ## Done
 
@@ -11,7 +11,7 @@ Void Editor is at **1.0.2** (2026-12-18), after 1.0.1 (2026-12-18) and the first
 | Hardware encoding | Linux: VAAPI H.264, HEVC and AV1. Windows: AMD AMF H.264, HEVC and AV1. Software (x264, x265, SVT-AV1) as the fallback everywhere. NVIDIA hardware decoding and encoding (NVDEC/NVENC) is still marked experimental. It has been reported working by testers on Windows 11 with an RTX 2050 and an RTX 5060 Ti. Linux with NVIDIA and other cards are still untested; bug reports are welcome. |
 | Timeline and editing | Multi-track timeline, split, trim, ripple, moves that never overwrite, linked audio, markers and YouTube chapters, freeze frame, undo history window, remappable shortcuts with presets for other editors ([Editing](editing.md)) |
 | Speed and reverse | Per-clip speed with keep-pitch audio, speed ramps from presets, and reversed clips (rendered once in the background, then they play and scrub like any clip) |
-| Overlays and text | Layers, text with animation presets, shapes and callouts, crop, chroma key ([Overlays](overlays-and-text.md)) |
+| Overlays and text | Layers, text with In, Out and Emphasis animations, shapes and callouts, crop, chroma key ([Overlays](overlays-and-text.md)) |
 | Auto captions | Offline whisper.cpp on the GPU (Vulkan) or the processor, with live progress (seconds transcribed and words found), Cancel, caption styles with word-by-word highlight, words shown as they are spoken, and animations; silence is skipped before transcription, so pauses get no invented words and a new sentence after a pause starts its own caption ([Captions](overlays-and-text.md)) |
 | Effects | Zoom blocks and camera follow, blur, shake, transitions (dissolves, wipes, pushes, slides, zooms, spin, flash, glitch) and fades, colour correction and `.cube` LUTs, a stack of clip effects (blur, sharpen, film grain, chromatic aberration, vignette, glow), fit with a blurred background; no keyframes anywhere ([Effects](effects.md)) |
 | Audio | Mixer with mute and solo, waveforms, sound-effects browser, remove silence, bleep, text to speech ([Audio](audio.md)) |

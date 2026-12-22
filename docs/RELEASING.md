@@ -107,8 +107,9 @@ sha256sum -c --ignore-missing SHA256SUMS     # PowerShell: Get-FileHash *, and c
 | Linux | `chmod +x *.AppImage`, then `scripts/test-appimage.sh <AppImage>` from the repository |
 | Linux | start the AppImage; open a real recording; scrub and play (Preferences shows VAAPI); export H.264, HEVC and AV1; auto captions on the GPU on the mic track; text to speech, preview included; a file dialog |
 | Linux | the same start-up test on an older distribution, for example a Debian 12 or Ubuntu 22.04 live USB |
-| Windows | run the installer over the previous version (rc.1); open a `.void` by double-click; play, scrub, export, captions; uninstall |
+| Windows | run the installer over the previous release; open a `.void` by double-click; play, scrub, export, captions; uninstall |
 | Windows | unzip the portable zip to a new folder and start it, best on a PC without developer tools; read `licenses\FFmpeg-SOURCE-OFFER.txt`: it names this release's page, `ffmpeg-9.1.tar.xz`, the configuration file, the `third-party-sources` bundle and `SOURCE-MANIFEST.txt` |
+| Both | open a project saved by the previous release: it looks the same; if the project format changed, say so in the CHANGELOG section |
 | Both | Help and Preferences > About show the new version |
 | Optional | `gh release download v1.0.0 --pattern '*third-party-sources.tar' --pattern SOURCE-MANIFEST.txt`, then `python scripts/release.py check-sources <that folder>` (900 MB) |
 
