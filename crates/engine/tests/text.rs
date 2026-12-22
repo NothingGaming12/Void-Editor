@@ -69,6 +69,7 @@ fn preview_rgb_at(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Que
             mix: None,
             vignette: None,
             grade: None,
+            effects: None,
             glow: None,
             fill: None,
         })
@@ -307,6 +308,7 @@ fn preview_texts_rgb(p: &Project, t: Time, unstack: bool, device: &wgpu::Device,
             mix: None,
             vignette: None,
             grade: None,
+            effects: None,
             glow: None,
             fill: None,
         })

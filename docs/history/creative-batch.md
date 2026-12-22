@@ -1,0 +1,24 @@
+# The 1.1 creative batch (effects-batch)
+
+More video effects (stage A). No keyframes anywhere: every value holds for a whole clip.
+
+**File format v21** (a v20 build would drop the effects on save, so it refuses v21); v2-v20 parse with the current structs, every new field is absent or at a default that writes nothing. Fixture `crates/core/tests/fixtures/v20.void` was written by the real v20 build (main at c4aae97, `void-bench shapes` shapes-many-60, paths rewritten to `/clips/`); `version_20_file_migrates` checks that saving it again changes only the version line.
+
+New kinds are stored by **stable text id**, so a later build can add more without breaking this one: an id this build doesn't know is kept in the file, shown as unavailable and skipped.
+
+## Stage A: clip effects
+
+- **Model** (`void_core::fx`): `Clip::effects: Vec<ClipEffect { effect: String, enabled, values: BTreeMap<String, f32> }>`, video and image clips only, at most `MAX_CLIP_EFFECTS` (12). The table `EFFECTS` (id, labels, group, parameters with range, default and kind) drives the panel, clamping, Reset and the tests. `Clip::effect_chain(t, fps)` resolves a stack to an `EffectChain` (a fixed array of `EffectOp`, no allocation) at the timeline frame; `None` means "draw this clip as if it had no stack". Edits are `StackEdit`s that name an effect by id and occurrence, so one edit works on several clips with different stacks.
+- **Extended, not duplicated:** `Vignette` gained `size`, `roundness`, `color`, `off`; `Glow` gained `tint`, `off`; `ColorGrade` gained `brightness`, `gamma`, `hue`, `mono`, `off`. Engine code must use `drawn_vignette()` / `drawn_glow()` / `grade_of()`, which respect the switches.
+- **Order:** colour grade, vignette (layer shader), the stack in list order, glow, then opacity and any transition. The blurred background fill is not affected by the stack.
+- **Rendering** (`void_render::FxRenderer`, `fx.wgsl`): a layer with a chain is drawn alone into a transparent output-sized texture, the passes go back and forth between two `Rgba16Float` textures, and a last pass composites with opacity and the transition share. Lengths are fractions of the canvas height (divided by the zoom window's height), so proxies, zooms and output sizes agree. The Gaussian is separable; above a sigma of 4 texels the picture is halved first (up to 3 times), so the cost hardly depends on the radius.
+  - *Blur*: strength maps to sigma by its square, up to a cap; "keep edges" divides the blurred colour by the blurred alpha and applies the original alpha.
+  - *Sharpen*: unsharp mask on luma only, clamped to the layer's alpha.
+  - *Grain*: value noise on a lattice in canvas space, seeded by `fx::seed_of(project frame)`, weighted by `1 - 0.75 (2 luma - 1)^2`. `Player::has_moving_effects` redraws at each new timeline frame so grain also moves over a still.
+  - *Aberration*: red and blue sampled a step either way (radial grows with the square of the distance from the canvas centre), alpha is the largest of the three.
+- **8 bits in, 8 bits out without banding:** the final pass dithers by +-0.35 of an 8-bit step. That is less than half a step on purpose: half floats lose up to a step of 1/8 per pass on some GPUs, and a flat colour must come out exactly as it went in (`a_blur_softens_a_step_and_leaves_flat_colour_exact`). `stored()` in the shader stops GPUs that truncate from drifting.
+- **The later vignette and colour options are separate pipelines** (`override EXTRAS` in `yuv.wgsl`), not a branch on a uniform. With a plain branch, projects with an old colour grade changed by one level on about one pixel in a million: extra code changes how the shader compiler contracts and rounds. Never add a runtime branch to `yuv.wgsl` for a new option; put it behind `EXTRAS`.
+- **Colour space:** display-referred R'G'B' like the rest. Brightness adds `0.5 x` value after contrast, gamma is `pow(c, 2^-gamma)`, then saturation and vibrance, then hue as a turn of the BT.709 Cb/Cr plane (luma kept), then black and white (BT.709 luma), then the clamp and the LUT. HDR is not tone mapped (unchanged).
+- **UI:** `app::effects_props`; `Action::CopyEffects` / `PasteEffects` (unbound). `--screenshot-ui properties-<y>[-<cx>-<cy>]` scrolls the properties panel and clicks.
+- **Bench:** `void-bench fx <clip> --out DIR` writes one project per effect plus `fx-all.void` and `fx-stack.void` (two layers). `void-bench frames <file.void...> [--count N] [--at S,S] [--size WxH] [--dump DIR]` hashes raw composited frames (no encoder), for comparing builds, and writes PNGs. `cargo test --release -p void-render --test fx -- --ignored --nocapture` prints the GPU cost per effect.
+- **Not done / limits:** effects on text and shapes, a blur "fill" mode (Fit with blurred background covers it), masks for an effect, presets of whole stacks.

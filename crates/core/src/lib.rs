@@ -12,6 +12,7 @@ pub mod color;
 pub mod edit;
 pub mod effects;
 pub mod file;
+pub mod fx;
 pub mod grade;
 pub mod lut;
 pub mod markers;
@@ -39,6 +40,10 @@ pub use effects::{
     MAX_BLUR_LANES, MIN_SHAPE_SIDE, Vignette,
 };
 pub use file::{Fingerprint, ProjectFile};
+pub use fx::{
+    ClipEffect, EFFECTS, EffectChain, EffectGroup, EffectOp, EffectSet, EffectSpec, MAX_CLIP_EFFECTS, ParamKind,
+    ParamSpec, StackEdit, effect_spec,
+};
 pub use grade::{ColorGrade, LutEntry, LutId, LutUse};
 pub use markers::{Marker, MarkerId, chapter_stamp};
 pub use project::{

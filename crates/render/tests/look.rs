@@ -32,6 +32,7 @@ fn layer(slot: u64, data: &[u8]) -> Layer<'_> {
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: None,
     }
@@ -49,7 +50,7 @@ fn vignette_darkens_towards_the_edges_as_the_formula_says() {
     };
     let grey = picture(|_, _| [200; 3]);
     let mut comp = Compositor::new();
-    let v = Vignette { amount: 1.0, softness: 0.5 };
+    let v = Vignette { amount: 1.0, softness: 0.5, ..Default::default() };
     comp.draw(&device, &queue, &[Layer { vignette: Some(v), ..layer(1, &grey) }], N, N);
     let out = comp.read_output(&device, &queue).unwrap();
     assert_eq!(luma(&out, N / 2, N / 2), 200, "the centre is untouched");
@@ -70,7 +71,7 @@ fn vignette_darkens_towards_the_edges_as_the_formula_says() {
     comp.draw(
         &device,
         &queue,
-        &[Layer { vignette: Some(Vignette { amount: 0.0, softness: 0.5 }), ..layer(1, &grey) }],
+        &[Layer { vignette: Some(Vignette { amount: 0.0, softness: 0.5, ..Default::default() }), ..layer(1, &grey) }],
         N,
         N,
     );
@@ -86,7 +87,7 @@ fn vignette_follows_the_crop() {
     let grey = picture(|_, _| [200; 3]);
     let mut comp = Compositor::new();
     let crop = Crop { left: 0.5, ..Crop::NONE };
-    let v = Vignette { amount: 1.0, softness: 0.3 };
+    let v = Vignette { amount: 1.0, softness: 0.3, ..Default::default() };
     comp.draw(&device, &queue, &[Layer { vignette: Some(v), crop, ..layer(1, &grey) }], N, N);
     let out = comp.read_output(&device, &queue).unwrap();
     assert_eq!(luma(&out, 3 * N / 4, N / 2), 200, "the centre of what is left is untouched");
@@ -121,7 +122,7 @@ fn glow_blooms_around_bright_parts_only() {
         comp.draw(&device, &queue, &[Layer { glow: Some(glow), ..layer(1, &pic) }], N, N);
         comp.read_output(&device, &queue).unwrap()
     };
-    let g = Glow { threshold: 0.6, amount: 1.0, radius: 0.5 };
+    let g = Glow { threshold: 0.6, amount: 1.0, radius: 0.5, ..Default::default() };
     let out = draw(&mut comp, g);
     assert_eq!(luma(&out, 64, 64), 255, "the bright square stays white");
     assert!(luma(&out, 76, 64) > 15, "light spills out of the square: {}", luma(&out, 76, 64));
@@ -151,7 +152,7 @@ fn glow_of_an_overlay_lights_the_layers_below() {
     let pic = picture(|x, _| if x >= 112 { [255; 3] } else { [0; 3] });
     let half = [-0.5, -0.5, 2.0, 2.0]; // the overlay at half size, centred: 32..96
     let mut comp = Compositor::new();
-    let glow = Glow { threshold: 0.6, amount: 1.0, radius: 0.5 };
+    let glow = Glow { threshold: 0.6, amount: 1.0, radius: 0.5, ..Default::default() };
     comp.draw(&device, &queue, &[layer(1, &under), Layer { rect: half, glow: Some(glow), ..layer(2, &pic) }], N, N);
     let out = comp.read_output(&device, &queue).unwrap();
     assert!(luma(&out, 92, 64) == 255, "the white strip is at 88..96");

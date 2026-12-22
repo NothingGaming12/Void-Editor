@@ -600,7 +600,10 @@ impl BlurRenderer {
                 [dir[0], dir[1], sigma, spacing],
                 [taps, 0.0, half[0] as f32, half[1] as f32],
                 crate::FULL_FRAME,
-                [0.0; 4],
+                glow.tint.map_or([0.0; 4], |t| {
+                    let [r, g, b] = t.map(|v| v as f32 / 255.0);
+                    [r, g, b, 1.0]
+                }),
                 [glow.threshold, glow.amount, 0.0, 0.0],
                 [0.0; 4],
                 [0.0; 4],

@@ -14,7 +14,7 @@ use void_core::{Clip, ColorGrade, LutId, LutUse, Project, StreamRef};
 /// Undo label of every slider edit (they merge into one step per gesture).
 const LABEL: &str = "Edit color";
 
-/// The eight sliders: label, tooltip, range, drag speed, and how to read and
+/// The sliders: label, tooltip, range, drag speed, and how to read and
 /// write one in a grade. Exposure is shown in stops, the rest in percent.
 struct Slider {
     label: &'static str,
@@ -27,7 +27,7 @@ struct Slider {
     set: fn(&mut ColorGrade, f32),
 }
 
-const SLIDERS: [Slider; 8] = [
+const SLIDERS: [Slider; 11] = [
     Slider {
         label: "Exposure",
         tip: "Brightness in stops (applied in linear light)",
@@ -38,6 +38,15 @@ const SLIDERS: [Slider; 8] = [
         set: |g, v| g.exposure = v,
     },
     Slider {
+        label: "Brightness",
+        tip: "Move every tone up or down by the same step",
+        scale: 100.0,
+        suffix: " %",
+        decimals: 0,
+        get: |g| g.brightness,
+        set: |g, v| g.brightness = v,
+    },
+    Slider {
         label: "Contrast",
         tip: "Push the picture away from mid grey",
         scale: 100.0,
@@ -45,6 +54,15 @@ const SLIDERS: [Slider; 8] = [
         decimals: 0,
         get: |g| g.contrast,
         set: |g, v| g.contrast = v,
+    },
+    Slider {
+        label: "Gamma",
+        tip: "Brighten or darken the mid tones; black and white stay",
+        scale: 100.0,
+        suffix: " %",
+        decimals: 0,
+        get: |g| g.gamma,
+        set: |g, v| g.gamma = v,
     },
     Slider {
         label: "Saturation",
@@ -63,6 +81,15 @@ const SLIDERS: [Slider; 8] = [
         decimals: 0,
         get: |g| g.vibrance,
         set: |g, v| g.vibrance = v,
+    },
+    Slider {
+        label: "Hue",
+        tip: "Turn every colour around the colour wheel",
+        scale: 1.0,
+        suffix: "°",
+        decimals: 0,
+        get: |g| g.hue,
+        set: |g, v| g.hue = v,
     },
     Slider {
         label: "Temperature",
@@ -131,6 +158,19 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 let ids = ids.clone();
                 app.edit("Reset color", |p| p.set_color(&ids, None));
             }
+            if let Some(g) = clip.color {
+                let mut on = !g.off;
+                let tip = "Use this clip's colour correction (off keeps the settings)";
+                if crate::widgets::checkbox(ui, &mut on, "On").on_hover_text(tip).changed() {
+                    let ids = ids.clone();
+                    app.edit(if on { "Turn color on" } else { "Turn color off" }, |p| {
+                        p.update_color(&ids, |mut g| {
+                            g.off = !on;
+                            g
+                        })
+                    });
+                }
+            }
             let on = app.preview.grade_bypass;
             let label = if on { "Before" } else { "After" };
             if ui
@@ -152,7 +192,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         ui.horizontal(|ui| {
             crate::widgets::row_label(ui, s.label, r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let max = if i == 0 { void_core::grade::MAX_EXPOSURE } else { 1.0 } * s.scale;
+                let max = match s.label {
+                    "Exposure" => void_core::grade::MAX_EXPOSURE,
+                    "Hue" => void_core::grade::MAX_HUE,
+                    _ => 1.0,
+                } * s.scale;
                 let mut v = (s.get)(&grade) * s.scale;
                 let resp = crate::widgets::field(
                     ui,
@@ -169,6 +213,17 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 }
                 resp.on_hover_text(format!("{} (double-click to reset)", s.tip));
             });
+        });
+    }
+    let mut mono = grade.mono;
+    let tip = "Remove the colour; the sliders above still set how bright each colour comes out";
+    if crate::widgets::checkbox(ui, &mut mono, "Black and white").on_hover_text(tip).changed() {
+        let ids = ids.clone();
+        app.edit("Black and white", |p| {
+            p.update_color(&ids, |mut g| {
+                g.mono = mono;
+                g
+            })
         });
     }
     lut_rows(app, ui, clip, &ids);
@@ -416,7 +471,19 @@ mod tests {
         let labels: Vec<_> = SLIDERS.iter().map(|s| s.label).collect();
         assert_eq!(
             labels,
-            ["Exposure", "Contrast", "Saturation", "Vibrance", "Temperature", "Tint", "Highlights", "Shadows"]
+            [
+                "Exposure",
+                "Brightness",
+                "Contrast",
+                "Gamma",
+                "Saturation",
+                "Vibrance",
+                "Hue",
+                "Temperature",
+                "Tint",
+                "Highlights",
+                "Shadows"
+            ]
         );
     }
 

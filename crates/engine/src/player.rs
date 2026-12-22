@@ -189,6 +189,8 @@ pub struct ShownLayer {
     pub blur_fill: Option<void_core::BlurFill>,
     /// The clip's colour grade with its LUT loaded (never on text).
     pub grade: Option<void_render::Grade>,
+    /// The clip's effect stack at this frame.
+    pub effects: Option<void_core::EffectChain>,
     /// One side of a transition: the group and weight for
     /// `void_render::Layer::mix`.
     pub mix: Option<(u64, void_render::Mix)>,
@@ -202,7 +204,7 @@ fn layer_of(
     clip: Option<&void_core::Clip>,
     mix: Option<(u64, void_render::Mix)>,
     at: Time,
-    luts: &[void_core::LutEntry],
+    project: &Project,
 ) -> ShownLayer {
     // Fades from and to black at a clip's free edges (`Project::set_edge_fade`)
     // are linear opacity ramps, as on text; export applies the same factor.
@@ -216,10 +218,11 @@ fn layer_of(
         native_size: None,
         key: clip.and_then(|c| c.chroma_key),
         crop: clip.map_or(void_core::Crop::NONE, |c| c.crop),
-        vignette: clip.and_then(|c| c.vignette),
-        glow: clip.and_then(|c| c.glow),
+        vignette: clip.and_then(|c| c.drawn_vignette()),
+        glow: clip.and_then(|c| c.drawn_glow()),
         blur_fill: clip.and_then(|c| c.blur_fill),
-        grade: clip.and_then(|c| crate::grade_of(luts, c)),
+        grade: clip.and_then(|c| crate::grade_of(&project.luts, c)),
+        effects: clip.and_then(|c| c.effect_chain(at, project.frame_rate)),
         mix,
     }
 }
@@ -272,6 +275,13 @@ pub struct Player {
     /// Some video clip fades from or to black: the opacity changes with the
     /// clock even when no new picture arrives (stills, held frames).
     has_fades: bool,
+    /// Any clip with an effect that changes every frame (film grain): the
+    /// picture is redrawn at each new timeline frame, also over a still.
+    has_moving_effects: bool,
+    /// Any clip with an effect stack or a later vignette / colour option.
+    has_effects: bool,
+    /// Timeline frame those effects were last asked to redraw at.
+    effects_frame: i64,
     /// Workers restarted after a panic.
     restarts: u32,
     /// Test fault injection: this many lane starts panic at once.
@@ -332,6 +342,9 @@ impl Player {
             texts: crate::TextPictures::new(move || text_notify()),
             has_text: false,
             has_fades: false,
+            has_moving_effects: false,
+            has_effects: false,
+            effects_frame: 0,
             restarts: 0,
             #[cfg(test)]
             panic_lanes: Default::default(),
@@ -449,6 +462,10 @@ impl Player {
             .tracks_of(TrackKind::Video)
             .flat_map(|t| &t.clips)
             .any(|c| !c.is_synthetic() && (c.fade_in > Time::ZERO || c.fade_out > Time::ZERO));
+        self.has_moving_effects =
+            project.tracks_of(TrackKind::Video).flat_map(|t| &t.clips).any(|c| c.has_moving_effects());
+        self.has_effects =
+            project.tracks_of(TrackKind::Video).flat_map(|t| &t.clips).any(|c| c.needs_effect_pipelines());
         self.prefetch_text(pos);
         let lanes_changed = self.sync_lanes();
         for l in &self.lanes {
@@ -712,7 +729,7 @@ impl Player {
         }
         self.prefetch_text(time);
         // Text changes with the playhead without any frame arriving.
-        self.fresh |= self.has_text || self.has_fades;
+        self.fresh |= self.has_text || self.has_fades || self.has_moving_effects;
         let generation = self.generation;
         self.broadcast(|| VideoCmd::Seek { time, generation });
         if let Some(a) = &self.audio {
@@ -790,6 +807,10 @@ impl Player {
         // ending as the clock moves: redraw.
         self.fresh |=
             self.texts.take_arrived() || ((self.has_text || self.has_fades) && self.playing && !self.waiting_for_video);
+        if self.has_moving_effects && self.playing && !self.waiting_for_video {
+            let frame = self.position().to_frame(self.project.frame_rate);
+            self.fresh |= std::mem::replace(&mut self.effects_frame, frame) != frame;
+        }
         if self.has_text && self.playing {
             self.prefetch_text(self.position());
         }
@@ -971,6 +992,7 @@ impl Player {
                         glow: None,
                         blur_fill: None,
                         grade: None,
+                        effects: None,
                         mix: None,
                     }]);
                 }
@@ -982,7 +1004,7 @@ impl Player {
                 let frame = shown.frame.clone()?;
                 let clip = track.clip_at(shown.time);
                 let at = if clip.is_some_and(|c| c.contains(frame_time)) { frame_time } else { shown.time };
-                Some(vec![layer_of(track.id, 0, frame, clip, None, at, &self.project.luts)])
+                Some(vec![layer_of(track.id, 0, frame, clip, None, at, &self.project)])
             })
             .flatten()
             .collect();
@@ -1010,6 +1032,17 @@ impl Player {
         tracks.into_iter().flat_map(|t| (0..2).map(move |sub| crate::transitions::slot(t, sub))).collect()
     }
 
+    /// Compositor slots that may draw effects, so the app can build their
+    /// pipelines ahead of playback (`void_render::Compositor::prepare_effects`).
+    /// Empty for a project without any.
+    pub fn effect_slots(&self) -> Vec<u64> {
+        if !self.has_effects {
+            return vec![];
+        }
+        let tracks = self.project.tracks_of(TrackKind::Video);
+        tracks.flat_map(|t| (0..2).map(|sub| crate::transitions::slot(t.id, sub))).collect()
+    }
+
     /// The layers of a track with transitions at `t`: the pictures its two
     /// workers have on screen, paired and weighted while a transition runs
     /// (the same [`crate::transitions::parts`] as export).
@@ -1025,9 +1058,7 @@ impl Player {
         let canvas = [self.project.width, self.project.height];
         let layers: Vec<ShownLayer> = crate::transitions::parts(playable, lanes, at, canvas)
             .into_iter()
-            .filter_map(|p| {
-                Some(layer_of(track, p.sub, frame_of(p.sub)?.1, Some(p.clip), p.mix, at, &self.project.luts))
-            })
+            .filter_map(|p| Some(layer_of(track, p.sub, frame_of(p.sub)?.1, Some(p.clip), p.mix, at, &self.project)))
             .collect();
         if !layers.is_empty() {
             return layers;
@@ -1046,7 +1077,7 @@ impl Player {
                     clip.and_then(|c| playable.clips.iter().find(|o| o.id == c.id)),
                     None,
                     at,
-                    &self.project.luts,
+                    &self.project,
                 )
             })
             .into_iter()

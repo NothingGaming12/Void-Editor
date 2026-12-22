@@ -116,6 +116,7 @@ fn previewed(
             mix: l.mix,
             vignette: l.vignette,
             grade: l.grade.clone(),
+            effects: l.effects,
             glow: l.glow,
             fill: None,
         })
@@ -133,8 +134,8 @@ fn project(moving: &Path, look: bool) -> Project {
     let clip = p.append_source(s)[0];
     p.trim(clip, Edge::End, secs(3.0), false);
     if look {
-        assert!(p.set_vignette(&[clip], Some(Vignette { amount: 0.8, softness: 0.6 })));
-        assert!(p.set_glow(&[clip], Some(Glow { threshold: 0.5, amount: 1.0, radius: 0.4 })));
+        assert!(p.set_vignette(&[clip], Some(Vignette { amount: 0.8, softness: 0.6, ..Default::default() })));
+        assert!(p.set_glow(&[clip], Some(Glow { threshold: 0.5, amount: 1.0, radius: 0.4, ..Default::default() })));
         let shake = p.add_shake(secs(1.0), secs(1.5)).unwrap();
         let mut b = p.shake(shake).unwrap().clone();
         b.amount = 1.0;
@@ -142,6 +143,68 @@ fn project(moving: &Path, look: bool) -> Project {
         assert!(p.set_shake(shake, &b));
     }
     p
+}
+
+/// Every effect of the stack, with vignette, glow and colour options, on a
+/// clip at a fifth of a second into a frame-seeded pattern: the exported
+/// picture is the previewed one.
+#[test]
+fn an_effect_stack_renders_the_same_in_preview_and_export() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let dir = temp("stack");
+    let moving = dir.0.join("moving.mp4");
+    let source = ["-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=2", "-c:v", "libx264", "-qp", "8"];
+    if !ffmpeg(&[&source[..], &["-g", "15", "-pix_fmt", "yuv420p"]].concat(), &moving) {
+        eprintln!("SKIPPED: no ffmpeg");
+        return;
+    }
+    let plain = project(&moving, false);
+    let mut p = plain.clone();
+    let clip = p.tracks_of(void_core::TrackKind::Video).next().unwrap().clips[0].id;
+    for s in void_core::EFFECTS {
+        assert!(p.edit_effects(&[clip], &void_core::StackEdit::Add(s.id)));
+    }
+    // Coarse grain survives the encoder.
+    for (key, value) in [("size", 8.0), ("amount", 0.6)] {
+        let set = void_core::StackEdit::Set { effect: "grain".into(), nth: 0, key, value };
+        assert!(p.edit_effects(&[clip], &set));
+    }
+    p.set_vignette(&[clip], Some(Vignette { size: 0.8, roundness: 1.0, color: [60, 0, 80], ..Default::default() }));
+    p.set_glow(&[clip], Some(Glow { tint: Some([255, 160, 60]), ..Default::default() }));
+    let out = dir.0.join("out.mp4");
+    export(&p, &out);
+    let player_of = |p: Project| {
+        let mut player = void_engine::Player::new(void_media::HwAccel::Software, || {}).ok()?;
+        player.set_project(Arc::new(p));
+        Some(player)
+    };
+    let (Some(mut player), Some(mut without)) = (player_of(p), player_of(plain)) else {
+        eprintln!("SKIPPED: no player");
+        return;
+    };
+    for frame in [6, 37] {
+        let t = Time::from_frame(frame, Rational::new(FPS, 1));
+        let seen = previewed(&mut player, t, &device, &queue).1;
+        let exported = exported_frame(&out, t.as_seconds());
+        let same = mean_abs(&seen, &exported);
+        let next = previewed(&mut player, t + Time::from_frame(1, Rational::new(FPS, 1)), &device, &queue).1;
+        let other = mean_abs(&next, &exported);
+        // On brightness alone: the file has half the colour resolution, which
+        // the fringes of the aberration lose.
+        let luma = |v: &[u8]| -> Vec<u8> {
+            v.chunks(3).map(|p| ((p[0] as u32 * 54 + p[1] as u32 * 183 + p[2] as u32 * 19) >> 8) as u8).collect()
+        };
+        let bright = mean_abs(&luma(&seen), &luma(&exported));
+        let bright_next = mean_abs(&luma(&next), &luma(&exported));
+        eprintln!("frame {frame}: {same:.2} (next {other:.2}), brightness {bright:.2} (next {bright_next:.2})");
+        assert!(bright < 2.5 && same < 6.0, "frame {frame}: {same:.2} levels apart, {bright:.2} in brightness");
+        assert!(bright_next > 2.0 * bright, "the grain is the one of this very frame");
+        let bare = previewed(&mut without, t, &device, &queue).1;
+        assert!(mean_abs(&bare, &exported) > 10.0, "and the effects are visible");
+    }
 }
 
 #[test]

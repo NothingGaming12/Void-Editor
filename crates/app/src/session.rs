@@ -621,6 +621,7 @@ impl EditorApp {
         self.jobs.reverse.reset();
         self.jobs.reverse_changes = None;
         self.tools.color_clipboard = None;
+        self.tools.effects_clipboard = None;
         let ctx = self.egui_ctx.clone();
         self.jobs.thumb_worker = void_engine::ThumbnailWorker::new(move || ctx.request_repaint());
         self.jobs.thumbs = Default::default();

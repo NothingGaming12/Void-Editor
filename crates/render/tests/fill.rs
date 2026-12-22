@@ -36,6 +36,7 @@ fn layer<'a>(slot: u64, data: &'a [u8], fill: Option<BlurFill>) -> Layer<'a> {
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: layer_fill(fill.as_ref(), [N, N], CANVAS, FULL_FRAME, &Crop::NONE),
     }

@@ -524,6 +524,7 @@ fn export_matches_the_preview_through_a_ramp() {
                 mix: l.mix,
                 vignette: None,
                 grade: None,
+                effects: None,
                 glow: None,
                 fill: None,
             })

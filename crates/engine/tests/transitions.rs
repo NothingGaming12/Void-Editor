@@ -122,6 +122,7 @@ fn blended(
             mix: mix.map(|m| (1, m)),
             vignette: None,
             grade: None,
+            effects: None,
             glow: None,
             fill: None,
         }
@@ -249,6 +250,7 @@ fn previewed(
             mix: l.mix,
             vignette: None,
             grade: None,
+            effects: None,
             glow: None,
             fill: None,
         })

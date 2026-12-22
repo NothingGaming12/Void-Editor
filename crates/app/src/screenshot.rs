@@ -16,7 +16,8 @@ pub struct Shot {
     /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
-    /// `properties` (the first clip selected: the properties card),
+    /// `properties` (the first clip selected: the properties card), `properties-<y>` (the same,
+    /// scrolled down by `y` points) and `properties-<y>-<cx>-<cy>` (then a click at that point),
     /// `theme-editor` (a copy of the chosen theme), `theme-import`, `theme-notice`,
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
@@ -354,7 +355,8 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     {
         egui::DragAndDrop::set_payload(ctx, src);
     }
-    if frame == SETTLE_FRAMES / 2 && ui == "properties" {
+    let scrolled = properties_target(&ui).is_some();
+    if (frame == SETTLE_FRAMES / 2 && ui == "properties") || (frame == 2 && scrolled) {
         // The first clip selected: the properties card with real rows.
         let first = app.project.tracks.iter().find_map(|t| t.clips.first().map(|c| c.id));
         app.selection = first.into_iter().collect();
@@ -377,6 +379,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             done.request_repaint();
         })));
     }
+}
+
+/// The numbers of a `properties-<y>[-<cx>-<cy>]` target: scroll offset, then the click.
+fn properties_target(ui: &str) -> Option<Vec<f32>> {
+    ui.strip_prefix("properties-")?.split('-').map(|n| n.parse().ok()).collect()
+}
+
+/// How far the properties panel is scrolled for the shot being taken.
+pub fn properties_offset(app: &EditorApp) -> Option<f32> {
+    properties_target(&app.launch.screenshot.as_ref()?.ui)?.first().copied()
 }
 
 /// Synthetic input for the targets that show a menu, a hover or keyboard
@@ -408,7 +420,10 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
         "tl-marker" => timeline_point(app, None, 58.0)
             .zip(rects.timeline)
             .map(|(p, r)| (egui::pos2(p.x + 1.0, r.top() + 20.0), egui::PointerButton::Middle)),
-        _ => None,
+        ui => match properties_target(ui).as_deref() {
+            Some([_, x, y]) => Some((egui::pos2(*x, *y), egui::PointerButton::Primary)),
+            _ => None,
+        },
     };
     // A press, then the pointer moving over a dozen frames, never released:
     // the gesture is in progress when the shot is taken.

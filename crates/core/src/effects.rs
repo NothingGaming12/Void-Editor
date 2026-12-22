@@ -72,20 +72,58 @@ pub struct Vignette {
     pub amount: f32,
     /// Width of the falloff, 0 (only the corners) … 1 (from the centre).
     pub softness: f32,
+    /// How far out the falloff ends: 1 = in the corners, less = nearer the
+    /// centre ([`Vignette::MIN_SIZE`] … 1).
+    #[serde(skip_serializing_if = "is_one")]
+    pub size: f32,
+    /// 0 = an oval with the picture's proportions … 1 = a circle.
+    #[serde(skip_serializing_if = "is_zero_f")]
+    pub roundness: f32,
+    /// What the edges turn into, sRGB.
+    #[serde(skip_serializing_if = "is_black")]
+    pub color: [u8; 3],
+    /// Kept but not drawn.
+    #[serde(skip_serializing_if = "is_false")]
+    pub off: bool,
 }
 
 impl Vignette {
+    /// Without the later options: size, roundness and colour at their defaults.
+    pub fn is_plain(&self) -> bool {
+        self.size == 1.0 && self.roundness == 0.0 && self.color == [0; 3]
+    }
+
+    pub const MIN_SIZE: f32 = 0.2;
+
     /// Clamp every parameter (hand-edited files, drags).
     pub fn clamped(self) -> Vignette {
         let d = Vignette::default();
-        Vignette { amount: unit(self.amount, d.amount), softness: unit(self.softness, d.softness) }
+        Vignette {
+            amount: unit(self.amount, d.amount),
+            softness: unit(self.softness, d.softness),
+            size: if self.size.is_finite() { self.size.clamp(Self::MIN_SIZE, 1.0) } else { d.size },
+            roundness: unit(self.roundness, d.roundness),
+            ..self
+        }
     }
 }
 
 impl Default for Vignette {
     fn default() -> Self {
-        Vignette { amount: 0.5, softness: 0.5 }
+        Vignette { amount: 0.5, softness: 0.5, size: 1.0, roundness: 0.0, color: [0; 3], off: false }
     }
+}
+
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
+fn is_zero_f(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_black(c: &[u8; 3]) -> bool {
+    *c == [0; 3]
 }
 
 /// "Fit with blurred background": the clip is drawn fitted inside the frame
@@ -136,6 +174,12 @@ pub struct Glow {
     pub amount: f32,
     /// Size of the bloom, 0 … 1 (see `void_render`'s glow radius mapping).
     pub radius: f32,
+    /// Colour the light is given (`None` = the picture's own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<[u8; 3]>,
+    /// Kept but not drawn.
+    #[serde(skip_serializing_if = "is_false")]
+    pub off: bool,
 }
 
 impl Glow {
@@ -148,13 +192,14 @@ impl Glow {
             threshold: unit(self.threshold, d.threshold),
             amount: if self.amount.is_finite() { self.amount.clamp(0.0, Self::MAX_AMOUNT) } else { d.amount },
             radius: unit(self.radius, d.radius),
+            ..self
         }
     }
 }
 
 impl Default for Glow {
     fn default() -> Self {
-        Glow { threshold: 0.6, amount: 0.8, radius: 0.3 }
+        Glow { threshold: 0.6, amount: 0.8, radius: 0.3, tint: None, off: false }
     }
 }
 
@@ -275,6 +320,18 @@ impl BlurBlock {
     }
 }
 
+impl crate::Clip {
+    /// The vignette to draw (`None` when it is turned off).
+    pub fn drawn_vignette(&self) -> Option<Vignette> {
+        self.vignette.filter(|v| !v.off)
+    }
+
+    /// The glow to draw (`None` when it is turned off).
+    pub fn drawn_glow(&self) -> Option<Glow> {
+        self.glow.filter(|g| !g.off)
+    }
+}
+
 impl Project {
     pub fn blur(&self, id: BlurId) -> Option<&BlurBlock> {
         self.block_of(id)
@@ -381,7 +438,7 @@ impl Project {
         self.set_on_video(ids, |c| std::mem::replace(&mut c.blur_fill, fill) != fill)
     }
 
-    fn set_on_video(&mut self, ids: &[ClipId], mut f: impl FnMut(&mut crate::Clip) -> bool) -> bool {
+    pub(crate) fn set_on_video(&mut self, ids: &[ClipId], mut f: impl FnMut(&mut crate::Clip) -> bool) -> bool {
         let mut changed = false;
         for t in self.tracks.iter_mut().filter(|t| t.kind == crate::TrackKind::Video) {
             for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id) && !c.is_synthetic()) {
@@ -534,13 +591,16 @@ mod tests {
         assert!(!p.set_glow(&[text], Some(Glow::default())), "text is skipped");
         let s = p.add_source(crate::project::tests::src(1, 10.0));
         let ids = p.append_source(s);
-        assert!(p.set_vignette(&ids, Some(Vignette { amount: 2.0, softness: f32::NAN })));
-        assert!(p.set_glow(&ids, Some(Glow { threshold: -1.0, amount: 9.0, radius: 0.5 })));
+        assert!(p.set_vignette(&ids, Some(Vignette { amount: 2.0, softness: f32::NAN, ..Default::default() })));
+        assert!(p.set_glow(&ids, Some(Glow { threshold: -1.0, amount: 9.0, radius: 0.5, ..Default::default() })));
         let c = p.clip(ids[0]).unwrap().1;
-        assert_eq!(c.vignette, Some(Vignette { amount: 1.0, softness: 0.5 }), "clamped");
-        assert_eq!(c.glow, Some(Glow { threshold: 0.0, amount: Glow::MAX_AMOUNT, radius: 0.5 }));
+        assert_eq!(c.vignette, Some(Vignette { amount: 1.0, softness: 0.5, ..Default::default() }), "clamped");
+        assert_eq!(c.glow, Some(Glow { threshold: 0.0, amount: Glow::MAX_AMOUNT, radius: 0.5, ..Default::default() }));
         assert!(p.clip(ids[1]).unwrap().1.vignette.is_none(), "audio is skipped");
-        assert!(!p.set_glow(&ids, Some(Glow { threshold: 0.0, amount: 2.0, radius: 0.5 })), "unchanged");
+        assert!(
+            !p.set_glow(&ids, Some(Glow { threshold: 0.0, amount: 2.0, radius: 0.5, ..Default::default() })),
+            "unchanged"
+        );
         let right = p.split(&[ids[0]], secs(5.0));
         let r = p.clip(right[0]).unwrap().1;
         assert!(r.vignette.is_some() && r.glow.is_some(), "both halves keep them");

@@ -94,6 +94,7 @@ fn preview(
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: layer_fill(clip.blur_fill.as_ref(), size, canvas, window, &clip.crop),
     };

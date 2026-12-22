@@ -7,6 +7,7 @@
 mod blur;
 mod color;
 mod compositor;
+mod fx;
 mod headless;
 mod nv12;
 mod shake;
@@ -16,6 +17,7 @@ mod video;
 pub use blur::{BlurPass, BlurRenderer, LayerFill, fill_sigma, glow_sigma};
 pub use color::ColorSpaceExt;
 pub use compositor::{Compositor, Layer};
+pub use fx::FxRenderer;
 #[cfg(windows)]
 pub use headless::windows_backends;
 pub use headless::{displayed_rgb, headless_device};

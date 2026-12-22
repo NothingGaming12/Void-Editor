@@ -32,6 +32,7 @@ fn layer(data: &[u8]) -> Layer<'_> {
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: None,
     }

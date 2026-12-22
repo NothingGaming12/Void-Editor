@@ -97,6 +97,10 @@ impl EditorApp {
             if let Some(rs) = frame.wgpu_render_state() {
                 // Before the first transition plays, not during it.
                 self.preview.renderer.prepare_pairs(&rs.device, &self.player.transition_slots());
+                let slots = self.player.effect_slots();
+                if !slots.is_empty() {
+                    self.preview.renderer.prepare_effects(&rs.device, &slots);
+                }
             }
             self.preview.drawn.blurs = blurs;
             self.preview.drawn.shapes = shapes;
@@ -288,6 +292,7 @@ fn upload(
                 vignette: l.vignette.filter(|_| !unkeyed),
                 glow: l.glow.filter(|_| !unkeyed),
                 grade: l.grade.clone().filter(|_| !unkeyed && !grade_off),
+                effects: l.effects.filter(|_| !unkeyed),
                 fill: match l.native_size {
                     Some(_) => None,
                     None => void_render::layer_fill(

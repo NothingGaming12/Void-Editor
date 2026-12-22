@@ -16,6 +16,7 @@
 //! void-bench all    <files...>
 //! void-bench export-project <file.void|clip> [--out FILE] [--sw] [--codec h264|hevc|av1] [--software] [--cbr] [--kbps N]
 //!                                         (--sw: decode on the CPU; --software: encode on the CPU)
+//! void-bench frames <file.void...> [--count N] [--at S,S] [--size WxH] [--dump DIR]   hash (and save) composited frames
 //! void-bench decode-compare <files...> [--seconds N] [--count N]   hardware vs software frames (0 s: whole file)
 //! ```
 
@@ -26,6 +27,7 @@ mod captions;
 mod color;
 mod compare;
 mod export;
+mod frames;
 mod project;
 mod timeline;
 
@@ -49,6 +51,7 @@ struct Opts {
     track: Option<String>,
     cpu: bool,
     dump: Option<PathBuf>,
+    at: Vec<f64>,
 }
 
 fn main() -> Result<()> {
@@ -71,6 +74,7 @@ fn main() -> Result<()> {
         track: None,
         cpu: false,
         dump: None,
+        at: vec![],
     };
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -105,6 +109,10 @@ fn main() -> Result<()> {
             "--track" => opts.track = args.next(),
             "--cpu" => opts.cpu = true,
             "--dump" => opts.dump = Some(args.next().context("--dump DIR")?.into()),
+            "--at" => {
+                let list = args.next().context("--at S,S,...")?;
+                opts.at = list.split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?;
+            }
             "--frame" => opts.frame = args.next().context("--frame N")?.parse()?,
             _ => opts.files.push(a.into()),
         }
@@ -115,6 +123,10 @@ fn main() -> Result<()> {
 
     match cmd.as_str() {
         "project" => return project::run(&opts.files, &opts.export),
+        "frames" => {
+            let size = opts.export.size.as_deref();
+            return frames::run(&opts.files, opts.count.min(200), &opts.at, size, opts.dump.as_deref());
+        }
         "project-writeloop" => return project::write_loop(&opts.files[0]),
         "project-check" => return project::check(&opts.files[0]),
         "export-project" => {
@@ -147,6 +159,10 @@ fn main() -> Result<()> {
         "effects" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-effects"));
             return project::effects(&opts.files[0], &out);
+        }
+        "fx" => {
+            let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-fx"));
+            return project::fx(&opts.files[0], &out);
         }
         "transitions" => {
             let out = opts.export.out.clone().unwrap_or_else(|| std::env::temp_dir().join("void-transitions"));
