@@ -33,8 +33,10 @@ pub fn apply_diff(orig: &ShapeClip, new: &ShapeClip, target: &mut ShapeClip) {
     field!(style.dim);
     field!(anim_in.kind);
     field!(anim_in.seconds);
+    field!(anim_in.distance);
     field!(anim_out.kind);
     field!(anim_out.seconds);
+    field!(anim_out.distance);
 }
 
 /// The shape clips among `ids`.
@@ -200,11 +202,12 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 }
             });
             if kind != a.kind {
-                a.kind = kind;
+                a.set_kind(kind);
                 change.merge(Change::Done);
                 previewed = (kind != AnimKind::None).then_some(intro);
             }
         });
+        change.merge(crate::text_props::distance_row(ui, &theme, label, a));
     }
 
     // Saved looks (settings.toml).

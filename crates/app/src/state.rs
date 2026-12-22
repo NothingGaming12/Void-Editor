@@ -79,6 +79,8 @@ pub struct Tools {
     pub clip_clipboard: Vec<(usize, void_core::Clip)>,
     /// The grade Copy color took (Paste color puts it on the selection).
     pub(crate) color_clipboard: Option<void_core::ColorGrade>,
+    /// The effects Copy effects took.
+    pub(crate) effects_clipboard: Option<void_core::EffectSet>,
 }
 
 impl Default for Tools {
@@ -98,6 +100,7 @@ impl Default for Tools {
             anim_preview_until: None,
             clip_clipboard: vec![],
             color_clipboard: None,
+            effects_clipboard: None,
         }
     }
 }

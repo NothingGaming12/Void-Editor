@@ -1,7 +1,12 @@
 //! Transition blending on a headless GPU (skipped without one).
 
-use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout, Transform, TransitionKind};
-use void_render::{Compositor, FULL_FRAME, Layer, Mix, YuvImage, headless_device, layer_rect, transition_mix};
+use void_core::{
+    ChromaLocation, ColorMatrix, ColorSpace, Ease, PixelLayout, Time, Transform, Transition, TransitionKind,
+    TransitionLook,
+};
+use void_render::{
+    Compositor, FULL_FRAME, Layer, Mix, YuvImage, headless_device, layer_rect, transition_mix, transition_mix_of,
+};
 
 const N: u32 = 64;
 
@@ -32,6 +37,7 @@ fn layer(slot: u64, data: &[u8], mix: Option<Mix>) -> Layer<'_> {
         mix: mix.map(|m| (7, m)),
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: None,
     }
@@ -204,4 +210,137 @@ fn layers_without_a_transition_render_exactly_as_before() {
     let out = run(&mut comp, &device, &queue, &[layer(1, &under, None), full, none]);
     let worst = out.iter().zip(&reference).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
     assert!(worst <= 1, "max difference {worst}");
+}
+
+/// The transitions that combine both whole pictures.
+fn whole_picture_kinds() -> impl Iterator<Item = TransitionKind> {
+    TransitionKind::ALL.into_iter().skip(6)
+}
+
+#[test]
+fn new_transitions_start_on_one_picture_and_end_on_the_other() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let (a, b, under) = (flat(A), flat(B), flat(UNDER));
+    let mut comp = Compositor::new();
+    for kind in whole_picture_kinds() {
+        for (p, want) in [(0.0, A), (1.0, B)] {
+            let out = run(&mut comp, &device, &queue, &pair(kind, p, &a, &b, &under));
+            for (x, y) in [(0, 0), (63, 0), (0, 63), (63, 63), (32, 32)] {
+                assert!(near(px(&out, x, y), want, 1), "{kind:?} at {p}, {x},{y}: {:?}", px(&out, x, y));
+            }
+        }
+        // Two opaque pictures never let the layer below through, corners included.
+        for p in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            let out = run(&mut comp, &device, &queue, &pair(kind, p, &a, &b, &under));
+            let leak = out.chunks(4).filter(|c| c[1] > 63 && c[0] < 190).count();
+            assert!(leak == 0 || kind == TransitionKind::Flash, "{kind:?} at {p}: {leak} px of the layer below");
+            assert!(out.chunks(4).all(|c| c[3] == 255), "{kind:?} at {p}");
+            assert_eq!(out, run(&mut comp, &device, &queue, &pair(kind, p, &a, &b, &under)), "{kind:?}: same twice");
+        }
+    }
+}
+
+#[test]
+fn pushes_and_slides_move_the_pictures_their_way() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    // A brightness ramp from left to right, so a moved picture shows it moved.
+    let ramp: Vec<u8> = (0..N * N).flat_map(|i| [(i % N * 4) as u8, 0, 0, 255]).collect();
+    let (b, under) = (flat(B), flat(UNDER));
+    let mut comp = Compositor::new();
+    let mut at = |kind, x, y| px(&run(&mut comp, &device, &queue, &pair(kind, 0.5, &ramp, &b, &under)), x, y);
+    use TransitionKind as K;
+    for (push, slide, new, old) in [
+        (K::PushLeft, K::SlideLeft, (48, 32), (16, 32)),
+        (K::PushRight, K::SlideRight, (16, 32), (48, 32)),
+        (K::PushUp, K::SlideUp, (32, 48), (32, 16)),
+        (K::PushDown, K::SlideDown, (32, 16), (32, 48)),
+    ] {
+        assert!(near(at(push, new.0, new.1), B, 1) && near(at(slide, new.0, new.1), B, 1), "{push:?}");
+        // Slid over: the old picture stays put. Pushed: it has moved half way.
+        assert!(near(at(slide, old.0, old.1), [(old.0 * 4) as u8, 0, 0], 2), "{slide:?}");
+    }
+    assert!(near(at(K::PushLeft, 16, 32), [192, 0, 0], 3), "{:?}", at(K::PushLeft, 16, 32));
+    assert!(near(at(K::PushRight, 48, 32), [64, 0, 0], 3), "{:?}", at(K::PushRight, 48, 32));
+}
+
+#[test]
+fn a_zoomed_view_shows_a_part_of_the_same_transition() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let (a, b, under) = (flat(A), flat(B), flat(UNDER));
+    let mut comp = Compositor::new();
+    let layers = pair(TransitionKind::PushLeft, 0.5, &a, &b, &under);
+    let window = [0.25, 0.25, 0.5, 0.5];
+    // As the app does: the layers placed for the window, the transition not.
+    let rect = layer_rect([N, N], [N, N], window, &Transform::IDENTITY);
+    let layers: Vec<Layer> = layers.into_iter().map(|l| Layer { rect, ..l }).collect();
+    comp.compose(&device, &queue, &layers, &[], window, [N, N], N, N, None);
+    let out = comp.read_output(&device, &queue).unwrap();
+    assert!(near(px(&out, 28, 32), A, 1) && near(px(&out, 36, 32), B, 1), "the seam stays in the middle");
+}
+
+#[test]
+fn a_small_overlay_keeps_the_picture_below_around_it() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let (a, b, under) = (flat(A), flat(B), flat(UNDER));
+    let small = layer_rect([N, N], [N, N], FULL_FRAME, &Transform { x: 0.0, y: 0.0, scale: 0.3, opacity: 1.0 });
+    let mut comp = Compositor::new();
+    for kind in whole_picture_kinds() {
+        let mut layers = pair(kind, 0.5, &a, &b, &under);
+        (layers[1].rect, layers[2].rect) = (small, small);
+        let out = run(&mut comp, &device, &queue, &layers);
+        assert_eq!(px(&out, 1, 1), UNDER, "{kind:?}");
+        // (Pushed or slid half the canvas up, it does reach the top.)
+        assert!(px(&out, 32, 1) == UNDER || kind.direction().is_some(), "{kind:?}");
+    }
+}
+
+#[test]
+fn colour_softness_and_pace_change_the_transition() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let (a, b, under) = (flat(A), flat(B), flat(UNDER));
+    let mut comp = Compositor::new();
+    let mut shot = |kind, look: TransitionLook, p: f32| {
+        let t = Transition { id: 1, kind, duration: Time::from_seconds(1.0), look };
+        let mut layers = vec![layer(1, &under, None)];
+        layers.extend(transition_mix_of(&t, p, false, [N, N]).map(|m| layer(2, &a, Some(m))));
+        layers.extend(transition_mix_of(&t, p, true, [N, N]).map(|m| layer(3, &b, Some(m))));
+        run(&mut comp, &device, &queue, &layers)
+    };
+    let plain = TransitionLook::default();
+    let teal = TransitionLook { color: Some([10, 200, 180]), ..plain };
+    assert!(near(px(&shot(TransitionKind::DipToColor, plain, 0.5), 9, 9), [0; 3], 1));
+    assert!(near(px(&shot(TransitionKind::DipToColor, teal, 0.5), 9, 9), [10, 200, 180], 1));
+    assert!(near(px(&shot(TransitionKind::Flash, plain, 0.34), 9, 9), [255; 3], 2));
+    // A soft wipe: a wide band, still nothing of it at either end.
+    let soft = TransitionLook { softness: Some(100), ..plain };
+    let mixed = |out: &[u8]| (0..N).filter(|&x| !near(px(out, x, 9), A, 2) && !near(px(out, x, 9), B, 2)).count();
+    assert!(mixed(&shot(TransitionKind::WipeRight, soft, 0.5)) > 40);
+    assert_eq!(mixed(&shot(TransitionKind::WipeRight, soft, 0.0)), 0);
+    assert_eq!(mixed(&shot(TransitionKind::WipeRight, soft, 1.0)), 0);
+    // Eased in, a dissolve is still mostly the old picture half way.
+    let slow = shot(TransitionKind::CrossDissolve, TransitionLook { ease: Some(Ease::In), ..plain }, 0.5);
+    assert!(near(px(&slow, 9, 9), [178, 43, 45], 2), "{:?}", px(&slow, 9, 9));
+}
+
+#[test]
+fn a_transition_of_a_later_version_is_a_cut() {
+    let kind = TransitionKind::Unknown("Teleport");
+    let sides = |p| (transition_mix(kind, p, false, [N, N]), transition_mix(kind, p, true, [N, N]));
+    assert_eq!(sides(0.4), (Some(Mix::NONE), None));
+    assert_eq!(sides(0.5), (None, Some(Mix::NONE)));
 }

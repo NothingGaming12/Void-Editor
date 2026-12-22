@@ -134,7 +134,12 @@ fn fs_glow_v(in: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_glow_add(in: VsOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(textureSampleLevel(src, samp, in.uv, 0.0).rgb * params.glow.y, 0.0);
+    let c = textureSampleLevel(src, samp, in.uv, 0.0).rgb;
+    if params.cell.w > 0.5 {
+        // Tinted: the light's brightness in the tint's colour (`cell.rgb`).
+        return vec4<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) * params.cell.rgb * params.glow.y, 0.0);
+    }
+    return vec4<f32>(c * params.glow.y, 0.0);
 }
 
 // Blurred background of a fitted clip. `fs_bg` lays the blurred copy (in

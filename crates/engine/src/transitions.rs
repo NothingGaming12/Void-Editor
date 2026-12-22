@@ -29,7 +29,7 @@ pub(crate) fn clip_at(lane: &[Clip], t: Time) -> Option<&Clip> {
 
 /// The footage pictures `track` shows at `t`, bottom first: one clip, or in a
 /// transition the outgoing clip then the incoming one, each with its weight
-/// ([`void_render::transition_mix`]; a side with no weight is left out).
+/// ([`void_render::transition_mix_of`]; a side with no weight is left out).
 /// `lanes` are the track's [`Track::resolved_lanes`].
 pub(crate) fn parts<'a>(track: &'a Track, lanes: &[Vec<Clip>; 2], t: Time, canvas: [u32; 2]) -> Vec<Part<'a>> {
     let sub_of = |id| (0..2).find(|&s| clip_at(&lanes[s], t).is_some_and(|c| c.id == id));
@@ -41,7 +41,7 @@ pub(crate) fn parts<'a>(track: &'a Track, lanes: &[Vec<Clip>; 2], t: Time, canva
     [(active.outgoing, false), (active.incoming, true)]
         .into_iter()
         .filter_map(|(id, incoming)| {
-            let mix = void_render::transition_mix(active.transition.kind, active.progress, incoming, canvas)?;
+            let mix = void_render::transition_mix_of(&active.transition, active.progress, incoming, canvas)?;
             Some(Part { sub: sub_of(id)?, clip: original(id)?, mix: Some((track.id as u64, mix)) })
         })
         .collect()

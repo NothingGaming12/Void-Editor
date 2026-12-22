@@ -82,6 +82,8 @@ pub fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         | A::ToggleChromaKey
         | A::CopyColor
         | A::PasteColor
+        | A::CopyEffects
+        | A::PasteEffects
         | A::ToggleColorBypass
         | A::ToggleZoomEditView
         | A::RecordCamera

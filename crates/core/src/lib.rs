@@ -12,9 +12,11 @@ pub mod color;
 pub mod edit;
 pub mod effects;
 pub mod file;
+pub mod fx;
 pub mod grade;
 pub mod lut;
 pub mod markers;
+mod open_enum;
 pub mod project;
 pub mod ramp;
 pub mod repair;
@@ -39,6 +41,10 @@ pub use effects::{
     MAX_BLUR_LANES, MIN_SHAPE_SIDE, Vignette,
 };
 pub use file::{Fingerprint, ProjectFile};
+pub use fx::{
+    ClipEffect, EFFECTS, EffectChain, EffectGroup, EffectOp, EffectSet, EffectSpec, MAX_CLIP_EFFECTS, ParamKind,
+    ParamSpec, StackEdit, effect_spec,
+};
 pub use grade::{ColorGrade, LutEntry, LutId, LutUse};
 pub use markers::{Marker, MarkerId, chapter_stamp};
 pub use project::{
@@ -53,13 +59,13 @@ pub use shake::{
 pub use shape::{DEFAULT_SHAPE_SECONDS, ShapeClip, ShapeDraw, ShapeKind, ShapeShadow, ShapeStyle, ShapeStylePreset};
 pub use shared::Shared;
 pub use text::{
-    AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, MAX_TEXT_DETAIL, Rgba, TextAlign, TextAnim,
-    TextBox, TextClip, TextFx, TextStyle, text_detail, unstack,
+    AnimKind, CaptionWord, DEFAULT_FONT, DEFAULT_TEXT_SECONDS, Highlight, LoopKind, MAX_TEXT_DETAIL, Rgba, TextAlign,
+    TextAnim, TextBox, TextClip, TextFx, TextLoop, TextStyle, text_detail, unstack,
 };
 pub use time::{Rational, STANDARD_FRAME_RATES, Time};
 pub use transition::{
-    ActiveTransition, DEFAULT_TRANSITION_SECONDS, MAX_TRANSITION_SECONDS, PlacedTransition, Transition, TransitionId,
-    TransitionKind,
+    ActiveTransition, DEFAULT_TRANSITION_SECONDS, Ease, MAX_TRANSITION_SECONDS, PlacedTransition, Transition,
+    TransitionGroup, TransitionId, TransitionKind, TransitionLook,
 };
 pub use zoom::{
     DEFAULT_ZOOM_AMOUNT, DEFAULT_ZOOM_EASE_SECONDS, DEFAULT_ZOOM_SECONDS, MAX_ZOOM_AMOUNT, MIN_ZOOM_AMOUNT, ZoomBlock,

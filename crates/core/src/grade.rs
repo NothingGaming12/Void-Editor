@@ -10,8 +10,10 @@
 //! 2. in linear light: white balance (temperature, tint; luminance kept),
 //!    exposure (stops), then shadows and highlights (a gain of up to
 //!    ±1.5 stops weighted by the pixel's luma, hue kept);
-//! 3. re-encode, then in gamma space: contrast about mid grey, saturation
-//!    and vibrance (vibrance lifts the least saturated colours most);
+//! 3. re-encode, then in gamma space: contrast about mid grey, brightness (an
+//!    offset), gamma (mid tones, black and white stay), saturation and
+//!    vibrance (vibrance lifts the least saturated colours most), hue (a turn
+//!    of the BT.709 colour-difference plane, luma kept) and black and white;
 //! 4. clamp to 0…1 (once, after every stage, so highlights desaturate
 //!    smoothly instead of clipping channel by channel), then the LUT, mixed
 //!    in by its intensity.
@@ -67,8 +69,30 @@ pub struct ColorGrade {
     pub highlights: f32,
     /// −1 … 1: darkens or brightens the dark parts.
     pub shadows: f32,
+    /// −1 … 1: adds up to half the range to every channel.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub brightness: f32,
+    /// −1 … 1: darkens or brightens the mid tones (exponent `2^-gamma`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub gamma: f32,
+    /// −180 … 180: turns every colour round the colour wheel, degrees.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub hue: f32,
+    /// Black and white (each pixel's luma).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mono: bool,
+    /// Kept but not applied.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lut: Option<LutUse>,
+}
+
+/// Hue range in degrees.
+pub const MAX_HUE: f32 = 180.0;
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 fn unit(x: f32) -> f32 {
@@ -86,8 +110,18 @@ impl ColorGrade {
         self.sliders_neutral() && !self.has_lut()
     }
 
+    /// Whether brightness, gamma, hue or black and white change anything (the
+    /// second stage of the shader's grade).
+    pub fn has_tone(&self) -> bool {
+        self.brightness != 0.0 || self.gamma != 0.0 || self.hue != 0.0 || self.mono
+    }
+
     /// Every slider at 0 (the LUT aside).
     pub fn sliders_neutral(&self) -> bool {
+        !self.has_tone() && self.basic_neutral()
+    }
+
+    fn basic_neutral(&self) -> bool {
         [
             self.exposure,
             self.contrast,
@@ -118,6 +152,11 @@ impl ColorGrade {
             tint: unit(self.tint),
             highlights: unit(self.highlights),
             shadows: unit(self.shadows),
+            brightness: unit(self.brightness),
+            gamma: unit(self.gamma),
+            hue: if self.hue.is_finite() { self.hue.clamp(-MAX_HUE, MAX_HUE) } else { 0.0 },
+            mono: self.mono,
+            off: self.off,
             lut: self.lut.map(|l| LutUse {
                 id: l.id,
                 intensity: if l.intensity.is_finite() { l.intensity.clamp(0.0, 1.0) } else { 1.0 },
@@ -152,11 +191,27 @@ impl ColorGrade {
         // Contrast about mid grey.
         let k = 1.0 + self.contrast;
         c = c.map(|v| 0.5 + (v - 0.5) * k);
+        if self.has_tone() {
+            let e = (-self.gamma).exp2();
+            c = c.map(|v| (v + 0.5 * self.brightness).max(0.0).powf(e));
+        }
         // Saturation and vibrance about the pixel's luma.
         let l = c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
         let spread = (c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])).clamp(0.0, 1.0);
         let s = (1.0 + self.saturation) * (1.0 + self.vibrance * (1.0 - spread));
-        c.map(|v| (l + (v - l) * s).clamp(0.0, 1.0))
+        c = c.map(|v| l + (v - l) * s);
+        if self.has_tone() {
+            let l = c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
+            let (cb, cr) = ((c[2] - l) / 1.8556, (c[0] - l) / 1.5748);
+            let (sin, cos) = self.hue.to_radians().sin_cos();
+            let (cb, cr) = (cb * cos - cr * sin, cb * sin + cr * cos);
+            let (r, b) = (l + 1.5748 * cr, l + 1.8556 * cb);
+            c = [r, (l - LUMA[0] * r - LUMA[2] * b) / LUMA[1], b];
+            if self.mono {
+                c = [l; 3];
+            }
+        }
+        c.map(|v| v.clamp(0.0, 1.0))
     }
 }
 
@@ -337,6 +392,31 @@ mod tests {
     }
 
     #[test]
+    fn tone_controls_do_what_they_say() {
+        let g = |f: fn(&mut ColorGrade)| {
+            let mut g = ColorGrade::default();
+            f(&mut g);
+            assert!(g.has_tone() && !g.is_neutral() && g.stored() == Some(g));
+            g
+        };
+        close(g(|g| g.brightness = 0.2).apply([0.4; 3]), [0.5; 3], 1e-4);
+        let mid = g(|g| g.gamma = 1.0);
+        assert!(mid.apply([0.25; 3])[0] > 0.45);
+        close(mid.apply([0.0; 3]), [0.0; 3], 1e-5);
+        close(mid.apply([1.0; 3]), [1.0; 3], 1e-4);
+        // Hue: grey stays, luma stays, a full half turn swaps red for cyan.
+        let turn = g(|g| g.hue = 180.0);
+        close(turn.apply([0.5; 3]), [0.5; 3], 1e-4);
+        let c = turn.apply([0.6, 0.4, 0.4]);
+        assert!(c[0] < c[1] && c[0] < c[2], "{c:?}");
+        let l = |c: [f32; 3]| c[0] * LUMA[0] + c[1] * LUMA[1] + c[2] * LUMA[2];
+        assert!((l(c) - l([0.6, 0.4, 0.4])).abs() < 1e-3);
+        close(g(|g| g.mono = true).apply([0.9, 0.2, 0.2]), [l([0.9, 0.2, 0.2]); 3], 1e-4);
+        let wild = ColorGrade { hue: 999.0, gamma: f32::NAN, brightness: -5.0, ..Default::default() }.clamped();
+        assert_eq!((wild.hue, wild.gamma, wild.brightness), (180.0, 0.0, -1.0));
+    }
+
+    #[test]
     fn white_balance_keeps_luminance() {
         let g = ColorGrade { temperature: 0.8, tint: -0.4, ..Default::default() };
         let c = g.apply([0.5; 3]);
@@ -367,6 +447,10 @@ mod tests {
             highlights: 1.0,
             shadows: 1.0,
             lut: None,
+            brightness: 1.0,
+            gamma: 1.0,
+            hue: 180.0,
+            ..Default::default()
         };
         for c in [[0.0; 3], [1.0; 3], [1.0, 0.0, 0.0], [0.3, 0.9, 0.1]] {
             for v in wild.apply(c).iter().chain(ColorGrade { exposure: -4.0, ..wild }.apply(c).iter()) {

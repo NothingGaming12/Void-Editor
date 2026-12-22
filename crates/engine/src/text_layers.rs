@@ -119,6 +119,10 @@ struct Job {
     detail: f32,
 }
 
+/// What [`TextPictures::request_variants`] has drawn ahead for a clip: its
+/// word count, In and Out.
+type VariantTag = (usize, void_core::AnimKind, void_core::AnimKind);
+
 struct Shared {
     pictures: Mutex<LruCache<Key, Option<Arc<TextPicture>>>>,
     pending: Mutex<HashSet<Key>>,
@@ -127,7 +131,7 @@ struct Shared {
     /// Set when a background picture finished: the preview must redraw.
     arrived: AtomicBool,
     /// Clips whose animation and highlight variants were already requested.
-    variants_requested: Mutex<HashSet<(ClipId, u64, usize)>>,
+    variants_requested: Mutex<HashSet<(ClipId, u64, VariantTag)>>,
 }
 
 /// Preview-side text pictures, drawn on a background thread.
@@ -168,14 +172,13 @@ impl TextPictures {
     /// (one per letter, word or blur level), once per clip and look, so the
     /// frame that needs one finds it ready.
     pub fn request_variants(&self, id: ClipId, clip: &TextClip, canvas: [u32; 2], detail: f32) {
-        let animated = !clip.anim_in.is_none() || !clip.anim_out.is_none();
-        if !animated && clip.style.highlight == void_core::Highlight::Off {
+        if !clip.has_variants() {
             return;
         }
         let tag = (
             id,
             clip.picture_key() ^ detail.to_bits() as u64,
-            clip.words.len() + clip.anim_in.kind as usize * 64 + clip.anim_out.kind as usize,
+            (clip.words.len(), clip.anim_in.kind, clip.anim_out.kind),
         );
         {
             let mut seen = self.shared.variants_requested.lock();

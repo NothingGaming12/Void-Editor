@@ -33,6 +33,7 @@ fn layer(slot: u64, data: &[u8], key: Option<ChromaKey>) -> Layer<'_> {
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: None,
     }

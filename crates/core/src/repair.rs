@@ -73,6 +73,7 @@ impl Project {
                 c.glow = c.glow.map(crate::Glow::clamped);
                 c.blur_fill = c.blur_fill.map(crate::BlurFill::clamped);
                 c.crop = c.crop.clamped();
+                c.effects = std::mem::take(&mut c.effects).into_iter().map(crate::ClipEffect::clamped).collect();
                 if let Some(t) = &mut c.text {
                     t.style = std::mem::take(&mut t.style).clamped();
                 }
@@ -219,6 +220,7 @@ impl Project {
             for c in &mut t.clips {
                 c.id = claim(c.id);
                 if let Some(tr) = &mut c.transition_in {
+                    tr.look = tr.look.clamped();
                     tr.id = claim(tr.id);
                 }
             }

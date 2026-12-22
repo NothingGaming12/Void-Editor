@@ -8,7 +8,7 @@ struct Params {
     g: vec4<f32>,
     b: vec4<f32>,
     // xy: chroma texture coordinate offset (normalised), for chroma siting.
-    // z: layer opacity.
+    // z: layer opacity, w: the picture's aspect (width / height).
     chroma_offset: vec4<f32>,
     // Source rectangle to show (normalised x, y, w, h): crop for exports.
     crop: vec4<f32>,
@@ -26,7 +26,8 @@ struct Params {
     // Wipe mask: weight = smoothstep(0, 1, dot(uv, xy) + z), `uv` across the
     // output (the canvas-space edge and its feather are folded in on the CPU).
     wipe: vec4<f32>,
-    // Vignette: x amount (0..1), y softness (0..1), z 1 when on.
+    // Vignette: x amount (0..1), y softness (0..1), z 1 when on (2 when it
+    // uses `vignette2` or the roundness in w).
     vignette: vec4<f32>,
     // Colour grade: x exposure (stops), y contrast, z saturation, w vibrance.
     grade0: vec4<f32>,
@@ -35,9 +36,20 @@ struct Params {
     // x LUT intensity, y 1 when a LUT applies, z 1 when the sliders apply, w LUT size.
     grade2: vec4<f32>,
     // The LUT's input domain: xyz minimum, and xyz 1 / (max - min).
+    // lut_min.w: 1 when `grade3` applies; lut_scale.w: 1 for black and white.
     lut_min: vec4<f32>,
     lut_scale: vec4<f32>,
+    // Vignette colour (rgb) and size (w).
+    vignette2: vec4<f32>,
+    // Tone: x brightness offset, y gamma exponent, zw cosine and sine of the hue turn.
+    grade3: vec4<f32>,
 };
+
+// Whether this pipeline has `vignette2` and `grade3`. They are a second set of
+// pipelines, not a branch on a uniform, so that a clip without them runs the
+// very code it always ran: extra code around it changes how a shader compiler
+// rounds (seen: one level on a pixel in a million).
+override EXTRAS: bool = false;
 
 @group(0) @binding(0) var y_tex: texture_2d<f32>; // RGBA: the whole image
 @group(0) @binding(1) var u_tex: texture_2d<f32>; // NV12: interleaved UV (rg)
@@ -119,6 +131,20 @@ fn hash2(p: vec2<u32>) -> f32 {
     return f32(h) * (1.0 / 4294967296.0);
 }
 
+// Turns the colour-difference plane (hue, luma kept), or leaves the luma only.
+fn hued(c: vec3<f32>) -> vec3<f32> {
+    let l = dot(c, LUMA);
+    if params.lut_scale.w > 0.5 {
+        return vec3<f32>(clamp(l, 0.0, 1.0));
+    }
+    let b0 = (c.b - l) / 1.8556;
+    let r0 = (c.r - l) / 1.5748;
+    let r = l + 1.5748 * (b0 * params.grade3.w + r0 * params.grade3.z);
+    let b = l + 1.8556 * (b0 * params.grade3.z - r0 * params.grade3.w);
+    let g = (l - LUMA.r * r - LUMA.b * b) / LUMA.g;
+    return clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // The clip's colour grade (`void_core::grade`, whose `ColorGrade::apply` is the CPU twin):
 // linear-light white balance, exposure, shadows and highlights; gamma-space
 // contrast, saturation and vibrance; clamp; the LUT; then a triangular
@@ -135,10 +161,17 @@ fn graded(rgb: vec3<f32>) -> vec3<f32> {
         let stops = 1.5 * (params.grade1.w * (1.0 - smoothstep(0.0, 0.5, p)) + params.grade1.z * smoothstep(0.5, 1.0, p));
         c = pow(max(lin * exp2(stops), vec3<f32>(0.0)), vec3<f32>(1.0 / GAMMA));
         c = vec3<f32>(0.5) + (c - vec3<f32>(0.5)) * (1.0 + params.grade0.y);
+        if EXTRAS && params.lut_min.w > 0.5 {
+            c = pow(max(c + vec3<f32>(params.grade3.x), vec3<f32>(0.0)), vec3<f32>(params.grade3.y));
+        }
         let l = dot(c, LUMA);
         let spread = clamp(max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)), 0.0, 1.0);
         let s = (1.0 + params.grade0.z) * (1.0 + params.grade0.w * (1.0 - spread));
-        c = clamp(vec3<f32>(l) + (c - vec3<f32>(l)) * s, vec3<f32>(0.0), vec3<f32>(1.0));
+        if EXTRAS && params.lut_min.w > 0.5 {
+            c = hued(vec3<f32>(l) + (c - vec3<f32>(l)) * s);
+        } else {
+            c = clamp(vec3<f32>(l) + (c - vec3<f32>(l)) * s, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
     }
     if params.grade2.y > 0.5 {
         let size = params.grade2.w;
@@ -200,6 +233,17 @@ fn vignetted(c: vec4<f32>, suv: vec2<f32>) -> vec4<f32> {
     let lo = max(params.bounds.xy, vec2<f32>(0.0));
     let hi = min(params.bounds.zw, vec2<f32>(1.0));
     let half = max((hi - lo) * 0.5, vec2<f32>(1e-4));
+    if EXTRAS && params.vignette.z > 1.5 {
+        // Rounder, smaller or coloured: the distance goes from the oval's to a
+        // circle's (both sqrt(2) in the corners), and ends at `size` of the way.
+        let v = (suv - (lo + hi) * 0.5) / half;
+        let side = half * vec2<f32>(params.chroma_offset.w, 1.0);
+        let round = length(v * side) / length(side) * 1.41421356;
+        let e = mix(length(v), round, params.vignette.w);
+        let end = 1.41421356 * params.vignette2.w;
+        let k = params.vignette.x * smoothstep(end * (1.0 - max(params.vignette.y, 0.02)), end, e);
+        return vec4<f32>(mix(c.rgb, params.vignette2.rgb * c.a, k), c.a);
+    }
     let d = length((suv - (lo + hi) * 0.5) / half);
     let outer = 1.41421356;
     let inner = outer * (1.0 - max(params.vignette.y, 0.02));

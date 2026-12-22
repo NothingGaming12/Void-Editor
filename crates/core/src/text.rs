@@ -77,6 +77,10 @@ pub struct TextStyle {
     pub highlight: Highlight,
     /// Colour of highlighted words.
     pub highlight_color: Rgba,
+    /// Words appear one by one as they are spoken (needs the clip's word
+    /// timings; without them the whole text shows).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub word_reveal: bool,
 }
 
 /// How spoken words are picked out in a caption.
@@ -148,6 +152,7 @@ impl Default for TextStyle {
             max_width: 0.9,
             highlight: Highlight::Off,
             highlight_color: [193, 134, 249, 255],
+            word_reveal: false,
         }
     }
 }
@@ -169,6 +174,9 @@ pub struct TextClip {
     /// How the text leaves at the end of the clip.
     #[serde(default, skip_serializing_if = "TextAnim::is_none")]
     pub anim_out: TextAnim,
+    /// Movement that repeats for as long as the text is shown.
+    #[serde(default, skip_serializing_if = "TextLoop::is_none")]
+    pub emphasis: TextLoop,
     /// Per-word timings of a generated caption (empty: phrase level only).
     /// Times are in *clip time*: `Clip::source_in` plus the time into the
     /// clip, which the edit operations keep right through splits, trims and
@@ -193,7 +201,8 @@ pub struct CaptionWord {
 }
 
 /// An animation preset for the start or end of a text clip.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Stored by name ([`AnimKind::id`]), which never changes once released.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AnimKind {
     #[default]
     None,
@@ -211,14 +220,30 @@ pub enum AnimKind {
     /// Shapes only: a line or arrow draws itself from start to end, a box
     /// outlines itself (the same `reveal` progress the typewriter uses).
     Wipe,
+    /// Grows to its size without an overshoot.
+    Scale,
+    /// Springs to its size and settles.
+    Bounce,
+    /// Flickers in with torn slices and split colours (text only).
+    Glitch,
+    /// Words appear one by one (in) or disappear from the end (out), evenly
+    /// over the length. Captions can follow the voice instead
+    /// ([`TextStyle::word_reveal`]).
+    Words,
+    /// From a later version (its name): the text just shows.
+    Unknown(&'static str),
 }
+
+crate::open_enum::open_enum_serde!(AnimKind);
 
 impl AnimKind {
     /// The presets a shape offers (the text-only ones left out, `Wipe` in).
-    pub const SHAPES: [AnimKind; 8] = [
+    pub const SHAPES: [AnimKind; 10] = [
         AnimKind::None,
         AnimKind::Fade,
         AnimKind::Pop,
+        AnimKind::Bounce,
+        AnimKind::Scale,
         AnimKind::SlideLeft,
         AnimKind::SlideRight,
         AnimKind::SlideUp,
@@ -227,17 +252,62 @@ impl AnimKind {
     ];
 
     /// The presets of text clips.
-    pub const ALL: [AnimKind; 9] = [
+    pub const ALL: [AnimKind; 13] = [
         AnimKind::None,
         AnimKind::Fade,
         AnimKind::Pop,
+        AnimKind::Bounce,
+        AnimKind::Scale,
         AnimKind::SlideLeft,
         AnimKind::SlideRight,
         AnimKind::SlideUp,
         AnimKind::SlideDown,
         AnimKind::Typewriter,
+        AnimKind::Words,
         AnimKind::BlurIn,
+        AnimKind::Glitch,
     ];
+
+    /// The name in project files.
+    pub fn id(self) -> &'static str {
+        match self {
+            AnimKind::None => "None",
+            AnimKind::Fade => "Fade",
+            AnimKind::Pop => "Pop",
+            AnimKind::SlideLeft => "SlideLeft",
+            AnimKind::SlideRight => "SlideRight",
+            AnimKind::SlideUp => "SlideUp",
+            AnimKind::SlideDown => "SlideDown",
+            AnimKind::Typewriter => "Typewriter",
+            AnimKind::BlurIn => "BlurIn",
+            AnimKind::Wipe => "Wipe",
+            AnimKind::Scale => "Scale",
+            AnimKind::Bounce => "Bounce",
+            AnimKind::Glitch => "Glitch",
+            AnimKind::Words => "Words",
+            AnimKind::Unknown(name) => name,
+        }
+    }
+
+    /// The preset with this [`AnimKind::id`], if this build has it.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().chain([AnimKind::Wipe]).find(|k| k.id() == id)
+    }
+
+    /// Whether [`TextAnim::distance`] applies.
+    pub fn is_slide(self) -> bool {
+        matches!(self, Self::SlideLeft | Self::SlideRight | Self::SlideUp | Self::SlideDown)
+    }
+
+    /// A good length for a new animation of this kind, seconds.
+    pub fn default_seconds(self) -> f32 {
+        match self {
+            AnimKind::Bounce => 0.5,
+            AnimKind::Glitch => 0.4,
+            AnimKind::Words => 0.8,
+            _ => TextAnim::DEFAULT_SECONDS,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -251,6 +321,11 @@ impl AnimKind {
             AnimKind::Typewriter => "Typewriter",
             AnimKind::BlurIn => "Blur",
             AnimKind::Wipe => "Wipe draw",
+            AnimKind::Scale => "Scale",
+            AnimKind::Bounce => "Bounce",
+            AnimKind::Glitch => "Glitch",
+            AnimKind::Words => "Word by word",
+            AnimKind::Unknown(_) => "Unavailable animation",
         }
     }
 }
@@ -262,15 +337,34 @@ pub struct TextAnim {
     pub kind: AnimKind,
     /// Length in seconds.
     pub seconds: f32,
+    /// How far a slide travels, as a fraction of the frame.
+    #[serde(skip_serializing_if = "is_default_distance")]
+    pub distance: f32,
+}
+
+fn is_default_distance(v: &f32) -> bool {
+    *v == TextAnim::DEFAULT_DISTANCE
 }
 
 impl TextAnim {
     pub const DEFAULT_SECONDS: f32 = 0.25;
     pub const MAX_SECONDS: f32 = 5.0;
-    pub const NONE: TextAnim = TextAnim { kind: AnimKind::None, seconds: Self::DEFAULT_SECONDS };
+    pub const DEFAULT_DISTANCE: f32 = 0.15;
+    /// Shortest and longest slide (1 = the whole frame).
+    pub const DISTANCE: [f32; 2] = [0.02, 1.0];
+    pub const NONE: TextAnim =
+        TextAnim { kind: AnimKind::None, seconds: Self::DEFAULT_SECONDS, distance: Self::DEFAULT_DISTANCE };
 
     pub fn new(kind: AnimKind) -> Self {
-        Self { kind, seconds: Self::DEFAULT_SECONDS }
+        Self { kind, seconds: kind.default_seconds(), ..Self::NONE }
+    }
+
+    /// Change the kind; a length nobody changed becomes the new kind's default.
+    pub fn set_kind(&mut self, kind: AnimKind) {
+        if self.seconds == self.kind.default_seconds() {
+            self.seconds = kind.default_seconds();
+        }
+        self.kind = kind;
     }
 
     pub fn is_none(&self) -> bool {
@@ -280,6 +374,8 @@ impl TextAnim {
     /// Length within the supported range (hand-edited files).
     pub fn clamped(mut self) -> Self {
         self.seconds = if self.seconds.is_finite() { self.seconds.clamp(0.05, Self::MAX_SECONDS) } else { 0.25 };
+        let [near, far] = Self::DISTANCE;
+        self.distance = if self.distance.is_finite() { self.distance.clamp(near, far) } else { Self::DEFAULT_DISTANCE };
         self
     }
 }
@@ -288,6 +384,141 @@ impl Default for TextAnim {
     fn default() -> Self {
         Self::NONE
     }
+}
+
+/// A movement that repeats while a text is shown. Stored by name.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LoopKind {
+    #[default]
+    None,
+    /// Trembles about its place.
+    Shake,
+    /// Grows and shrinks.
+    Pulse,
+    /// Hops up and lands.
+    Bounce,
+    /// Bursts of flicker, torn slices and split colours.
+    Glitch,
+    /// From a later version (its name): the text stays still.
+    Unknown(&'static str),
+}
+
+crate::open_enum::open_enum_serde!(LoopKind);
+
+impl LoopKind {
+    pub const ALL: [LoopKind; 5] = [Self::None, Self::Shake, Self::Pulse, Self::Bounce, Self::Glitch];
+
+    /// The name in project files.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Shake => "Shake",
+            Self::Pulse => "Pulse",
+            Self::Bounce => "Bounce",
+            Self::Glitch => "Glitch",
+            Self::Unknown(name) => name,
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown(_) => "Unavailable emphasis",
+            known => known.id(),
+        }
+    }
+
+    /// Repeats per second of a new one.
+    pub fn default_hz(self) -> f32 {
+        match self {
+            Self::Shake => 10.0,
+            Self::Pulse | Self::Bounce => 1.5,
+            _ => 1.0,
+        }
+    }
+}
+
+/// A repeating movement ([`LoopKind`]), how strong and how fast.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextLoop {
+    pub kind: LoopKind,
+    /// 0…1.
+    pub amount: f32,
+    /// Repeats per second.
+    pub hz: f32,
+}
+
+impl TextLoop {
+    pub const DEFAULT_AMOUNT: f32 = 0.5;
+    /// Slowest and fastest, repeats per second.
+    pub const HZ: [f32; 2] = [0.1, 30.0];
+    pub const NONE: TextLoop = TextLoop { kind: LoopKind::None, amount: Self::DEFAULT_AMOUNT, hz: 1.0 };
+
+    pub fn new(kind: LoopKind) -> Self {
+        Self { kind, amount: Self::DEFAULT_AMOUNT, hz: kind.default_hz() }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.kind == LoopKind::None
+    }
+
+    /// Values within the supported range (hand-edited files).
+    pub fn clamped(self) -> Self {
+        let fin = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        Self {
+            amount: fin(self.amount, 0.0, 1.0, Self::DEFAULT_AMOUNT),
+            hz: fin(self.hz, Self::HZ[0], Self::HZ[1], self.kind.default_hz()),
+            ..self
+        }
+    }
+
+    /// Fold the movement `s` seconds into the clip into `tr`; returns how
+    /// glitched the picture is (0…1). The same `s` always gives the same.
+    fn apply(self, s: f64, tr: &mut Transform) -> f32 {
+        let TextLoop { kind, amount, hz } = self.clamped();
+        let turns = s * hz as f64;
+        match kind {
+            LoopKind::None | LoopKind::Unknown(_) => {}
+            LoopKind::Shake => {
+                tr.x += 0.014 * amount * crate::shake::noise(1, 0, turns);
+                tr.y += 0.025 * amount * crate::shake::noise(1, 1, turns);
+            }
+            LoopKind::Pulse => {
+                tr.scale *= 1.0 + 0.3 * amount * (0.5 - 0.5 * (turns * std::f64::consts::TAU).cos()) as f32;
+            }
+            LoopKind::Bounce => {
+                // A hop is a parabola: quick at the ground, slow at the top.
+                let p = turns.rem_euclid(1.0) as f32;
+                tr.y -= 0.16 * amount * 4.0 * p * (1.0 - p);
+            }
+            LoopKind::Glitch => {
+                // One burst per turn, each with its own length.
+                let (turn, p) = (turns.floor(), turns.rem_euclid(1.0) as f32);
+                if p < 0.3 + 0.3 * unit(turn as i64, 5) {
+                    return amount;
+                }
+            }
+        }
+        0.0
+    }
+}
+
+impl Default for TextLoop {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+/// Changes of a glitch's pattern per second.
+const GLITCH_HZ: f64 = 15.0;
+
+/// A random value in 0…1 for a step, always the same one.
+fn unit(step: i64, salt: i64) -> f32 {
+    crate::fx::seed_of(step.wrapping_mul(1_000_003).wrapping_add(salt)) as f32 / (1u32 << 24) as f32
 }
 
 /// The per-frame look of a text clip that changes the *picture* (as opposed
@@ -310,6 +541,10 @@ fn is_zero(v: &u64) -> bool {
     *v == 0
 }
 
+fn is_false(v: &bool) -> bool {
+    !v
+}
+
 impl TextClip {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
@@ -318,6 +553,7 @@ impl TextClip {
             caption_set: 0,
             anim_in: TextAnim::NONE,
             anim_out: TextAnim::NONE,
+            emphasis: TextLoop::NONE,
             words: vec![],
             fx: TextFx::default(),
         }
@@ -334,6 +570,7 @@ impl TextClip {
             caption_set: 0,
             anim_in: TextAnim::NONE,
             anim_out: TextAnim::NONE,
+            emphasis: TextLoop::NONE,
             words: vec![],
             fx: TextFx::default(),
             ..self.clone()
@@ -343,9 +580,6 @@ impl TextClip {
         h.finish()
     }
 }
-
-/// Distance a slide covers, as a fraction of the frame.
-const SLIDE_DISTANCE: f32 = 0.15;
 
 /// What an animation does at progress `p` (0 = not arrived, 1 = at rest).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -357,10 +591,27 @@ struct Look {
     dy: f32,
     /// Fraction of the letters drawn.
     reveal: f32,
+    /// Fraction of the words drawn.
+    words: f32,
     blur: u8,
+    /// How torn and split the picture is, 0…1.
+    glitch: f32,
 }
 
-const AT_REST: Look = Look { opacity: 1.0, scale: 1.0, dx: 0.0, dy: 0.0, reveal: 1.0, blur: 0 };
+const AT_REST: Look =
+    Look { opacity: 1.0, scale: 1.0, dx: 0.0, dy: 0.0, reveal: 1.0, words: 1.0, blur: 0, glitch: 0.0 };
+
+/// What [`Clip::fold_anims`] works out for one frame.
+pub(crate) struct Folded {
+    /// The clip's transform with offset, scale and opacity folded in.
+    pub transform: Transform,
+    /// Draw progress of the typewriter or a shape's wipe, 1 = all.
+    pub reveal: f32,
+    /// Fraction of the words shown.
+    pub words: f32,
+    pub blur: u8,
+    pub glitch: f32,
+}
 
 /// Ease-out with a slight overshoot (1 at p = 1, peaks near 1.06).
 fn ease_out_back(p: f32) -> f32 {
@@ -373,26 +624,30 @@ fn ease_out_cubic(p: f32) -> f32 {
     1.0 - (1.0 - p).powi(3)
 }
 
-fn look(kind: AnimKind, p: f32) -> Look {
+/// Ease-out that swings past 1 twice, a little less each time.
+fn ease_out_bounce(p: f32) -> f32 {
+    1.0 - (-5.0 * p).exp() * (1.0 - p) * (3.0 * std::f32::consts::PI * p).cos()
+}
+
+fn look(anim: &TextAnim, p: f32) -> Look {
     let p = p.clamp(0.0, 1.0);
     let slide = |mx: f32, my: f32| {
         let away = 1.0 - ease_out_cubic(p);
         // Motion direction (mx, my): it starts a distance back along it.
-        Look {
-            dx: -mx * SLIDE_DISTANCE * away,
-            dy: -my * SLIDE_DISTANCE * away,
-            opacity: (p * 2.5).min(1.0),
-            ..AT_REST
-        }
+        Look { dx: -mx * anim.distance * away, dy: -my * anim.distance * away, opacity: (p * 2.5).min(1.0), ..AT_REST }
     };
-    match kind {
-        AnimKind::None => AT_REST,
+    match anim.kind {
+        AnimKind::None | AnimKind::Unknown(_) => AT_REST,
         AnimKind::Fade => Look { opacity: p * p * (3.0 - 2.0 * p), ..AT_REST },
         AnimKind::Pop => Look { scale: ease_out_back(p).max(0.0), opacity: (p * 4.0).min(1.0), ..AT_REST },
         AnimKind::SlideLeft => slide(-1.0, 0.0),
         AnimKind::SlideRight => slide(1.0, 0.0),
         AnimKind::SlideUp => slide(0.0, -1.0),
         AnimKind::SlideDown => slide(0.0, 1.0),
+        AnimKind::Scale => Look { scale: ease_out_cubic(p), opacity: (p * 4.0).min(1.0), ..AT_REST },
+        AnimKind::Bounce => Look { scale: ease_out_bounce(p).max(0.0), opacity: (p * 6.0).min(1.0), ..AT_REST },
+        AnimKind::Glitch => Look { glitch: 1.0 - 0.7 * p, opacity: (p * 5.0).min(1.0), ..AT_REST },
+        AnimKind::Words => Look { words: p, ..AT_REST },
         AnimKind::Typewriter | AnimKind::Wipe => Look { reveal: p, ..AT_REST },
         AnimKind::BlurIn => Look { opacity: p, blur: ((1.0 - p) * TextFx::MAX_BLUR as f32).round() as u8, ..AT_REST },
     }
@@ -420,6 +675,50 @@ impl TextClip {
         })
     }
 
+    /// Where the text ends while words appear as they are spoken: up to the
+    /// word after the last one started at clip time `at` (`None` = all of it).
+    fn spoken_until(&self, at: Time) -> Option<u32> {
+        if !self.style.word_reveal || !self.has_word_timing() {
+            return None;
+        }
+        match self.words.iter().rposition(|w| w.start <= at) {
+            None => Some(0),
+            Some(i) => self.words.get(i + 1).map(|w| w.from),
+        }
+    }
+
+    /// Byte offsets where the words of the text start.
+    fn word_starts(&self) -> impl Iterator<Item = u32> + '_ {
+        let mut gap = true;
+        self.text.char_indices().filter_map(move |(i, c)| {
+            let starts = gap && !c.is_whitespace();
+            gap = c.is_whitespace();
+            starts.then_some(i as u32)
+        })
+    }
+
+    /// Where the text ends with a fraction `p` (below 1) of its words shown:
+    /// the first word is there at once, the last one just before the end.
+    fn words_until(&self, p: f32) -> Option<u32> {
+        let shown = (p * self.word_starts().count() as f32) as usize + 1;
+        self.word_starts().nth(shown)
+    }
+
+    /// Whether the picture is ever drawn torn and split ([`Clip::text_effects`]).
+    pub fn can_glitch(&self) -> bool {
+        self.anim_in.kind == AnimKind::Glitch
+            || self.anim_out.kind == AnimKind::Glitch
+            || self.emphasis.kind == LoopKind::Glitch
+    }
+
+    /// Whether the text needs more than its one plain picture.
+    pub fn has_variants(&self) -> bool {
+        !self.anim_in.is_none()
+            || !self.anim_out.is_none()
+            || self.style.highlight != Highlight::Off
+            || self.style.word_reveal
+    }
+
     /// Every distinct picture the animation and highlight can ask for, so the
     /// preview can draw them ahead of the playhead. Typewriter reveals are
     /// one per letter; highlights one per word; blur one per level.
@@ -435,16 +734,23 @@ impl TextClip {
                             .map(|(i, _)| TextFx { reveal: Some(i as u32), ..Default::default() }),
                     );
                 }
+                AnimKind::Words => {
+                    fx.extend(self.word_starts().skip(1).map(|i| TextFx { reveal: Some(i), ..Default::default() }))
+                }
                 AnimKind::BlurIn => fx.extend((1..=TextFx::MAX_BLUR).map(|blur| TextFx { blur, ..Default::default() })),
                 _ => {}
             }
         }
-        if self.style.highlight != Highlight::Off && self.has_word_timing() {
+        if (self.style.highlight != Highlight::Off || self.style.word_reveal) && self.has_word_timing() {
             for w in &self.words {
-                let range = if self.style.highlight == Highlight::Word { (w.from, w.to) } else { (0, w.to) };
-                fx.push(TextFx { highlight: Some(range), ..Default::default() });
+                fx.push(TextFx {
+                    reveal: self.spoken_until(w.start),
+                    highlight: self.highlight_at(w.start),
+                    ..Default::default()
+                });
             }
         }
+        fx.retain(|f| *f != TextFx::default());
         fx.sort_by_key(|f| (f.reveal, f.highlight, f.blur));
         fx.dedup();
         fx.into_iter().map(|fx| TextClip { fx, words: vec![], ..self.clone() }).collect()
@@ -453,10 +759,9 @@ impl TextClip {
 
 impl Clip {
     /// The clip's transform at `t` with the In and Out presets folded in
-    /// (offset, scale, opacity), the draw progress (`reveal`, 1 = all) and the
-    /// blur level. Presets share the clip: if both don't fit, each gets its
+    /// (offset, scale, opacity) and what they do to the picture. Presets share the clip: if both don't fit, each gets its
     /// share. Text and shapes use the same mechanism.
-    pub(crate) fn fold_anims(&self, ain: TextAnim, aout: TextAnim, t: Time) -> (Transform, f32, u8) {
+    pub(crate) fn fold_anims(&self, ain: TextAnim, aout: TextAnim, t: Time) -> Folded {
         let mut tr = self.transform;
         let dur = self.duration.0.max(1) as f64;
         let (ain, aout) = (ain.clamped(), aout.clamped());
@@ -469,29 +774,64 @@ impl Clip {
         let into = (t - self.start).0 as f64;
         let left = (self.end() - t).0 as f64;
         let mut reveal = 1.0f32;
-        let mut blur = 0u8;
+        let (mut words, mut blur, mut glitch) = (1.0f32, 0u8, 0.0f32);
         let mut apply = |l: Look, sign: f32| {
             tr.x += sign * l.dx;
             tr.y += sign * l.dy;
             tr.scale *= l.scale;
             tr.opacity *= l.opacity;
             reveal = reveal.min(l.reveal);
+            words = words.min(l.words);
             blur = blur.max(l.blur);
+            glitch = glitch.max(l.glitch);
         };
         if len_in > 0.0 && into < len_in {
-            apply(look(ain.kind, (into / len_in) as f32), 1.0);
+            apply(look(&ain, (into / len_in) as f32), 1.0);
         }
         if len_out > 0.0 && left < len_out {
             // Leaving mirrors arriving: the same curve run backwards, moving on.
-            apply(look(aout.kind, (left / len_out) as f32), -1.0);
+            apply(look(&aout, (left / len_out) as f32), -1.0);
         }
-        (tr, reveal, blur)
+        Folded { transform: tr, reveal, words, blur, glitch }
+    }
+
+    /// Seconds into the text at timeline time `t`, on the clock the word
+    /// timings use, so a repeating movement runs on through a split.
+    fn text_seconds(&self, t: Time) -> f64 {
+        (self.source_in + (t - self.start)).as_seconds()
+    }
+
+    /// The transform and how glitched the picture is at `t`: the In and Out
+    /// presets, then the emphasis.
+    fn text_motion(&self, text: &TextClip, t: Time) -> Folded {
+        let mut f = self.fold_anims(text.anim_in, text.anim_out, t);
+        if !text.emphasis.is_none() {
+            f.glitch = f.glitch.max(text.emphasis.apply(self.text_seconds(t), &mut f.transform));
+        }
+        if f.glitch > 0.0 && unit((self.text_seconds(t) * GLITCH_HZ) as i64, 3) > 0.68 {
+            f.transform.opacity *= 1.0 - 0.75 * f.glitch; // flicker
+        }
+        f
+    }
+
+    /// The passes over a text clip's picture at `t` (a glitch), drawn like a
+    /// clip's effect stack. `None` almost always: such a layer takes the
+    /// plain path.
+    pub fn text_effects(&self, t: Time) -> Option<crate::EffectChain> {
+        let text = self.text.as_ref().filter(|x| self.is_text() && x.can_glitch())?;
+        let amount = self.text_motion(text, t).glitch;
+        if amount <= 0.0 {
+            return None;
+        }
+        let mut chain = crate::EffectChain::default();
+        chain.push(crate::EffectOp::Glitch { amount, step: (self.text_seconds(t) * GLITCH_HZ).max(0.0) as u32 });
+        Some(chain)
     }
 
     /// What a text clip shows at timeline time `t` (`None` for other clips):
-    /// the text to draw, with any typewriter reveal, word highlight or blur
-    /// level for this instant, and the transform with the animation presets
-    /// folded in (offset, scale, opacity). The clip's own fades are *not*
+    /// the text to draw, with any typewriter or word reveal, word highlight or
+    /// blur level for this instant, and the transform with the animation presets
+    /// and the emphasis folded in (offset, scale, opacity). The clip's own fades are *not*
     /// included; callers multiply those in as for any layer.
     ///
     /// This is the one function the preview and the export call, so both draw
@@ -500,14 +840,18 @@ impl Clip {
     /// a few (see [`TextClip::variants`]).
     pub fn text_at(&self, t: Time) -> Option<(Cow<'_, TextClip>, Transform)> {
         let text = self.text.as_ref().filter(|_| self.is_text())?;
-        let (tr, reveal, blur) = self.fold_anims(text.anim_in, text.anim_out, t);
+        let Folded { transform: tr, reveal, words, blur, .. } = self.text_motion(text, t);
         let mut fx = TextFx { blur, ..TextFx::default() };
         if reveal < 1.0 {
             let n = text.text.chars().count();
             let shown = (reveal * n as f32).floor() as usize;
             fx.reveal = text.text.char_indices().nth(shown).map(|(i, _)| i as u32);
         }
-        fx.highlight = text.highlight_at(self.source_in + (t - self.start));
+        let at = self.source_in + (t - self.start);
+        fx.highlight = text.highlight_at(at);
+        // Whichever stops earliest: letters, words, or the voice.
+        let words = if words < 1.0 { text.words_until(words) } else { None };
+        fx.reveal = [fx.reveal, words, text.spoken_until(at)].into_iter().flatten().min();
         if fx == TextFx::default() {
             return Some((Cow::Borrowed(text), tr));
         }
@@ -754,19 +1098,152 @@ mod anim_tests {
     }
 
     #[test]
+    fn names_are_stable_and_later_ones_are_kept() {
+        for k in AnimKind::ALL.into_iter().chain(AnimKind::SHAPES) {
+            assert_eq!((AnimKind::from_id(k.id()), k.id().to_owned()), (Some(k), format!("{k:?}")));
+        }
+        for k in LoopKind::ALL {
+            assert_eq!((LoopKind::from_id(k.id()), k.id().to_owned()), (Some(k), format!("{k:?}")));
+        }
+        let mut c = TextClip::new("hi there");
+        c.anim_in = TextAnim { kind: AnimKind::Unknown("Explode"), seconds: 1.0, distance: 0.3 };
+        c.emphasis = TextLoop::new(LoopKind::Unknown("Wobble"));
+        let text = ron::to_string(&c).unwrap();
+        let back: TextClip = ron::from_str(&text).unwrap();
+        assert_eq!((back.anim_in, back.emphasis, &back), (c.anim_in, c.emphasis, &c));
+        // Skipped: the text just shows.
+        let (p, id) = project("hi", c.anim_in, TextAnim::NONE);
+        assert_eq!(at(&p, id, 1.1), (p.clip(id).unwrap().1.text.clone().unwrap(), Transform::IDENTITY));
+        // Text without the new options writes none of them.
+        let plain =
+            ron::to_string(&TextClip { anim_in: TextAnim::new(AnimKind::SlideUp), ..TextClip::new("a") }).unwrap();
+        for new in ["emphasis", ",distance", "word_reveal"] {
+            assert!(!plain.contains(new), "{plain}");
+        }
+    }
+
+    #[test]
+    fn every_preset_ends_at_rest_and_scales_as_described() {
+        for kind in AnimKind::ALL.into_iter().chain(AnimKind::SHAPES) {
+            let end = look(&TextAnim::new(kind), 1.0);
+            assert_eq!(Look { glitch: 0.0, ..end }, AT_REST, "{kind:?}");
+        }
+        let peak = |kind| (0..=200).map(|i| look(&TextAnim::new(kind), i as f32 / 200.0).scale).fold(0.0, f32::max);
+        assert_eq!(peak(AnimKind::Scale), 1.0, "no overshoot");
+        assert!(peak(AnimKind::Bounce) > peak(AnimKind::Pop) && peak(AnimKind::Bounce) < 1.2);
+        let far = TextAnim { distance: 0.5, ..TextAnim::new(AnimKind::SlideUp) };
+        assert_eq!(look(&far, 0.0).dy, 0.5);
+        assert_eq!(TextAnim { distance: f32::NAN, ..far }.clamped().distance, TextAnim::DEFAULT_DISTANCE);
+        assert_eq!(TextAnim { distance: 9.0, ..far }.clamped().distance, 1.0);
+    }
+
+    #[test]
+    fn picking_a_kind_keeps_a_length_you_chose() {
+        let mut a = TextAnim::NONE;
+        a.set_kind(AnimKind::Bounce);
+        assert_eq!(a.seconds, 0.5);
+        a.set_kind(AnimKind::Fade);
+        assert_eq!(a.seconds, TextAnim::DEFAULT_SECONDS);
+        a.seconds = 1.2;
+        a.set_kind(AnimKind::Glitch);
+        assert_eq!(a.seconds, 1.2);
+    }
+
+    #[test]
+    fn words_appear_one_by_one() {
+        let words = TextAnim { kind: AnimKind::Words, seconds: 0.9, ..TextAnim::NONE };
+        let (p, id) = project("one  two\nthree", words, words);
+        let shown = |s: f64| at(&p, id, s).0.fx.reveal;
+        assert_eq!(
+            [shown(1.0), shown(1.29), shown(1.31), shown(1.61), shown(1.9)],
+            [Some(5), Some(5), Some(9), None, None]
+        );
+        // Out: they go from the end.
+        assert_eq!([shown(4.0), shown(4.5), shown(4.95)], [None, Some(9), Some(5)]);
+        let ahead: Vec<_> =
+            p.clip(id).unwrap().1.text.as_ref().unwrap().variants().iter().map(|v| v.fx.reveal).collect();
+        assert_eq!(ahead, [Some(5), Some(9)]);
+        assert_eq!(TextClip::new("   ").words_until(0.0), None, "blank text");
+    }
+
+    /// "so we go" with its words at 0, 1 and 2 s.
+    fn spoken(style: TextStyle) -> TextClip {
+        let word = |from, to, s: f64| CaptionWord { from, to, start: t(s), end: t(s + 0.5) };
+        TextClip { style, words: vec![word(0, 2, 0.0), word(3, 5, 1.0), word(6, 8, 2.0)], ..TextClip::new("so we go") }
+    }
+
+    #[test]
+    fn captions_show_words_as_spoken_and_whole_without_timings() {
+        let style = TextStyle { word_reveal: true, highlight: Highlight::Word, ..Default::default() };
+        let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+        let id = p.add_text(spoken(style), t(1.0), t(4.0), 1);
+        let fx = |p: &Project, id, s| at(p, id, s).0.fx;
+        assert_eq!((fx(&p, id, 1.5).reveal, fx(&p, id, 1.5).highlight), (Some(3), Some((0, 2))));
+        assert_eq!((fx(&p, id, 2.5).reveal, fx(&p, id, 2.5).highlight), (Some(6), Some((3, 5))));
+        assert_eq!((fx(&p, id, 3.5).reveal, fx(&p, id, 3.5).highlight), (None, Some((6, 8))));
+        // The preview draws exactly those pictures ahead.
+        let ahead: Vec<TextFx> = p.clip(id).unwrap().1.text.as_ref().unwrap().variants().iter().map(|v| v.fx).collect();
+        for s in [1.0, 1.5, 2.5, 3.5] {
+            assert!(ahead.contains(&fx(&p, id, s)), "{s}");
+        }
+        // Split in the middle: the second half goes on where the first stopped.
+        p.split(&[id], t(2.5));
+        let second = p.tracks.iter().flat_map(|t| &t.clips).find(|c| c.start == t(2.5)).unwrap().id;
+        assert_eq!(fx(&p, second, 2.6).reveal, Some(6));
+        // No timings: the whole line, no highlight.
+        let none = TextClip { words: vec![], ..spoken(p.clip(id).unwrap().1.text.as_ref().unwrap().style.clone()) };
+        let id = p.add_text(none, t(10.0), t(4.0), 1);
+        assert_eq!(fx(&p, id, 10.5), TextFx::default());
+    }
+
+    #[test]
+    fn emphasis_moves_the_same_picture_and_repeats_exactly() {
+        for kind in [LoopKind::Shake, LoopKind::Pulse, LoopKind::Bounce, LoopKind::Glitch] {
+            let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+            let text = TextClip { emphasis: TextLoop::new(kind), ..TextClip::new("hi") };
+            let id = p.add_text(text, t(1.0), t(4.0), 1);
+            let clip = p.clip(id).unwrap().1;
+            let frames: Vec<Transform> = (0..240).map(|i| at(&p, id, 1.0 + i as f64 / 60.0).1).collect();
+            assert!(frames.iter().any(|f| *f != Transform::IDENTITY), "{kind:?} does something");
+            for f in &frames {
+                assert!(f.x.abs() <= 0.02 && f.y.abs() <= 0.1 && (1.0..=1.2).contains(&f.scale), "{kind:?}: {f:?}");
+            }
+            assert_eq!(frames[37], at(&p, id, 1.0 + 37.0 / 60.0).1);
+            assert!(matches!(clip.text_at(t(2.3)).unwrap().0, Cow::Borrowed(_)), "{kind:?}: one picture");
+            let torn = (0..240).filter(|i| clip.text_effects(t(1.0 + *i as f64 / 60.0)).is_some()).count();
+            assert_eq!((torn > 60, torn > 0), (kind == LoopKind::Glitch, kind == LoopKind::Glitch), "{torn}");
+            assert!(torn < 200, "bursts, not all the time");
+        }
+        let wild = TextLoop { kind: LoopKind::Shake, amount: 7.0, hz: f32::INFINITY }.clamped();
+        assert_eq!((wild.amount, wild.hz), (1.0, LoopKind::Shake.default_hz()));
+    }
+
+    #[test]
+    fn a_glitch_in_ends_on_the_plain_path() {
+        let (p, id) = project("hi", TextAnim::new(AnimKind::Glitch), TextAnim::NONE);
+        let clip = p.clip(id).unwrap().1;
+        assert!(clip.text_effects(t(1.1)).is_some());
+        assert_eq!(clip.text_effects(t(1.45)), None, "at rest");
+        assert_eq!(at(&p, id, 1.45).1, Transform::IDENTITY);
+    }
+
+    #[test]
     fn typewriter_reveals_letters_one_by_one_and_removes_them_from_the_end() {
-        let (p, id) = project("hello", TextAnim { kind: AnimKind::Typewriter, seconds: 1.0 }, TextAnim::NONE);
+        let (p, id) =
+            project("hello", TextAnim { kind: AnimKind::Typewriter, seconds: 1.0, ..TextAnim::NONE }, TextAnim::NONE);
         let shown = |s: f64| at(&p, id, s).0.fx.reveal;
         assert_eq!(shown(1.0), Some(0));
         assert_eq!(shown(1.25), Some(1));
         assert_eq!(shown(1.5), Some(2));
         assert_eq!(shown(1.99), Some(4));
         assert_eq!(shown(2.0), None, "all there");
-        let (p, id) = project("hello", TextAnim::NONE, TextAnim { kind: AnimKind::Typewriter, seconds: 1.0 });
+        let (p, id) =
+            project("hello", TextAnim::NONE, TextAnim { kind: AnimKind::Typewriter, seconds: 1.0, ..TextAnim::NONE });
         assert_eq!(at(&p, id, 4.0).0.fx.reveal, None);
         assert_eq!(at(&p, id, 4.5).0.fx.reveal, Some(2));
         // Multi-byte letters are never cut in the middle.
-        let (p, id) = project("héllo", TextAnim { kind: AnimKind::Typewriter, seconds: 1.0 }, TextAnim::NONE);
+        let (p, id) =
+            project("héllo", TextAnim { kind: AnimKind::Typewriter, seconds: 1.0, ..TextAnim::NONE }, TextAnim::NONE);
         let r = at(&p, id, 1.5).0.fx.reveal.unwrap() as usize;
         assert!(p.clip(id).unwrap().1.text.as_ref().unwrap().text.is_char_boundary(r));
         // Variants cover every reveal the animation can ask for.
@@ -779,7 +1256,8 @@ mod anim_tests {
 
     #[test]
     fn blur_in_uses_a_few_levels_and_fades_in() {
-        let (p, id) = project("hi", TextAnim { kind: AnimKind::BlurIn, seconds: 1.0 }, TextAnim::NONE);
+        let (p, id) =
+            project("hi", TextAnim { kind: AnimKind::BlurIn, seconds: 1.0, ..TextAnim::NONE }, TextAnim::NONE);
         let levels: Vec<u8> = (0..=20).map(|i| at(&p, id, 1.0 + i as f64 * 0.05).0.fx.blur).collect();
         assert_eq!(levels[0], TextFx::MAX_BLUR);
         assert_eq!(*levels.last().unwrap(), 0);
@@ -792,8 +1270,8 @@ mod anim_tests {
         // 0.4 s clip with 1 s in and 1 s out: each gets half, nothing overlaps.
         let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
         let clip = TextClip {
-            anim_in: TextAnim { kind: AnimKind::Fade, seconds: 1.0 },
-            anim_out: TextAnim { kind: AnimKind::Fade, seconds: 1.0 },
+            anim_in: TextAnim { kind: AnimKind::Fade, seconds: 1.0, ..TextAnim::NONE },
+            anim_out: TextAnim { kind: AnimKind::Fade, seconds: 1.0, ..TextAnim::NONE },
             ..TextClip::new("hi")
         };
         let id = p.add_text(clip, t(0.0), t(0.4), 1);

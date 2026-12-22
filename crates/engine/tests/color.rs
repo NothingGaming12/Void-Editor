@@ -116,6 +116,7 @@ fn previewed(
             mix: l.mix,
             vignette: l.vignette,
             grade: l.grade.clone(),
+            effects: l.effects,
             glow: l.glow,
             fill: None,
         })
@@ -155,6 +156,7 @@ fn grade(lut: Option<u64>, k: f32) -> ColorGrade {
         highlights: -0.2,
         shadows: 0.25,
         lut: lut.map(|id| LutUse { id, intensity: 0.7 }),
+        ..Default::default()
     }
 }
 
@@ -164,7 +166,7 @@ fn project(moving: &Path, lut: &Path, graded: bool) -> Project {
     let clip = p.append_source(s)[0];
     p.trim(clip, Edge::End, secs(3.0), false);
     p.set_crop(&[clip], Crop { left: 0.1, top: 0.05, ..Crop::NONE });
-    p.set_vignette(&[clip], Some(Vignette { amount: 0.5, softness: 0.5 }));
+    p.set_vignette(&[clip], Some(Vignette { amount: 0.5, softness: 0.5, ..Default::default() }));
     if graded {
         let id = p.add_lut("test look", lut.to_path_buf(), None);
         assert!(p.set_color(&[clip], Some(grade(Some(id), 1.0))));

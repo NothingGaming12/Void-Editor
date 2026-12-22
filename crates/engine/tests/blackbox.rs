@@ -88,6 +88,7 @@ fn preview(p: &Project, png: &Path, t: Time, framing: Framing, device: &wgpu::De
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: None,
     };

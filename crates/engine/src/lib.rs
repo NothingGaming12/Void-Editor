@@ -211,7 +211,7 @@ pub fn video_kind(codec: &str, frame_count: i64) -> VideoKind {
 /// A LUT whose file is missing or unreadable is left out, so the clip
 /// still plays with its sliders. Preview and export both call this.
 pub fn grade_of(luts: &[void_core::LutEntry], clip: &void_core::Clip) -> Option<void_render::Grade> {
-    let params = clip.color?;
+    let params = clip.color.filter(|c| !c.off)?;
     let lut = params
         .lut
         .filter(|_| params.has_lut())

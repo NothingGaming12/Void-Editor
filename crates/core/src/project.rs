@@ -173,6 +173,10 @@ pub struct Clip {
     /// Colour correction and LUT (video and image clips); `None` = neutral.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<crate::grade::ColorGrade>,
+    /// The effect stack ([`crate::fx`]), first drawn first; video and image
+    /// clips only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<crate::fx::ClipEffect>,
 }
 
 fn yes() -> bool {
@@ -791,6 +795,7 @@ impl Project {
             blur_fill: None,
             ramp: None,
             color: None,
+            effects: vec![],
         };
         self.track_mut(track).expect("track exists").insert(clip);
         id

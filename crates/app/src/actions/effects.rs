@@ -19,6 +19,8 @@ pub(super) fn run(app: &mut EditorApp, action: Action) {
         Action::ToggleChromaKey => app.toggle_chroma_key(),
         Action::CopyColor => app.copy_color(),
         Action::PasteColor => app.paste_color(),
+        Action::CopyEffects => app.copy_effects(),
+        Action::PasteEffects => app.paste_effects(),
         Action::ToggleColorBypass => app.toggle_color_bypass(),
         Action::ToggleZoomEditView => {
             app.tools.zoom_edit_view = !app.tools.zoom_edit_view;

@@ -36,6 +36,7 @@ fn layer<'a>(slot: u64, data: &'a [u8], fill: Option<BlurFill>) -> Layer<'a> {
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: layer_fill(fill.as_ref(), [N, N], CANVAS, FULL_FRAME, &Crop::NONE),
     }
@@ -154,13 +155,13 @@ fn a_fade_and_a_dissolve_take_the_background_with_them() {
     let Some(out) = run(&[Layer { opacity: 0.5, ..layer(1, &red, fill) }]) else { return };
     assert!(near(px(&out, 32, 10), [100, 0, 0], 2), "{:?}", px(&out, 32, 10));
     // A cross dissolve at the middle: the two backgrounds average, and no black shows through.
-    let half = Some((7, Mix { weight: 0.5, dim: 1.0, wipe: None }));
+    let half = Some((7, Mix { weight: 0.5, dim: 1.0, wipe: None, pair: None }));
     let out =
         run(&[Layer { mix: half, ..layer(1, &red, fill) }, Layer { mix: half, ..layer(2, &blue, fill) }]).unwrap();
     assert!(near(px(&out, 32, 10), [100, 0, 100], 3), "bar: {:?}", px(&out, 32, 10));
     assert!(near(px(&out, 32, 64), [100, 0, 100], 3), "picture: {:?}", px(&out, 32, 64));
     // A dip to black dims the background with the picture.
-    let dip = Some((7, Mix { weight: 1.0, dim: 0.5, wipe: None }));
+    let dip = Some((7, Mix { weight: 1.0, dim: 0.5, wipe: None, pair: None }));
     let out = run(&[Layer { mix: dip, ..layer(1, &red, fill) }]).unwrap();
     assert!(near(px(&out, 32, 10), [100, 0, 0], 3), "{:?}", px(&out, 32, 10));
 }

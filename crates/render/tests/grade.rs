@@ -64,6 +64,7 @@ fn layer<'a>(data: &'a [u8], grade: Option<Grade>) -> Layer<'a> {
         mix: None,
         vignette: None,
         grade,
+        effects: None,
         glow: None,
         fill: None,
     }
@@ -164,6 +165,7 @@ fn every_slider_matches_the_cpu_model() {
             highlights: -0.3,
             shadows: 0.3,
             lut: None,
+            ..Default::default()
         },
     ];
     let (device, queue) = gpu!(headless_device());
@@ -297,7 +299,7 @@ fn it_composes_with_crop_key_vignette_and_opacity() {
     let other = 3 * 16 + 8;
     assert_ne!(at(&keyed, other, other), at(&plain_keyed, other, other));
     // Vignette: applied after the grade (the centre is untouched by it).
-    let v = Vignette { amount: 1.0, softness: 0.5 };
+    let v = Vignette { amount: 1.0, softness: 0.5, ..Default::default() };
     comp.draw(&device, &queue, &[Layer { vignette: Some(v), ..layer(&data, sliders(g)) }], N, N);
     let out = comp.read_output(&device, &queue).unwrap();
     comp.draw(&device, &queue, &[layer(&data, sliders(g))], N, N);

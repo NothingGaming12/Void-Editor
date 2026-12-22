@@ -7,6 +7,7 @@ use void_core::{ChromaKey, ColorGrade, ColorSpace, Crop, PixelLayout, Transform,
 use wgpu::util::DeviceExt;
 
 /// A borrowed 8-bit image in CPU memory (4:2:0 YUV, or RGBA).
+#[derive(Copy, Clone)]
 pub struct YuvImage<'a> {
     pub width: u32,
     pub height: u32,
@@ -30,7 +31,10 @@ struct Planes {
 }
 
 /// The uniform block: one `vec4` per row (see `yuv.wgsl`'s `Params`).
-type ParamRows = [[f32; 4]; 16];
+type ParamRows = [[f32; 4]; 18];
+/// Rows read back by [`uses_extras`].
+const VIGNETTE_ROW: usize = 10;
+const LUT_MIN_ROW: usize = 14;
 
 /// A clip's colour correction as the renderer wants it: the sliders and the
 /// LUT's samples (shared, parsed once; see `void_core::lut::load_cached`).
@@ -86,11 +90,14 @@ pub struct Mix {
     /// Wipe mask in canvas space: weight × `smoothstep(0, 1, x·a + y·b + c)`
     /// for `[a, b, c]`, with (x, y) the normalised canvas position.
     pub wipe: Option<[f32; 3]>,
+    /// A transition that combines both whole pictures instead; the weights
+    /// above are then unused.
+    pub pair: Option<crate::PairFx>,
 }
 
 impl Mix {
     /// Draws the layer unchanged.
-    pub const NONE: Mix = Mix { weight: 1.0, dim: 1.0, wipe: None };
+    pub const NONE: Mix = Mix { weight: 1.0, dim: 1.0, wipe: None, pair: None };
 
     /// The mask as the shader wants it: over the output's 0..1 coordinates
     /// when the output shows the canvas `window`.
@@ -117,9 +124,39 @@ pub const WIPE_FEATHER_PX: f32 = 8.0;
 /// - Wipes: an edge with a [`WIPE_FEATHER_PX`] soft band crosses the canvas
 ///   in the wipe's direction, the incoming picture behind it. The band is
 ///   wholly off the canvas at 0 and 1.
+/// - The rest combine both pictures in one pass ([`PairFx`]).
+/// - One this build doesn't know is a cut in the middle.
 pub fn transition_mix(kind: void_core::TransitionKind, progress: f32, incoming: bool, canvas: [u32; 2]) -> Option<Mix> {
+    let transition =
+        void_core::Transition { id: 0, kind, duration: void_core::Time::from_seconds(1.0), look: Default::default() };
+    transition_mix_of(&transition, progress, incoming, canvas)
+}
+
+/// How often the pattern of a glitch changes, per second.
+const GLITCH_HZ: f64 = 15.0;
+
+/// [`transition_mix`] with the transition's options (pace, colour, softness).
+/// `progress` is the even one.
+pub fn transition_mix_of(
+    transition: &void_core::Transition,
+    progress: f32,
+    incoming: bool,
+    canvas: [u32; 2],
+) -> Option<Mix> {
+    use crate::PairKind as P;
     use void_core::TransitionKind as K;
-    let p = progress.clamp(0.0, 1.0);
+    let kind = transition.kind;
+    let even = progress.clamp(0.0, 1.0);
+    let p = if kind.has_ease() { transition.ease().apply(even) } else { even };
+    // A soft edge of up to the whole way across, never thinner than a pixel.
+    let feather =
+        transition.look.softness.map(|s| (s as f32 / 100.0).max(1.0 / canvas[0].min(canvas[1]).max(1) as f32));
+    let color = transition.color().map(|v| v as f32 / 255.0);
+    let pair = |kind| {
+        let step = (even as f64 * transition.duration.as_seconds() * GLITCH_HZ) as u32;
+        Some(Mix { pair: Some(crate::PairFx { kind, progress: p, step, incoming }), ..Mix::NONE })
+    };
+    let direction = kind.direction().unwrap_or([1.0, 0.0]);
     match kind {
         K::CrossDissolve => {
             let weight = if incoming { p } else { 1.0 - p };
@@ -131,10 +168,10 @@ pub fn transition_mix(kind: void_core::TransitionKind, progress: f32, incoming: 
             (if incoming { p >= 0.5 } else { p < 0.5 }).then_some(Mix { dim: dim.max(0.0), ..Mix::NONE })
         }
         K::WipeLeft | K::WipeRight | K::WipeUp | K::WipeDown => {
-            let d = kind.wipe_direction().unwrap_or([1.0, 0.0]);
+            let d = kind.direction().unwrap_or([1.0, 0.0]);
             let horizontal = d[0] != 0.0;
             let size = if horizontal { canvas[0] } else { canvas[1] }.max(1) as f32;
-            let f = WIPE_FEATHER_PX / size;
+            let f = feather.unwrap_or(WIPE_FEATHER_PX / size);
             // Position along the direction of travel: s = x·d0 + y·d1 + s0, 0..1.
             let s0 = if d[0] + d[1] < 0.0 { 1.0 } else { 0.0 };
             let edge = p * (1.0 + f) - f / 2.0;
@@ -143,18 +180,26 @@ pub fn transition_mix(kind: void_core::TransitionKind, progress: f32, incoming: 
             let wipe = [sign * d[0] / f, sign * d[1] / f, sign * (s0 - edge) / f + 0.5];
             Some(Mix { wipe: Some(wipe), ..Mix::NONE })
         }
+        K::PushLeft | K::PushRight | K::PushUp | K::PushDown => pair(P::Push(direction)),
+        K::SlideLeft | K::SlideRight | K::SlideUp | K::SlideDown => pair(P::Slide(direction)),
+        K::ZoomIn => pair(P::ZoomIn),
+        K::ZoomOut => pair(P::ZoomOut),
+        K::Spin => pair(P::Spin),
+        K::Glitch => pair(P::Glitch),
+        K::RgbSplit => pair(P::RgbSplit),
+        K::BlurDissolve => pair(P::BlurDissolve),
+        K::DipToColor => pair(P::Dip(color)),
+        K::Flash => pair(P::Flash(color)),
+        K::Unknown(_) => (incoming == (even >= 0.5)).then_some(Mix::NONE),
     }
 }
 
 /// Converts uploaded YUV frames into an sRGB output texture at the frame's size.
 pub struct VideoRenderer {
     layout: wgpu::BindGroupLayout,
-    nv12: wgpu::RenderPipeline,
-    planar: wgpu::RenderPipeline,
-    rgba: wgpu::RenderPipeline,
-    /// The same three with additive blending (the two sides of a transition
-    /// summed into a scratch texture); built on first use.
-    additive: Option<[wgpu::RenderPipeline; 3]>,
+    /// The pipelines per kind of layer ([`pipeline_set`]), each for NV12,
+    /// planar and RGBA pictures; all but the plain ones are built on first use.
+    pipelines: [Option<[wgpu::RenderPipeline; 3]>; 4],
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
@@ -226,9 +271,6 @@ impl VideoRenderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str| {
-            make_pipeline(device, &shader, &pipeline_layout, entry, wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)
-        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("yuv"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -264,14 +306,11 @@ impl VideoRenderer {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        Self {
+        let mut renderer = Self {
             lut: None,
             lut_gen: 0,
             no_lut,
-            nv12: pipeline("fs_nv12"),
-            planar: pipeline("fs_planar"),
-            rgba: pipeline("fs_rgba"),
-            additive: None,
+            pipelines: [const { None }; 4],
             shader,
             pipeline_layout,
             layout,
@@ -281,7 +320,9 @@ impl VideoRenderer {
             planes: Vec::new(),
             uploaded: 0,
             output: None,
-        }
+        };
+        renderer.prepare(device, pipeline_set(false, false));
+        renderer
     }
 
     /// The RGB output texture, once a frame has been rendered.
@@ -398,9 +439,8 @@ impl VideoRenderer {
                 self.uploaded = 0;
             }
         }
-        if additive {
-            self.prepare_additive(device);
-        }
+        let set = pipeline_set(additive, uses_extras(&rows));
+        self.prepare(device, set);
         if self.planes[0].lut_gen != self.lut_gen {
             let lut_view = self.lut.as_ref().map_or(&self.no_lut, |(_, v)| v);
             let group = self.make_bind_group(device, &self.planes[0].views, lut_view);
@@ -449,10 +489,7 @@ impl VideoRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let [nv12, planar, rgba] = match (&self.additive, additive) {
-                (Some([a, b, c]), true) => [a, b, c],
-                _ => [&self.nv12, &self.planar, &self.rgba],
-            };
+            let [nv12, planar, rgba] = self.pipelines[set].as_ref().expect("prepared above");
             pass.set_pipeline(match img.layout {
                 PixelLayout::Nv12 => nv12,
                 PixelLayout::Yuv420p => planar,
@@ -467,7 +504,18 @@ impl VideoRenderer {
     /// Build the additive pipelines (used for the two sides of a
     /// transition) ahead of their first use.
     pub fn prepare_additive(&mut self, device: &wgpu::Device) {
-        if self.additive.is_some() {
+        self.prepare(device, pipeline_set(true, false));
+    }
+
+    /// Build the pipelines of the later vignette and colour options ahead of
+    /// their first use.
+    pub fn prepare_extras(&mut self, device: &wgpu::Device) {
+        self.prepare(device, pipeline_set(false, true));
+        self.prepare(device, pipeline_set(true, true));
+    }
+
+    fn prepare(&mut self, device: &wgpu::Device, set: usize) {
+        if self.pipelines[set].is_some() {
             return;
         }
         let add = wgpu::BlendComponent {
@@ -475,10 +523,14 @@ impl VideoRenderer {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        let blend = wgpu::BlendState { color: add, alpha: add };
-        self.additive = Some(
+        let blend = if set & 1 == 1 {
+            wgpu::BlendState { color: add, alpha: add }
+        } else {
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+        };
+        self.pipelines[set] = Some(
             ["fs_nv12", "fs_planar", "fs_rgba"]
-                .map(|entry| make_pipeline(device, &self.shader, &self.pipeline_layout, entry, blend)),
+                .map(|entry| make_pipeline(device, &self.shader, &self.pipeline_layout, entry, blend, set & 2 == 2)),
         );
     }
 
@@ -592,13 +644,27 @@ impl VideoRenderer {
     }
 }
 
+/// Which pipelines draw a layer: `additive` for the two sides of a transition
+/// (summed into a scratch texture), `extras` for a layer with a later vignette
+/// or colour option (`EXTRAS` in the shader).
+fn pipeline_set(additive: bool, extras: bool) -> usize {
+    additive as usize | (extras as usize) << 1
+}
+
+/// Whether a layer needs the `EXTRAS` pipelines.
+fn uses_extras(rows: &ParamRows) -> bool {
+    rows[VIGNETTE_ROW][2] > 1.5 || rows[LUT_MIN_ROW][3] > 0.5
+}
+
 fn make_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     entry: &str,
     blend: wgpu::BlendState,
+    extras: bool,
 ) -> wgpu::RenderPipeline {
+    let constants = [("EXTRAS", if extras { 1.0 } else { 0.0 })];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(entry),
         layout: Some(layout),
@@ -614,7 +680,7 @@ fn make_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
             // Premultiplied alpha: layers composite over what's below.
             targets: &[Some(wgpu::ColorTargetState {
                 format: OUTPUT_FORMAT,
@@ -785,25 +851,30 @@ fn params_for(
         r,
         g,
         b,
-        [ox / width as f32, oy / height as f32, opacity.clamp(0.0, 1.0), 0.0],
+        [ox / width as f32, oy / height as f32, opacity.clamp(0.0, 1.0), width as f32 / height as f32],
         crop,
         key_color,
         key_params,
         crop_bounds(edges),
         mix0,
         mix1,
-        vignette.map_or([0.0; 4], |v| [v.amount, v.softness, 1.0, 0.0]),
+        vignette.map_or([0.0; 4], |v| [v.amount, v.softness, if v.is_plain() { 1.0 } else { 2.0 }, v.roundness]),
         grade_rows[0],
         grade_rows[1],
         grade_rows[2],
         grade_rows[3],
         grade_rows[4],
+        vignette.map_or([0.0; 4], |v| {
+            let [r, g, b] = v.color.map(|c| c as f32 / 255.0);
+            [r, g, b, v.size]
+        }),
+        grade_rows[5],
     ]
 }
 
-/// The five uniform rows of a clip's grade (all zero = off).
-fn grade_rows(grade: Option<&Grade>) -> [[f32; 4]; 5] {
-    let Some(g) = grade else { return [[0.0; 4]; 5] };
+/// The six uniform rows of a clip's grade (all zero = off).
+fn grade_rows(grade: Option<&Grade>) -> [[f32; 4]; 6] {
+    let Some(g) = grade else { return [[0.0; 4]; 6] };
     let p = &g.params;
     let sliders = !p.sliders_neutral();
     let (mut lut_on, mut size) = (0.0, 1.0);
@@ -815,12 +886,16 @@ fn grade_rows(grade: Option<&Grade>) -> [[f32; 4]; 5] {
         let inv = |i: usize| 1.0 / (c.domain_max[i] - c.domain_min[i]);
         dscale = [inv(0), inv(1), inv(2), 0.0];
     }
+    dmin[3] = if p.has_tone() { 1.0 } else { 0.0 };
+    dscale[3] = if p.mono { 1.0 } else { 0.0 };
+    let hue = p.hue.to_radians();
     [
         [p.exposure, p.contrast, p.saturation, p.vibrance],
         [p.temperature, p.tint, p.highlights, p.shadows],
         [p.lut.map_or(0.0, |l| l.intensity), lut_on, if sliders { 1.0 } else { 0.0 }, size],
         dmin,
         dscale,
+        [0.5 * p.brightness, (-p.gamma).exp2(), hue.cos(), hue.sin()],
     ]
 }
 
@@ -853,8 +928,8 @@ fn lut_texture(device: &wgpu::Device, queue: &wgpu::Queue, cube: &Cube) -> wgpu:
 }
 
 /// What the vignette leaves of a pixel's colour (the shader's `vignetted`,
-/// for tests): `suv` in source texture coordinates, `bounds` from
-/// [`crop_bounds`].
+/// for tests; a black vignette with no size or roundness set): `suv` in
+/// source texture coordinates, `bounds` from [`crop_bounds`].
 pub fn vignette_factor(v: &Vignette, suv: [f32; 2], bounds: [f32; 4]) -> f32 {
     let lo = [bounds[0].max(0.0), bounds[1].max(0.0)];
     let hi = [bounds[2].min(1.0), bounds[3].min(1.0)];

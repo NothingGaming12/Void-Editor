@@ -116,6 +116,7 @@ fn previewed(
             mix: l.mix,
             vignette: None,
             grade: None,
+            effects: None,
             glow: None,
             fill: None,
         })

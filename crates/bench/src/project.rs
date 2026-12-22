@@ -324,8 +324,8 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
         let mut t = TextClip::new(format!("Animated text number {i}"));
         t.style.size = 90.0;
         t.style.bold = true;
-        t.anim_in = TextAnim { kind: kinds[i % kinds.len()], seconds: 0.4 };
-        t.anim_out = TextAnim { kind: kinds[(i + 3) % kinds.len()], seconds: 0.4 };
+        t.anim_in = TextAnim { kind: kinds[i % kinds.len()], seconds: 0.4, ..TextAnim::NONE };
+        t.anim_out = TextAnim { kind: kinds[(i + 3) % kinds.len()], seconds: 0.4, ..TextAnim::NONE };
         let id = p.add_text(t, secs(i as f64 * 1.5), secs(1.5), 1);
         p.set_transform(id, void_core::Transform { x: 0.0, y: 0.25, scale: 1.0, opacity: 1.0 });
     }
@@ -378,7 +378,38 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
         }
         write(p, name)?;
     }
-    Ok(())
+
+    // The 1.1 text effects: `text-fx.void` has a title every 1.5 s going
+    // through the new In / Out presets and the emphases, `text-fx-tall.void`
+    // the same at 1080x1920, `caption-words.void` boxed karaoke captions whose
+    // words appear as spoken.
+    use void_core::{LoopKind, TextLoop};
+    let new = [AnimKind::Bounce, AnimKind::Scale, AnimKind::Words, AnimKind::Glitch, AnimKind::Typewriter];
+    for (name, w, h) in [("text-fx", 1920, 1080), ("text-fx-tall", 1080, 1920)] {
+        let mut p = Project::new(void_core::Rational::new(60, 1), w, h);
+        base(&mut p);
+        for i in 0..((length / 1.5) as usize - 1) {
+            let mut t = TextClip::new(format!("Look at this title {i}"));
+            t.style.size = 110.0;
+            t.style.bold = true;
+            t.style.box_color[3] = if i % 2 == 1 { 190 } else { 0 };
+            t.anim_in = TextAnim::new(new[i % new.len()]);
+            t.anim_out = TextAnim::new(new[(i + 1) % new.len()]);
+            t.emphasis = TextLoop::new(LoopKind::ALL[i % LoopKind::ALL.len()]);
+            p.add_text(t, secs(i as f64 * 1.5), secs(1.5), 1);
+        }
+        write(p, name)?;
+    }
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    base(&mut p);
+    let mut style = CaptionStyle::builtin(BuiltinCaptionStyle::Karaoke, [1920, 1080]);
+    style.style.word_reveal = true;
+    style.style.box_color = [0, 0, 0, 190];
+    let place = style.transform(void_core::Transform::IDENTITY);
+    if let Some((set, _)) = p.add_caption_set(&captions(58, 1.0, 4), &style.style_for(1080), place) {
+        p.apply_caption_style(set, &style);
+    }
+    write(p, "caption-words")
 }
 
 /// Speed benches: `speed-<pct>.void` with one 20 s clip of `file` (from its
@@ -881,9 +912,9 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     // Vignette, glow and shake.
     let look = |p: &mut Project| {
         let video: Vec<_> = p.tracks_of(void_core::TrackKind::Video).flat_map(|t| &t.clips).map(|c| c.id).collect();
-        p.set_vignette(&video, Some(void_core::Vignette { amount: 0.6, softness: 0.6 }));
+        p.set_vignette(&video, Some(void_core::Vignette { amount: 0.6, softness: 0.6, ..Default::default() }));
         // The widest radius: the most taps.
-        p.set_glow(&video, Some(void_core::Glow { threshold: 0.55, amount: 1.0, radius: 1.0 }));
+        p.set_glow(&video, Some(void_core::Glow { threshold: 0.55, amount: 1.0, radius: 1.0, ..Default::default() }));
     };
     let shakes = |p: &mut Project| {
         // 1.5 s impacts every 2 s: shaking three quarters of the time.
@@ -912,6 +943,83 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     let text = p.add_text(t, Time::ZERO, secs(length), 1);
     p.set_transform(text, void_core::Transform { x: 0.0, y: 0.32, ..void_core::Transform::IDENTITY });
     write(p, "look-shake")
+}
+
+/// Effect stack projects from one clip (up to 60 s): `fx-<id>.void` per
+/// effect of `void_core::EFFECTS` at its defaults, `fx-vignette.void`,
+/// `fx-glow.void` and `fx-color.void` with their options set, `fx-all.void`
+/// (every effect at once) and `fx-stack.void` (the same plus a scaled copy
+/// with a wide blur on top: two decodes). For
+/// `void-editor fx-all.void --bench-play 20`.
+pub fn fx(file: &Path, out: &Path) -> Result<()> {
+    use void_core::{ClipId, ColorGrade, EFFECTS, Glow, StackEdit, Transform, Vignette};
+    std::fs::create_dir_all(out)?;
+    let src = void_engine::probe_source(file)?;
+    let length = Time::from_seconds(60.0_f64.min(src.duration.as_seconds()));
+    let place = |p: &mut Project, id, lane: usize| -> ClipId {
+        let ids = p.place_source_at(id, Time::ZERO, lane);
+        for c in p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).filter(|c| ids.contains(&c.id)) {
+            c.duration = length;
+        }
+        *ids.iter()
+            .find(|id| p.clip(**id).is_some_and(|(t, _)| t.kind == void_core::TrackKind::Video))
+            .expect("a video")
+    };
+    let base = || {
+        let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+        let source = p.add_source(src.clone());
+        let clip = place(&mut p, source, 0);
+        (p, clip)
+    };
+    let write = |p: Project, name: &str| -> Result<()> {
+        let path = out.join(format!("{name}.void"));
+        let mut f = ProjectFile::new(p);
+        f.set_relative_paths(&path);
+        file::write_atomic(&path, file::to_string(&f).as_bytes())?;
+        println!("wrote {} ({:.1} s)", path.display(), f.project.duration().as_seconds());
+        Ok(())
+    };
+    let vignette = Vignette { amount: 0.9, softness: 0.5, size: 0.8, roundness: 1.0, color: [40, 10, 60], off: false };
+    let glow = Glow { threshold: 0.55, amount: 1.2, radius: 0.6, tint: Some([255, 180, 90]), off: false };
+    let color = ColorGrade { brightness: 0.1, gamma: 0.15, contrast: 0.2, hue: 60.0, ..Default::default() };
+    for s in EFFECTS {
+        let (mut p, id) = base();
+        p.edit_effects(&[id], &StackEdit::Add(s.id));
+        write(p, &format!("fx-{}", s.id))?;
+    }
+    let (mut p, id) = base();
+    p.set_vignette(&[id], Some(vignette));
+    write(p, "fx-vignette")?;
+    let (mut p, id) = base();
+    p.set_glow(&[id], Some(glow));
+    write(p, "fx-glow")?;
+    let (mut p, id) = base();
+    p.set_color(&[id], Some(color));
+    write(p, "fx-color")?;
+    let (mut p, id) = base();
+    p.set_color(&[id], Some(ColorGrade { mono: true, ..Default::default() }));
+    write(p, "fx-mono")?;
+    // Everything at once, then on two layers.
+    let (mut p, id) = base();
+    for s in EFFECTS {
+        p.edit_effects(&[id], &StackEdit::Add(s.id));
+    }
+    p.set_vignette(&[id], Some(vignette));
+    p.set_glow(&[id], Some(glow));
+    p.set_color(&[id], Some(color));
+    write(p.clone(), "fx-all")?;
+    let source = p.clip(id).expect("there").1.source;
+    let over = place(&mut p, source, 1);
+    p.set_vignette(&[over], Some(vignette));
+    p.set_glow(&[over], Some(glow));
+    p.set_color(&[over], Some(color));
+    for s in EFFECTS {
+        p.edit_effects(&[over], &StackEdit::Add(s.id));
+    }
+    p.set_transform(over, Transform { x: 0.25, y: 0.25, scale: 0.4, ..Transform::IDENTITY });
+    let wide = StackEdit::Set { effect: void_core::fx::BLUR.into(), nth: 0, key: "strength", value: 1.0 };
+    p.edit_effects(&[over], &wide);
+    write(p, "fx-stack")
 }
 
 /// Colour benchmark projects from one clip (60 s from the 10 s mark), at 60
@@ -977,13 +1085,14 @@ pub fn color(file: &Path, out: &Path) -> Result<()> {
             highlights: -0.3,
             shadows: 0.3,
             lut: Some(LutUse { id: lut, intensity: 0.8 }),
+            ..Default::default()
         };
         let all = |p: &mut Project, ids: &[u64]| {
             let lut = p.add_lut("bench look", cube_path.clone(), fingerprint);
             p.set_color(ids, Some(grade(lut)));
             p.set_crop(ids, Crop { left: 0.03, right: 0.03, ..Crop::NONE });
-            p.set_vignette(ids, Some(Vignette { amount: 0.4, softness: 0.6 }));
-            p.set_glow(ids, Some(Glow { threshold: 0.6, amount: 0.6, radius: 0.5 }));
+            p.set_vignette(ids, Some(Vignette { amount: 0.4, softness: 0.6, ..Default::default() }));
+            p.set_glow(ids, Some(Glow { threshold: 0.6, amount: 0.6, radius: 0.5, ..Default::default() }));
         };
         let (p, ..) = base();
         write(p, &format!("color-plain-{fps}"))?;
@@ -1069,8 +1178,8 @@ pub fn fill(file: &Path, out: &Path) -> Result<()> {
         for c in p.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).filter(|c| v2.contains(&c.id)) {
             c.transform = Transform { x: 0.0, y: 0.28, scale: 0.45, opacity: 1.0 };
         }
-        p.set_vignette(&v2, Some(Vignette { amount: 0.3, softness: 0.6 }));
-        p.set_glow(&v1, Some(Glow { threshold: 0.7, amount: 0.3, radius: 0.4 }));
+        p.set_vignette(&v2, Some(Vignette { amount: 0.3, softness: 0.6, ..Default::default() }));
+        p.set_glow(&v1, Some(Glow { threshold: 0.7, amount: 0.3, radius: 0.4, ..Default::default() }));
         write(p, &format!("fill-many-{fps}"))?;
     }
     Ok(())
@@ -1116,7 +1225,7 @@ pub fn shapes(file: &Path, out: &Path) -> Result<()> {
             f(&mut s);
             s
         };
-        let anim = |kind, seconds| TextAnim { kind, seconds };
+        let anim = |kind, seconds| TextAnim { kind, seconds, ..TextAnim::NONE };
         let set = [
             mk(ShapeKind::Highlight, [0.2, 0.2], [0.8, 0.75], &|s| s.style.dim = 0.6),
             mk(ShapeKind::Rectangle, [0.05, 0.05], [0.3, 0.25], &|s| {
@@ -1238,7 +1347,8 @@ pub fn crop(file: &Path, out: &Path) -> Result<()> {
 /// for a minute, a transition on every cut, 0.5–1.5 s long, with sped-up and
 /// slowed shots among them: two decodes for a third of the time) and
 /// `trans-all.void` (trans-few with crops, zoom blocks, blur blocks and
-/// captions). `trans-cuts.void` is trans-many without the transitions, the
+/// captions). `trans-new.void` has every transition added in 1.1 (1 s each, on
+/// 3 s shots) and a soft wipe. `trans-cuts.void` is trans-many without the transitions, the
 /// baseline to compare against. For `void-editor trans-many.void
 /// --bench-play 25`, `--bench-scrub` and `export-project`.
 pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
@@ -1272,7 +1382,8 @@ pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
     };
     let add = |p: &mut Project, lengths: &[f64]| {
         for (i, id) in v1(p).into_iter().enumerate().skip(1) {
-            let kind = TransitionKind::ALL[(i - 1) % TransitionKind::ALL.len()];
+            // The first six, so these projects stay comparable between versions.
+            let kind = TransitionKind::ALL[(i - 1) % 6];
             p.add_transition(id, kind, secs(lengths[(i - 1) % lengths.len()]), true);
         }
     };
@@ -1299,6 +1410,16 @@ pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
     let mut few = shots(6.0, 6);
     add(&mut few, &[1.0, 1.0, 0.75, 0.75, 0.5]);
     write(few.clone(), "trans-few")?;
+
+    let new: Vec<TransitionKind> = TransitionKind::ALL.into_iter().skip(6).collect();
+    let mut each = shots(3.0, new.len() + 2);
+    let ids = v1(&each);
+    for (id, kind) in ids[1..].iter().zip(&new) {
+        each.add_transition(*id, *kind, secs(1.0), true);
+    }
+    let soft = each.add_transition(ids[new.len() + 1], TransitionKind::WipeRight, secs(1.0), true);
+    each.set_transition_look(&soft, void_core::TransitionLook { softness: Some(40), ..Default::default() });
+    write(each, "trans-new")?;
 
     let mut many = shots(3.0, 20);
     let ids = v1(&many);

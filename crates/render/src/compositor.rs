@@ -23,8 +23,8 @@
 
 use crate::video::read_texture;
 use crate::{
-    BlurPass, BlurRenderer, FULL_FRAME, LayerFill, Mix, OUTPUT_FORMAT, ShakeRenderer, ShapeRenderer, VideoRenderer,
-    YuvImage,
+    BlurPass, BlurRenderer, FULL_FRAME, FxRenderer, LayerFill, Mix, OUTPUT_FORMAT, PairFx, PairRenderer, ShakeRenderer,
+    ShapeRenderer, VideoRenderer, YuvImage,
 };
 use std::collections::HashMap;
 
@@ -61,6 +61,32 @@ pub struct Layer<'a> {
     /// The clip's blurred background, drawn under it (see
     /// [`Compositor::fill_layer`]).
     pub fill: Option<LayerFill>,
+    /// The clip's effect stack at this frame, applied to its own picture
+    /// before it is composited ([`crate::FxRenderer`]).
+    pub effects: Option<void_core::EffectChain>,
+}
+
+impl<'a> Layer<'a> {
+    /// The layer's picture alone: same placement, crop, key and grade, no
+    /// opacity, transition share, glow, background or effects.
+    fn plain(&self) -> Layer<'a> {
+        Layer {
+            slot: self.slot,
+            image: self.image,
+            frame_id: self.frame_id,
+            rect: self.rect,
+            opacity: 1.0,
+            key: self.key,
+            crop: self.crop,
+            text: false,
+            mix: None,
+            vignette: self.vignette,
+            grade: self.grade.clone(),
+            glow: None,
+            fill: None,
+            effects: None,
+        }
+    }
 }
 
 /// Index of the first of the text layers on top of the picture (no footage
@@ -81,6 +107,10 @@ pub struct Compositor {
     /// Where the two sides of a transition are summed, and the pass that
     /// draws the sum over the output (created on the first transition).
     pair: Option<PairBlend>,
+    /// The effect stacks (created on the first clip with effects).
+    fx: Option<FxRenderer>,
+    /// Transitions that need both pictures at once (created on the first).
+    pair_fx: Option<PairRenderer>,
 }
 
 struct PairBlend {
@@ -341,6 +371,11 @@ impl Compositor {
                 (Some((a, _)), Some((b, _))) => a == b,
                 _ => false,
             });
+            if let Some(fx) = layer.mix.and_then(|(_, m)| m.pair) {
+                self.draw_pair(device, queue, &layers[i..=i + partner.is_some() as usize], &view, &fx, &output, window);
+                i += 1 + partner.is_some() as usize;
+                continue;
+            }
             let Some(partner) = partner else {
                 // An ordinary layer, or one side of a transition on its own
                 // (the other has no picture): weighted straight over the output.
@@ -353,8 +388,16 @@ impl Compositor {
                     }
                     self.fill_layer(device, queue, layer, &view, [output.width(), output.height()], window, mix);
                 }
-                self.render_layer(device, queue, layer, &view, clear_here, mix);
-                self.glow_layer(device, queue, layer, &view, [output.width(), output.height()], window);
+                self.draw_layer(
+                    device,
+                    queue,
+                    layer,
+                    &view,
+                    clear_here,
+                    mix,
+                    [output.width(), output.height()],
+                    window,
+                );
                 i += 1;
                 continue;
             };
@@ -372,11 +415,113 @@ impl Compositor {
                     }
                     self.fill_layer(device, queue, side, &scratch, [output.width(), output.height()], window, mix);
                 }
-                self.render_layer(device, queue, side, &scratch, clear_here, mix);
-                self.glow_layer(device, queue, side, &scratch, [output.width(), output.height()], window);
+                let size = [output.width(), output.height()];
+                self.draw_layer(device, queue, side, &scratch, clear_here, mix, size, window);
             }
             self.pair.as_ref().expect("pair exists").blit(device, queue, &view);
             i += 2;
+        }
+    }
+
+    /// Draw the one or two `sides` of a transition that combines whole
+    /// pictures ([`PairRenderer`]) over `target`, a view of `output`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pair(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sides: &[Layer],
+        target: &wgpu::TextureView,
+        fx: &PairFx,
+        output: &wgpu::Texture,
+        window: [f32; 4],
+    ) {
+        let out = [output.width(), output.height()];
+        let size = crate::pair::side_size(out, window, device.limits().max_texture_dimension_2d);
+        let targets = self.pair_fx.get_or_insert_with(|| PairRenderer::new(device)).side_targets(device, size);
+        for t in &targets {
+            clear_transparent(device, queue, t);
+        }
+        // Every side is drawn as the whole canvas, whatever part is shown.
+        let whole = |r: [f32; 4]| {
+            let size = [r[2] / window[2], r[3] / window[3]];
+            [r[0] - window[0] * size[0], r[1] - window[1] * size[1], size[0], size[1]]
+        };
+        for side in sides {
+            let Some(at) = side.mix.and_then(|(_, m)| m.pair).map(|p| p.incoming as usize) else { continue };
+            let fill = side.fill.map(|f| crate::LayerFill { rect: whole(f.rect), ..f });
+            let layer = Layer {
+                rect: whole(side.rect),
+                opacity: side.opacity,
+                fill,
+                glow: side.glow,
+                effects: side.effects,
+                ..side.plain()
+            };
+            self.fill_layer(device, queue, &layer, &targets[at], size, FULL_FRAME, None);
+            self.draw_layer(device, queue, &layer, &targets[at], false, None, size, FULL_FRAME);
+        }
+        let pair = self.pair_fx.as_ref().expect("made above");
+        let sigma = fx.sigma();
+        if sigma <= 0.0 {
+            return pair.draw(device, queue, target, fx, window);
+        }
+        let blend = self.fx.get_or_insert_with(|| FxRenderer::new(device));
+        let mixed = blend.layer_target(device, out);
+        clear_transparent(device, queue, &mixed);
+        pair.draw(device, queue, &mixed, fx, window);
+        let mut chain = void_core::EffectChain::default();
+        chain.push(void_core::EffectOp::Blur { sigma, keep_edges: false });
+        blend.run(device, queue, &chain, window);
+        blend.draw(device, queue, target, 1.0, None);
+    }
+
+    /// Draw one layer (its picture with any effects, then its glow) over
+    /// `target`, which is `size` pixels and shows `window` of the canvas.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer: &Layer,
+        target: &wgpu::TextureView,
+        clear: bool,
+        mix: Option<(&Mix, [f32; 4], bool)>,
+        size: [u32; 2],
+        window: [f32; 4],
+    ) {
+        let Some(chain) = &layer.effects else {
+            self.render_layer(device, queue, layer, target, clear, mix);
+            self.glow_layer(device, queue, layer, target, size, window);
+            return;
+        };
+        if clear {
+            match mix {
+                Some((_, _, true)) => clear_transparent(device, queue, target),
+                _ => clear_black(device, queue, target),
+            }
+        }
+        let source = self.fx.get_or_insert_with(|| FxRenderer::new(device)).layer_target(device, size);
+        clear_transparent(device, queue, &source);
+        self.render_layer(device, queue, &layer.plain(), &source, false, None);
+        let fx = self.fx.as_mut().expect("made above");
+        fx.run(device, queue, chain, window);
+        fx.draw(device, queue, target, layer.opacity, mix);
+        // The glow blooms from the finished picture.
+        let Some(glow) = layer.glow.filter(|g| g.amount > 0.0) else { return };
+        let blur = self.blur.get_or_insert_with(|| BlurRenderer::new(device));
+        let source = blur.glow_source(device, queue, size);
+        fx.draw(device, queue, &source, layer.opacity, mix.map(|(m, w, _)| (m, w, false)));
+        blur.glow(device, queue, target, &glow, size, window[3]);
+    }
+
+    /// Build the effect pipelines ahead of their first use (a one-off of some
+    /// milliseconds that would otherwise land in a playing frame).
+    /// `slots` are the layers that may use them.
+    pub fn prepare_effects(&mut self, device: &wgpu::Device, slots: &[u64]) {
+        self.fx.get_or_insert_with(|| FxRenderer::new(device));
+        for slot in slots {
+            self.renderers.entry(*slot).or_insert_with(|| VideoRenderer::new(device)).prepare_extras(device);
         }
     }
 
@@ -426,27 +571,7 @@ impl Compositor {
         let Some(fill) = layer.fill else { return };
         let blur = self.blur.get_or_insert_with(|| BlurRenderer::new(device));
         let source = blur.fill_source(device, queue, size);
-        let copy = Layer {
-            slot: layer.slot,
-            image: YuvImage {
-                width: layer.image.width,
-                height: layer.image.height,
-                layout: layer.image.layout,
-                planes: layer.image.planes,
-                color: layer.image.color,
-            },
-            frame_id: layer.frame_id,
-            rect: fill.rect,
-            opacity: 1.0,
-            key: layer.key,
-            crop: layer.crop,
-            text: false,
-            mix: None,
-            vignette: None,
-            grade: layer.grade.clone(),
-            glow: None,
-            fill: None,
-        };
+        let copy = Layer { rect: fill.rect, vignette: None, ..layer.plain() };
         self.render_layer(device, queue, &copy, &source, false, None);
         // The layer's visible rectangle in output UV: its source rectangle
         // (`layer.rect` maps output UV to source UV) cut by the crop.
@@ -507,6 +632,8 @@ impl Compositor {
         if self.pair.as_ref().is_none_or(|p| p.scratch.size() != size) {
             self.pair = Some(PairBlend::new(device, size.width, size.height));
         }
+        self.pair_fx.get_or_insert_with(|| PairRenderer::new(device));
+        self.fx.get_or_insert_with(|| FxRenderer::new(device));
     }
 
     /// Drop renderers of layers that are gone (tracks removed); keep a few spare.

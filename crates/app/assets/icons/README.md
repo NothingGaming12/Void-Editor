@@ -39,6 +39,7 @@ Icons are drawn centred in their cell, so in a row (tool bar, transport, track h
 | `Export` | `upload-simple` | (0, -3) | the tray weighs the bottom | 0.77 px | 0.64 px |
 | `Folder` | `folder-simple` | (0, -7) | the tab is light, the body heavy and low | 0.85 px | 0.45 px |
 | `ChevronDown` | `caret-down` | (0, -7) | the point hangs below the arms' ends | 1.1 px | 0.58 px |
+| `ChevronUp` | `custom-caret-up` | (0, 7) | ChevronDown, upside down | 1.1 px | 0.58 px |
 | `ChevronRight` | `caret-right` | (-7, 0) | as ChevronDown, turned | 1.4 px | 0.81 px |
 | `Undo` | `arrow-u-up-left` | (0, 5) | the arrowhead weighs the top | 1.1 px | 0.52 px |
 | `Redo` | `arrow-u-up-right` | (0, 5) | as Undo | 1.1 px | 0.56 px |
@@ -72,6 +73,7 @@ The mirror lines are found on a 64 px plain raster of the drawing (`mirror_lines
 | `caret-right.svg` | Phosphor `raw/regular/` | `f4112153569ec97e` |
 | `check.svg` | Phosphor `raw/regular/` | `2afa6a97dfaa9354` |
 | `crosshair-simple.svg` | Phosphor `raw/regular/` | `320b2e9b27161a71` |
+| `custom-caret-up.svg` | Phosphor `caret-down`, flipped here (MIT) | `c2eb3a15b5315ef9` |
 | `custom-fit.svg` | custom, CC0 | `8de8de209e9eb489` |
 | `custom-shake.svg` | custom, CC0 | `39e3eeb7116fa736` |
 | `custom-silence.svg` | custom, CC0 | `f20feec119b93d9f` |

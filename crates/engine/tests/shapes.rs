@@ -69,12 +69,12 @@ fn project(png: &Path) -> Project {
         }),
         mk(ShapeKind::Ellipse, [0.5, 0.3], [0.8, 0.55], &|s| s.style.outline = [0, 200, 255, 255]),
         mk(ShapeKind::Arrow, [0.2, 0.8], [0.7, 0.6], &|s| {
-            s.anim_in = TextAnim { kind: AnimKind::Wipe, seconds: 1.5 };
+            s.anim_in = TextAnim { kind: AnimKind::Wipe, seconds: 1.5, ..TextAnim::NONE };
             s.style.outline_width = 10.0;
         }),
         mk(ShapeKind::RoundedRect, [0.6, 0.65], [0.9, 0.9], &|s| {
-            s.anim_in = TextAnim { kind: AnimKind::SlideUp, seconds: 0.8 };
-            s.anim_out = TextAnim { kind: AnimKind::Fade, seconds: 0.5 };
+            s.anim_in = TextAnim { kind: AnimKind::SlideUp, seconds: 0.8, ..TextAnim::NONE };
+            s.anim_out = TextAnim { kind: AnimKind::Fade, seconds: 0.5, ..TextAnim::NONE };
         }),
         mk(ShapeKind::Highlight, [0.3, 0.2], [0.7, 0.7], &|s| s.style.dim = 0.5),
     ];
@@ -108,6 +108,7 @@ fn preview(p: &Project, png: &Path, t: Time, framing: Framing, device: &wgpu::De
         mix: None,
         vignette: None,
         grade: None,
+        effects: None,
         glow: None,
         fill: None,
     };

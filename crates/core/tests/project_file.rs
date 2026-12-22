@@ -543,6 +543,22 @@ fn effects_round_trip_and_repair() {
 }
 
 #[test]
+fn text_effects_round_trip() {
+    use void_core::{AnimKind, LoopKind, TextAnim, TextClip, TextLoop};
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1080, 1920);
+    let mut t = TextClip::new("two words");
+    t.anim_in = TextAnim { kind: AnimKind::SlideUp, seconds: 0.4, distance: 0.5 };
+    t.anim_out = TextAnim::new(AnimKind::Unknown("FromTheFuture"));
+    t.emphasis = TextLoop { kind: LoopKind::Shake, amount: 0.8, hz: 12.0 };
+    t.style.word_reveal = true;
+    let id = p.add_text(t.clone(), secs(0.0), secs(2.0), 1);
+    let text = file::to_string(&ProjectFile::new(p.clone()));
+    let back = file::from_str(&text).unwrap().project;
+    assert_eq!((&back, back.clip(id).unwrap().1.text.as_ref()), (&p, Some(&t)));
+    assert_eq!(file::to_string(&ProjectFile::new(back)), text, "saved the same again, unknown name included");
+}
+
+#[test]
 fn version_10_file_migrates() {
     // Saved by the v10 build (main at 929fbbb, `void-bench effects` blur-stack:
     // 60 Gaussian / mosaic blocks in three sub-lanes with captions): everything
@@ -673,7 +689,7 @@ fn version_14_file_migrates() {
     // The new effects save and load back.
     let mut p = f.project.clone();
     let id = p.tracks[0].clips[0].id;
-    assert!(p.set_vignette(&[id], Some(Vignette { amount: 0.7, softness: 0.4 })));
+    assert!(p.set_vignette(&[id], Some(Vignette { amount: 0.7, softness: 0.4, ..Default::default() })));
     assert!(p.set_glow(&[id], Some(Glow::default())));
     let shake = p.add_shake(Time::from_seconds(2.0), Time::from_seconds(1.0)).unwrap();
     let text = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
@@ -890,7 +906,7 @@ fn version_19_file_migrates() {
     let mut arrow = ShapeClip::new(ShapeKind::Arrow);
     arrow.style.both_ends = true;
     arrow.style.shadow = Some(ShapeShadow::default());
-    arrow.anim_in = TextAnim { kind: AnimKind::Wipe, seconds: 0.7 };
+    arrow.anim_in = TextAnim { kind: AnimKind::Wipe, seconds: 0.7, ..TextAnim::NONE };
     let a = p.add_shape(arrow, Time::from_seconds(2.0), Time::from_seconds(3.0), 1);
     p.add_shape(ShapeClip::new(ShapeKind::Highlight), Time::from_seconds(1.0), Time::from_seconds(2.0), 1);
     let back = file::from_str(&file::to_string(&ProjectFile { project: p.clone(), ..f.clone() })).unwrap().project;
@@ -901,4 +917,51 @@ fn version_19_file_migrates() {
         .replace("outline_width: 6.0", "outline_width: 9999.0");
     let loaded = file::from_str(&wild).unwrap().project;
     assert!(loaded.clip(a).unwrap().1.shape.as_ref().unwrap().style.outline_width <= void_core::ShapeStyle::MAX_WIDTH);
+}
+
+#[test]
+fn version_20_file_migrates() {
+    // Saved by the real v20 build (main at c4aae97): `void-bench shapes`
+    // shapes-many-60, paths rewritten to `/clips/`.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v20.void");
+    let raw = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    let clips = || f.project.tracks.iter().flat_map(|t| &t.clips);
+    assert!(clips().any(|c| c.is_shape()), "the shapes survive");
+    assert!(clips().all(|c| c.effects.is_empty()), "old clips have no effect stack");
+    // Without the new features only the version line differs from what v20 wrote.
+    let text = file::to_string(&f);
+    let body = |s: &str| s.split_once("project: (").unwrap().1.split_once("\n  media: [").unwrap().0.to_string();
+    assert_eq!(body(&text), body(&raw));
+
+    // Every effect and option: saved and loaded back exactly.
+    let video =
+        clips().find(|c| matches!(c.stream, StreamRef::Video) && !c.is_shape() && !c.is_text()).map(|c| c.id).unwrap();
+    let mut p = f.project.clone();
+    for s in void_core::EFFECTS {
+        assert!(p.edit_effects(&[video], &void_core::StackEdit::Add(s.id)));
+    }
+    let off = void_core::StackEdit::Enable { effect: "blur".into(), nth: 0, on: false };
+    assert!(p.edit_effects(&[video], &off));
+    let vignette = Vignette { size: 0.7, roundness: 1.0, color: [10, 20, 30], off: true, ..Default::default() };
+    p.set_vignette(&[video], Some(vignette));
+    p.set_glow(&[video], Some(Glow { tint: Some([1, 2, 3]), ..Default::default() }));
+    p.set_color(
+        &[video],
+        Some(ColorGrade { brightness: 0.1, gamma: -0.2, hue: 30.0, mono: true, ..Default::default() }),
+    );
+    let saved = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
+    assert_eq!(file::from_str(&saved).unwrap().project, p);
+
+    // An effect of a later build: the clip and the effect are kept, and saved again.
+    let later = saved.replace("effect: \"grain\"", "effect: \"hologram\"");
+    assert_ne!(later, saved);
+    let q = file::from_str(&later).unwrap().project;
+    let c = q.clip(video).unwrap().1;
+    assert_eq!(c.effects.len(), void_core::EFFECTS.len());
+    assert_eq!(c.effects[2].label(), "Unavailable effect");
+    assert_eq!(c.effect_chain(Time::ZERO, q.frame_rate).unwrap().iter().count(), 2, "the others still draw");
+    let again = file::to_string(&ProjectFile { project: q, ..f.clone() });
+    assert!(again.contains("effect: \"hologram\""));
 }

@@ -110,6 +110,8 @@ actions! {
     AddShake,        "add_shake",         "Effects",  "Add shake block (impact) at the playhead", ["J"];
     CopyColor,       "copy_color",        "Effects",  "Copy the color correction of the selected clip", ["Ctrl+Alt+C"];
     PasteColor,      "paste_color",       "Effects",  "Paste the copied color correction onto the selected clips", ["Ctrl+Alt+V"];
+    CopyEffects,     "copy_effects",      "Effects",  "Copy the effects of the selected clip", [];
+    PasteEffects,    "paste_effects",     "Effects",  "Replace the effects of the selected clips with the copied ones", [];
     ToggleColorBypass, "toggle_color_bypass", "Effects", "Before / after: preview without color correction", ["Shift+G"];
     ToggleChromaKey, "toggle_chroma_key", "Effects",  "Chroma key on / off for the selected clips (green screen)", ["Shift+K"];
     ToggleProxies,   "toggle_proxies",    "View",     "Use proxies / originals",          ["P"];

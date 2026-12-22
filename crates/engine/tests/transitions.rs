@@ -122,6 +122,7 @@ fn blended(
             mix: mix.map(|m| (1, m)),
             vignette: None,
             grade: None,
+            effects: None,
             glow: None,
             fill: None,
         }
@@ -249,6 +250,7 @@ fn previewed(
             mix: l.mix,
             vignette: None,
             grade: None,
+            effects: None,
             glow: None,
             fill: None,
         })
@@ -323,6 +325,57 @@ fn the_preview_shows_what_export_writes() {
         eprintln!("at {at}s: {n} layer(s), export vs preview {err:.2}");
         assert_eq!(n, layers, "layers at {at}s");
         assert!(err < 3.0, "export differs from the preview at {at}s: {err:.2}");
+    }
+}
+
+/// The transitions that combine whole pictures, on cuts between two videos:
+/// what the player's layers draw is what export writes.
+#[test]
+fn new_transitions_export_as_previewed() {
+    let Some((device, queue)) = headless_device() else {
+        eprintln!("SKIPPED: no GPU adapter");
+        return;
+    };
+    let dir = temp("new-kinds");
+    let (bars, moving) = (dir.0.join("bars.png"), dir.0.join("moving.mp4"));
+    let encode = ["-c:v", "libx264", "-qp", "8", "-g", "15", "-pix_fmt", "yuv420p"];
+    let made = ffmpeg(&["-f", "lavfi", "-i", "smptebars=s=640x360", "-frames:v", "1"], &bars)
+        && ffmpeg(&[&["-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=4"][..], &encode[..]].concat(), &moving);
+    if !made {
+        eprintln!("SKIPPED: no ffmpeg");
+        return;
+    }
+    let kinds: Vec<TransitionKind> = TransitionKind::ALL.into_iter().skip(6).collect();
+    let mut p = Project::new(Rational::new(FPS, 1), CANVAS[0], CANVAS[1]);
+    let sources = [&bars, &moving].map(|f| p.add_source(probe_source(f).expect("probe")));
+    let mut cuts = vec![];
+    for i in 0..=kinds.len() {
+        let id = p.append_source(sources[i % 2])[0];
+        let start = p.clip(id).unwrap().1.start;
+        p.trim(id, Edge::End, start + secs(1.0), false);
+        if i > 0 {
+            assert_eq!(p.add_transition(id, kinds[i - 1], secs(0.4), true).len(), 1);
+            cuts.push(start);
+        }
+    }
+    let out = dir.0.join("out.mp4");
+    export(&p, &out);
+    let mut player = match void_engine::Player::new(HwAccel::Software, || {}) {
+        Ok(player) => player,
+        Err(e) => {
+            eprintln!("SKIPPED: no player ({e:#})");
+            return;
+        }
+    };
+    player.set_project(Arc::new(p));
+    for (kind, cut) in kinds.iter().zip(cuts) {
+        let at = cut + Time::from_frame(1, Rational::new(FPS, 1));
+        let (n, want) = previewed(&mut player, at, &device, &queue);
+        let err = mean_abs(&want, &exported_frame(&out, at.as_seconds()));
+        eprintln!("{kind:?}: export vs preview {err:.2}");
+        assert_eq!(n, 2, "{kind:?}");
+        // Glitches and splits are all colour edges, which 4:2:0 softens.
+        assert!(err < 6.0, "{kind:?}: export differs from the preview: {err:.2}");
     }
 }
 

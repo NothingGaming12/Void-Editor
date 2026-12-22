@@ -86,7 +86,7 @@ fn showcase(footage: &[&Source], still: Option<&Source>, out: &Path) -> Result<(
     }
     // Transitions on some cuts, fades at both ends of the edit.
     for (n, i) in [2usize, 5, 9, 13].iter().enumerate() {
-        p.add_transition(v1[*i], TransitionKind::ALL[n % TransitionKind::ALL.len()], secs(1.0), true);
+        p.add_transition(v1[*i], TransitionKind::ALL[n % 6], secs(1.0), true);
     }
     p.set_edge_fade(v1[0], Edge::Start, secs(1.5), true);
     p.set_edge_fade(*v1.last().unwrap(), Edge::End, secs(2.0), true);

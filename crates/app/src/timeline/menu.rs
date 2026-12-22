@@ -91,26 +91,23 @@ impl TimelineView {
                 ui.label(
                     RichText::new(if current.is_some() { "Transition" } else { "Add transition" }).color(r.text_hint),
                 );
-                for kind in void_core::TransitionKind::ALL {
-                    let on = current.is_some_and(|t| t.kind == kind);
-                    if ui.selectable_label(on, kind.label()).clicked() {
-                        let mut edited = base.clone();
-                        let changed = match (target, current) {
-                            (CutMenu::Edge(..), _) => false,
-                            (CutMenu::Cut(clip), _) => {
-                                let added = edited.add_transition(clip, kind, length, true);
-                                *selection = added.iter().copied().collect();
-                                !added.is_empty()
-                            }
-                            (_, Some(t)) => edited.set_transition(&ids, kind, t.duration),
-                            _ => false,
-                        };
-                        if changed {
-                            let label = if current.is_some() { "Transition type" } else { "Add transition" };
-                            action = Some(TimelineAction::Edit(label, edited));
+                if let Some(kind) = crate::transition_ui::kind_menu(ui, current.map(|t| t.kind)) {
+                    let mut edited = base.clone();
+                    let changed = match (target, current) {
+                        (CutMenu::Edge(..), _) => false,
+                        (CutMenu::Cut(clip), _) => {
+                            let added = edited.add_transition(clip, kind, length, true);
+                            *selection = added.iter().copied().collect();
+                            !added.is_empty()
                         }
-                        ui.close();
+                        (_, Some(t)) => edited.set_transition(&ids, kind, t.duration),
+                        _ => false,
+                    };
+                    if changed {
+                        let label = if current.is_some() { "Transition type" } else { "Add transition" };
+                        action = Some(TimelineAction::Edit(label, edited));
                     }
+                    ui.close();
                 }
                 if current.is_some() {
                     ui.separator();

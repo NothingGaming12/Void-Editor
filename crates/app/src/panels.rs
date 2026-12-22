@@ -490,7 +490,11 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
     // The header stays put while the properties scroll (like the media list's).
     let theme = app.theme.clone();
     crate::widgets::panel_header(ui, &theme, |ui| crate::widgets::panel_title(ui, &theme, "Properties"));
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| properties_body(app, ui));
+    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(y) = crate::screenshot::properties_offset(app) {
+        area = area.vertical_scroll_offset(y);
+    }
+    area.show(ui, |ui| properties_body(app, ui));
 }
 
 fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
@@ -869,6 +873,8 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::CopyColor, "Copy color")),
                         Some((Action::PasteColor, "Paste color")),
                         Some((Action::ToggleColorBypass, "Color before / after")),
+                        Some((Action::CopyEffects, "Copy effects")),
+                        Some((Action::PasteEffects, "Paste effects")),
                         None,
                         Some((Action::RemoveSilence, "Remove silence…")),
                         None,
