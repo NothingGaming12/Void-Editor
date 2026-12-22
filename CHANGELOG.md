@@ -2,12 +2,15 @@
 
 Notable changes to Void Editor.
 
-## Unreleased
+## 1.1.0 (2026-12-22)
+
+More effects, transitions and text animations, themes, and a simpler export dialog.
+
+**Before you update: projects saved in 1.1.0 cannot be opened in 1.0.x.** 1.1.0 saves a newer project format (21), and 1.0.2 and older refuse such a file. Projects from older versions still open in 1.1.0 and look as they did. Keep a copy of a project if you may need to go back to 1.0.x.
 
 - **More video effects.** The Effects section has an **Add effect** menu and a list of the clip's effects you can switch off, reorder, reset and remove: new are Blur, Sharpen, Film grain and Chromatic aberration. Vignette gained size, roundness and a colour, Glow a tint, and Color has Brightness, Gamma, Hue, Black and white and an on / off switch. **Copy effects** and **Paste effects** are in the Edit menu. See [Effects](docs/guide/effects.md).
 - **More transitions.** Blur dissolve, dip to color, flash, push and slide in four directions, zoom in and out, spin, glitch and RGB split join the cross dissolve, dip to black and wipes. Wipes have a softness, dips and flashes a colour, and most transitions a pace (even or eased). The menus list them by type. See [Transitions](docs/guide/effects.md).
 - **More text effects.** New In and Out animations: Bounce, Scale, Word by word and Glitch; slides have a distance, and Typewriter and Word by word a speed. **Emphasis** adds a movement that repeats while the text is shown (Shake, Pulse, Bounce or Glitch). Captions can **show words as spoken**, together with the word highlight. Shapes gained Bounce and Scale. See [Text and captions](docs/guide/overlays-and-text.md).
-- **Project format 21.** Projects from older versions open and render exactly as before; a project saved by this version can't be opened by 1.0.2 or older.
 - **Themes.** Preferences > Appearance has eight built-in themes: Nothing (the default, unchanged), Catppuccin Mocha, Nord, Gruvbox Dark, Dracula, Tokyo Night, High contrast and Light. A theme applies at once and covers the whole editor, never the video or exports. Make your own with **New theme** and the theme editor (a colour button and hex field for every colour, live preview, and a note when text would be hard to read), and share them with **Export theme...** and **Import theme...**. Themes are small local files; the editor never downloads or uploads them. See [Themes and accent colour](docs/guide/themes.md) and the [file format](docs/themes.md).
 - **Any accent colour.** Besides the accent dots there is a colour picker for the accent, and **Reset accent** goes back to the theme's own.
 - **Export dialog: simpler, larger, centred.** The dialog now opens in the middle of the editor window every time (it can still be moved by its title, and it never opens partly off-screen, whatever the window size or interface scale). It is wider with roomier rows, and shows only what most exports need: Video or Audio only, quality, size limit, file name and folder. Everything else (encoding by quality or a custom codec and bitrate, container, resolution, frame rate, audio, encoder, framing, the second version, range and chapters) is in a collapsed **Advanced** section whose header sums up what it is set to. No option was removed and no export default changed. A soft glow in the accent colour sits behind the dialog (none at Low effects quality).
