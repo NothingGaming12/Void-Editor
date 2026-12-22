@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 /// Frames to let the UI settle (fonts, thumbnails, window size) before the shot.
 const SETTLE_FRAMES: u32 = 45;
+/// Longest wait for thumbnails, waveforms, proxies and the sound list.
+const MEDIA_WAIT_SECS: f32 = 30.0;
 
 pub struct Shot {
     pub path: PathBuf,
@@ -36,7 +38,7 @@ pub struct Shot {
     pub size: Option<[u32; 2]>,
     frame: u32,
     waited: u32,
-    /// When the first frame ran (`tl-*` targets let thumbnails and waveforms finish first).
+    /// When the first frame ran (thumbnails, waveforms and proxies finish first, see [`MEDIA_WAIT_SECS`]).
     started: Option<std::time::Instant>,
     requested: bool,
 }
@@ -93,9 +95,21 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             return;
         }
     }
-    // Timeline targets: give thumbnails and waveforms time to be generated.
+    // Thumbnails, waveforms and proxies come in first, then whatever the
+    // target opened (the sound list), for a limited time.
     let started = *shot.started.get_or_insert_with(std::time::Instant::now);
-    if shot.ui.starts_with("tl-") && shot.frame == 2 && started.elapsed().as_secs_f32() < 15.0 {
+    let jobs = &app.jobs;
+    let busy = match shot.frame {
+        2 => {
+            jobs.thumb_worker.busy() || jobs.waveforms.busy() || jobs.use_proxies && jobs.proxies.busy() || {
+                // A moment for them to be asked for at all.
+                started.elapsed().as_secs_f32() < 0.5
+            }
+        }
+        6 => app.panels.sounds.scanning(),
+        _ => false,
+    };
+    if busy && started.elapsed().as_secs_f32() < MEDIA_WAIT_SECS {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         return;
     }

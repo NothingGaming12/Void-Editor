@@ -383,6 +383,11 @@ impl Clip {
         ramp(t - self.start, self.fade_in).min(ramp(self.end() - t, self.fade_out))
     }
 
+    /// Whether this is a generated caption (rather than any other text).
+    pub fn is_caption(&self) -> bool {
+        self.text.as_ref().is_some_and(|t| t.caption_set != 0)
+    }
+
     /// A text clip (no source file; any length).
     pub fn is_text(&self) -> bool {
         self.stream == StreamRef::Text

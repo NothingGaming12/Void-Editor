@@ -194,7 +194,8 @@ fn composite_frame(
             // (the same `text_at` as the preview).
             let (text, transform) = clip.text_at(t).unwrap_or((std::borrow::Cow::Borrowed(text), clip.transform));
             // Scaled-up text is drawn finer (the clip's own scale, as the preview does).
-            let scale = text_scale * void_core::text_detail(clip.transform.scale);
+            let scale = if project.outside_zoom(clip, t) { setup.text_scale } else { text_scale };
+            let scale = scale * void_core::text_detail(clip.transform.scale);
             if let Some(p) = texts.get(&text, canvas, scale) {
                 let opacity = transform.opacity * clip.fade_opacity(t);
                 shown.push((
@@ -231,11 +232,7 @@ fn composite_frame(
         &mut shown,
         canvas,
         |(_, clip, transform, _, native, ..)| {
-            Some(void_core::TextBox {
-                transform: *transform,
-                size: (*native)?,
-                caption: crate::text_layers::is_caption(clip),
-            })
+            Some(void_core::TextBox { transform: *transform, size: (*native)?, caption: clip.is_caption() })
         },
         |l, y| l.2.y = y,
     );
@@ -255,7 +252,11 @@ fn composite_frame(
             // size), transformed, then the canvas framed into the
             // output (same as the preview).
             rect: match native {
-                Some(size) => void_render::native_layer_rect(*size, canvas, window, [w, h], transform),
+                Some(size) => {
+                    // Captions stay where they are under a zoom.
+                    let window = if project.outside_zoom(clip, t) { setup.window } else { window };
+                    void_render::native_layer_rect(*size, canvas, window, [w, h], transform)
+                }
                 None => void_render::layer_rect([vf.width, vf.height], canvas, window, transform),
             },
             opacity: *opacity,

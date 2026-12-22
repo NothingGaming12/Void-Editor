@@ -75,6 +75,8 @@ pub struct WaveformCache {
     dir: PathBuf,
     /// Set on drop: the worker abandons its queue (a new project replaced it).
     stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Waveforms queued or being made.
+    pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Drop for WaveformCache {
@@ -90,7 +92,8 @@ impl WaveformCache {
         let peaks: Arc<Mutex<HashMap<Key, Arc<Peaks>>>> = Arc::default();
         let (requests, rx) = crossbeam_channel::unbounded::<(Key, PathBuf)>();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (p, d, st) = (peaks.clone(), dir.clone(), stop.clone());
+        let pending: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let (p, d, st, left) = (peaks.clone(), dir.clone(), stop.clone(), pending.clone());
         void_media::guard::spawn("waveforms", "the waveform builder", move || {
             void_media::process::lower_thread_priority();
             let stopped = || st.load(std::sync::atomic::Ordering::Relaxed);
@@ -104,10 +107,16 @@ impl WaveformCache {
                 if let Err(e) = r {
                     log::warn!("waveform for {} stream {}: {e:#}", path.display(), key.1);
                 }
+                left.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             }
         })
         .expect("spawn waveform thread");
-        Self { peaks, requests, dir, stop }
+        Self { peaks, requests, dir, stop, pending }
+    }
+
+    /// Whether waveforms are still being made.
+    pub fn busy(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::Relaxed) > 0
     }
 
     /// Load (or queue generation of) the peaks for audio stream `stream` of a source.
@@ -128,6 +137,7 @@ impl WaveformCache {
             self.peaks.lock().insert(key, Arc::new(Peaks::from_level0(level0, true)));
             return;
         }
+        self.pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = self.requests.send((key, path.to_owned()));
     }
 

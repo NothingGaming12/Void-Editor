@@ -90,7 +90,9 @@ pub(super) fn encode_audio_only(
         p.encoder = s.audio_format.label().to_string();
     }
     notify();
-    let out = audio_only_command(s, mix, partial).stdin(Stdio::null()).stderr(Stdio::piped()).output();
+    let mut cmd = audio_only_command(s, mix, partial);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let out = spawn_tied(&mut cmd).and_then(|c| c.wait_with_output());
     let out = out.context("starting ffmpeg (is it installed?)")?;
     if !out.status.success() {
         bail!("the audio encoder failed ({}):\n{}", out.status, String::from_utf8_lossy(&out.stderr));

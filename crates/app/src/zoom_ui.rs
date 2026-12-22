@@ -679,6 +679,15 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
         }
     });
 
+    let mut zoom_captions = block.zoom_captions;
+    crate::widgets::checkbox(ui, &mut zoom_captions, "Zoom captions too").on_hover_text(
+        "Off: captions stay where they are while the picture zooms. On: they zoom with it. Other text always zooms",
+    );
+    if zoom_captions != block.zoom_captions {
+        let params = ZoomBlock { zoom_captions, ..block.clone() };
+        app.edit("Zoom captions", |p| p.set_zoom(params.id, &params));
+    }
+
     record_controls(app, ui);
     ui.add_space(6.0);
     let resp = ui

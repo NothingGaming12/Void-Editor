@@ -348,11 +348,17 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     // While a zoom is on screen, the picture shows only part of the canvas:
     // do the layer maths on the whole canvas laid out so that part fills `screen`.
     let canvas = virtual_canvas(screen, app.zoom_view());
+    // Captions are drawn outside the zoom: theirs is the picture itself.
+    let frame_time = app.zoom_time();
+    let canvas_of = |project: &Project, id: ClipId| {
+        let outside = project.clip(id).is_some_and(|(_, c)| project.outside_zoom(c, frame_time));
+        if outside { screen } else { canvas }
+    };
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
     let selected = selected_layer(&app.project, &app.selection, t);
     let texts = text_sizes(&app.player, &project, t);
-    let sel_rect = selected.and_then(|id| screen_rect(&project, id, canvas, &texts));
-    let sel_full = selected.and_then(|id| full_screen_rect(&project, id, canvas, &texts));
+    let sel_rect = selected.and_then(|id| screen_rect(&project, id, canvas_of(&project, id), &texts));
+    let sel_full = selected.and_then(|id| full_screen_rect(&project, id, canvas_of(&project, id), &texts));
     // Text has no crop: its picture is only as big as the words.
     let croppable =
         selected.and_then(|id| project.clip(id)).is_some_and(|(_, c)| c.stream == void_core::StreamRef::Video);
@@ -389,7 +395,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         crate::shape_ui::pick(&project, t, canvas, p, &selection).or_else(|| {
             visible_at(&project, t)
                 .into_iter()
-                .find(|id| screen_rect(&project, *id, canvas, &texts).is_some_and(|r| r.contains(p)))
+                .find(|id| screen_rect(&project, *id, canvas_of(&project, *id), &texts).is_some_and(|r| r.contains(p)))
         })
     };
 
@@ -449,6 +455,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         && let Some(p) = resp.interact_pointer_pos().or(pointer)
     {
         let done = resp.drag_stopped() || !ui.input(|i| i.pointer.any_down());
+        let canvas = canvas_of(&project, d.clip);
         let snap = Snapper::new(guide_targets(app, &project, t, Some(d.clip)), canvas, guides_on(&app.settings, ui));
         let (transform, crop, lines) = snapped(&d, p, canvas, &snap);
         let mut edited = (*project).clone();
@@ -480,13 +487,13 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
     let project = app.player.project().clone();
     let texts = text_sizes(&app.player, &project, t);
     let sel = selected_layer(&app.project, &app.selection, t);
-    if let Some(r) = sel.and_then(|id| screen_rect(&project, id, canvas, &texts)) {
+    if let Some(r) = sel.and_then(|id| screen_rect(&project, id, canvas_of(&project, id), &texts)) {
         let roles = &app.theme.overlay;
         let painter = ui.painter_at(screen.expand(HANDLE));
         // While cropping, the whole picture is outlined faintly: the crop's limits.
         if let Some(d) = app.tools.transform_drag
             && matches!(d.mode, DragMode::Crop { .. })
-            && let Some(full) = full_screen_rect(&project, d.clip, canvas, &texts)
+            && let Some(full) = full_screen_rect(&project, d.clip, canvas_of(&project, d.clip), &texts)
         {
             painter.rect_stroke(full, 0.0, Stroke::new(1.0, roles.text_disabled), StrokeKind::Middle);
         }

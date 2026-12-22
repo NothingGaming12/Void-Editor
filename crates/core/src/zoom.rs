@@ -52,6 +52,10 @@ pub struct ZoomBlock {
     /// the fixed `focus`. See [`crate::camera`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<FocusMotion>,
+    /// Whether generated captions zoom with the picture. Off (the default)
+    /// they stay where they are; other text always zooms.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zoom_captions: bool,
 }
 
 impl ZoomBlock {
@@ -67,6 +71,7 @@ impl ZoomBlock {
             ease_out: ease,
             focus: [0.5, 0.5],
             motion: None,
+            zoom_captions: false,
         }
     }
 
@@ -167,6 +172,13 @@ impl Project {
         self.zoom_at(t)?.view(t)
     }
 
+    /// Whether `clip`, on screen at `t`, is drawn outside the zoom window: a
+    /// generated caption, unless the zoom block says otherwise. The preview
+    /// and the export both ask this.
+    pub fn outside_zoom(&self, clip: &crate::Clip, t: Time) -> bool {
+        clip.is_caption() && self.zoom_at(t).is_none_or(|z| !z.zoom_captions)
+    }
+
     /// Add a block over `[start, start + duration)`, cut short where the next
     /// block begins. `None` if `start` is inside another block or less than a
     /// frame is free.
@@ -184,6 +196,7 @@ impl Project {
             ease_out: params.ease_out,
             focus: params.focus,
             motion: params.motion.clone(),
+            zoom_captions: params.zoom_captions,
             ..z.clone()
         }
         .clamped();

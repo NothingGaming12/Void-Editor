@@ -194,6 +194,8 @@ pub struct ShownLayer {
     /// One side of a transition: the group and weight for
     /// `void_render::Layer::mix`.
     pub mix: Option<(u64, void_render::Mix)>,
+    /// A caption the zoom leaves where it is (`Project::outside_zoom`).
+    pub outside_zoom: bool,
 }
 
 /// A footage layer of `track`'s sub-lane `sub`, placed as `clip`.
@@ -224,6 +226,7 @@ fn layer_of(
         grade: clip.and_then(|c| crate::grade_of(&project.luts, c)),
         effects: clip.and_then(|c| c.effect_chain(at, project.frame_rate)),
         mix,
+        outside_zoom: false,
     }
 }
 
@@ -997,6 +1000,7 @@ impl Player {
                         grade: None,
                         effects: clip.text_effects(frame_time),
                         mix: None,
+                        outside_zoom: self.project.outside_zoom(clip, frame_time),
                     }]);
                 }
                 if let Some(lanes) = self.resolved.get(&track.id) {
@@ -1018,7 +1022,7 @@ impl Player {
             &mut layers,
             canvas,
             |l| {
-                let caption = project.track(l.track)?.clip_at(t).is_some_and(crate::text_layers::is_caption);
+                let caption = project.track(l.track)?.clip_at(t).is_some_and(void_core::Clip::is_caption);
                 Some(void_core::TextBox { transform: l.transform, size: l.native_size?, caption })
             },
             |l, y| l.transform.y = y,

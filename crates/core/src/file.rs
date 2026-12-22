@@ -55,7 +55,9 @@
 //! with named values, see [`crate::fx`]) and the extra vignette, glow and
 //! colour fields, the later transition kinds and their options, and the later
 //! text animations, emphasis and word reveal; a v20 build would drop or fail
-//! to read them, so it refuses v21.
+//! to read them, so it refuses v21. v22 = the 1.2 batch: music ducking
+//! (`Track::duck`, `Project::ducking`) and a zoom block's `zoom_captions`; a
+//! v21 build would drop them on save, so it refuses v22.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -64,7 +66,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Current schema version.
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 /// Project file extension.
 pub const EXTENSION: &str = "void";
 /// Bytes hashed at each end of a media file for its fingerprint.

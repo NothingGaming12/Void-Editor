@@ -280,6 +280,7 @@ fn upload(
                 // Fitted into the project canvas, then the clip's transform (as in export).
                 rect: match l.native_size {
                     Some(size) => {
+                        let window = if l.outside_zoom { void_render::FULL_FRAME } else { window };
                         void_render::native_layer_rect(size, [width, height], window, [width, height], &l.transform)
                     }
                     None => void_render::layer_rect([vf.width, vf.height], [width, height], window, &l.transform),
