@@ -61,3 +61,9 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - Dips up to 30 ms belong to a word, sounds under 50 ms are clicks, and the music stays down for 300 ms after the voice so it doesn't pump. These three are fixed; the ramps are eased in dB.
 - **Separate audio tracks** in an export use the whole project's plan, so together they sound like the mix.
 - `waveform::load_or_generate` is shared with the waveform builder; one stream is never decoded twice at once, and temporary peak files have unique names.
+
+## Final checks (2026-12-22, 5800X / RX 9070 XT, headless compositor, against main c6385f8)
+- 1182 tests passed, 0 failed, both with default features and `--no-default-features`; clippy clean both ways.
+- 13 projects without new features (zoom, effects, colour, layers; 2 to 10 s), VAAPI H.264: every file byte-identical to main's.
+- `--bench-play 10`, one 1080p60 layer: 540/540, LATE 0, underruns 0 on both; longest decode 360 ms on main, 12 ms here. With ducking: 660/661, LATE 0, underruns 0.
+- `--bench-scrub 6`, four runs each: forward 83/117 ms on both; backward p95 100 ms on both, p50 50 or 67 ms on main and 67 ms here (one 60 Hz frame apart).

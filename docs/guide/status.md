@@ -21,6 +21,16 @@ Void Editor is at **1.1.0** (2026-12-22), after 1.0.2 and 1.0.1 (both 2026-12-18
 | Privacy | The daily update check is the only automatic network request, and you can turn it off; Discord presence (a local connection, on by default) shows only that Void Editor is open and for how long; local statistics never leave your computer; bug and crash reports are built on your computer and never sent by the program ([Privacy](privacy.md)) |
 | Packages | AppImage (portable, glibc 2.28 and newer), AUR packaging for `void-editor` and `void-editor-git` (in the repository, not on the AUR yet), Windows installer (per user, no administrator rights, `.void` files open with a double click) and portable zip |
 
+## Coming in the next release
+
+On the `batch-1.2` branch, not in a release yet:
+
+- One-click updates for the AppImage, the Windows installer and the portable zip ([Updating](updating.md)). The Windows side has not been tried on a real machine.
+- A built-in sound effects library and My sounds, and music ducking ([Audio](audio.md)).
+- Version history and project templates ([Projects](projects.md)).
+- Your own words and corrections for auto captions, and captions that stay put under a zoom ([Overlays](overlays-and-text.md)).
+- Two 1080p60 layers of footage with B-frames play without dropped frames.
+
 ## Not yet
 
 - AUR: the packages are in the repository and will be published when possible; AUR registration is currently closed.
