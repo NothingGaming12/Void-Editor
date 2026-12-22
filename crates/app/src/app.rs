@@ -181,6 +181,7 @@ impl EditorApp {
             proxy_changes: None,
             use_proxies: settings.use_proxies,
             updates: crate::update::Updates::new(),
+            installer: Default::default(),
             // Never in benches and screenshots (no thread, nothing shown).
             discord: if bench.is_none() && std::env::args().all(|a| a != "--screenshot") {
                 crate::discord::Presence::start(settings.discord_presence)
@@ -221,6 +222,7 @@ impl EditorApp {
             bench_ui: None,
             props_width: None,
             timeline_height: None,
+            confirm_update: None,
         };
         let mut app = Self {
             theme,
@@ -333,6 +335,7 @@ impl EditorApp {
                 self.settings.save();
             }
         }
+        crate::update_ui::step(self, ctx);
     }
 
     /// Apply an undoable edit. `f` returns whether it changed anything.
@@ -453,6 +456,10 @@ impl eframe::App for EditorApp {
         // autosave isn't needed for recovery.
         self.session.shutdown();
         self.remember_export_settings();
+        // An updated version that got as far as a clean exit works.
+        if self.launch.confirm_update.take().is_some() {
+            crate::update::restart::confirm();
+        }
         // The window's size, position and maximised state, for the next start.
         if self.remembers_window() && self.settings.window != self.view.chrome.memory {
             self.settings.window = self.view.chrome.memory;

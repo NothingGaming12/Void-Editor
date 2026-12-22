@@ -15,6 +15,12 @@
 ; Command line, besides Inno Setup's own (/VERYSILENT, /DIR=, /TASKS=, /LOG=):
 ;   unins000.exe /VERYSILENT                  keeps settings, caches and models
 ;   unins000.exe /VERYSILENT /REMOVEDATA=1    removes them too
+; void-editor-...-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /UPDATE=1
+;                                             what "Update now" in the editor runs
+;     (crates/app/src/update/restart.rs): waits for the editor to close instead
+;     of refusing, installs into the folder it was in, and starts the editor
+;     again. If anything fails the old files are put back and the old version
+;     is started, which then tells the user.
 ; No .void file is ever deleted, not even autosaves in the data folder.
 
 #ifndef AppVersion
@@ -110,6 +116,8 @@ Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+; After "Update now" (a silent run has no last page to start it from).
+Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Flags: nowait; Check: IsUpdate
 
 [Code]
 const
@@ -119,6 +127,9 @@ const
 var
   RemoveData: Boolean;
   KeptProjects: Integer;
+  { "Update now": the old files, copied before anything is replaced. }
+  Backup: String;
+  UpdateDone: Boolean;
 
 #include "versions.pas"
 
@@ -137,15 +148,53 @@ begin
     end;
 end;
 
+{ Started by "Update now" in the editor. }
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
 { False when the editor in Dir runs and the user (or a silent run) gives up. }
 function WaitUntilClosed(const Dir: String): Boolean;
+var
+  Tries: Integer;
 begin
   Result := True;
+  if IsUpdate then begin
+    { The editor started this and is closing: two minutes at most. }
+    Tries := 0;
+    while EditorIsRunning(Dir) and (Tries < 480) do begin
+      Sleep(250);
+      Tries := Tries + 1;
+    end;
+  end;
   while Result and EditorIsRunning(Dir) do begin
     Log('{#AppExe} is running.');
     Result := SuppressibleMsgBox('{#AppName} is running. Save your project and close it, then choose Retry.',
       mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
   end;
+end;
+
+{ Copies the files in Source, folders included, into Dest. }
+function CopyTree(const Source, Dest: String): Boolean;
+var
+  F: TFindRec;
+begin
+  Result := ForceDirectories(Dest);
+  if Result and FindFirst(Source + '\*', F) then
+    try
+      repeat
+        if (F.Name = '.') or (F.Name = '..') then
+          Continue;
+        if F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then begin
+          if F.Attributes and ReparsePoint = 0 then
+            Result := CopyTree(Source + '\' + F.Name, Dest + '\' + F.Name) and Result;
+        end else
+          Result := CopyFile(Source + '\' + F.Name, Dest + '\' + F.Name, False) and Result;
+      until not FindNext(F);
+    finally
+      FindClose(F);
+    end;
 end;
 
 function InitializeSetup: Boolean;
@@ -170,7 +219,38 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if not WaitUntilClosed(ExpandConstant('{app}')) then
-    Result := '{#AppName} is running. Close it and run this installer again.';
+    Result := '{#AppName} is running. Close it and run this installer again.'
+  else if IsUpdate and FileExists(ExpandConstant('{app}\{#AppExe}')) then begin
+    { Setup undoes most of a failed install, but not files it replaced. }
+    Backup := ExpandConstant('{tmp}\previous');
+    if not CopyTree(ExpandConstant('{app}'), Backup) then begin
+      Backup := '';
+      Result := 'The old version could not be backed up, so nothing was changed.';
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    UpdateDone := True;
+end;
+
+{ An update that failed: the old version back, and running. }
+procedure DeinitializeSetup;
+var
+  Dir: String;
+  Code: Integer;
+begin
+  if not IsUpdate or UpdateDone or not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Dir) then
+    Exit;
+  Dir := RemoveBackslashUnlessRoot(Dir);
+  if EditorIsRunning(Dir) then
+    Exit;
+  if (Backup <> '') and not CopyTree(Backup, Dir) then
+    Log('Could not put every old file back.');
+  Log('The update failed: starting the old version.');
+  Exec(Dir + '\{#AppExe}', '', Dir, SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 { ---- Checks used by the sections above ---------------------------------- }

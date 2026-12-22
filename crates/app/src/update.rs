@@ -8,9 +8,10 @@
 //! never offered (GitHub does not show them to the public, and they are
 //! skipped here too). Nothing about the user or the
 //! machine is sent (no id, no system information; the `User-Agent` is the
-//! program name and version, which GitHub requires). It never downloads or
-//! installs anything: a newer release only shows a notice with a link that
-//! opens the release page in the browser.
+//! program name and version, which GitHub requires). The check itself never
+//! downloads or installs anything: a newer release only shows a notice.
+//! Downloading and installing it ([`install`], [`source`], [`restart`]) starts
+//! with the user's click on "Update now".
 //!
 //! Failures (no network, no `curl`, timeouts, rate limits, a repository
 //! without releases) are silent and logged at debug level.
@@ -18,6 +19,11 @@
 //! The request goes through the system `curl`, as model downloads do, so the
 //! program gains no HTTP/TLS dependency. The [`Http`] trait lets tests use a
 //! fake client.
+
+pub mod install;
+pub mod restart;
+mod sha256;
+mod source;
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -236,6 +242,19 @@ impl Http for Curl {
             Some(5..=7) | Some(35) | Some(52) | Some(55) | Some(56) | Some(60) => FetchError::Offline(why),
             _ => FetchError::Other(why),
         })
+    }
+}
+
+/// Debug builds only: answers from `<folder>/latest.json`.
+#[cfg(debug_assertions)]
+struct LocalRelease(std::path::PathBuf);
+
+#[cfg(debug_assertions)]
+impl Http for LocalRelease {
+    fn get(&self, _url: &str, _user_agent: &str) -> Result<Response, FetchError> {
+        std::fs::read_to_string(self.0.join("latest.json"))
+            .map(|body| Response { status: 200, body })
+            .map_err(|e| FetchError::Offline(e.to_string()))
     }
 }
 
@@ -498,6 +517,11 @@ pub struct Applied {
 
 impl Updates {
     pub fn new() -> Self {
+        // Debug builds: `VOID_UPDATE_SOURCE` stands in for GitHub (its `latest.json`).
+        #[cfg(debug_assertions)]
+        if let Some(dir) = std::env::var_os("VOID_UPDATE_SOURCE") {
+            return Self::with_client(Arc::new(LocalRelease(dir.into())), env!("CARGO_PKG_VERSION"));
+        }
         Self::with_client(Arc::new(Curl), env!("CARGO_PKG_VERSION"))
     }
 

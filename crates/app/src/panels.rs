@@ -1196,19 +1196,16 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             let p = &app.project;
             ui.label(small(format!("{}×{} · {} fps", p.width, p.height, p.frame_rate), r.text_hint));
             if let Some(release) = crate::update::notice(&app.settings) {
-                // Quiet: a link and a way to hide it. Opens the release page; never downloads.
+                // Quiet: a link to the update pop-up and a way to hide it.
                 let hide =
                     crate::icons::button(ui, crate::icons::Icon::Close, 16.0, r.text_hint, r.text, "Hide this notice");
                 if hide.clicked() {
                     app.settings.update_dismissed = release.tag.clone();
                     app.settings.save();
                 }
-                if ui
-                    .link(small(format!("Update available: {}", release.tag), r.accent))
-                    .on_hover_text(format!("Open the release page and notes in your browser\n{}", release.url))
-                    .clicked()
-                {
-                    app.opener.open_url(&release.url);
+                let text = crate::update_ui::status_line(app).unwrap_or(format!("Update available: {}", release.tag));
+                if ui.link(small(text, r.accent)).on_hover_text("Show the update").clicked() {
+                    crate::update_ui::open(app);
                 }
             }
             if let Some(line) = proxy_summary(&app.project, &app.jobs) {

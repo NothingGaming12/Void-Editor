@@ -48,6 +48,7 @@ fn windows_resources() {
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ICON)
         .set("ProductName", "Void Editor")
+        .set("CompanyName", "NothingGaming12")
         .set("FileDescription", "Void Editor video editor")
         .set("InternalName", "void-editor")
         .set("OriginalFilename", "void-editor.exe")

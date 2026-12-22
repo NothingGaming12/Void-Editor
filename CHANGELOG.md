@@ -2,6 +2,10 @@
 
 Notable changes to Void Editor.
 
+## Unreleased
+
+- **Update now.** When a newer version exists, the update pop-up has an **Update now** button: it downloads the new version with a progress bar, checks it against the release's checksums, installs it and restarts the editor with your project open again. The status bar notice and Preferences > Privacy open the same pop-up. Works for the AppImage (the file is replaced under its own name, so shortcuts keep working) and the Windows installer. It never restarts over unsaved work or a running export or caption job, a failed or cancelled update leaves your version as it was, and an AppImage that doesn't start properly is replaced by the previous one. The portable zip, Scoop, Arch packages and source builds show how to update them instead. The daily check is still the only automatic network request. See [Updating](docs/guide/updating.md).
+
 ## 1.1.0 (2026-12-22)
 
 More effects, transitions and text animations, themes, and a simpler export dialog.

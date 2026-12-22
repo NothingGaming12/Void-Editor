@@ -1,0 +1,14 @@
+# 1.2 batch
+
+Design notes and decisions of the `batch-1.2` branch, one section per stage.
+
+## A. One-click updater
+- **Modules** (`crates/app/src/update/`): `install` (how this copy was installed, download, checks, staging, the swap), `source` (`GitHub` over the system `curl`; `Folder` for tests and debug builds only), `restart` (what happens at the restart and in the new version's first seconds), `sha256` (own 60 lines, FIPS vectors; no new dependency). The pop-up is `update_ui`; the daily check in `update` is unchanged and still downloads nothing.
+- **No API request for the assets:** their addresses are built from the tag (`/releases/download/<tag>/<name>`), which is restricted to a semantic version of letters, digits, `.` and `-`.
+- **Redirects** are followed one hop at a time (`curl` without `--location`), each address checked against `source::HOSTS` first. HTTPS only, `-q` (no user config), `--max-filesize` plus a size check while downloading (600 MB).
+- **AppImage:** `Kind::AppImage` needs `APPIMAGE` *and* the program to lie in `APPDIR` (a terminal that is an AppImage leaks both to its children). A hidden file next to the AppImage is created first (proves the folder is writable before downloading, and makes the final rename atomic), filled from the private download, hashed there (the bytes that are installed are the bytes that were checked), and then **tried**: `--version` must print the expected version within 60 s. The swap is a hard link of the old file to `.<name>.previous`, then a rename.
+- **Rollback:** `updates/pending.toml` records the attempt. The new version removes it and the backup after 5 s with its window up or on a clean exit; after two starts that didn't get there, the third puts the old file back, starts it and sets `update_skipped`.
+- **Windows installer:** the editor starts the verified `setup.exe` (held open without write sharing from the hash to the start) with `/VERYSILENT /SUPPRESSMSGBOXES /UPDATE=1` and exits. In that mode `void-editor.iss` waits up to two minutes for the editor to close, copies the install folder to `{tmp}`, installs, and starts the editor; on failure it copies the files back and starts the old one, which finds the record and reports it. `DisplayVersion` is written by the installer, so winget's view stays right.
+- **Portable zip: no self-update.** A running exe and its DLLs can only be renamed, not replaced, so a swap is a dozen renames with a rollback that can't be tested here; the pop-up opens the release page instead.
+- **Restart rules:** automatic only when `editor_idle`, nothing is unsaved and no export, queue, caption, silence or frame job runs. There is no "Don't save" in this path.
+- **Testing by hand** (debug builds): `VOID_UPDATE_SOURCE=<folder>` with `latest.json`, `SHA256SUMS` and the asset replaces GitHub, `VOID_UPDATE_AUTO=1` clicks the button. Release builds contain neither.

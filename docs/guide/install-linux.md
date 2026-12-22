@@ -48,7 +48,7 @@ StartupWMClass=void-editor
 EOF
 ```
 
-To update, replace `~/Applications/void-editor.AppImage` with the newer file. To remove it, delete that file, the `.desktop` file and the icon.
+To update, click **Update now** in the editor ([Updating](updating.md)): the file keeps its name, so the menu entry keeps working. Or replace `~/Applications/void-editor.AppImage` with the newer file yourself. To remove it, delete that file, the `.desktop` file and the icon.
 
 ### Building the AppImage
 

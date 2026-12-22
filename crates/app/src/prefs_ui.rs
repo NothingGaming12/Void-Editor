@@ -2150,10 +2150,9 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             "When it is on, at most once a day a background thread makes one HTTPS GET to GitHub's releases address \
          for this project ({}) and compares the version. The request carries no id and no system information, only the program name and version \
          (void-editor/{}) as the User-Agent that GitHub requires. Like any web request it shows your IP \
-         address to GitHub. It never downloads or installs anything: a newer release shows a small pop-up at every \
-         start until you skip that version (Open release page, Later, Skip this version) and a notice in the \
-         status bar; the link opens the \
-         release page in your browser. Being offline, having no releases yet or being rate limited \
+         address to GitHub. The check itself downloads and installs nothing: a newer release shows a small pop-up at every \
+             start until you skip that version, and a notice in the status bar. Only when you click Update now are \
+             the new version and its checksums downloaded from GitHub's release hosts, checked and installed. Being offline, having no releases yet or being rate limited \
          is ignored silently.",
             crate::update::api_url(env!("CARGO_PKG_VERSION")).trim_start_matches("https://"),
             env!("CARGO_PKG_VERSION")
@@ -2180,6 +2179,9 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     if let Some(release) = crate::update::notice(&app.settings) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Version {} is available.", release.tag)).color(r.accent));
+            if crate::widgets::button(ui, "Update…").clicked() {
+                crate::update_ui::open(app);
+            }
             if crate::widgets::button(ui, "Open release page").on_hover_text(release.url.as_str()).clicked() {
                 app.opener.open_url(&release.url);
             }

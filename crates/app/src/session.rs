@@ -57,6 +57,8 @@ pub enum Pending {
     Create(crate::new_project::NewProjectSpec),
     /// `None`: ask for the file.
     Open(Option<PathBuf>),
+    /// Restart into the downloaded update (after "Save and restart").
+    Update,
 }
 
 /// State of the relink window.
@@ -480,6 +482,7 @@ impl EditorApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Pending::Close => self.close_project(),
+            Pending::Update => crate::update_ui::restart(self, ctx),
             Pending::Create(spec) => self.create_project(&spec),
             Pending::Open(Some(path)) => self.open_path(&path),
             Pending::Open(None) => {

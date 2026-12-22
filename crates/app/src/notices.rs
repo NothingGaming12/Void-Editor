@@ -185,65 +185,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     } else if app.windows.notices.discord {
         discord(app, ctx);
     } else if app.windows.notices.update.open.is_some() {
-        update(app, ctx);
-    }
-}
-
-fn update(app: &mut EditorApp, ctx: &egui::Context) {
-    let Some(release) = app.windows.notices.update.open.clone() else { return };
-    let theme = app.theme.clone();
-    let r = &theme.roles;
-    let mut open = true;
-    let mut choice = None;
-    let area = crate::widgets::dialog_area(ctx);
-    crate::widgets::dialog_window(ctx, "Update available", 400.0)
-        .id(egui::Id::unique("update-popup"))
-        .title_bar(false)
-        .default_pos(egui::pos2(area.center().x - 200.0, area.top() + crate::style::S16))
-        .show(ctx, |ui| {
-            crate::widgets::window_title(ui, "Update available", &mut open);
-            crate::widgets::dialog_spacing(ui);
-            ui.label(
-                egui::RichText::new(format!("Void Editor {} is available.", release.tag))
-                    .font(crate::style::semibold(crate::style::TEXT_BODY))
-                    .color(r.text),
-            );
-            ui.label(
-                egui::RichText::new(format!(
-                    "You have {}. The release page has the notes and the downloads; nothing is downloaded or \
-                     installed by the editor.",
-                    env!("CARGO_PKG_VERSION")
-                ))
-                .size(crate::style::TEXT_SMALL)
-                .color(r.text_hint),
-            );
-            crate::widgets::dialog_footer(ui, &theme, |ui| {
-                if crate::widgets::primary_button(ui, &theme, "Open release page")
-                    .on_hover_text(release.url.as_str())
-                    .clicked()
-                {
-                    choice = Some(UpdateChoice::Open);
-                }
-                if crate::widgets::button(ui, "Later").clicked() {
-                    choice = Some(UpdateChoice::Later);
-                }
-                if crate::widgets::button(ui, "Skip this version").clicked() {
-                    choice = Some(UpdateChoice::Skip);
-                }
-            });
-        });
-    let choice = match (choice, open) {
-        (Some(c), _) => c,
-        (None, false) => UpdateChoice::Later,
-        (None, true) => return,
-    };
-    if choice == UpdateChoice::Open {
-        // The pop-up stays: only Later (or its close button) and Skip close it.
-        app.opener.open_url(&release.url);
-    }
-    if let Some(tag) = app.windows.notices.update.close(choice) {
-        app.settings.update_skipped = tag;
-        app.settings.save();
+        crate::update_ui::popup(app, ctx);
     }
 }
 

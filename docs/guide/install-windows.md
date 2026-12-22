@@ -39,7 +39,7 @@ Both hold the same files: the editor, FFmpeg, Rubber Band, the C++ runtime and t
 | Goes to | `%LOCALAPPDATA%\Programs\Void Editor` (you can change it) | wherever you unzip it |
 | Start menu | yes, and a desktop shortcut (ticked by default) | no |
 | Double-click a `.void` project | opens in Void Editor | no |
-| Update | run the newer installer | replace the folder |
+| Update | [Update now](updating.md) in the editor, or run the newer installer | replace the folder |
 | Remove | Settings > Apps > Installed apps | delete the folder |
 
 Settings, caches and caption models are in the same place for both ([below](#where-files-go)), so you can switch from one to the other.

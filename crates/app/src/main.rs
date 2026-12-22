@@ -6,7 +6,7 @@
 //!   [--bench-autosave]     (autosave every second while the bench runs)
 //!   [--bench-captions MODEL.bin]  (auto captions of the first audio track while the bench runs;
 //!                          the job is still running when the bench closes the window)
-//! `void-editor project.void` opens a project.
+//! `void-editor project.void` opens a project. `void-editor --version` prints the version.
 //!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
 //!   [--screenshot PATH.ppm [--screenshot-ui WHAT] [--screenshot-size WxH]] [--zoom F]  (see `screenshot`)
 //! Files given on the command line are imported and appended to the timeline.
@@ -84,6 +84,7 @@ mod titlebar;
 mod transition_ui;
 mod tts;
 mod update;
+mod update_ui;
 mod widgets;
 mod zoom_ui;
 
@@ -135,6 +136,11 @@ fn main() -> Result<()> {
     while let Some(arg) = args.next() {
         let secs = |a: Option<String>| a.and_then(|s| s.parse().ok()).unwrap_or(10.0);
         match arg.as_str() {
+            // Also how the updater tries a new AppImage before installing it.
+            "--version" => {
+                println!("void-editor {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "--sw" => accel = HwAccel::Software,
             "--no-proxies" => no_proxies = true,
             "--proxy-res" => proxy_res = args.next().and_then(|s| void_engine::ProxyResolution::parse(&s)),
@@ -175,6 +181,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // After an update: open the project again, say how it went, or put the old version back.
+    let mut updated = update::restart::Startup::default();
+    if bench.is_none() && screenshot.is_none() {
+        updated = update::restart::startup();
+        if project.is_none() && files.is_empty() {
+            project = updated.reopen.take();
+        }
+    }
+
     // The title bar mode and the window as it was at the last exit (bench
     // and screenshot runs open at the default size, so runs compare).
     let settings = settings::Settings::load();
@@ -212,6 +227,14 @@ fn main() -> Result<()> {
                 if no_proxies {
                     app.jobs.use_proxies = false;
                 }
+                if updated.message.is_some() {
+                    app.status = updated.message;
+                }
+                if let Some(tag) = updated.skip {
+                    app.settings.update_skipped = tag;
+                    app.settings.save();
+                }
+                app.launch.confirm_update = updated.confirm.then(std::time::Instant::now);
                 app.launch.bench_export = bench_export;
                 app.launch.bench_captions = bench_captions;
                 app.launch.bench_autosave = bench_autosave;
@@ -229,5 +252,8 @@ fn main() -> Result<()> {
             }))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // An update was put in place: start it, now that this window is gone.
+    update::restart::relaunch();
+    Ok(())
 }
