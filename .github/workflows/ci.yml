@@ -43,9 +43,9 @@ jobs:
       - name: Test
         run: cargo test --locked --no-default-features
 
-  # Windows (docs/windows-port.md, section 4). Non-blocking until it has been
-  # green twice and the Windows port's process work (W3) is in; then the owner
-  # can make it required.
+  # Windows (docs/windows-port.md, section 4). A failure here fails the run
+  # like the Linux job's: it used to be `continue-on-error`, which showed a
+  # red Clippy as green. Making it required to merge is the owner's setting.
   #
   # Time: a cold run (no caches) took 1h 11m: ~12 min building Rubber Band
   # with vcpkg, ~18 min for the first clippy (whisper.cpp's Vulkan shaders)
@@ -55,7 +55,6 @@ jobs:
   # the whole job succeeds, so every run of a red job started cold).
   windows:
     runs-on: windows-latest
-    continue-on-error: true
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0

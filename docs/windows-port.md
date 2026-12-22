@@ -477,8 +477,8 @@ Add a second job to `.github/workflows/ci.yml`; leave the Linux `check` job exac
 | Audio | No audio device: tests that open cpal output must skip when there is none (check they already do) |
 | Hardware | No GPU encoders: AMF/NVENC tests skip as VAAPI tests do on Linux CI. The real hardware checks stay manual on the owner's machine (recorded in each PR) |
 | Disk | Windows runners have more free disk than the Arch container, but keep `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and `CARGO_INCREMENTAL=0` as on Linux |
-| Gating | `continue-on-error: true` on the Windows job until W1-W3 are in, then make it required in branch protection (the owner's setting) |
-| Keeping Linux green | The Linux job is untouched; every Windows change is cfg-gated; PRs keep running both feature forms on Linux locally as CLAUDE.md says. A Windows-only failure never blocks a Linux-only PR while the job is non-blocking |
+| Gating | A Windows failure fails the whole run (since 1.2; the job was `continue-on-error` before, and that hid a red Clippy). Making the job required in branch protection is the owner's setting |
+| Keeping Linux green | The Linux job is untouched; every Windows change is cfg-gated; PRs keep running both feature forms on Linux locally as CLAUDE.md says. |
 
 Expected Windows CI time: probably 20-30 min cold (whisper.cpp + FFmpeg bindgen), less with the caches. Measure on the first run.
 
