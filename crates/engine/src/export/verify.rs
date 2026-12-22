@@ -206,6 +206,7 @@ mod tests {
     use super::super::Codec;
     use super::super::test_util::scratch;
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn run(
         chosen: Backend,
@@ -213,7 +214,10 @@ mod tests {
         cancelled: bool,
         mut result: impl FnMut(Backend) -> Result<()>,
     ) -> (Result<()>, Vec<Backend>, bool) {
-        let d = scratch(&format!("retry-{chosen:?}-{software}-{cancelled}"));
+        // A folder of its own per call: tests run at the same time, some with
+        // the same arguments.
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let d = scratch(&format!("retry-{}", CALLS.fetch_add(1, Ordering::Relaxed)));
         let partial = d.join("x.partial.mp4");
         let s = ExportSettings { codec: Codec::Hevc, ..Default::default() };
         let mut tried = vec![];
