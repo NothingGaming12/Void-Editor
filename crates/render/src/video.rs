@@ -90,11 +90,14 @@ pub struct Mix {
     /// Wipe mask in canvas space: weight × `smoothstep(0, 1, x·a + y·b + c)`
     /// for `[a, b, c]`, with (x, y) the normalised canvas position.
     pub wipe: Option<[f32; 3]>,
+    /// A transition that combines both whole pictures instead; the weights
+    /// above are then unused.
+    pub pair: Option<crate::PairFx>,
 }
 
 impl Mix {
     /// Draws the layer unchanged.
-    pub const NONE: Mix = Mix { weight: 1.0, dim: 1.0, wipe: None };
+    pub const NONE: Mix = Mix { weight: 1.0, dim: 1.0, wipe: None, pair: None };
 
     /// The mask as the shader wants it: over the output's 0..1 coordinates
     /// when the output shows the canvas `window`.
@@ -121,9 +124,39 @@ pub const WIPE_FEATHER_PX: f32 = 8.0;
 /// - Wipes: an edge with a [`WIPE_FEATHER_PX`] soft band crosses the canvas
 ///   in the wipe's direction, the incoming picture behind it. The band is
 ///   wholly off the canvas at 0 and 1.
+/// - The rest combine both pictures in one pass ([`PairFx`]).
+/// - One this build doesn't know is a cut in the middle.
 pub fn transition_mix(kind: void_core::TransitionKind, progress: f32, incoming: bool, canvas: [u32; 2]) -> Option<Mix> {
+    let transition =
+        void_core::Transition { id: 0, kind, duration: void_core::Time::from_seconds(1.0), look: Default::default() };
+    transition_mix_of(&transition, progress, incoming, canvas)
+}
+
+/// How often the pattern of a glitch changes, per second.
+const GLITCH_HZ: f64 = 15.0;
+
+/// [`transition_mix`] with the transition's options (pace, colour, softness).
+/// `progress` is the even one.
+pub fn transition_mix_of(
+    transition: &void_core::Transition,
+    progress: f32,
+    incoming: bool,
+    canvas: [u32; 2],
+) -> Option<Mix> {
+    use crate::PairKind as P;
     use void_core::TransitionKind as K;
-    let p = progress.clamp(0.0, 1.0);
+    let kind = transition.kind;
+    let even = progress.clamp(0.0, 1.0);
+    let p = if kind.has_ease() { transition.ease().apply(even) } else { even };
+    // A soft edge of up to the whole way across, never thinner than a pixel.
+    let feather =
+        transition.look.softness.map(|s| (s as f32 / 100.0).max(1.0 / canvas[0].min(canvas[1]).max(1) as f32));
+    let color = transition.color().map(|v| v as f32 / 255.0);
+    let pair = |kind| {
+        let step = (even as f64 * transition.duration.as_seconds() * GLITCH_HZ) as u32;
+        Some(Mix { pair: Some(crate::PairFx { kind, progress: p, step, incoming }), ..Mix::NONE })
+    };
+    let direction = kind.direction().unwrap_or([1.0, 0.0]);
     match kind {
         K::CrossDissolve => {
             let weight = if incoming { p } else { 1.0 - p };
@@ -135,10 +168,10 @@ pub fn transition_mix(kind: void_core::TransitionKind, progress: f32, incoming: 
             (if incoming { p >= 0.5 } else { p < 0.5 }).then_some(Mix { dim: dim.max(0.0), ..Mix::NONE })
         }
         K::WipeLeft | K::WipeRight | K::WipeUp | K::WipeDown => {
-            let d = kind.wipe_direction().unwrap_or([1.0, 0.0]);
+            let d = kind.direction().unwrap_or([1.0, 0.0]);
             let horizontal = d[0] != 0.0;
             let size = if horizontal { canvas[0] } else { canvas[1] }.max(1) as f32;
-            let f = WIPE_FEATHER_PX / size;
+            let f = feather.unwrap_or(WIPE_FEATHER_PX / size);
             // Position along the direction of travel: s = x·d0 + y·d1 + s0, 0..1.
             let s0 = if d[0] + d[1] < 0.0 { 1.0 } else { 0.0 };
             let edge = p * (1.0 + f) - f / 2.0;
@@ -147,6 +180,17 @@ pub fn transition_mix(kind: void_core::TransitionKind, progress: f32, incoming: 
             let wipe = [sign * d[0] / f, sign * d[1] / f, sign * (s0 - edge) / f + 0.5];
             Some(Mix { wipe: Some(wipe), ..Mix::NONE })
         }
+        K::PushLeft | K::PushRight | K::PushUp | K::PushDown => pair(P::Push(direction)),
+        K::SlideLeft | K::SlideRight | K::SlideUp | K::SlideDown => pair(P::Slide(direction)),
+        K::ZoomIn => pair(P::ZoomIn),
+        K::ZoomOut => pair(P::ZoomOut),
+        K::Spin => pair(P::Spin),
+        K::Glitch => pair(P::Glitch),
+        K::RgbSplit => pair(P::RgbSplit),
+        K::BlurDissolve => pair(P::BlurDissolve),
+        K::DipToColor => pair(P::Dip(color)),
+        K::Flash => pair(P::Flash(color)),
+        K::Unknown(_) => (incoming == (even >= 0.5)).then_some(Mix::NONE),
     }
 }
 

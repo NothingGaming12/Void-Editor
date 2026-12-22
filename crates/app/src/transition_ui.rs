@@ -4,16 +4,114 @@
 //! A transition sits on a cut between two adjacent clips of a track and is
 //! drawn on the timeline as a box across the cut (drag either end to change
 //! its length; see `timeline`). On video tracks it blends the two pictures
-//! (cross dissolve, dip to black, wipes); on audio tracks it is a crossfade.
+//! (dissolves, dips, wipes, pushes, slides, zooms, ...: [`TransitionKind`]); on audio tracks it is a crossfade.
 //! Adding one to a video cut also crossfades the linked audio on that cut.
 
 use crate::app::EditorApp;
 use egui::RichText;
 use std::collections::BTreeSet;
-use void_core::{ClipId, Edge, PlacedTransition, Project, Time, TrackKind, TransitionId, TransitionKind};
+use void_core::{
+    ClipId, Ease, Edge, PlacedTransition, Project, Time, TrackKind, Transition, TransitionGroup, TransitionId,
+    TransitionKind, TransitionLook,
+};
+
+/// Height of the type list before it scrolls.
+const LIST_HEIGHT: f32 = 420.0;
 
 /// Undo label of a live edit from the panel.
 const LABEL: &str = "Transition";
+
+/// The transition types as a list grouped by [`TransitionGroup`], for a combo
+/// box. Returns the one clicked.
+fn kind_list(
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+    current: Option<TransitionKind>,
+) -> Option<TransitionKind> {
+    let mut picked = None;
+    for group in TransitionGroup::ALL {
+        ui.add_space(crate::style::S4);
+        crate::widgets::hint(ui, theme, group.label());
+        for k in group.kinds() {
+            if ui.selectable_label(current == Some(k), k.label()).clicked() {
+                picked = Some(k);
+            }
+        }
+    }
+    picked
+}
+
+/// The transition types as one submenu per [`TransitionGroup`], for a context
+/// menu. Returns the one clicked.
+pub fn kind_menu(ui: &mut egui::Ui, current: Option<TransitionKind>) -> Option<TransitionKind> {
+    let mut picked = None;
+    for group in TransitionGroup::ALL {
+        crate::widgets::submenu(ui, group.label(), |ui| {
+            for k in group.kinds() {
+                if ui.selectable_label(current == Some(k), k.label()).clicked() {
+                    picked = Some(k);
+                }
+            }
+        });
+    }
+    picked
+}
+
+/// The options of transition `t` that its type has: colour, soft edge, pace.
+/// Returns the changed options and whether the gesture is over.
+fn look_rows(
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+    salt: &str,
+    t: &Transition,
+) -> Option<(TransitionLook, bool)> {
+    use crate::widgets::prop_row;
+    let r = &theme.roles;
+    let mut look = t.look;
+    let mut hit = None;
+    if matches!(t.kind, TransitionKind::Unknown(_)) {
+        crate::widgets::hint(ui, theme, "Made by a newer version: kept in the project and played as a plain cut.");
+        return None;
+    }
+    if t.kind.default_color().is_some() {
+        let mut c = t.color();
+        if prop_row(ui, theme, "Color", |ui| crate::effects_props::swatch(ui, &format!("transition-{salt}"), &mut c)) {
+            look.color = Some(c);
+            hit = Some(false);
+        }
+    }
+    if t.kind.is_wipe() {
+        let mut v = look.softness.unwrap_or(0) as f32;
+        let tip = "Width of the soft edge (0 = a thin edge)";
+        if let Some(done) =
+            crate::effects_props::slider_row(ui, r, "Softness", tip, &mut v, [0.0, 100.0, 0.0], 1.0, " %")
+        {
+            look.softness = Some(v.round() as u8).filter(|v| *v > 0);
+            hit = Some(done);
+        }
+    }
+    if t.kind.has_ease() {
+        prop_row(ui, theme, "Pace", |ui| {
+            crate::widgets::combo(("transition-ease", salt)).selected_text(t.ease().label()).show_ui(ui, |ui| {
+                for e in Ease::ALL {
+                    if ui.selectable_label(t.ease() == e, e.label()).clicked() {
+                        look.ease = Some(e).filter(|e| *e != t.kind.default_ease());
+                        hit = Some(true);
+                    }
+                }
+            });
+        });
+    }
+    if !t.look.is_default() {
+        prop_row(ui, theme, "", |ui| {
+            if ui.small_button("Reset options").on_hover_text("Back to this type's defaults").clicked() {
+                look = TransitionLook::default();
+                hit = Some(true);
+            }
+        });
+    }
+    hit.map(|done| (look, done))
+}
 
 /// The selected transitions: selected ids that are transitions, when no clip
 /// is selected (a mixed selection shows the clip's properties).
@@ -168,11 +266,11 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
         ui.horizontal(|ui| {
             crate::widgets::row_label(ui, "Type", r.text_hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                crate::widgets::combo("transition-kind").selected_text(kind.label()).show_ui(ui, |ui| {
-                    for k in TransitionKind::ALL {
-                        ui.selectable_value(&mut kind, k, k.label());
-                    }
-                });
+                let theme = app.theme.clone();
+                crate::widgets::combo("transition-kind")
+                    .selected_text(kind.label())
+                    .height(LIST_HEIGHT)
+                    .show_ui(ui, |ui| kind = kind_list(ui, &theme, Some(kind)).unwrap_or(kind));
             });
         });
     }
@@ -205,6 +303,17 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, placed: &[PlacedTransi
         let mut p = app.project.clone();
         p.set_transition(&ids, kind, Time::from_seconds(secs));
         app.apply_live(LABEL, p, done);
+    }
+    if video.is_some()
+        && kind == shown.kind
+        && let Some((look, done)) = look_rows(ui, &app.theme.clone(), "panel", &shown)
+    {
+        let mut p = app.project.clone();
+        if p.set_transition_look(&ids, look) {
+            app.apply_live(LABEL, p, done);
+        } else if done {
+            app.finish_live(LABEL); // a click that changed nothing
+        }
     }
     ui.add_space(8.0);
     if crate::widgets::button(ui, "Remove").on_hover_text("Back to a plain cut (Delete)").clicked() {
@@ -258,6 +367,8 @@ pub enum RowChange {
     CutKind { incoming: ClipId, kind: Option<TransitionKind> },
     /// Length of the transition into `incoming` (seconds).
     CutLength { incoming: ClipId, seconds: f64, done: bool },
+    /// Options of the transition into `incoming`.
+    CutLook { incoming: ClipId, look: TransitionLook, done: bool },
 }
 
 impl RowChange {
@@ -268,14 +379,14 @@ impl RowChange {
             RowChange::Fade { edge: Edge::End, .. } => "Fade out",
             RowChange::CutKind { kind: Some(_), .. } => "Transition type",
             RowChange::CutKind { kind: None, .. } => "Remove transition",
-            RowChange::CutLength { .. } => LABEL,
+            RowChange::CutLength { .. } | RowChange::CutLook { .. } => LABEL,
         }
     }
 
     /// Whether the gesture is over (a drag in progress isn't).
     pub fn done(&self) -> bool {
         match self {
-            RowChange::Fade { done, .. } | RowChange::CutLength { done, .. } => *done,
+            RowChange::Fade { done, .. } | RowChange::CutLength { done, .. } | RowChange::CutLook { done, .. } => *done,
             RowChange::CutKind { .. } => true,
         }
     }
@@ -308,6 +419,11 @@ impl RowChange {
                 let t = p.clip(incoming).and_then(|(_, c)| c.transition_in)?;
                 let ids = p.with_linked_transitions(&[t.id]);
                 p.set_transition(&ids, t.kind, Time::from_seconds(seconds))
+            }
+            RowChange::CutLook { incoming, look, .. } => {
+                let t = p.clip(incoming).and_then(|(_, c)| c.transition_in)?;
+                let ids = p.with_linked_transitions(&[t.id]);
+                p.set_transition_look(&ids, look)
             }
         };
         changed.then_some(p)
@@ -363,11 +479,10 @@ pub fn clip_rows(ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &Proje
                         crate::widgets::row_label(ui, &format!("Cut {name}"), r.text_hint);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let text = kind.map_or("None", |k| k.label());
-                            crate::widgets::combo(("cut-kind", id, name)).selected_text(text).show_ui(ui, |ui| {
+                            let list = crate::widgets::combo(("cut-kind", id, name)).selected_text(text);
+                            list.height(LIST_HEIGHT).show_ui(ui, |ui| {
                                 ui.selectable_value(&mut kind, None, "None");
-                                for k in TransitionKind::ALL {
-                                    ui.selectable_value(&mut kind, Some(k), k.label());
-                                }
+                                kind = kind_list(ui, theme, kind).or(kind);
                             });
                         });
                     });
@@ -386,6 +501,9 @@ pub fn clip_rows(ui: &mut egui::Ui, theme: &crate::theme::Theme, project: &Proje
                         let tip = "Total length, centred on the cut";
                         if let Some(done) = live_field(ui, r, &format!("Length {name}"), dv, tip) {
                             change = Some(RowChange::CutLength { incoming, seconds: secs, done });
+                        }
+                        if let Some((look, done)) = look_rows(ui, theme, name, &t) {
+                            change = Some(RowChange::CutLook { incoming, look, done });
                         }
                     }
                 }

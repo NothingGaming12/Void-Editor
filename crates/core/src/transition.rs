@@ -32,8 +32,9 @@ pub const DEFAULT_TRANSITION_SECONDS: f64 = 0.5;
 /// Longest transition, seconds.
 pub const MAX_TRANSITION_SECONDS: f64 = 10.0;
 
-/// How the outgoing picture becomes the incoming one.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// How the outgoing picture becomes the incoming one. Stored by name
+/// ([`TransitionKind::id`]), which never changes once released.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TransitionKind {
     /// Both pictures blended, `(1 − p)·A + p·B`.
     #[default]
@@ -48,11 +49,127 @@ pub enum TransitionKind {
     WipeUp,
     /// … moving down.
     WipeDown,
+    /// A cross dissolve through a blur.
+    BlurDissolve,
+    /// As dip to black, through a colour of choice.
+    DipToColor,
+    /// A flash (white by default): fast up, slower down.
+    Flash,
+    /// The incoming picture pushes the outgoing one out to the left.
+    PushLeft,
+    PushRight,
+    PushUp,
+    PushDown,
+    /// The incoming picture slides over the outgoing one, moving left.
+    SlideLeft,
+    SlideRight,
+    SlideUp,
+    SlideDown,
+    /// Both pictures grow while one blends into the other.
+    ZoomIn,
+    /// Both shrink.
+    ZoomOut,
+    /// Half a turn, enlarged so no corner shows.
+    Spin,
+    /// Torn slices and blocks with split colours.
+    Glitch,
+    /// Red, green and blue pull apart and change over one after the other.
+    RgbSplit,
+    /// From a later version (its name): drawn as a plain cut.
+    Unknown(&'static str),
+}
+
+/// Where a transition is listed in menus.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TransitionGroup {
+    Dissolve,
+    Wipe,
+    Push,
+    Slide,
+    Zoom,
+    Stylize,
+}
+
+impl TransitionGroup {
+    pub const ALL: [TransitionGroup; 6] =
+        [Self::Dissolve, Self::Wipe, Self::Push, Self::Slide, Self::Zoom, Self::Stylize];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dissolve => "Dissolve",
+            Self::Wipe => "Wipe",
+            Self::Push => "Push",
+            Self::Slide => "Slide",
+            Self::Zoom => "Zoom and spin",
+            Self::Stylize => "Stylize",
+        }
+    }
+
+    /// The transitions of this group, in menu order.
+    pub fn kinds(self) -> impl Iterator<Item = TransitionKind> {
+        TransitionKind::ALL.into_iter().filter(move |k| k.group() == Some(self))
+    }
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 6] =
-        [Self::CrossDissolve, Self::DipToBlack, Self::WipeLeft, Self::WipeRight, Self::WipeUp, Self::WipeDown];
+    pub const ALL: [TransitionKind; 22] = [
+        Self::CrossDissolve,
+        Self::DipToBlack,
+        Self::WipeLeft,
+        Self::WipeRight,
+        Self::WipeUp,
+        Self::WipeDown,
+        Self::BlurDissolve,
+        Self::DipToColor,
+        Self::Flash,
+        Self::PushLeft,
+        Self::PushRight,
+        Self::PushUp,
+        Self::PushDown,
+        Self::SlideLeft,
+        Self::SlideRight,
+        Self::SlideUp,
+        Self::SlideDown,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::Spin,
+        Self::Glitch,
+        Self::RgbSplit,
+    ];
+
+    /// The name in project files.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::CrossDissolve => "CrossDissolve",
+            Self::DipToBlack => "DipToBlack",
+            Self::WipeLeft => "WipeLeft",
+            Self::WipeRight => "WipeRight",
+            Self::WipeUp => "WipeUp",
+            Self::WipeDown => "WipeDown",
+            Self::BlurDissolve => "BlurDissolve",
+            Self::DipToColor => "DipToColor",
+            Self::Flash => "Flash",
+            Self::PushLeft => "PushLeft",
+            Self::PushRight => "PushRight",
+            Self::PushUp => "PushUp",
+            Self::PushDown => "PushDown",
+            Self::SlideLeft => "SlideLeft",
+            Self::SlideRight => "SlideRight",
+            Self::SlideUp => "SlideUp",
+            Self::SlideDown => "SlideDown",
+            Self::ZoomIn => "ZoomIn",
+            Self::ZoomOut => "ZoomOut",
+            Self::Spin => "Spin",
+            Self::Glitch => "Glitch",
+            Self::RgbSplit => "RgbSplit",
+            Self::Unknown(name) => name,
+        }
+    }
+
+    /// The kind with this [`TransitionKind::id`], if this build has it.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.id() == id)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -62,18 +179,145 @@ impl TransitionKind {
             Self::WipeRight => "Wipe right",
             Self::WipeUp => "Wipe up",
             Self::WipeDown => "Wipe down",
+            Self::BlurDissolve => "Blur dissolve",
+            Self::DipToColor => "Dip to color",
+            Self::Flash => "Flash",
+            Self::PushLeft => "Push left",
+            Self::PushRight => "Push right",
+            Self::PushUp => "Push up",
+            Self::PushDown => "Push down",
+            Self::SlideLeft => "Slide left",
+            Self::SlideRight => "Slide right",
+            Self::SlideUp => "Slide up",
+            Self::SlideDown => "Slide down",
+            Self::ZoomIn => "Zoom in",
+            Self::ZoomOut => "Zoom out",
+            Self::Spin => "Spin",
+            Self::Glitch => "Glitch",
+            Self::RgbSplit => "RGB split",
+            Self::Unknown(_) => "Unavailable transition",
         }
     }
 
-    /// Direction the wipe edge travels in canvas space (y down), if a wipe.
-    pub fn wipe_direction(self) -> Option<[f32; 2]> {
+    /// The menu it is in (`None` for one this build doesn't have).
+    pub fn group(self) -> Option<TransitionGroup> {
+        use TransitionGroup as G;
+        Some(match self {
+            Self::CrossDissolve | Self::BlurDissolve | Self::DipToBlack | Self::DipToColor => G::Dissolve,
+            Self::WipeLeft | Self::WipeRight | Self::WipeUp | Self::WipeDown => G::Wipe,
+            Self::PushLeft | Self::PushRight | Self::PushUp | Self::PushDown => G::Push,
+            Self::SlideLeft | Self::SlideRight | Self::SlideUp | Self::SlideDown => G::Slide,
+            Self::ZoomIn | Self::ZoomOut | Self::Spin => G::Zoom,
+            Self::Flash | Self::Glitch | Self::RgbSplit => G::Stylize,
+            Self::Unknown(_) => return None,
+        })
+    }
+
+    /// Direction of travel in canvas space (y down) of a wipe's edge, a push
+    /// or a slide.
+    pub fn direction(self) -> Option<[f32; 2]> {
         match self {
-            Self::WipeLeft => Some([-1.0, 0.0]),
-            Self::WipeRight => Some([1.0, 0.0]),
-            Self::WipeUp => Some([0.0, -1.0]),
-            Self::WipeDown => Some([0.0, 1.0]),
+            Self::WipeLeft | Self::PushLeft | Self::SlideLeft => Some([-1.0, 0.0]),
+            Self::WipeRight | Self::PushRight | Self::SlideRight => Some([1.0, 0.0]),
+            Self::WipeUp | Self::PushUp | Self::SlideUp => Some([0.0, -1.0]),
+            Self::WipeDown | Self::PushDown | Self::SlideDown => Some([0.0, 1.0]),
             _ => None,
         }
+    }
+
+    pub fn is_wipe(self) -> bool {
+        self.group() == Some(TransitionGroup::Wipe)
+    }
+
+    /// The colour it goes through unless [`TransitionLook::color`] says
+    /// otherwise; `None` for a transition without one.
+    pub fn default_color(self) -> Option<[u8; 3]> {
+        match self {
+            Self::DipToColor => Some([0; 3]),
+            Self::Flash => Some([255; 3]),
+            _ => None,
+        }
+    }
+
+    /// The pace unless [`TransitionLook::ease`] says otherwise: things that
+    /// move start and stop gently, blends run evenly.
+    pub fn default_ease(self) -> Ease {
+        match self.group() {
+            Some(TransitionGroup::Push | TransitionGroup::Slide | TransitionGroup::Zoom) => Ease::InOut,
+            _ => Ease::Linear,
+        }
+    }
+
+    /// Whether choosing a pace makes sense (a glitch or a flash has its own).
+    pub fn has_ease(self) -> bool {
+        !matches!(self, Self::Glitch | Self::RgbSplit | Self::Flash | Self::Unknown(_))
+    }
+}
+
+crate::open_enum::open_enum_serde!(TransitionKind);
+
+/// The pace of a transition.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Ease {
+    Linear,
+    /// Starts gently.
+    In,
+    /// Ends gently.
+    Out,
+    /// Both.
+    InOut,
+}
+
+impl Ease {
+    pub const ALL: [Ease; 4] = [Self::Linear, Self::In, Self::Out, Self::InOut];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Even",
+            Self::In => "Ease in",
+            Self::Out => "Ease out",
+            Self::InOut => "Ease in and out",
+        }
+    }
+
+    /// Progress `p` (0…1) at this pace: 0 at 0, 1 at 1, never backwards.
+    /// Cubic curves.
+    pub fn apply(self, p: f32) -> f32 {
+        let p = p.clamp(0.0, 1.0);
+        let q = 1.0 - p;
+        match self {
+            Self::Linear => p,
+            Self::In => p * p * p,
+            Self::Out => 1.0 - q * q * q,
+            Self::InOut if p < 0.5 => 4.0 * p * p * p,
+            Self::InOut => 1.0 - 4.0 * q * q * q,
+        }
+    }
+}
+
+/// Options of a transition; `None` = what its kind does by default, so a
+/// transition nobody touched stays as short in the file as it always was.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransitionLook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Ease>,
+    /// The colour of a dip to colour or a flash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+    /// Width of a wipe's soft edge in percent of the way it travels;
+    /// `None` = a thin fixed edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub softness: Option<u8>,
+}
+
+impl TransitionLook {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Values in range (hand-edited files).
+    pub fn clamped(self) -> Self {
+        Self { softness: self.softness.map(|s| s.min(100)), ..self }
     }
 }
 
@@ -85,12 +329,23 @@ pub struct Transition {
     pub kind: TransitionKind,
     /// Total length, centred on the cut: two halves of whole frames.
     pub duration: Time,
+    #[serde(default, skip_serializing_if = "TransitionLook::is_default")]
+    pub look: TransitionLook,
 }
 
 impl Transition {
     /// Length on each side of the cut.
     pub fn half(&self) -> Time {
         Time(self.duration.0 / 2)
+    }
+
+    pub fn ease(&self) -> Ease {
+        self.look.ease.unwrap_or(self.kind.default_ease())
+    }
+
+    /// The colour it goes through (black for a kind that has none).
+    pub fn color(&self) -> [u8; 3] {
+        self.look.color.or(self.kind.default_color()).unwrap_or_default()
     }
 }
 
@@ -123,6 +378,16 @@ impl PlacedTransition {
 
     pub fn end(&self) -> Time {
         self.cut + self.transition.half()
+    }
+}
+
+/// The options `t` keeps when it becomes a `kind`: all of them for the same
+/// kind or another direction of it, else those of the new kind start fresh.
+fn look_for(t: &Transition, kind: TransitionKind) -> TransitionLook {
+    if t.kind == kind || (kind.group() == t.kind.group() && kind.direction().is_some()) {
+        t.look
+    } else {
+        TransitionLook::default()
     }
 }
 
@@ -366,11 +631,11 @@ impl Project {
         };
         let mut out = vec![];
         for g in targets {
-            let id = match self.clip(g).and_then(|(_, c)| c.transition_in) {
-                Some(t) => t.id,
-                None => self.next_id(),
+            let (id, look) = match self.clip(g).and_then(|(_, c)| c.transition_in) {
+                Some(t) => (t.id, look_for(&t, kind)),
+                None => (self.next_id(), TransitionLook::default()),
             };
-            self.clip_mut(g).unwrap().transition_in = Some(Transition { id, kind, duration });
+            self.clip_mut(g).unwrap().transition_in = Some(Transition { id, kind, duration, look });
             out.push(id);
         }
         out
@@ -388,9 +653,23 @@ impl Project {
         };
         let mut changed = false;
         for p in placed {
-            let new = Transition { id: p.transition.id, kind, duration };
+            let new = Transition { id: p.transition.id, kind, duration, look: look_for(&p.transition, kind) };
             if p.transition != new {
                 self.clip_mut(p.incoming).unwrap().transition_in = Some(new);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Set the options of transitions `ids`. Returns true if anything changed.
+    pub fn set_transition_look(&mut self, ids: &[TransitionId], look: TransitionLook) -> bool {
+        let look = look.clamped();
+        let mut changed = false;
+        for p in self.transitions().into_iter().filter(|p| ids.contains(&p.transition.id) && p.transition.look != look)
+        {
+            if let Some(t) = self.clip_mut(p.incoming).and_then(|c| c.transition_in.as_mut()) {
+                t.look = look;
                 changed = true;
             }
         }
@@ -445,6 +724,57 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eases_run_from_0_to_1_and_never_back() {
+        for e in Ease::ALL {
+            assert_eq!((e.apply(0.0), e.apply(1.0), e.apply(-1.0), e.apply(2.0)), (0.0, 1.0, 0.0, 1.0), "{e:?}");
+            let steps: Vec<f32> = (0..=100).map(|i| e.apply(i as f32 / 100.0)).collect();
+            assert!(steps.windows(2).all(|w| w[1] >= w[0]), "{e:?}");
+        }
+        assert!(Ease::In.apply(0.5) < 0.2 && Ease::Out.apply(0.5) > 0.8);
+        assert!((Ease::InOut.apply(0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_kind_has_its_own_name_and_one_menu() {
+        for (i, k) in TransitionKind::ALL.into_iter().enumerate() {
+            assert_eq!(TransitionKind::from_id(k.id()), Some(k));
+            assert_eq!(k.id(), format!("{k:?}"), "the name old files use");
+            assert!(TransitionKind::ALL[..i].iter().all(|o| o.id() != k.id() && o.label() != k.label()));
+        }
+        let listed: usize = TransitionGroup::ALL.into_iter().map(|g| g.kinds().count()).sum();
+        assert_eq!(listed, TransitionKind::ALL.len());
+    }
+
+    #[test]
+    fn a_kind_from_a_later_version_is_kept() {
+        let t = Transition { id: 5, kind: TransitionKind::WipeUp, duration: secs(1.0), look: Default::default() };
+        let text = ron::to_string(&t).unwrap();
+        assert!(text.contains("kind:WipeUp") && !text.contains("look"), "{text}");
+        assert_eq!(ron::from_str::<Transition>(&text).unwrap(), t);
+        let later: Transition = ron::from_str(&text.replace("WipeUp", "Teleport")).unwrap();
+        assert_eq!(later.kind, TransitionKind::Unknown("Teleport"));
+        assert_eq!(later.kind.label(), "Unavailable transition");
+        assert_eq!(ron::to_string(&later).unwrap(), text.replace("WipeUp", "Teleport"));
+    }
+
+    #[test]
+    fn options_stay_with_their_kind() {
+        let (mut p, v, _) = cut_project();
+        let ids = p.add_transition(v[1], TransitionKind::WipeLeft, secs(1.0), false);
+        let look = TransitionLook { softness: Some(200), ease: Some(Ease::Out), color: None };
+        assert!(p.set_transition_look(&ids, look));
+        let of = |p: &Project| p.clip(v[1]).unwrap().1.transition_in.unwrap();
+        assert_eq!(of(&p).look.softness, Some(100), "clamped");
+        p.set_transition(&ids, TransitionKind::WipeUp, secs(1.0));
+        assert_eq!(of(&p).ease(), Ease::Out, "another direction keeps them");
+        p.set_transition(&ids, TransitionKind::Flash, secs(1.0));
+        assert!(of(&p).look.is_default());
+        assert_eq!(of(&p).color(), [255; 3]);
+        assert!(!p.set_transition_look(&ids, TransitionLook::default()), "unchanged");
+    }
+
     use crate::project::{Source, SourceAudio, SourceVideo, Speed};
     use crate::{Edge, StreamRef};
 

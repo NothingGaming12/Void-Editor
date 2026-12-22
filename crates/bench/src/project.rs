@@ -1316,7 +1316,8 @@ pub fn crop(file: &Path, out: &Path) -> Result<()> {
 /// for a minute, a transition on every cut, 0.5–1.5 s long, with sped-up and
 /// slowed shots among them: two decodes for a third of the time) and
 /// `trans-all.void` (trans-few with crops, zoom blocks, blur blocks and
-/// captions). `trans-cuts.void` is trans-many without the transitions, the
+/// captions). `trans-new.void` has every transition added in 1.1 (1 s each, on
+/// 3 s shots) and a soft wipe. `trans-cuts.void` is trans-many without the transitions, the
 /// baseline to compare against. For `void-editor trans-many.void
 /// --bench-play 25`, `--bench-scrub` and `export-project`.
 pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
@@ -1350,7 +1351,8 @@ pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
     };
     let add = |p: &mut Project, lengths: &[f64]| {
         for (i, id) in v1(p).into_iter().enumerate().skip(1) {
-            let kind = TransitionKind::ALL[(i - 1) % TransitionKind::ALL.len()];
+            // The first six, so these projects stay comparable between versions.
+            let kind = TransitionKind::ALL[(i - 1) % 6];
             p.add_transition(id, kind, secs(lengths[(i - 1) % lengths.len()]), true);
         }
     };
@@ -1377,6 +1379,16 @@ pub fn transitions(files: &[std::path::PathBuf], out: &Path) -> Result<()> {
     let mut few = shots(6.0, 6);
     add(&mut few, &[1.0, 1.0, 0.75, 0.75, 0.5]);
     write(few.clone(), "trans-few")?;
+
+    let new: Vec<TransitionKind> = TransitionKind::ALL.into_iter().skip(6).collect();
+    let mut each = shots(3.0, new.len() + 2);
+    let ids = v1(&each);
+    for (id, kind) in ids[1..].iter().zip(&new) {
+        each.add_transition(*id, *kind, secs(1.0), true);
+    }
+    let soft = each.add_transition(ids[new.len() + 1], TransitionKind::WipeRight, secs(1.0), true);
+    each.set_transition_look(&soft, void_core::TransitionLook { softness: Some(40), ..Default::default() });
+    write(each, "trans-new")?;
 
     let mut many = shots(3.0, 20);
     let ids = v1(&many);

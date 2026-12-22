@@ -23,8 +23,8 @@
 
 use crate::video::read_texture;
 use crate::{
-    BlurPass, BlurRenderer, FULL_FRAME, FxRenderer, LayerFill, Mix, OUTPUT_FORMAT, ShakeRenderer, ShapeRenderer,
-    VideoRenderer, YuvImage,
+    BlurPass, BlurRenderer, FULL_FRAME, FxRenderer, LayerFill, Mix, OUTPUT_FORMAT, PairFx, PairRenderer, ShakeRenderer,
+    ShapeRenderer, VideoRenderer, YuvImage,
 };
 use std::collections::HashMap;
 
@@ -109,6 +109,8 @@ pub struct Compositor {
     pair: Option<PairBlend>,
     /// The effect stacks (created on the first clip with effects).
     fx: Option<FxRenderer>,
+    /// Transitions that need both pictures at once (created on the first).
+    pair_fx: Option<PairRenderer>,
 }
 
 struct PairBlend {
@@ -369,6 +371,11 @@ impl Compositor {
                 (Some((a, _)), Some((b, _))) => a == b,
                 _ => false,
             });
+            if let Some(fx) = layer.mix.and_then(|(_, m)| m.pair) {
+                self.draw_pair(device, queue, &layers[i..=i + partner.is_some() as usize], &view, &fx, &output, window);
+                i += 1 + partner.is_some() as usize;
+                continue;
+            }
             let Some(partner) = partner else {
                 // An ordinary layer, or one side of a transition on its own
                 // (the other has no picture): weighted straight over the output.
@@ -414,6 +421,59 @@ impl Compositor {
             self.pair.as_ref().expect("pair exists").blit(device, queue, &view);
             i += 2;
         }
+    }
+
+    /// Draw the one or two `sides` of a transition that combines whole
+    /// pictures ([`PairRenderer`]) over `target`, a view of `output`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pair(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sides: &[Layer],
+        target: &wgpu::TextureView,
+        fx: &PairFx,
+        output: &wgpu::Texture,
+        window: [f32; 4],
+    ) {
+        let out = [output.width(), output.height()];
+        let size = crate::pair::side_size(out, window, device.limits().max_texture_dimension_2d);
+        let targets = self.pair_fx.get_or_insert_with(|| PairRenderer::new(device)).side_targets(device, size);
+        for t in &targets {
+            clear_transparent(device, queue, t);
+        }
+        // Every side is drawn as the whole canvas, whatever part is shown.
+        let whole = |r: [f32; 4]| {
+            let size = [r[2] / window[2], r[3] / window[3]];
+            [r[0] - window[0] * size[0], r[1] - window[1] * size[1], size[0], size[1]]
+        };
+        for side in sides {
+            let Some(at) = side.mix.and_then(|(_, m)| m.pair).map(|p| p.incoming as usize) else { continue };
+            let fill = side.fill.map(|f| crate::LayerFill { rect: whole(f.rect), ..f });
+            let layer = Layer {
+                rect: whole(side.rect),
+                opacity: side.opacity,
+                fill,
+                glow: side.glow,
+                effects: side.effects,
+                ..side.plain()
+            };
+            self.fill_layer(device, queue, &layer, &targets[at], size, FULL_FRAME, None);
+            self.draw_layer(device, queue, &layer, &targets[at], false, None, size, FULL_FRAME);
+        }
+        let pair = self.pair_fx.as_ref().expect("made above");
+        let sigma = fx.sigma();
+        if sigma <= 0.0 {
+            return pair.draw(device, queue, target, fx, window);
+        }
+        let blend = self.fx.get_or_insert_with(|| FxRenderer::new(device));
+        let mixed = blend.layer_target(device, out);
+        clear_transparent(device, queue, &mixed);
+        pair.draw(device, queue, &mixed, fx, window);
+        let mut chain = void_core::EffectChain::default();
+        chain.push(void_core::EffectOp::Blur { sigma, keep_edges: false });
+        blend.run(device, queue, &chain, window);
+        blend.draw(device, queue, target, 1.0, None);
     }
 
     /// Draw one layer (its picture with any effects, then its glow) over
@@ -572,6 +632,8 @@ impl Compositor {
         if self.pair.as_ref().is_none_or(|p| p.scratch.size() != size) {
             self.pair = Some(PairBlend::new(device, size.width, size.height));
         }
+        self.pair_fx.get_or_insert_with(|| PairRenderer::new(device));
+        self.fx.get_or_insert_with(|| FxRenderer::new(device));
     }
 
     /// Drop renderers of layers that are gone (tracks removed); keep a few spare.

@@ -18,6 +18,8 @@ pub struct Shot {
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
     /// `properties` (the first clip selected: the properties card), `properties-<y>` (the same,
     /// scrolled down by `y` points) and `properties-<y>-<cx>-<cy>` (then a click at that point),
+    /// `transition-<n>` (the `n`th transition selected, from 0, the playhead on it),
+    /// `transition-<n>-<cx>-<cy>` (then a click there), `transition-menu` (a right-click on the first),
     /// `theme-editor` (a copy of the chosen theme), `theme-import`, `theme-notice`,
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
@@ -355,6 +357,15 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     {
         egui::DragAndDrop::set_payload(ctx, src);
     }
+    if frame == 2
+        && let Some(n) = ui.strip_prefix("transition-")
+    {
+        let n = n.split('-').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        if let Some(t) = app.project.transitions().get(n).copied() {
+            app.player.seek(t.cut);
+            app.selection = [t.transition.id].into();
+        }
+    }
     let scrolled = properties_target(&ui).is_some();
     if (frame == SETTLE_FRAMES / 2 && ui == "properties") || (frame == 2 && scrolled) {
         // The first clip selected: the properties card with real rows.
@@ -420,7 +431,11 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
         "tl-marker" => timeline_point(app, None, 58.0)
             .zip(rects.timeline)
             .map(|(p, r)| (egui::pos2(p.x + 1.0, r.top() + 20.0), egui::PointerButton::Middle)),
-        ui => match properties_target(ui).as_deref() {
+        "transition-menu" => app.project.transitions().first().and_then(|t| {
+            let p = timeline_point(app, Some(0), t.cut.as_seconds())?;
+            Some((p + egui::vec2(3.0, 12.0), egui::PointerButton::Secondary))
+        }),
+        ui => match properties_target(ui.replace("transition-", "properties-").as_str()).as_deref() {
             Some([_, x, y]) => Some((egui::pos2(*x, *y), egui::PointerButton::Primary)),
             _ => None,
         },

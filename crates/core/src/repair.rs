@@ -220,6 +220,7 @@ impl Project {
             for c in &mut t.clips {
                 c.id = claim(c.id);
                 if let Some(tr) = &mut c.transition_in {
+                    tr.look = tr.look.clamped();
                     tr.id = claim(tr.id);
                 }
             }

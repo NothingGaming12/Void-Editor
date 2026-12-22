@@ -1,6 +1,6 @@
 # The 1.1 creative batch (effects-batch)
 
-More video effects (stage A). No keyframes anywhere: every value holds for a whole clip.
+More video effects (stage A) and transitions (stage B). No keyframes anywhere: every value holds for a whole clip.
 
 **File format v21** (a v20 build would drop the effects on save, so it refuses v21); v2-v20 parse with the current structs, every new field is absent or at a default that writes nothing. Fixture `crates/core/tests/fixtures/v20.void` was written by the real v20 build (main at c4aae97, `void-bench shapes` shapes-many-60, paths rewritten to `/clips/`); `version_20_file_migrates` checks that saving it again changes only the version line.
 
@@ -22,3 +22,15 @@ New kinds are stored by **stable text id**, so a later build can add more withou
 - **UI:** `app::effects_props`; `Action::CopyEffects` / `PasteEffects` (unbound). `--screenshot-ui properties-<y>[-<cx>-<cy>]` scrolls the properties panel and clicks.
 - **Bench:** `void-bench fx <clip> --out DIR` writes one project per effect plus `fx-all.void` and `fx-stack.void` (two layers). `void-bench frames <file.void...> [--count N] [--at S,S] [--size WxH] [--dump DIR]` hashes raw composited frames (no encoder), for comparing builds, and writes PNGs. `cargo test --release -p void-render --test fx -- --ignored --nocapture` prints the GPU cost per effect.
 - **Not done / limits:** effects on text and shapes, a blur "fill" mode (Fit with blurred background covers it), masks for an effect, presets of whole stacks.
+
+## Stage B: transitions
+
+- **Model** (`void_core::transition`): 16 new `TransitionKind`s, grouped by `TransitionGroup` for the menus. The kinds are still stored by name (`WipeLeft`), now through `open_enum.rs`: a name this build doesn't know becomes `Unknown(name)`, keeps the clips and the transition, plays as a cut in the middle and is written back unchanged. Unknown names are interned (leaked once each, at most 64 bytes) so the enum stays `Copy`.
+- **Options** are `Transition::look: TransitionLook { ease, color, softness }`, each `None` = the kind's default and then absent from the file. Changing the type keeps the options only between directions of one type.
+- **Ease:** cubic. Pushes, slides, zooms and the spin default to ease in and out, blends to even; flash, glitch and RGB split have their own timing and no choice. The audio crossfade ignores the pace (equal power, as before).
+- **Rendering:** `transition_mix_of` gives a side either a weight (`Mix`: dissolve, dip to black, wipes; the old path, untouched) or `Mix::pair` (`PairFx`). For those `Compositor::draw_pair` draws each side as the **whole canvas** into its own texture (at the output's density, rounded up to a power of two under a zoom, at most 4096 px), then `pair.wgsl` combines them in one pass in canvas positions, so a zoom block or a cropped export shows a part of the same transition. The blur dissolve then runs one Gaussian over the mix (`FxRenderer`), at most 3.5 % of the canvas height at the middle.
+- **Past the edge** of the canvas (zoom, spin, glitch) a picture is mirrored where it reaches the edge opaquely and clear elsewhere, so a full clip never shows a gap and a small overlay never shows a repeat. The spin enlarges by `|cos a| + max(w/h, h/w) |sin a|`.
+- **Glitch** is seeded by the number of 1/15 s steps since the transition began: the same on every run, in the preview and in export. Motion streaks take 16 samples with a per-pixel offset from an integer hash.
+- **Pipelines** are built ahead of playback by `prepare_pairs`, as for the older transitions.
+- **UI:** `transition_ui::{kind_list, kind_menu, look_rows}`. No animated thumbnails (each would need two live pictures); a list grouped by type instead. `--screenshot-ui transition[-<n>]` selects the n-th transition.
+- **Bench:** `void-bench transitions` also writes `trans-new.void` (every new kind and a soft wipe, 1 s each). The older projects it writes use the first six kinds only, so they stay comparable.

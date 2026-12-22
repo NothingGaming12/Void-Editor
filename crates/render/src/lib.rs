@@ -10,6 +10,7 @@ mod compositor;
 mod fx;
 mod headless;
 mod nv12;
+mod pair;
 mod shake;
 mod shapes;
 mod video;
@@ -22,11 +23,14 @@ pub use fx::FxRenderer;
 pub use headless::windows_backends;
 pub use headless::{displayed_rgb, headless_device};
 pub use nv12::Nv12Converter;
+use pair::PairRenderer;
+pub use pair::{PairFx, PairKind};
 pub use shake::ShakeRenderer;
 pub use shapes::ShapeRenderer;
 pub use video::{
     FULL_FRAME, Grade, Mix, VideoRenderer, WIPE_FEATHER_PX, YuvImage, crop_bounds, fill_rect, fit_rect, layer_fill,
-    layer_rect, native_layer_rect, native_rect, placed_rect, source_rect, transition_mix, vignette_factor, zoom_window,
+    layer_rect, native_layer_rect, native_rect, placed_rect, source_rect, transition_mix, transition_mix_of,
+    vignette_factor, zoom_window,
 };
 pub use void_core::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
 

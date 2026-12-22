@@ -16,6 +16,7 @@ pub mod fx;
 pub mod grade;
 pub mod lut;
 pub mod markers;
+mod open_enum;
 pub mod project;
 pub mod ramp;
 pub mod repair;
@@ -63,8 +64,8 @@ pub use text::{
 };
 pub use time::{Rational, STANDARD_FRAME_RATES, Time};
 pub use transition::{
-    ActiveTransition, DEFAULT_TRANSITION_SECONDS, MAX_TRANSITION_SECONDS, PlacedTransition, Transition, TransitionId,
-    TransitionKind,
+    ActiveTransition, DEFAULT_TRANSITION_SECONDS, Ease, MAX_TRANSITION_SECONDS, PlacedTransition, Transition,
+    TransitionGroup, TransitionId, TransitionKind, TransitionLook,
 };
 pub use zoom::{
     DEFAULT_ZOOM_AMOUNT, DEFAULT_ZOOM_EASE_SECONDS, DEFAULT_ZOOM_SECONDS, MAX_ZOOM_AMOUNT, MIN_ZOOM_AMOUNT, ZoomBlock,
