@@ -238,8 +238,9 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.run(crate::keymap::Action::RemoveSilence, ctx);
             }
             "sounds" => app.show_sounds_for_screenshot(),
-            "caption-style" => {
-                // One word-timed caption, selected, in the Karaoke style.
+            "caption-style" | "caption-words" => {
+                // One word-timed caption, selected, in the Karaoke style (its
+                // words shown as spoken, the panel at the word options).
                 use void_core::{BuiltinCaptionStyle, CaptionItem, CaptionStyle, CaptionWord, Time, Transform};
                 let t = Time::from_seconds;
                 let w = |from, to, a: f64, b: f64| CaptionWord { from, to, start: t(a), end: t(b) };
@@ -249,8 +250,9 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                     text: "Hello big world".into(),
                     words: vec![w(0, 5, 0.0, 0.8), w(6, 9, 0.9, 1.6), w(10, 15, 1.7, 2.6)],
                 }];
-                let style =
+                let mut style =
                     CaptionStyle::builtin(BuiltinCaptionStyle::Karaoke, [app.project.width, app.project.height]);
+                style.style.word_reveal = ui == "caption-words";
                 let mut ids = vec![];
                 app.edit("Add captions", |p| {
                     let text = style.style_for(p.height);
@@ -262,6 +264,9 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 });
                 app.selection = ids.into_iter().collect();
                 app.player.seek(t(2.2));
+                if ui == "caption-words" {
+                    scroll_to(ctx, "text-highlight");
+                }
             }
             "speed-ramp" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));
@@ -301,20 +306,26 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                     app.player.seek(t(2.6));
                 }
             }
-            "text-props" => {
-                // A text clip with outline, shadow and box on, selected.
+            "text-props" | "text-animation" => {
+                // A text clip with outline, shadow and box on, selected; or one
+                // with every kind of animation row.
                 let t = void_core::Time::from_seconds;
                 let mut id = None;
                 app.edit("Add text", |p| {
                     let mut c = void_core::TextClip::new("Subscribe");
                     c.style.shadow_distance = 6.0;
                     c.style.box_color[3] = 190;
+                    if ui == "text-animation" {
+                        c.anim_in = void_core::TextAnim::new(void_core::AnimKind::SlideUp);
+                        c.anim_out = void_core::TextAnim::new(void_core::AnimKind::Typewriter);
+                        c.emphasis = void_core::TextLoop::new(void_core::LoopKind::Pulse);
+                    }
                     id = Some(p.add_text(c, t(0.0), t(4.0), 1));
                     true
                 });
                 app.selection = id.into_iter().collect();
                 app.player.seek(t(1.0));
-                scroll_to(ctx, "text-effects");
+                scroll_to(ctx, if ui == "text-props" { "text-effects" } else { "text-animation" });
             }
             "freeze" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));

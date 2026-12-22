@@ -11,7 +11,7 @@
 
 use crate::captions::CaptionSetId;
 use crate::project::{ClipId, Project, Transform};
-use crate::text::{AnimKind, Highlight, Rgba, TextAnim, TextClip, TextStyle};
+use crate::text::{AnimKind, Highlight, Rgba, TextAnim, TextClip, TextLoop, TextStyle};
 use serde::{Deserialize, Serialize};
 
 /// The look that fills Karaoke words and (by default) the highlighted word.
@@ -66,6 +66,8 @@ pub struct CaptionStyle {
     pub scale: f32,
     pub anim_in: TextAnim,
     pub anim_out: TextAnim,
+    #[serde(skip_serializing_if = "TextLoop::is_none")]
+    pub emphasis: TextLoop,
 }
 
 impl Default for CaptionStyle {
@@ -77,7 +79,7 @@ impl Default for CaptionStyle {
 impl CaptionStyle {
     /// Whether the style needs word timings to look right.
     pub fn needs_words(&self) -> bool {
-        self.style.highlight != Highlight::Off
+        self.style.highlight != Highlight::Off || self.style.word_reveal
     }
 
     /// One of the built-in styles, sized for a `canvas` (width, height).
@@ -109,6 +111,7 @@ impl CaptionStyle {
             scale: 1.0,
             anim_in: TextAnim::NONE,
             anim_out: TextAnim::NONE,
+            emphasis: TextLoop::NONE,
         };
         match which {
             Builtin::Default => {}
@@ -143,12 +146,12 @@ impl CaptionStyle {
                     ..base
                 };
                 s.y = if vertical { 0.05 } else { 0.0 };
-                s.anim_in = TextAnim { kind: AnimKind::Pop, seconds: 0.18 };
+                s.anim_in = TextAnim { kind: AnimKind::Pop, seconds: 0.18, ..TextAnim::NONE };
             }
             Builtin::Karaoke => {
                 s.style =
                     TextStyle { size: size(0.06, 0.046), highlight: Highlight::Fill, highlight_color: ACCENT, ..base };
-                s.anim_in = TextAnim { kind: AnimKind::Fade, seconds: 0.15 };
+                s.anim_in = TextAnim { kind: AnimKind::Fade, seconds: 0.15, ..TextAnim::NONE };
             }
             Builtin::Minimal => {
                 s.style = TextStyle {
@@ -160,8 +163,8 @@ impl CaptionStyle {
                     shadow_color: [0, 0, 0, 200],
                     ..base
                 };
-                s.anim_in = TextAnim { kind: AnimKind::Fade, seconds: 0.2 };
-                s.anim_out = TextAnim { kind: AnimKind::Fade, seconds: 0.2 };
+                s.anim_in = TextAnim { kind: AnimKind::Fade, seconds: 0.2, ..TextAnim::NONE };
+                s.anim_out = TextAnim { kind: AnimKind::Fade, seconds: 0.2, ..TextAnim::NONE };
             }
         }
         s
@@ -182,6 +185,7 @@ impl CaptionStyle {
             scale: transform.scale,
             anim_in: text.anim_in,
             anim_out: text.anim_out,
+            emphasis: text.emphasis,
         }
     }
 
@@ -219,17 +223,17 @@ impl Project {
     /// words and word timings. Returns whether anything changed.
     pub fn apply_caption_style(&mut self, set: CaptionSetId, style: &CaptionStyle) -> bool {
         let text_style = style.style_for(self.height).clamped();
-        let (ain, aout) = (style.anim_in.clamped(), style.anim_out.clamped());
+        let anims = (style.anim_in.clamped(), style.anim_out.clamped(), style.emphasis.clamped());
         let ids: Vec<ClipId> = self.caption_set_clips(set);
         let mut changed = false;
         for id in ids {
             let Some(c) = self.clip_mut(id) else { continue };
             let transform = style.transform(c.transform);
             let Some(t) = c.text.as_mut() else { continue };
-            changed |= t.style != text_style || t.anim_in != ain || t.anim_out != aout || c.transform != transform;
+            let same = t.style == text_style && (t.anim_in, t.anim_out, t.emphasis) == anims;
+            changed |= !same || c.transform != transform;
             t.style = text_style.clone();
-            t.anim_in = ain;
-            t.anim_out = aout;
+            (t.anim_in, t.anim_out, t.emphasis) = anims;
             c.transform = transform;
         }
         changed

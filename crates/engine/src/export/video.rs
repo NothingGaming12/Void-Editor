@@ -271,7 +271,7 @@ fn composite_frame(
                 void_render::layer_fill(clip.blur_fill.as_ref(), [vf.width, vf.height], canvas, window, &clip.crop)
             },
             grade: if native.is_some() { None } else { crate::grade_of(&project.luts, clip) },
-            effects: if native.is_some() { None } else { clip.effect_chain(t, project.frame_rate) },
+            effects: if native.is_some() { clip.text_effects(t) } else { clip.effect_chain(t, project.frame_rate) },
         })
         .collect();
     // The blur lane: every block under this frame, in lane order,

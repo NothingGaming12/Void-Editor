@@ -324,8 +324,8 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
         let mut t = TextClip::new(format!("Animated text number {i}"));
         t.style.size = 90.0;
         t.style.bold = true;
-        t.anim_in = TextAnim { kind: kinds[i % kinds.len()], seconds: 0.4 };
-        t.anim_out = TextAnim { kind: kinds[(i + 3) % kinds.len()], seconds: 0.4 };
+        t.anim_in = TextAnim { kind: kinds[i % kinds.len()], seconds: 0.4, ..TextAnim::NONE };
+        t.anim_out = TextAnim { kind: kinds[(i + 3) % kinds.len()], seconds: 0.4, ..TextAnim::NONE };
         let id = p.add_text(t, secs(i as f64 * 1.5), secs(1.5), 1);
         p.set_transform(id, void_core::Transform { x: 0.0, y: 0.25, scale: 1.0, opacity: 1.0 });
     }
@@ -378,7 +378,38 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
         }
         write(p, name)?;
     }
-    Ok(())
+
+    // The 1.1 text effects: `text-fx.void` has a title every 1.5 s going
+    // through the new In / Out presets and the emphases, `text-fx-tall.void`
+    // the same at 1080x1920, `caption-words.void` boxed karaoke captions whose
+    // words appear as spoken.
+    use void_core::{LoopKind, TextLoop};
+    let new = [AnimKind::Bounce, AnimKind::Scale, AnimKind::Words, AnimKind::Glitch, AnimKind::Typewriter];
+    for (name, w, h) in [("text-fx", 1920, 1080), ("text-fx-tall", 1080, 1920)] {
+        let mut p = Project::new(void_core::Rational::new(60, 1), w, h);
+        base(&mut p);
+        for i in 0..((length / 1.5) as usize - 1) {
+            let mut t = TextClip::new(format!("Look at this title {i}"));
+            t.style.size = 110.0;
+            t.style.bold = true;
+            t.style.box_color[3] = if i % 2 == 1 { 190 } else { 0 };
+            t.anim_in = TextAnim::new(new[i % new.len()]);
+            t.anim_out = TextAnim::new(new[(i + 1) % new.len()]);
+            t.emphasis = TextLoop::new(LoopKind::ALL[i % LoopKind::ALL.len()]);
+            p.add_text(t, secs(i as f64 * 1.5), secs(1.5), 1);
+        }
+        write(p, name)?;
+    }
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
+    base(&mut p);
+    let mut style = CaptionStyle::builtin(BuiltinCaptionStyle::Karaoke, [1920, 1080]);
+    style.style.word_reveal = true;
+    style.style.box_color = [0, 0, 0, 190];
+    let place = style.transform(void_core::Transform::IDENTITY);
+    if let Some((set, _)) = p.add_caption_set(&captions(58, 1.0, 4), &style.style_for(1080), place) {
+        p.apply_caption_style(set, &style);
+    }
+    write(p, "caption-words")
 }
 
 /// Speed benches: `speed-<pct>.void` with one 20 s clip of `file` (from its
@@ -1194,7 +1225,7 @@ pub fn shapes(file: &Path, out: &Path) -> Result<()> {
             f(&mut s);
             s
         };
-        let anim = |kind, seconds| TextAnim { kind, seconds };
+        let anim = |kind, seconds| TextAnim { kind, seconds, ..TextAnim::NONE };
         let set = [
             mk(ShapeKind::Highlight, [0.2, 0.2], [0.8, 0.75], &|s| s.style.dim = 0.6),
             mk(ShapeKind::Rectangle, [0.05, 0.05], [0.3, 0.25], &|s| {

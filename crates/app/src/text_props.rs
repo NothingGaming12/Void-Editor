@@ -5,7 +5,9 @@
 
 use crate::app::EditorApp;
 use egui::{RichText, TextEdit};
-use void_core::{AnimKind, Clip, Edge, Highlight, Project, Rgba, TextAlign, TextAnim, TextClip, Time};
+use void_core::{
+    AnimKind, Clip, Edge, Highlight, LoopKind, Project, Rgba, TextAlign, TextAnim, TextClip, TextLoop, Time,
+};
 
 /// Undo label of every text edit (they merge into one step per gesture).
 const LABEL: &str = "Edit text";
@@ -39,6 +41,88 @@ pub(crate) fn row<R>(ui: &mut egui::Ui, label: &str, hint: egui::Color32, add: i
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
     })
     .inner
+}
+
+/// The Distance row of a slide (nothing for other animations). `end` names
+/// the row's end of the clip ("In", "Out").
+pub(crate) fn distance_row(ui: &mut egui::Ui, theme: &crate::theme::Theme, end: &str, a: &mut TextAnim) -> Change {
+    if !a.kind.is_slide() {
+        return Change::None;
+    }
+    let [near, far] = TextAnim::DISTANCE;
+    let range = [near, far, TextAnim::DEFAULT_DISTANCE];
+    let tip = "How far the slide travels, in percent of the frame";
+    live(crate::effects_props::slider_row(
+        ui,
+        &theme.roles,
+        &format!("{end} distance"),
+        tip,
+        &mut a.distance,
+        range,
+        100.0,
+        " %",
+    ))
+}
+
+/// The outcome of a [`crate::effects_props::slider_row`] as a [`Change`].
+fn live(hit: Option<bool>) -> Change {
+    match hit {
+        None => Change::None,
+        Some(false) => Change::Live,
+        Some(true) => Change::Done,
+    }
+}
+
+/// The Speed row of an animation that shows `count` letters or words one by
+/// one: another way to set its length.
+fn speed_row(ui: &mut egui::Ui, theme: &crate::theme::Theme, end: &str, count: usize, a: &mut TextAnim) -> Change {
+    let unit = match a.kind {
+        AnimKind::Typewriter => " letters/s",
+        AnimKind::Words => " words/s",
+        _ => return Change::None,
+    };
+    let mut change = Change::None;
+    let count = count.max(1) as f32;
+    row(ui, &format!("{end} speed"), theme.roles.text_hint, |ui| {
+        let mut speed = count / a.seconds;
+        let range = count / TextAnim::MAX_SECONDS..=count / 0.05;
+        let field = egui::DragValue::new(&mut speed).range(range).speed(0.1).max_decimals(1).suffix(unit);
+        let resp = crate::widgets::field(ui, field);
+        if resp.changed() {
+            a.seconds = (count / speed).clamp(0.05, TextAnim::MAX_SECONDS);
+            change = Change::Live;
+        }
+        resp.on_hover_text("Sets the length from the speed (a longer text at this length runs faster)");
+    });
+    change
+}
+
+/// The Emphasis rows: a movement that repeats while the text is shown.
+fn emphasis_rows(ui: &mut egui::Ui, theme: &crate::theme::Theme, e: &mut TextLoop) -> Change {
+    let mut change = Change::None;
+    row(ui, "Emphasis", theme.roles.text_hint, |ui| {
+        crate::widgets::combo("text-emphasis").width(110.0).selected_text(e.kind.label()).show_ui(ui, |ui| {
+            for k in LoopKind::ALL {
+                if ui.selectable_label(e.kind == k, k.label()).clicked() && e.kind != k {
+                    *e = TextLoop { amount: e.amount, ..TextLoop::new(k) };
+                    change = Change::Done;
+                }
+            }
+        });
+    });
+    if e.is_none() || matches!(e.kind, LoopKind::Unknown(_)) {
+        return change;
+    }
+    let r = &theme.roles;
+    let strength = [0.0, 1.0, TextLoop::DEFAULT_AMOUNT];
+    let tip = "How strong the movement is";
+    change.merge(live(crate::effects_props::slider_row(ui, r, "Strength", tip, &mut e.amount, strength, 100.0, " %")));
+    // The slider covers the useful range; faster values can be in a project.
+    let [slow, fast] = [TextLoop::HZ[0], e.hz.max(15.0)];
+    let speed = [slow, fast, e.kind.default_hz()];
+    let tip = "Repeats per second";
+    change.merge(live(crate::effects_props::slider_row(ui, r, "Speed", tip, &mut e.hz, speed, 1.0, " /s")));
+    change
 }
 
 /// A colour button for a straight RGBA colour (the alpha is part of the
@@ -247,10 +331,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
         });
     }
 
-    crate::widgets::section(ui, &theme, "Animation").on_hover_text(
-        "How the text arrives and leaves. Slides, pops and fades reuse one picture; typewriter and blur draw a few",
-    );
+    crate::screenshot::scroll_here(ui, "text-animation");
+    crate::widgets::section(ui, &theme, "Animation")
+        .on_hover_text("How the text arrives (In) and leaves (Out), and a movement that repeats in between (Emphasis)");
     let mut previewed = None;
+    let counts = [tc.text.chars().count(), tc.text.split_whitespace().count()];
     for (label, intro) in [("In", true), ("Out", false)] {
         let a = if intro { &mut tc.anim_in } else { &mut tc.anim_out };
         row(ui, label, hint, |ui| {
@@ -277,14 +362,26 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 }
             });
             if kind != a.kind {
-                a.kind = kind;
+                a.set_kind(kind);
                 change.merge(Change::Done);
                 previewed = (kind != AnimKind::None).then_some(intro);
+            }
+        });
+        change.merge(distance_row(ui, &theme, label, a));
+        change.merge(speed_row(ui, &theme, label, counts[(a.kind == AnimKind::Words) as usize], a));
+    }
+    change.merge(emphasis_rows(ui, &theme, &mut tc.emphasis));
+    if !tc.anim_in.is_none() || !tc.anim_out.is_none() || !tc.emphasis.is_none() {
+        row(ui, "", hint, |ui| {
+            if ui.small_button("Reset animation").on_hover_text("No In, Out or Emphasis").clicked() {
+                (tc.anim_in, tc.anim_out, tc.emphasis) = (TextAnim::NONE, TextAnim::NONE, TextLoop::NONE);
+                change.merge(Change::Done);
             }
         });
     }
     let mut regenerate = false;
     if let Some(set) = set {
+        crate::screenshot::scroll_here(ui, "text-highlight");
         crate::widgets::section(ui, &theme, "Word highlight");
         if tc.has_word_timing() {
             row(ui, "Highlight", hint, |ui| {
@@ -301,6 +398,13 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
             });
             row(ui, "Colour", hint, |ui| change.merge(color_button(ui, "highlight", &mut tc.style.highlight_color)));
             crate::widgets::hint(ui, &theme, "Word: the spoken word. Fill: every word spoken so far.");
+            let tip = "Each word appears when it is spoken (works with the highlight and a box)";
+            if crate::widgets::checkbox(ui, &mut tc.style.word_reveal, "Show words as spoken")
+                .on_hover_text(tip)
+                .changed()
+            {
+                change.merge(Change::Done);
+            }
         } else {
             ui.label(
                 RichText::new(
@@ -321,8 +425,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     if change != Change::None && tc != *original {
         let mut p = app.project.clone();
         let style_changed = tc.style != original.style;
-        let anims_changed = (tc.anim_in, tc.anim_out) != (original.anim_in, original.anim_out);
-        let (style, anims) = (tc.style.clone(), (tc.anim_in, tc.anim_out));
+        let anims = (tc.anim_in, tc.anim_out, tc.emphasis);
+        let anims_changed = anims != (original.anim_in, original.anim_out, original.emphasis);
+        let style = tc.style.clone();
         p.set_text(clip.id, tc);
         // A generated caption: the look is shared by the whole set (its
         // words never are), so one gesture restyles every caption.
@@ -330,7 +435,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
             p.set_caption_style(set, &style, None);
         }
         if let Some(set) = set.filter(|_| app.windows.captions.edit_all && anims_changed) {
-            p.set_caption_anims(set, anims.0, anims.1);
+            p.set_caption_anims(set, anims.0, anims.1, anims.2);
         }
         edited = Some(p);
     }

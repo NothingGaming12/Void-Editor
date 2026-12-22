@@ -543,6 +543,22 @@ fn effects_round_trip_and_repair() {
 }
 
 #[test]
+fn text_effects_round_trip() {
+    use void_core::{AnimKind, LoopKind, TextAnim, TextClip, TextLoop};
+    let mut p = Project::new(void_core::Rational::new(60, 1), 1080, 1920);
+    let mut t = TextClip::new("two words");
+    t.anim_in = TextAnim { kind: AnimKind::SlideUp, seconds: 0.4, distance: 0.5 };
+    t.anim_out = TextAnim::new(AnimKind::Unknown("FromTheFuture"));
+    t.emphasis = TextLoop { kind: LoopKind::Shake, amount: 0.8, hz: 12.0 };
+    t.style.word_reveal = true;
+    let id = p.add_text(t.clone(), secs(0.0), secs(2.0), 1);
+    let text = file::to_string(&ProjectFile::new(p.clone()));
+    let back = file::from_str(&text).unwrap().project;
+    assert_eq!((&back, back.clip(id).unwrap().1.text.as_ref()), (&p, Some(&t)));
+    assert_eq!(file::to_string(&ProjectFile::new(back)), text, "saved the same again, unknown name included");
+}
+
+#[test]
 fn version_10_file_migrates() {
     // Saved by the v10 build (main at 929fbbb, `void-bench effects` blur-stack:
     // 60 Gaussian / mosaic blocks in three sub-lanes with captions): everything
@@ -890,7 +906,7 @@ fn version_19_file_migrates() {
     let mut arrow = ShapeClip::new(ShapeKind::Arrow);
     arrow.style.both_ends = true;
     arrow.style.shadow = Some(ShapeShadow::default());
-    arrow.anim_in = TextAnim { kind: AnimKind::Wipe, seconds: 0.7 };
+    arrow.anim_in = TextAnim { kind: AnimKind::Wipe, seconds: 0.7, ..TextAnim::NONE };
     let a = p.add_shape(arrow, Time::from_seconds(2.0), Time::from_seconds(3.0), 1);
     p.add_shape(ShapeClip::new(ShapeKind::Highlight), Time::from_seconds(1.0), Time::from_seconds(2.0), 1);
     let back = file::from_str(&file::to_string(&ProjectFile { project: p.clone(), ..f.clone() })).unwrap().project;

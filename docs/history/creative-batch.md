@@ -1,6 +1,6 @@
 # The 1.1 creative batch (effects-batch)
 
-More video effects (stage A) and transitions (stage B). No keyframes anywhere: every value holds for a whole clip.
+More video effects (stage A), transitions (stage B) and text effects (stage C). No keyframes anywhere: every value holds for a whole clip.
 
 **File format v21** (a v20 build would drop the effects on save, so it refuses v21); v2-v20 parse with the current structs, every new field is absent or at a default that writes nothing. Fixture `crates/core/tests/fixtures/v20.void` was written by the real v20 build (main at c4aae97, `void-bench shapes` shapes-many-60, paths rewritten to `/clips/`); `version_20_file_migrates` checks that saving it again changes only the version line.
 
@@ -34,3 +34,14 @@ New kinds are stored by **stable text id**, so a later build can add more withou
 - **Pipelines** are built ahead of playback by `prepare_pairs`, as for the older transitions.
 - **UI:** `transition_ui::{kind_list, kind_menu, look_rows}`. No animated thumbnails (each would need two live pictures); a list grouped by type instead. `--screenshot-ui transition[-<n>]` selects the n-th transition.
 - **Bench:** `void-bench transitions` also writes `trans-new.void` (every new kind and a soft wipe, 1 s each). The older projects it writes use the first six kinds only, so they stay comparable.
+
+## Stage C: text effects
+
+- **Model** (`void_core::text`): `AnimKind` gained `Scale`, `Bounce`, `Glitch`, `Words` (and `Unknown(name)`, as for transitions); `TextAnim::distance` (slides, 0.15 of the frame by default); `TextClip::emphasis: TextLoop { kind: LoopKind, amount, hz }`; `TextStyle::word_reveal`. All are absent from the file at their defaults. Shapes offer Bounce and Scale, not Glitch or Words. Word timings were already stored (v14), so v21 adds nothing for captions.
+- **Clock:** In and Out run from the clip's ends as before. Emphasis and the glitch pattern run on *clip time* (`source_in` plus the time into the clip, like the word timings), so splitting a clip doesn't restart them.
+- **Curves:** Scale is a cubic ease-out; Bounce is `1 - e^(-5p) (1 - p) cos(3 pi p)` (peak 1.13); Pulse a raised cosine; the hop a parabola; Shake the shake lane's smooth noise; the glitch changes its pattern 15 times a second, seeded by the step.
+- **Which picture:** `Clip::text_at` still returns the text to rasterize plus a transform. Reveals (letters, words, the voice) combine by taking whichever stops earliest; Scale, Bounce and every emphasis reuse one picture. `TextClip::variants` lists the ones to draw ahead. The layout and the box are always those of the whole text.
+- **Word reveal** runs up to the start of the word after the last one started, so punctuation comes with its word. Without valid timings the whole line shows; the highlight is off too, as before.
+- **Glitch** is a pass over the text's layer (`EffectOp::Glitch`, `fs_glitch`), from `Clip::text_effects`, which is `None` for any other text: those layers take the old path untouched. The flicker is opacity from `text_at`.
+- **Limits:** lengths stay at 5 s at most, so a slow typewriter on a long text is capped; the shake's sideways reach is a share of the width, so it is smaller on a vertical canvas; the preview may show a glitching text a frame before its first picture is rasterized, as for any text.
+- **Bench:** `void-bench text` also writes `text-fx.void`, `text-fx-tall.void` (1080x1920) and `caption-words.void`.

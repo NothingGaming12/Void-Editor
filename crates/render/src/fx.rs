@@ -61,9 +61,10 @@ enum Pass {
     Sharpen,
     Grain,
     Aberration,
+    Glitch,
 }
 
-const PASSES: [&str; 6] = ["fs_down", "fs_blur", "fs_blur_end", "fs_sharpen", "fs_grain", "fs_aberration"];
+const PASSES: [&str; 7] = ["fs_down", "fs_blur", "fs_blur_end", "fs_sharpen", "fs_grain", "fs_aberration", "fs_glitch"];
 
 pub struct FxRenderer {
     layout: wgpu::BindGroupLayout,
@@ -207,6 +208,11 @@ impl FxRenderer {
                 EffectOp::Aberration { shift, radial, angle } => {
                     let a = [shift, radial as u32 as f32, angle.cos(), angle.sin()];
                     self.pass(device, &mut enc, Pass::Aberration, at, at, to, a, window);
+                }
+                EffectOp::Glitch { amount, step } => {
+                    // (Exact as an `f32`; a longer clip repeats the pattern.)
+                    let a = [amount, (step & 0xff_ffff) as f32, 0.0, 0.0];
+                    self.pass(device, &mut enc, Pass::Glitch, at, at, to, a, window);
                 }
             }
             at = to;

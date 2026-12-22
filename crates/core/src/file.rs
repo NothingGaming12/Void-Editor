@@ -53,7 +53,9 @@
 //! `Clip::shape`); a v19 build would fail to read them, so it refuses v20.
 //! v21 = the creative batch: per-clip effect stacks (`Clip::effects`, text ids
 //! with named values, see [`crate::fx`]) and the extra vignette, glow and
-//! colour fields; a v20 build would drop them on save, so it refuses v21.
+//! colour fields, the later transition kinds and their options, and the later
+//! text animations, emphasis and word reveal; a v20 build would drop or fail
+//! to read them, so it refuses v21.
 
 use crate::project::{Project, SourceId};
 use crate::time::Time;
@@ -474,8 +476,8 @@ pub fn from_str_notes(s: &str) -> Result<(ProjectFile, Vec<String>), FileError> 
         // `ZoomBlock::motion` (absent = a fixed focus); v18 → v19 only added
         // `Clip::blur_fill` and two export prefs; v19 → v20 only added shape clips
         // (`StreamRef::Shape`, `Clip::shape`, absent by default); v20 → v21 only added
-        // `Clip::effects` and vignette, glow and colour fields whose defaults
-        // change nothing. All parse with the current structs.
+        // `Clip::effects` and vignette, glow, colour, transition and text fields
+        // whose defaults change nothing. All parse with the current structs.
         2..=VERSION => {
             let mut file: ProjectFile = ron::from_str(s).map_err(parse)?;
             file.version = VERSION;

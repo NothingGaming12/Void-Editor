@@ -8,7 +8,7 @@
 //! trims, splits (both halves stay in the set), fades, the properties panel.
 
 use crate::project::{ClipId, NO_SOURCE, Project, StreamRef, TrackId, TrackKind, Transform};
-use crate::text::{CaptionWord, TextAnim, TextClip, TextStyle};
+use crate::text::{CaptionWord, TextAnim, TextClip, TextLoop, TextStyle};
 use crate::time::Time;
 
 /// Identity of a caption set (`TextClip::caption_set`; never 0).
@@ -126,16 +126,22 @@ impl Project {
         !ids.is_empty()
     }
 
-    /// Give every clip of a set the same In and Out animation presets.
+    /// Give every clip of a set the same In and Out animation presets and emphasis.
     /// Returns whether anything changed.
-    pub fn set_caption_anims(&mut self, set: CaptionSetId, anim_in: TextAnim, anim_out: TextAnim) -> bool {
-        let (anim_in, anim_out) = (anim_in.clamped(), anim_out.clamped());
+    pub fn set_caption_anims(
+        &mut self,
+        set: CaptionSetId,
+        anim_in: TextAnim,
+        anim_out: TextAnim,
+        emphasis: TextLoop,
+    ) -> bool {
+        let new = (anim_in.clamped(), anim_out.clamped(), emphasis.clamped());
         let mut changed = false;
         for id in self.caption_set_clips(set) {
             if let Some(t) = self.clip_mut(id).and_then(|c| c.text.as_mut())
-                && (t.anim_in != anim_in || t.anim_out != anim_out)
+                && (t.anim_in, t.anim_out, t.emphasis) != new
             {
-                (t.anim_in, t.anim_out) = (anim_in, anim_out);
+                (t.anim_in, t.anim_out, t.emphasis) = new;
                 changed = true;
             }
         }

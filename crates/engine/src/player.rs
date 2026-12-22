@@ -278,7 +278,8 @@ pub struct Player {
     /// Any clip with an effect that changes every frame (film grain): the
     /// picture is redrawn at each new timeline frame, also over a still.
     has_moving_effects: bool,
-    /// Any clip with an effect stack or a later vignette / colour option.
+    /// Any clip with an effect stack, a later vignette / colour option, or a
+    /// text that glitches.
     has_effects: bool,
     /// Timeline frame those effects were last asked to redraw at.
     effects_frame: i64,
@@ -464,8 +465,10 @@ impl Player {
             .any(|c| !c.is_synthetic() && (c.fade_in > Time::ZERO || c.fade_out > Time::ZERO));
         self.has_moving_effects =
             project.tracks_of(TrackKind::Video).flat_map(|t| &t.clips).any(|c| c.has_moving_effects());
-        self.has_effects =
-            project.tracks_of(TrackKind::Video).flat_map(|t| &t.clips).any(|c| c.needs_effect_pipelines());
+        self.has_effects = project
+            .tracks_of(TrackKind::Video)
+            .flat_map(|t| &t.clips)
+            .any(|c| c.needs_effect_pipelines() || crate::text_of(c).is_some_and(void_core::TextClip::can_glitch));
         self.prefetch_text(pos);
         let lanes_changed = self.sync_lanes();
         for l in &self.lanes {
@@ -992,7 +995,7 @@ impl Player {
                         glow: None,
                         blur_fill: None,
                         grade: None,
-                        effects: None,
+                        effects: clip.text_effects(frame_time),
                         mix: None,
                     }]);
                 }

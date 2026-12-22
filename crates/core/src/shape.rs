@@ -249,7 +249,7 @@ impl Clip {
     /// about its centre, fade changes the opacity and wipe the draw progress.
     pub fn shape_at(&self, t: Time) -> Option<ShapeDraw> {
         let shape = self.shape.as_ref().filter(|_| self.is_shape())?;
-        let (tr, reveal, _) = self.fold_anims(shape.anim_in, shape.anim_out, t);
+        let crate::text::Folded { transform: tr, reveal, .. } = self.fold_anims(shape.anim_in, shape.anim_out, t);
         let c = [(shape.a[0] + shape.b[0]) / 2.0, (shape.a[1] + shape.b[1]) / 2.0];
         let place = |p: [f32; 2]| [c[0] + (p[0] - c[0]) * tr.scale + tr.x, c[1] + (p[1] - c[1]) * tr.scale + tr.y];
         let mut style = shape.style;
@@ -442,8 +442,8 @@ mod tests {
     #[test]
     fn wipe_draws_in_and_undraws_out() {
         let s = ShapeClip {
-            anim_in: TextAnim { kind: AnimKind::Wipe, seconds: 1.0 },
-            anim_out: TextAnim { kind: AnimKind::Wipe, seconds: 1.0 },
+            anim_in: TextAnim { kind: AnimKind::Wipe, seconds: 1.0, ..TextAnim::NONE },
+            anim_out: TextAnim { kind: AnimKind::Wipe, seconds: 1.0, ..TextAnim::NONE },
             ..ShapeClip::new(ShapeKind::Arrow)
         };
         let (p, id) = project(s);
@@ -458,8 +458,8 @@ mod tests {
     #[test]
     fn presets_share_a_short_clip() {
         let s = ShapeClip {
-            anim_in: TextAnim { kind: AnimKind::Fade, seconds: 5.0 },
-            anim_out: TextAnim { kind: AnimKind::Fade, seconds: 5.0 },
+            anim_in: TextAnim { kind: AnimKind::Fade, seconds: 5.0, ..TextAnim::NONE },
+            anim_out: TextAnim { kind: AnimKind::Fade, seconds: 5.0, ..TextAnim::NONE },
             ..ShapeClip::new(ShapeKind::Rectangle)
         };
         let (p, id) = project(s);

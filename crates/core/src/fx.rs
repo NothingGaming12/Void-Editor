@@ -337,10 +337,31 @@ pub fn seed_of(frame: i64) -> u32 {
 /// fractions of the canvas height.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum EffectOp {
-    Blur { sigma: f32, keep_edges: bool },
-    Sharpen { amount: f32, sigma: f32 },
-    Grain { amount: f32, size: f32, mono: bool, seed: u32 },
-    Aberration { shift: f32, radial: bool, angle: f32 },
+    Blur {
+        sigma: f32,
+        keep_edges: bool,
+    },
+    Sharpen {
+        amount: f32,
+        sigma: f32,
+    },
+    Grain {
+        amount: f32,
+        size: f32,
+        mono: bool,
+        seed: u32,
+    },
+    Aberration {
+        shift: f32,
+        radial: bool,
+        angle: f32,
+    },
+    /// Torn slices and split colours, a new pattern each `step` (text
+    /// animations; not a clip effect).
+    Glitch {
+        amount: f32,
+        step: u32,
+    },
 }
 
 /// The effects of one layer for one frame, in drawing order. A fixed array:
@@ -626,6 +647,7 @@ mod tests {
                         EffectOp::Sharpen { .. } => 's',
                         EffectOp::Grain { .. } => 'g',
                         EffectOp::Aberration { .. } => 'a',
+                        EffectOp::Glitch { .. } => 'x',
                     })
                     .collect::<Vec<_>>()
             })

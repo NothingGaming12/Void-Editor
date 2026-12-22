@@ -5,7 +5,10 @@
 
 use std::process::Command;
 use std::sync::Arc;
-use void_core::{AnimKind, CaptionWord, Highlight, Project, Rational, TextAnim, TextClip, Time, TrackKind, Transform};
+use void_core::{
+    AnimKind, CaptionWord, Highlight, LoopKind, Project, Rational, TextAnim, TextClip, TextLoop, Time, TrackKind,
+    Transform,
+};
 use void_engine::export::{Codec, ExportSettings, Framing, Phase, Preset, start_export};
 use void_engine::render_picture;
 use void_render::{Compositor, FULL_FRAME, Layer, YuvImage, displayed_rgb, headless_device, native_layer_rect};
@@ -22,7 +25,9 @@ fn word(from: u32, to: u32, a: f64, b: f64) -> CaptionWord {
 }
 
 /// Two captions on one track: a highlighted one that pops in and slides out
-/// (0 to 1.5 s) and a typewriter-in, blur-out one (2 to 3.5 s).
+/// (0 to 1.5 s), a typewriter-in, blur-out one (2 to 3.5 s), a boxed one that
+/// glitches in and goes on glitching (4 to 5.5 s) and a boxed karaoke one whose
+/// words appear as spoken while it pulses (6 to 7.5 s).
 fn project() -> Project {
     let mut p = Project::new(Rational::new(30, 1), W, H);
     let mut a = TextClip::new("Hello big world");
@@ -31,15 +36,30 @@ fn project() -> Project {
     a.style.highlight = Highlight::Word;
     a.style.highlight_color = [255, 214, 10, 255];
     a.words = vec![word(0, 5, 0.0, 0.5), word(6, 9, 0.6, 1.0), word(10, 15, 1.0, 1.5)];
-    a.anim_in = TextAnim { kind: AnimKind::Pop, seconds: 0.25 };
-    a.anim_out = TextAnim { kind: AnimKind::SlideUp, seconds: 0.25 };
+    a.anim_in = TextAnim { kind: AnimKind::Pop, seconds: 0.25, ..TextAnim::NONE };
+    a.anim_out = TextAnim { kind: AnimKind::SlideUp, seconds: 0.25, ..TextAnim::NONE };
     p.add_text(a, secs(0.0), secs(1.5), 0);
     let mut b = TextClip::new("Typed then blurred");
     b.style.size = 48.0;
-    b.anim_in = TextAnim { kind: AnimKind::Typewriter, seconds: 0.5 };
-    b.anim_out = TextAnim { kind: AnimKind::BlurIn, seconds: 0.5 };
+    b.anim_in = TextAnim { kind: AnimKind::Typewriter, seconds: 0.5, ..TextAnim::NONE };
+    b.anim_out = TextAnim { kind: AnimKind::BlurIn, seconds: 0.5, ..TextAnim::NONE };
     let id = p.add_text(b, secs(2.0), secs(1.5), 0);
     p.set_transform(id, Transform { y: -0.2, ..Transform::IDENTITY });
+    let mut c = TextClip::new("GLITCH TITLE");
+    c.style.size = 60.0;
+    c.style.box_color = [20, 30, 90, 200];
+    c.anim_in = TextAnim::new(AnimKind::Glitch);
+    c.emphasis = TextLoop { amount: 1.0, ..TextLoop::new(LoopKind::Glitch) };
+    p.add_text(c, secs(4.0), secs(1.5), 0);
+    let mut d = TextClip::new("Hello big world");
+    d.style.size = 52.0;
+    d.style.box_color = [0, 0, 0, 190];
+    d.style.highlight = Highlight::Fill;
+    d.style.highlight_color = [255, 214, 10, 255];
+    d.style.word_reveal = true;
+    d.words = vec![word(0, 5, 0.0, 0.5), word(6, 9, 0.5, 1.0), word(10, 15, 1.0, 1.5)];
+    d.emphasis = TextLoop::new(LoopKind::Pulse);
+    p.add_text(d, secs(6.0), secs(1.5), 0);
     p
 }
 
@@ -53,9 +73,9 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue)
         let (text, mut tr) = clip.text_at(t).unwrap();
         let pic = render_picture(&text, canvas, 1.0).unwrap();
         tr.opacity *= clip.fade_opacity(t);
-        keep.push((pic, tr));
+        keep.push((pic, tr, clip.text_effects(t)));
     }
-    for (pic, tr) in &keep {
+    for (pic, tr, effects) in &keep {
         layers.push(Layer {
             slot: 1,
             frame_id: pic.frame.id,
@@ -74,7 +94,7 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue)
             mix: None,
             vignette: None,
             grade: None,
-            effects: None,
+            effects: *effects,
             glow: None,
             fill: None,
         });
@@ -133,15 +153,18 @@ fn animated_and_highlighted_text_exports_as_the_preview_shows_it() {
     }
     assert_eq!(job.progress.lock().phase.clone(), Phase::Done, "export failed");
 
-    // Pop in, first word lit, second word lit, sliding out; typewriter, blurred out.
-    let times = [0.1, 0.5, 0.8, 1.4, 2.2, 3.0, 3.2];
+    // Pop in, first word lit, second word lit, sliding out; typewriter, blurred
+    // out; glitching in, a later burst; one word shown, then two.
+    let times = [0.1, 0.5, 0.8, 1.4, 2.2, 3.0, 3.2, 4.2, 5.1, 6.3, 6.8];
     let mut frames = vec![];
     for at in times {
         let want = preview_rgb(&p, secs(at), &device, &queue);
         let got = decode_frame(&out, at).expect("decoded frame");
         let mean = mean_diff(&want, &got);
         eprintln!("export vs preview at {at}s: mean abs error {mean:.3}");
-        assert!(mean < 1.5, "export vs preview at {at}s: mean abs error {mean:.2}");
+        // (Split colours are all edges, which 4:2:0 softens.)
+        let limit = if (4.0..5.5).contains(&at) { 3.0 } else { 1.5 };
+        assert!(mean < limit, "export vs preview at {at}s: mean abs error {mean:.2}");
         assert!(got.iter().filter(|&&v| v > 40).count() > 300, "something is drawn at {at}s");
         frames.push((want, got));
     }

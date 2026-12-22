@@ -178,7 +178,7 @@ pub fn cover_scale(dx: f32, dy: f32, angle: f32, aspect: f32) -> f32 {
 
 /// Smooth value noise in −1…1: a seeded random value at every whole `s`,
 /// joined by smootherstep (continuous in value and slope), two octaves.
-fn noise(seed: u64, channel: u64, s: f64) -> f32 {
+pub(crate) fn noise(seed: u64, channel: u64, s: f64) -> f32 {
     let octave = |s: f64, salt: u64| {
         let i = s.floor();
         let f = s - i;

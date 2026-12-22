@@ -461,7 +461,7 @@ mod tests {
         let mut s = Settings::default();
         let mut shape = void_core::ShapeClip::new(void_core::ShapeKind::Arrow);
         shape.style.shadow = Some(void_core::ShapeShadow::default());
-        shape.anim_in = void_core::TextAnim { kind: void_core::AnimKind::Wipe, seconds: 0.6 };
+        shape.anim_in = void_core::TextAnim { kind: void_core::AnimKind::Wipe, seconds: 0.6, ..Default::default() };
         s.shape_styles = vec![void_core::ShapeStylePreset::from_shape("Red arrow", &shape)];
         s.shape_kind = void_core::ShapeKind::Highlight;
         let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
@@ -476,7 +476,8 @@ mod tests {
         let mut s = Settings::default();
         let mut mine = void_core::CaptionStyle::builtin(void_core::BuiltinCaptionStyle::Karaoke, [1080, 1920]);
         mine.name = "My karaoke".into();
-        mine.anim_out = void_core::TextAnim { kind: void_core::AnimKind::Typewriter, seconds: 0.4 };
+        mine.anim_out =
+            void_core::TextAnim { kind: void_core::AnimKind::Typewriter, seconds: 0.4, ..Default::default() };
         s.caption_styles = vec![mine.clone()];
         s.caption_style = "My karaoke".into();
         let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();

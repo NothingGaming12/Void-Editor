@@ -153,6 +153,31 @@ fn fs_aberration(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(r.r, g.g, b.b, max(r.a, max(g.a, b.a)));
 }
 
+// Torn rows and split colours over a text. a: amount 0..1, step of the pattern.
+// Rows and shifts are canvas sizes, so any output shows the same tears.
+@fragment
+fn fs_glitch(in: VsOut) -> @location(0) vec4<f32> {
+    let y = max(canvas_pos(in.uv).y, 0.0);
+    let seed = u32(params.a.y);
+    let row = u32(y * 42.0 + 2.0 * hash3(vec3<u32>(seed, 3u, 5u)));
+    let thin = u32(y * 170.0);
+    let torn = hash3(vec3<u32>(row, seed, 7u));
+    var shift = 0.0;
+    if torn > 0.55 {
+        shift = (hash3(vec3<u32>(row, seed, 11u)) - 0.5) * 0.12;
+    }
+    if hash3(vec3<u32>(thin, seed, 13u)) > 0.9 {
+        shift += (hash3(vec3<u32>(thin, seed, 17u)) - 0.5) * 0.06;
+    }
+    let scale = params.a.x / params.geom.x / params.window.z;
+    let at = in.uv + vec2<f32>(shift * scale, 0.0);
+    let split = vec2<f32>((0.004 + 0.008 * torn) * scale, 0.0);
+    let r = textureSampleLevel(src, samp, at - split, 0.0);
+    let g = textureSampleLevel(src, samp, at, 0.0);
+    let b = textureSampleLevel(src, samp, at + split, 0.0);
+    return stored(vec4<f32>(r.r, g.g, b.b, max(r.a, max(g.a, b.a))));
+}
+
 // The finished layer over the target. a.x: opacity. Dithered by a bit less than
 // half an 8-bit step (the half floats' own rounding takes the rest), so smooth gradients don't band and flat 8-bit colours stay
 // exactly as they are.
