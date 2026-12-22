@@ -1,14 +1,14 @@
 {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "description": "Fast, native video editor built for smooth scrubbing and playback.",
     "homepage": "https://github.com/NothingGaming12/Void-Editor",
     "license": "GPL-3.0-or-later",
     "notes": "Needs a 64-bit processor with AVX2. Settings, caches and caption models are kept in %APPDATA%\\void-editor and %LOCALAPPDATA%\\void-editor; 'scoop uninstall void-editor' leaves them.",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/NothingGaming12/Void-Editor/releases/download/v1.0.2/void-editor-1.0.2-windows-x64.zip",
-            "hash": "404959663b5763b4caf41c9ed1a72597aeb0f6a7d95037d550fd4f4e388f2cd7",
-            "extract_dir": "void-editor-1.0.2-windows-x64"
+            "url": "https://github.com/NothingGaming12/Void-Editor/releases/download/v1.1.0/void-editor-1.1.0-windows-x64.zip",
+            "hash": "f8d2c14b11751095ad3be178f5103b6c891b0bcfd21f47f0ed9c584b25507d4f",
+            "extract_dir": "void-editor-1.1.0-windows-x64"
         }
     },
     "bin": "void-editor.exe",
