@@ -642,7 +642,9 @@ impl Player {
         self.base_for_rate = self.base_for_rate.map(|_| (self.position(), Instant::now()));
     }
 
-    /// Current playback position.
+    /// Where the playhead is: at the end of the timeline exactly
+    /// [`Player::duration`], one frame after the start of the last frame. For
+    /// what is on screen there use [`Player::picture_time`].
     pub fn position(&self) -> Time {
         if !self.playing || self.waiting_for_video {
             return self.base;
@@ -656,11 +658,18 @@ impl Player {
         (self.base + Time::from_seconds(elapsed)).min(self.duration())
     }
 
+    /// The time of the picture under the playhead: [`Player::position`], held
+    /// on the last frame at the end of the timeline, where no clip is.
+    pub fn picture_time(&self) -> Time {
+        self.position().min(self.last_frame_time())
+    }
+
+    /// Start playing from the playhead, or from the start when it is at the end.
     pub fn play(&mut self) {
         if self.playing || self.duration() == Time::ZERO {
             return;
         }
-        if self.base >= self.last_frame_time() {
+        if self.base > self.last_frame_time() {
             self.seek(Time::ZERO);
         }
         self.playing = true;
@@ -694,7 +703,9 @@ impl Player {
         // original came back. Frames still queued from playback are dropped
         // (older generation).
         let fps = self.frame_rate();
+        let at_end = pos >= self.duration();
         self.base = match self.shown_time() {
+            _ if at_end => self.duration(),
             Some(t) if (pos - t).0.abs() <= Time::from_frame(2, fps).0 => t,
             _ => Time::from_frame(pos.to_frame(fps), fps),
         };
@@ -708,7 +719,10 @@ impl Player {
         // at-rest swap to the original happens.
         let proxy_shown =
             self.lanes.iter().any(|l| l.current.as_ref().and_then(|s| s.frame.as_ref()).is_some_and(|f| f.proxy));
-        if self.lanes.iter().any(|l| l.current.is_none()) || proxy_shown {
+        // Played past the end before the last frame came on screen: fetch it.
+        let last = self.last_frame_time();
+        let missing = self.lanes.iter().any(|l| l.current.as_ref().is_none_or(|s| at_end && s.time < last));
+        if missing || proxy_shown {
             self.seek(self.base);
         }
     }
@@ -717,18 +731,34 @@ impl Player {
         if self.playing { self.pause() } else { self.play() }
     }
 
-    /// Jump to `time`, snapped to a timeline frame. Cheap to call every UI frame while scrubbing.
+    /// Jump to `time`, snapped to a timeline frame. Past the last frame that
+    /// is the exact end of the timeline. Cheap to call every UI frame while
+    /// scrubbing.
     pub fn seek(&mut self, time: Time) {
         let fps = self.frame_rate();
-        let time = Time::from_frame(time.to_frame(fps), fps).clamp(Time::ZERO, self.last_frame_time());
+        let last = self.last_frame_time();
+        let mut time = Time::from_frame(time.to_frame(fps), fps).max(Time::ZERO);
+        if time > last {
+            time = self.duration();
+        }
         if self.playing {
-            // Seeking while playing restarts playback from the new spot.
-            self.base = time;
             self.playing = false;
-            self.play();
-            return;
+            if time <= last {
+                // Seeking while playing restarts playback from the new spot.
+                self.base = time;
+                self.play();
+                return;
+            }
+            // Nothing is left to play at the end: stop there.
+            self.waiting_for_video = false;
+            self.broadcast(|| VideoCmd::Pause);
+            if let Some(a) = &self.audio {
+                a.output.set_playing(false);
+            }
         }
         self.base = time;
+        // The end shows (and sounds, when scrubbing) the last frame.
+        let time = self.picture_time();
         self.generation += 1;
         for l in &mut self.lanes {
             l.upcoming.clear();
@@ -792,10 +822,15 @@ impl Player {
     /// Step by `frames` timeline frames (negative = backwards). Pauses playback.
     pub fn step(&mut self, frames: i64) {
         self.pause();
-        let frame = self.base.to_frame(self.frame_rate()) + frames;
-        self.seek(Time::from_frame(frame.max(0), self.frame_rate()));
+        let fps = self.frame_rate();
+        // The end counts as the frame after the last, also when the last clip
+        // ends partway through a frame.
+        let last = self.last_frame_time();
+        let at = if self.base > last { last.to_frame(fps) + 1 } else { self.base.to_frame(fps) };
+        self.seek(Time::from_frame((at + frames).max(0), fps));
     }
 
+    /// Start of the last frame an export writes.
     fn last_frame_time(&self) -> Time {
         let fps = self.frame_rate();
         let last = (self.duration().to_frame(fps) - 1).max(0);
@@ -806,7 +841,8 @@ impl Player {
     /// picture changed.
     pub fn update(&mut self) -> bool {
         self.heal();
-        if self.playing && self.position() >= self.duration() {
+        let ended = self.playing && self.position() >= self.duration();
+        if ended && self.waiting_for_video {
             self.pause();
         }
         // A text picture finished drawing, or text may be fading / starting /
@@ -909,6 +945,10 @@ impl Player {
             }
             self.fresh = true;
         }
+        // Stop at the end, once the last frame is on screen.
+        if ended {
+            self.pause();
+        }
         std::mem::take(&mut self.fresh)
     }
 
@@ -970,7 +1010,7 @@ impl Player {
     /// The layers on screen, bottom to top (gaps left out), with each clip's
     /// transform. An empty list means black.
     pub fn layers(&self) -> Vec<ShownLayer> {
-        let t = self.position();
+        let t = self.picture_time();
         // Fades are evaluated at the timeline frame under the playhead, as export does.
         let fps = self.project.frame_rate;
         let frame_time = Time::from_frame(t.to_frame(fps), fps);
@@ -1107,7 +1147,7 @@ impl Player {
     }
 
     /// Paused: whether every video layer with a clip under the playhead
-    /// shows the exact frame for it (stamped with the playhead's own time,
+    /// shows the exact frame for it (stamped with the time of that frame,
     /// not a nearby scrub preview, and not a proxy frame), so the picture
     /// won't change again until the playhead moves. Tests wait for this
     /// rather than for a quiet spell, which a busy machine can outlast.
@@ -1115,7 +1155,7 @@ impl Player {
         if self.playing {
             return false;
         }
-        let t = self.position();
+        let t = self.picture_time();
         self.lanes.iter().all(|l| {
             let needed = match self.resolved.get(&l.track) {
                 Some(lanes) => crate::transitions::clip_at(&lanes[l.sub], t).is_some(),

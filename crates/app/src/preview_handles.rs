@@ -342,7 +342,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         crate::blur_ui::show(app, ui, screen);
         return;
     }
-    let t = app.player.position();
+    let t = app.player.picture_time();
     let project = app.player.project().clone();
     let resp = ui.interact(screen, ui.scope_id().with("preview-layers"), Sense::click_and_drag());
     // While a zoom is on screen, the picture shows only part of the canvas:

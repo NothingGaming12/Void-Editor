@@ -38,7 +38,7 @@ pub(super) fn run(app: &mut EditorApp, action: Action) {
             // With links the picture and its audio turn together; alone,
             // only the selected clips (else the video clip under the playhead).
             let ids = if alone && app.selection.is_empty() {
-                app.project.top_video_at(app.player.position()).map(|h| vec![h.clip.id]).unwrap_or_default()
+                app.project.top_video_at(app.player.picture_time()).map(|h| vec![h.clip.id]).unwrap_or_default()
             } else {
                 app.speed_targets()
             };
@@ -47,7 +47,7 @@ pub(super) fn run(app: &mut EditorApp, action: Action) {
         Action::FreezeFrame => crate::frames::open_freeze(app),
         Action::SpeedRamp => crate::ramp_ui::open(app),
         Action::RemoveRamp => {
-            let at = app.player.position();
+            let at = app.player.picture_time();
             let ramp = crate::ramp_ui::target(&app.project, &app.selection, at)
                 .and_then(|id| app.project.ramp_of(id))
                 .map(|r| r.id);
@@ -78,7 +78,7 @@ impl EditorApp {
         if !self.selection.is_empty() {
             return self.selection.iter().copied().collect();
         }
-        let at = self.player.position();
+        let at = self.player.picture_time();
         self.project.top_video_at(at).map(|h| self.project.with_links(&[h.clip.id])).unwrap_or_default()
     }
 

@@ -650,7 +650,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                         && crate::preview_handles::guides_on(&app.settings, ui)
                         && let Some(r) = crate::preview_handles::visible_frac(&app.player, &p, clip.id)
                     {
-                        let at = app.player.position();
+                        let at = app.player.picture_time();
                         let targets = crate::preview_handles::guide_targets(app, &project, at, Some(clip.id));
                         let snap = crate::guides::Snapper::with_threshold(targets, crate::guides::FIELD_SNAP, true);
                         nt = crate::preview_handles::snap_fields(&snap, nt, r, dragging);

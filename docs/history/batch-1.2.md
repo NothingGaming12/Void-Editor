@@ -13,12 +13,11 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - **Restart rules:** automatic only when `editor_idle`, nothing is unsaved and no export, queue, caption, silence or frame job runs. There is no "Don't save" in this path.
 - **Testing by hand** (debug builds): `VOID_UPDATE_SOURCE=<folder>` with `latest.json`, `SHA256SUMS` and the asset replaces GitHub, `VOID_UPDATE_AUTO=1` clicks the button. Release builds contain neither.
 
-## B. Sound effects library
-- **Synthesized, not collected.** `engine::sound_pack` makes all 67 sounds in code (48 kHz, 16-bit mono, 5.4 MB written out). No licences to check, no binary files in the repository, and every package carries the pack because it is part of the program. The same bytes come out every time (a test holds that).
-- **Installed on first use:** opening the Library writes the missing files to `<local data>/sounds/library` on the scan thread, then the existing `SoundLibrary` lists them. Existing files are left alone.
-- **One browser.** The tab got a `Place` (Library, My sounds, My folder); list, search, favourites, previews and drag are the old code. Someone who already had a folder keeps seeing it first.
+## B. Sound effects browser
+- **No bundled sounds.** This stage first added 67 sounds synthesized in code; the owner didn't like how they sounded, so the pack, its generator and its credits were removed again before release. No released version had built-in sounds (checked against 1.1.0), and sounds placed from the pack while testing were copied beside the project, so those projects still play and export.
+- **One browser.** The tab got a `Place` (My sounds, My folder); list, search, favourites, previews and drag are the old code. Someone who already had a folder sees it first, everyone else My sounds. An empty list is an invitation with its button (`sounds_ui::invitation`).
 - **My sounds** are copies in `<local data>/sounds/mine`, checked by extension, size (10 MB) and by decoding them, each inside `guard::catch`.
-- **Placing copies.** `place_sound`, the one place clicks and drags go through, first copies a library or My sounds file into the project's media folder (an identical copy is reused), so projects never point into the editor's own folders. Sounds of My folder are used in place, as before.
+- **Placing copies.** `place_sound`, the one place clicks and drags go through, first copies a file of My sounds into the project's media folder (an identical copy is reused), so projects never point into the editor's own folder. Sounds of My folder are used in place, as before.
 
 ## C. Fixes
 - **#97 captions under a zoom:** `Project::outside_zoom` is the one rule, asked by the preview (`ShownLayer::outside_zoom`), the export and the preview handles. Only generated captions (`caption_set != 0`); other text zooms as before. `ZoomBlock::zoom_captions` brings the old look back per block, like the blur's "Blur text too". This and ducking share format 22.
@@ -35,6 +34,9 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 | One layer: presented / due, longest step | 542 / 661, 367 ms | 539 / 540, 4.9 ms |
 | Scrub behind the playhead, forward p50 / p95 | 83 / 117 ms | 83 / 117 ms |
 | Export of the two-layer project | 1.70x | 2.10x, byte-identical |
+
+- **Playhead at the exact end:** the player clamped to the start of the last frame, because a clip's end is exclusive and there is nothing to decode at it. Now `Player::position` may be exactly `duration()` and `Player::picture_time` (the position, held on the last frame) is what decoding, layers, zoom, blur, shake, shapes and "the clip under the playhead" use; anything that only needs a time (timecode, markers, out point, where new clips and blocks go) uses `position`. So at the end: split does nothing (there is nothing to cut), W trims nothing, Q leaves the last frame, mark in takes the last frame and mark out includes it, one step back lands on the last frame. When the last clip ends partway through a frame, that part is still not exported and the playhead skips over it. Pressing Play on the last frame plays it; only at the end does it start over. End while playing stops there (it used to start again from zero).
+- **Windows CI is no longer `continue-on-error`:** that setting had shown a failing Clippy as a green run since stage A.
 
 ## D. Version history
 - **Store** (`app::versions`): one complete `.void` file per version in `<local data>/versions/<name>-<FNV of the path>/<unix>-<n>-<pid>.void`, with one comment line first for the list (kind, clips, seconds, last edit). No index file, so nothing can get out of step; a file without a readable first line is listed as damaged.

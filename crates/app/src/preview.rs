@@ -10,11 +10,12 @@ use void_core::{ClipId, Time};
 use void_render::{Layer, YuvImage};
 
 impl EditorApp {
-    /// The playhead snapped to a timeline frame: the time the zoom is
-    /// evaluated at (the export evaluates it at each output frame).
+    /// The start of the timeline frame on screen (at the end of the timeline
+    /// the last one): the time the zoom is evaluated at (the export evaluates
+    /// it at each output frame).
     pub(crate) fn zoom_time(&self) -> Time {
         let fps = self.project.frame_rate;
-        Time::from_frame(self.player.position().to_frame(fps), fps)
+        Time::from_frame(self.player.picture_time().to_frame(fps), fps)
     }
 
     /// The window of the canvas the preview shows now (`None` = the whole

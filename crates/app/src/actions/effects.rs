@@ -75,7 +75,8 @@ impl EditorApp {
     /// starts where the playhead is, [`void_core::DEFAULT_SHAKE_SECONDS`] long
     /// (cut short at the next shake block).
     pub fn add_shake(&mut self) {
-        let start = self.zoom_time();
+        let fps = self.project.frame_rate;
+        let start = Time::from_frame(self.player.position().to_frame(fps), fps);
         let mut created = None;
         self.edit("Add shake", |p| {
             created = p.add_shake(start, Time::from_seconds(void_core::DEFAULT_SHAKE_SECONDS));

@@ -285,7 +285,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
                 Some(FocusMotion::Glide { .. }) => glide_end_at(&block, t),
             };
             let snap = crate::guides::Snapper::new(
-                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.picture_time(), None),
                 canvas,
                 crate::preview_handles::guides_on(&app.settings, ui),
             );
@@ -304,7 +304,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         let drew = !matches!(d.mode, FocusMode::Draw { .. }) || p.distance(d.start_pointer) >= MIN_DRAW_PX;
         if drew {
             let snap = crate::guides::Snapper::new(
-                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.picture_time(), None),
                 canvas,
                 crate::preview_handles::guides_on(&app.settings, ui),
             );

@@ -177,7 +177,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             drag(i, RegionMode::Move { start: block.regions[i].rect })
         } else {
             let snap = crate::guides::Snapper::new(
-                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.picture_time(), None),
                 canvas,
                 crate::preview_handles::guides_on(&app.settings, ui),
             );
@@ -195,7 +195,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         let drew = !matches!(d.mode, RegionMode::Draw { .. }) || p.distance(d.start_pointer) >= MIN_DRAW_PX;
         if drew {
             let snap = crate::guides::Snapper::new(
-                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.picture_time(), None),
                 canvas,
                 crate::preview_handles::guides_on(&app.settings, ui),
             );
@@ -270,7 +270,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
         }
     }
     // Say so when the effect isn't on screen because the playhead is outside the block.
-    let t = app.player.position();
+    let t = app.player.picture_time();
     if !block.contains(t) {
         let galley = painter.layout_no_wrap(
             "Playhead is outside this blur block: move it inside to see the effect".to_string(),
