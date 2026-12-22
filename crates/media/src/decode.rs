@@ -19,6 +19,9 @@ pub struct DecodedFrame {
     pub is_hw: bool,
 }
 
+/// Reaching a frame less than this many frames ahead never takes a seek.
+const STEP_FRAMES: i64 = 5;
+
 pub struct VideoDecoder {
     input: format::context::Input,
     stream_index: usize,
@@ -454,8 +457,17 @@ impl VideoDecoder {
     }
 
     /// True if reaching `target` from the current position means decoding
-    /// forward through no keyframe (so seeking wouldn't skip any work).
+    /// forward through no keyframe (so seeking wouldn't skip any work), or
+    /// through at most [`STEP_FRAMES`] frames.
+    ///
+    /// The second rule matters at every keyframe during playback: index
+    /// timestamps are DTS, which with B-frames lie before the PTS, so the
+    /// keyframe looks reached a frame or two early, and a seek to that time
+    /// lands on the keyframe *before* it: a whole GOP decoded again.
     pub fn can_decode_forward_to(&self, target: Time, window: Time) -> bool {
+        if self.is_just_ahead(target, STEP_FRAMES) {
+            return true;
+        }
         let Some(pos) = self.position else { return false };
         if target < pos || target - pos >= window {
             return false;

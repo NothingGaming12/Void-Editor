@@ -25,3 +25,13 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - **Encoder probe:** `run_with_timeout` did not tie its child to the editor, and after the kill it waited without a limit for the process and for its error output. A process stuck in a driver call can't be killed until the call returns, so the editor's thread hung with it. It is now spawned with `spawn_tied` and given one second to go after the kill. The audio-only export and espeak-ng are tied too.
 - **#100:** the Windows child count asks `process_alive` for each match, so a child that has exited but is still in the snapshot is not counted.
 - **#98:** `--screenshot` waits for thumbnails, waveforms and proxies (`busy()` on each) and the sound list, up to 30 s.
+- **Two 1080p60 layers dropping frames: found and fixed.** Every keyframe of footage with B-frames cost a whole GOP. The container index holds DTS, which with B-frames lies before the PTS, so one frame before a keyframe `can_decode_forward_to` said "a keyframe lies between: seek". The seek to that time then landed on the keyframe *before*, and about 119 frames were decoded again (360 ms at a 2 s GOP). One layer's 0.5 s frame queue nearly hides that; two layers sharing the GPU decoder take over 600 ms and drop frames. The decoder now always goes forward for a step under five frames. Neither the read-back (4 ms per 1080p frame) nor the compositor was the limit. It was reported on Windows (D3D11VA) and reproduced with VAAPI; the code is the same for every backend, but Windows was not measured again.
+
+| Linux, VAAPI, headless 62 Hz window, synthetic 1080p60 30 Mbit/s, 2 s GOP | 1.1.0 | this branch |
+|---|---|---|
+| Two layers: presented / due | 530 / 661 | 540 / 541 (shorter run) |
+| Two layers: LATE, skipped | 5, 24 | 0, 0 |
+| Two layers: longest decode step | 628 ms | 9.6 ms |
+| One layer: presented / due, longest step | 542 / 661, 367 ms | 539 / 540, 4.9 ms |
+| Scrub behind the playhead, forward p50 / p95 | 83 / 117 ms | 83 / 117 ms |
+| Export of the two-layer project | 1.70x | 2.10x, byte-identical |
