@@ -15,7 +15,6 @@ pub mod queue;
 pub mod reverse;
 pub mod silence;
 pub mod size_fit;
-pub mod sound_pack;
 mod sounds;
 mod stats;
 mod text_layers;

@@ -114,8 +114,8 @@ impl EditorApp {
     /// audio track at or above the `audio_min`-th with room (a file already in
     /// the project is reused): one undo step, "Add sound".
     pub(crate) fn place_sound(&mut self, path: &Path, at: Time, audio_min: usize) {
-        // The editor's own sounds and My sounds are copied to the project's
-        // media, so the clip outlives an update or a removed sound.
+        // My sounds are copied to the project's media, so the clip outlives
+        // the sound's removal from there.
         let copy = match crate::sounds_ui::project_copy(path, &crate::tts::media_dir(self.session.path.as_deref())) {
             Ok(c) => c,
             Err(e) => {

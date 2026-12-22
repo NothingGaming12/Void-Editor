@@ -1,8 +1,8 @@
 //! The "Sounds" tab of the media panel: a sound-effects browser.
 //!
-//! Three lists: the **Library** that comes with the editor
-//! ([`void_engine::sound_pack`]), **My sounds** (files copied into the data
-//! folder) and **My folder** (a folder of the user's, listed in place).
+//! Two lists, both the user's own: **My sounds** (files copied into the data
+//! folder) and **My folder** (a folder listed in place). No sounds come with
+//! the editor, so an empty list invites the user to add some.
 //!
 //! The list's folder is scanned in the background by
 //! [`void_engine::SoundLibrary`]; this module draws the searchable list
@@ -31,10 +31,8 @@ pub enum MediaTab {
 /// Which sounds the tab lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Place {
-    /// Those that come with the editor.
-    #[default]
-    Library,
     /// The user's files, copied into the data folder.
+    #[default]
     Mine,
     /// The folder chosen in Preferences or here.
     Folder,
@@ -113,10 +111,6 @@ impl SoundsState {
     fn show_place(&mut self, place: Place, folder: Option<&Path>) {
         self.place = Some(place);
         match place {
-            Place::Library => {
-                self.set_folder(None);
-                self.library = void_engine::sound_pack::folder().map(|f| SoundLibrary::scan_pack(&f));
-            }
             Place::Mine => {
                 self.set_folder(None);
                 // Listed even while it is empty or missing.
@@ -200,14 +194,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     let theme = app.theme.clone();
     let r = theme.roles.clone();
     // Scanned the first time the tab is shown, not at start-up. Someone who
-    // chose a folder before there was a library keeps seeing it first.
+    // chose a folder sees it first.
     let folder = app.settings.sounds_folder.clone();
     if app.panels.sounds.place.is_none() {
-        let first = if folder.is_some() { Place::Folder } else { Place::Library };
+        let first = if folder.is_some() { Place::Folder } else { Place::Mine };
         app.panels.sounds.show_place(first, folder.as_deref());
     }
     let mut place = app.panels.sounds.place.unwrap_or_default();
-    let places = [(Place::Library, "Library"), (Place::Mine, "My sounds"), (Place::Folder, "My folder")];
+    let places = [(Place::Mine, "My sounds"), (Place::Folder, "My folder")];
     if crate::widgets::segmented(ui, &theme, &mut place, &places) {
         app.panels.sounds.stop_preview(&app.player);
         app.panels.sounds.show_place(place, folder.as_deref());
@@ -224,29 +218,31 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     app.panels.sounds.refresh();
     poll_preview(app);
     if !app.panels.sounds.has_library() {
-        ui.add_space(crate::style::S12);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Pick a folder of sound effects").color(r.text_hint));
-            ui.add_space(crate::style::S4);
-            if crate::widgets::primary_button(ui, &theme, "Choose folder…").clicked() {
-                choose_folder(app);
-            }
-        });
+        let text = "List a folder of sound effects where it is. Nothing is copied or moved.";
+        if invitation(ui, &theme, "Use a folder of your own", text, "Choose folder…", true) {
+            choose_folder(app);
+        }
+        return;
+    }
+    if place == Place::Mine && app.panels.sounds.done && app.panels.sounds.entries.is_empty() {
+        let text = "Pick sound effects from your computer (wav, mp3, ogg, flac or m4a, up to 10 MB each). \
+                    They are copied here, ready to use in every project.";
+        let idle = app.panels.sounds.adding.is_none();
+        if invitation(ui, &theme, "Add your own sounds", text, "Add sounds…", idle) {
+            pick_files(app);
+        }
         return;
     }
     // Folder line.
     let shown = app.panels.sounds.library.as_ref().map(|l| l.folder().to_path_buf()).unwrap_or_default();
     match place {
-        Place::Library => {}
         Place::Mine => {
             let busy = app.panels.sounds.adding.is_some();
             if crate::widgets::add_button_enabled(ui, !busy, egui::Button::new("Add sounds…"))
                 .on_hover_text("Copies audio files of up to 10 MB each into Void Editor's own folder")
                 .clicked()
             {
-                app.dialogs.show(crate::file_dialog::Purpose::AddSounds, || {
-                    crate::file_dialog::open_files("Add to My sounds")
-                });
+                pick_files(app);
             }
         }
         Place::Folder => {
@@ -303,14 +299,12 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
         &app.panels.sounds.collapsed,
     );
     if list.is_empty() && app.panels.sounds.done {
-        let msg = match (app.panels.sounds.entries.is_empty(), place) {
-            (false, _) if app.panels.sounds.favourites_only && app.panels.sounds.query.trim().is_empty() => {
-                "No favourites here yet: click a sound's star"
-            }
-            (false, _) => "Nothing matches",
-            (true, Place::Mine) => "Nothing here yet. Add your own sounds to have them in every project.",
-            (true, Place::Library) => "The sounds could not be written to the data folder",
-            (true, Place::Folder) => "No sound files in this folder",
+        let msg = if app.panels.sounds.entries.is_empty() {
+            "No wav, mp3, ogg, flac or m4a files in this folder"
+        } else if app.panels.sounds.favourites_only && app.panels.sounds.query.trim().is_empty() {
+            "No favourites here yet: click a sound's star"
+        } else {
+            "Nothing matches"
         };
         ui.add(egui::Label::new(RichText::new(msg).color(r.text_hint)).wrap());
         return;
@@ -463,6 +457,25 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
 }
 
+/// What a list without sounds shows instead: what to do and the button for
+/// it. Returns whether the button was clicked.
+fn invitation(ui: &mut egui::Ui, theme: &Theme, title: &str, text: &str, button: &str, enabled: bool) -> bool {
+    ui.add_space(crate::style::S12);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(title).font(crate::style::semibold(crate::style::TEXT_BODY)).color(theme.roles.text));
+        ui.add_space(crate::style::S4);
+        ui.add(egui::Label::new(RichText::new(text).color(theme.roles.text_secondary)).wrap());
+        ui.add_space(crate::style::S8);
+        ui.add_enabled_ui(enabled, |ui| crate::widgets::primary_button(ui, theme, button).clicked()).inner
+    })
+    .inner
+}
+
+/// Ask for the files to copy into My sounds.
+fn pick_files(app: &mut EditorApp) {
+    app.dialogs.show(crate::file_dialog::Purpose::AddSounds, || crate::file_dialog::open_files("Add to My sounds"));
+}
+
 pub(crate) fn choose_folder(app: &mut EditorApp) {
     let start = app.settings.sounds_folder.clone();
     app.dialogs.show(crate::file_dialog::Purpose::SoundsFolder, move || {
@@ -472,12 +485,12 @@ pub(crate) fn choose_folder(app: &mut EditorApp) {
 
 impl EditorApp {
     /// Screenshot runs: open the Sounds tab on `$VOID_SOUNDS_DIR` (not saved to settings),
-    /// else on the library.
+    /// else on My sounds.
     pub fn show_sounds_for_screenshot(&mut self) {
         self.panels.sounds.tab = MediaTab::Sounds;
         self.settings.sound_favourites.clear();
         let dir = std::env::var_os("VOID_SOUNDS_DIR").map(PathBuf::from);
-        let place = if dir.is_some() { Place::Folder } else { Place::Library };
+        let place = if dir.is_some() { Place::Folder } else { Place::Mine };
         self.panels.sounds.show_place(place, dir.as_deref());
     }
 }
@@ -564,11 +577,10 @@ fn remove_own(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 
-/// Placing a sound of the library or of My sounds: its copy in `media`.
+/// Placing a sound of My sounds: its copy in `media`.
 /// `None` for any other file, which is used where it is.
 pub fn project_copy(path: &Path, media: &Path) -> std::io::Result<Option<PathBuf>> {
-    let own = [void_engine::sound_pack::folder(), own_folder()].into_iter().flatten().any(|d| path.starts_with(d));
-    if !own {
+    if !own_folder().is_some_and(|d| path.starts_with(d)) {
         return Ok(None);
     }
     let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
@@ -773,8 +785,8 @@ mod tests {
         // Only files of My sounds can be removed from it; others are placed where they are.
         assert!(remove_own(&good).is_err() && good.is_file());
         assert_eq!(project_copy(&good, &d.join("media")).unwrap(), None);
-        let pack = void_engine::sound_pack::folder().unwrap();
-        assert!(project_copy(&pack.join("Game/None.wav"), &d.join("media")).is_err(), "copied, so it must exist");
+        let own = own_folder().unwrap();
+        assert!(project_copy(&own.join("no such.wav"), &d.join("media")).is_err(), "copied, so it must exist");
         let _ = std::fs::remove_dir_all(&d);
     }
 

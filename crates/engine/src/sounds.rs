@@ -73,16 +73,6 @@ pub struct Snapshot {
 impl SoundLibrary {
     /// Start scanning `folder` in the background.
     pub fn scan(folder: &Path) -> Self {
-        Self::start(folder, false)
-    }
-
-    /// [`SoundLibrary::scan`] of the sounds that come with the editor, writing
-    /// the ones missing from `folder` first (see [`crate::sound_pack`]).
-    pub fn scan_pack(folder: &Path) -> Self {
-        Self::start(folder, true)
-    }
-
-    fn start(folder: &Path, pack: bool) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (s, c, f) = (shared.clone(), cancel.clone(), folder.to_path_buf());
@@ -92,10 +82,6 @@ impl SoundLibrary {
             "the sound library scan",
             move || {
                 void_media::process::lower_thread_priority();
-                if pack && let Err(e) = crate::sound_pack::install(&f, &c) {
-                    // Whatever could be written is still listed.
-                    log::warn!("sound library {}: {e}", f.display());
-                }
                 run_scan(&f, &s, &c);
             },
             // Show what was found so far as finished rather than scanning forever.
