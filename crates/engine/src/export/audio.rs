@@ -39,11 +39,21 @@ pub(super) fn render_audio(
         jobs.push((project.clone(), "Mix".into()));
     }
     let frames_total = ((end - start).as_seconds() * AUDIO_RATE as f64).round() as usize;
+    // From the whole project, also for separate tracks: together they sound
+    // like the mix.
+    let duck = match project.ducks() {
+        true => match crate::duck::DuckPlan::build(project, &|| cancel.load(Ordering::Relaxed)) {
+            Some(plan) => plan,
+            None => bail!("cancelled"),
+        },
+        false => Default::default(),
+    };
     let mut out = vec![];
     for (i, (p, name)) in jobs.into_iter().enumerate() {
         let path = dir.join(format!("audio{i}.f32"));
         let mut file = std::io::BufWriter::new(std::fs::File::create(&path)?);
         let mut audio = TimelineAudio::new(Arc::new(p), AUDIO_RATE);
+        audio.set_duck_plan(duck.clone());
         let mut buf = vec![0f32; 4096 * CHANNELS];
         let (mut done, mut t) = (0usize, start);
         while done < frames_total {

@@ -59,6 +59,13 @@ impl TimelineView {
             },
             color,
         );
+        // Its part in music ducking, at the header's right edge.
+        if let Some(t) = track.filter(|t| !t.duck.is_none()) {
+            let label = if t.duck == void_core::DuckRole::Voice { "Voice" } else { "Music" };
+            let font = FontId::proportional(crate::style::TEXT_SMALL);
+            let at = header.right_top() + Vec2::new(-6.0, 5.0);
+            rows_painter.text(at, Align2::RIGHT_TOP, label, font, r.text_hint);
+        }
         // Right-click a header: delete the track (the last of a kind stays).
         if let Some(t) = track
             && body.contains_rect(header)
@@ -66,6 +73,18 @@ impl TimelineView {
             let resp = ui.interact(header, ui.scope_id().with(("track-header", t.id)), Sense::click());
             let last = project.tracks_of(t.kind).count() <= 1;
             resp.context_menu(|ui| {
+                if t.kind == TrackKind::Audio {
+                    ui.label(RichText::new("Music ducking").size(crate::style::TEXT_SMALL).color(r.text_hint));
+                    for (role, label) in crate::ducking_ui::ROLES {
+                        if ui.selectable_label(t.duck == role, label).clicked() {
+                            let mut p = cx.base.clone();
+                            p.set_duck_role(t.id, role);
+                            action = Some(TimelineAction::Edit("Music ducking", p));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                }
                 let label = format!("Delete track {}", t.name);
                 let item = crate::widgets::add_button_enabled(
                     ui,

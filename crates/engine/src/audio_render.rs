@@ -7,7 +7,8 @@
 //!
 //! Per chunk: each audible track (mute/solo rules) mixes its clips with clip
 //! gain, fade-in/out (equal-power) and track volume; the sum is metered, then
-//! clamped to [-1, 1].
+//! clamped to [-1, 1]. Music tracks are lowered under a voice first
+//! ([`crate::duck`]).
 //!
 //! Clip speed: a clip at speed *s* reads `frames × s` of source per `frames`
 //! of output. With `keep_pitch` (the default) the decoded source goes
@@ -140,11 +141,23 @@ pub struct TimelineAudio {
     readers: HashMap<ReaderKey, ClipReader>,
     scratch: Vec<f32>,
     prefetcher: Option<Prefetcher>,
+    /// How music is lowered under the voice; `None`: not worked out yet.
+    duck: Option<crate::duck::DuckPlan>,
+    /// Works it out for realtime playback.
+    planner: Option<crate::duck::Planner>,
 }
 
 impl TimelineAudio {
     pub fn new(project: Arc<Project>, rate: u32) -> Self {
-        Self { project, rate, readers: HashMap::new(), scratch: Vec::new(), prefetcher: None }
+        Self {
+            project,
+            rate,
+            readers: HashMap::new(),
+            scratch: Vec::new(),
+            prefetcher: None,
+            duck: None,
+            planner: None,
+        }
     }
 
     /// Start the helper thread used by [`prefetch`](Self::prefetch) (realtime
@@ -226,8 +239,40 @@ impl TimelineAudio {
         }
     }
 
+    /// Use `plan` for ducking instead of working it out from the project
+    /// (export: one track alone is lowered as in the whole mix).
+    pub(crate) fn set_duck_plan(&mut self, plan: crate::duck::DuckPlan) {
+        self.duck = Some(plan);
+    }
+
     pub fn set_project(&mut self, project: Arc<Project>) {
         self.project = project;
+        if self.prefetcher.is_none() {
+            self.duck = None;
+            return;
+        }
+        if !self.project.ducks() {
+            // Dropping the planner stops what it is doing.
+            (self.duck, self.planner) = (None, None);
+            return;
+        }
+        if self.planner.is_none() {
+            self.planner = crate::duck::Planner::start().map_err(|e| log::warn!("ducking thread: {e}")).ok();
+        }
+        if let Some(p) = &self.planner {
+            p.set_project(self.project.clone());
+        }
+    }
+
+    /// Take the ducking plan: worked out here offline, from the helper thread
+    /// in realtime (until it is ready the last one stays in use).
+    fn update_duck_plan(&mut self) {
+        if let Some(plan) = self.planner.as_ref().and_then(crate::duck::Planner::latest) {
+            self.duck = Some(plan);
+        }
+        if self.duck.is_none() && self.prefetcher.is_none() && self.project.ducks() {
+            self.duck = crate::duck::DuckPlan::build(&self.project, &|| false);
+        }
     }
 
     pub fn rate(&self) -> u32 {
@@ -248,6 +293,7 @@ impl TimelineAudio {
     /// Render `out.len() / 2` stereo frames starting at timeline time `start`.
     pub fn render(&mut self, start: Time, out: &mut [f32]) -> MixLevels {
         self.adopt_prefetched();
+        self.update_duck_plan();
         out.fill(0.0);
         let frames = out.len() / CHANNELS;
         let end = start + self.frames_to_time(frames);
@@ -315,6 +361,12 @@ impl TimelineAudio {
                 self.scratch.resize(n, 0.0);
                 reader.configure(clip, rate);
                 reader.read(src_time, i1 - i0, rate, &mut self.scratch);
+                if track.duck == void_core::DuckRole::Music
+                    && let Some(plan) = &self.duck
+                    && plan.touches(at, at + Time((i1 - i0) as i64 * TICKS_PER_SECOND / i64::from(rate)))
+                {
+                    plan.apply(&mut self.scratch, CHANNELS, at, rate);
+                }
                 mix::mix_clip(
                     &mut out[i0 * CHANNELS..i1 * CHANNELS],
                     &self.scratch,
@@ -352,7 +404,7 @@ impl TimelineAudio {
 /// The clips of an audio track as they play: the track's own, or with
 /// crossfades both sub-lanes of [`void_core::Track::resolved_lanes`] (which
 /// overlap during each crossfade and are summed by the mixer).
-fn playing_clips(track: &void_core::Track) -> std::borrow::Cow<'_, [Clip]> {
+pub(crate) fn playing_clips(track: &void_core::Track) -> std::borrow::Cow<'_, [Clip]> {
     let mut clips = if track.has_transitions() {
         let [mut a, b] = track.resolved_lanes();
         a.extend(b);

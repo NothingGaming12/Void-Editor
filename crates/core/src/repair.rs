@@ -82,6 +82,7 @@ impl Project {
                 }
             }
         }
+        self.ducking = self.ducking.clamped();
         for r in &mut self.ramps {
             r.params = r.params.clamped();
             r.base = r.base.checked();

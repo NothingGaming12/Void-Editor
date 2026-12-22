@@ -882,6 +882,7 @@ mod v1 {
                     volume_db: 0.0,
                     mute: false,
                     solo: false,
+                    duck: Default::default(),
                     implicit: false,
                 })
                 .collect();

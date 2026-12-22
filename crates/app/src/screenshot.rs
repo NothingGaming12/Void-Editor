@@ -136,6 +136,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         }
         match ui.as_str() {
             "new-project" => app.open_new_project_dialog(),
+            // The first audio track as the voice, a new one as music.
+            "ducking" => {
+                app.edit("Music ducking", |p| {
+                    let voice = p.tracks_of(void_core::TrackKind::Audio).next().map(|t| t.id);
+                    let music = p.add_track(void_core::TrackKind::Audio);
+                    p.set_duck_role(music, void_core::DuckRole::Music);
+                    voice.is_some_and(|v| p.set_duck_role(v, void_core::DuckRole::Voice))
+                });
+                app.selection.clear();
+            }
             // Two templates of the open project; `-new` starts a project from the first.
             "templates" | "templates-save" | "templates-new" | "templates-created" => {
                 let first = app.project.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.id).next();

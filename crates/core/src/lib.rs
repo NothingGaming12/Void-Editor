@@ -9,6 +9,7 @@ pub mod caption_style;
 pub mod captions;
 pub mod clamp;
 pub mod color;
+pub mod ducking;
 pub mod edit;
 pub mod effects;
 pub mod file;
@@ -36,6 +37,7 @@ pub use caption_style::{Builtin as BuiltinCaptionStyle, CaptionStyle};
 pub use captions::{CaptionItem, CaptionSetId};
 pub use clamp::clamp_move;
 pub use color::{ChromaLocation, ColorMatrix, ColorSpace, PixelLayout};
+pub use ducking::{DuckRole, Ducking};
 pub use edit::Edge;
 pub use effects::{
     BlurBlock, BlurFill, BlurId, BlurKind, BlurRegion, BlurShape, ChromaKey, DEFAULT_BLUR_SECONDS, Glow,

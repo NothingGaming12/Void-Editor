@@ -31,6 +31,7 @@ mod crash;
 mod crop_props;
 mod design;
 mod discord;
+mod ducking_ui;
 mod effects_props;
 mod export_progress;
 mod export_ui;

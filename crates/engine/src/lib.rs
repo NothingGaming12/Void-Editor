@@ -5,6 +5,7 @@ mod audio_render;
 mod audio_thread;
 mod cache;
 pub mod disk_cache;
+mod duck;
 pub mod export;
 pub mod lock;
 pub mod media_link;

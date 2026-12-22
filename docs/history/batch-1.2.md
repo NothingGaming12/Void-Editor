@@ -53,3 +53,11 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - **Text look:** `Project::text_look` (new in v22, absent by default) is what new text clips get. It comes from the selected text clip, else the look the project already has, else its first text clip that isn't a caption. The **caption style** in use is stored beside the project (`ProjectFile::caption_look`, only in templates); on use it becomes the chosen style, and one of the same name but another look is added under a new name, never replacing the user's.
 - **Media** is referred to, not copied: an intro of 100 MB is not duplicated per template. A file that has gone is reported by the ordinary missing-media window.
 - The new project's size and rate can still be changed in the dialog; the project is written like any new one, and the template is read before any folder is made.
+
+## G. Music ducking
+- **Model:** `Track::duck` (`None` / `Voice` / `Music`) and `Project::ducking` (amount, threshold, attack, release), both absent in the file while unused. Nothing happens until both roles are given out.
+- **The gain is a pure function of time** (`void_engine::duck::DuckPlan`). The plan lists the stretches where a voice track is above the threshold; the gain at `t` follows from the nearest stretch before and after it. A usual compressor has a memory, so a seek, a scrub or an export range would sound different from playing through; here they can't. Because the next stretch is known, the music goes down *before* the voice (attack) and is down when it begins.
+- **Loudness comes from the waveform peaks** (5 ms steps, cached per file), looked at in 10 ms steps through trim, speed, transitions, clip gain, fades, track volume, mute and solo. The realtime thread decodes nothing extra: a helper thread makes the plan and hands it over. Until a new file's peaks exist, the music plays unlowered; export makes them first.
+- Dips up to 30 ms belong to a word, sounds under 50 ms are clicks, and the music stays down for 300 ms after the voice so it doesn't pump. These three are fixed; the ramps are eased in dB.
+- **Separate audio tracks** in an export use the whole project's plan, so together they sound like the mix.
+- `waveform::load_or_generate` is shared with the waveform builder; one stream is never decoded twice at once, and temporary peak files have unique names.

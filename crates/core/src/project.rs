@@ -433,6 +433,9 @@ pub struct Track {
     pub volume_db: f32,
     pub mute: bool,
     pub solo: bool,
+    /// The track's part in music ducking.
+    #[serde(default, skip_serializing_if = "crate::DuckRole::is_none")]
+    pub duck: crate::DuckRole,
     /// Created implicitly by dragging clips past the last track (not with
     /// the + Video / + Audio buttons): such a track is removed again when a
     /// move leaves it empty ([`Project::move_clips`]). Old builds ignore it.
@@ -503,6 +506,9 @@ pub struct Project {
     /// The look new text clips get ([`Self::new_text`]); `None`: the plain default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_look: Option<Box<crate::CaptionStyle>>,
+    /// How music tracks are lowered under a voice.
+    #[serde(default, skip_serializing_if = "crate::Ducking::is_default")]
+    pub ducking: crate::Ducking,
     next_id: u64,
 }
 
@@ -534,6 +540,7 @@ impl Project {
             ramps: Shared::default(),
             luts: Shared::default(),
             text_look: None,
+            ducking: Default::default(),
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -597,6 +604,7 @@ impl Project {
             volume_db: 0.0,
             mute: false,
             solo: false,
+            duck: Default::default(),
             implicit: false,
         });
         id

@@ -689,6 +689,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     app.request(crate::session::Pending::Close, &ctx);
                 }
             });
+            crate::ducking_ui::properties(app, ui);
             crate::markers_ui::properties(app, ui);
             crate::widgets::section_with(ui, &theme, "Defaults", "", |ui| {
                 if ui
