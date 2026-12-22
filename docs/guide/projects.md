@@ -14,3 +14,11 @@
   - A still image is placed with the **Image length** from the properties panel (5 s by default) and can be dragged to any length.
   - Remove media with the trash icon on its row, right-click → **Remove from project**, or select it and press Delete. If clips use it you're asked first, and the clips are removed with it (undoable).
   - Each media row shows a thumbnail: a frame of the video, the image itself, or a speaker for audio files. Images show their resolution only ("1920×1080 · image").
+
+## Templates
+
+For videos that always start the same way, set a project up once and use **File > Save as template**. It keeps the frame size and rate, the tracks with their names and volumes, the caption style in use, and the look of your text (of the selected text clip, else of the first title): new text in projects made from it looks the same. To include an intro and an outro, select their clips on the timeline first; they are put one after the other, so you can insert your footage between them.
+
+**File > New from template** lists your templates, with **New project**, **Rename** and **Delete**. The New project window also has a **Template** choice once you have one. You can still change the size and frame rate there.
+
+Templates remember where the intro and outro files are; they don't copy them. If a file is gone, the project is still created, and the missing-media window asks where it went. Templates are kept in the data folder under `templates` (on Linux `~/.local/share/void-editor/templates`).

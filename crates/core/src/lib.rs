@@ -24,6 +24,7 @@ pub mod shake;
 pub mod shape;
 pub mod shared;
 pub mod stream_name;
+pub mod template;
 pub mod text;
 pub mod time;
 pub mod transition;

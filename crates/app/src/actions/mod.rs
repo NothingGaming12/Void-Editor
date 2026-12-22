@@ -100,6 +100,8 @@ pub fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         A::Import
         | A::NewProject
         | A::CloseProject
+        | A::SaveTemplate
+        | A::Templates
         | A::VersionHistory
         | A::OpenProject
         | A::Save

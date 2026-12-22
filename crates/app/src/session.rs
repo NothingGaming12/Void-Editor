@@ -549,15 +549,33 @@ impl EditorApp {
             self.status = Some(format!("{} already exists", path.display()));
             return;
         }
+        let mut f = match &spec.template {
+            Some(t) => match crate::templates::load(t) {
+                Ok(f) => f,
+                Err(e) => {
+                    self.status = Some(format!("Couldn't read the template {}: {e}", crate::templates::name_of(t)));
+                    return;
+                }
+            },
+            None => ProjectFile::new(Project::new(spec.frame_rate(), spec.width, spec.height)),
+        };
         if let Err(e) = path.parent().map_or(Ok(()), std::fs::create_dir_all) {
             self.status = Some(format!("Couldn't create {}: {e}", path.display()));
             return;
         }
+        (f.project.frame_rate, f.project.width, f.project.height) = (spec.frame_rate(), spec.width, spec.height);
+        if let Some(style) = f.caption_look.take() {
+            self.use_template_caption_style(style);
+        }
         self.session.discard_autosave();
-        let f = ProjectFile::new(Project::new(spec.frame_rate(), spec.width, spec.height));
         self.load_file(f, Some(path.clone()), false);
+        let missing = self.session.relink.as_ref().map_or(0, |r| r.issues.len());
         if self.save_to(&path) {
-            self.status = Some(format!("Created {}", path.display()));
+            let missing = match missing {
+                0 => String::new(),
+                n => format!(". {n} media file{} of the template can't be found", if n == 1 { "" } else { "s" }),
+            };
+            self.status = Some(format!("Created {}{missing}", path.display()));
             self.stats.record(crate::stats::Event::ProjectCreated);
         }
         self.settings.project_folder = Some(spec.parent.clone());

@@ -161,6 +161,7 @@ pub struct Windows {
     pub shortcuts: crate::shortcuts_ui::ShortcutsUi,
     /// The version history window.
     pub versions: crate::versions_ui::VersionsUi,
+    pub templates: crate::templates_ui::TemplatesUi,
     /// The undo history window.
     pub show_history: bool,
     pub(crate) show_cheat_sheet: bool,

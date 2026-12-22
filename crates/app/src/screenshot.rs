@@ -136,6 +136,47 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         }
         match ui.as_str() {
             "new-project" => app.open_new_project_dialog(),
+            // Two templates of the open project; `-new` starts a project from the first.
+            "templates" | "templates-save" | "templates-new" | "templates-created" => {
+                let first = app.project.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.id).next();
+                app.selection = first.into_iter().collect();
+                app.open_save_template();
+                if ui != "templates-save" {
+                    let root = crate::templates::root();
+                    let f = app.template_file(&first.into_iter().collect::<Vec<_>>());
+                    for name in ["Long videos", "Shorts with intro"] {
+                        let _ = crate::templates::save(&root.join(format!("{name}.void")), &f);
+                    }
+                    app.windows.templates.open();
+                }
+                // Its intro is made missing first: reported, not fatal.
+                if ui == "templates-created" {
+                    app.windows.templates.close();
+                    let root = crate::templates::root();
+                    let mut f = app.template_file(&first.into_iter().collect::<Vec<_>>());
+                    for s in f.project.sources.iter_mut() {
+                        s.path = root.join("gone.mp4");
+                    }
+                    let t = root.join("Long videos.void");
+                    let _ = crate::templates::save(&t, &f);
+                    app.create_project(&crate::new_project::NewProjectSpec {
+                        parent: root.join("made"),
+                        name: "From template".into(),
+                        width: 1080,
+                        height: 1920,
+                        fps: 30,
+                        ntsc: false,
+                        template: Some(t),
+                    });
+                }
+                if ui == "templates-new" {
+                    app.windows.templates.close();
+                    app.open_new_project_dialog();
+                    app.windows
+                        .new_project
+                        .choose_template(crate::templates::list(&crate::templates::root()).into_iter().next());
+                }
+            }
             "export" | "export-advanced" | "export-back" | "export-focus" => {
                 app.export.dialog.open = true;
                 app.export.dialog.simple = matches!(ui.as_str(), "export" | "export-focus");

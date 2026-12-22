@@ -75,6 +75,8 @@ mod state;
 mod stats;
 mod stats_ui;
 mod style;
+mod templates;
+mod templates_ui;
 mod text_props;
 mod theme;
 mod themes;

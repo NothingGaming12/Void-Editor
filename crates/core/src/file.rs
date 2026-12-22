@@ -56,7 +56,8 @@
 //! colour fields, the later transition kinds and their options, and the later
 //! text animations, emphasis and word reveal; a v20 build would drop or fail
 //! to read them, so it refuses v21. v22 = the 1.2 batch: music ducking
-//! (`Track::duck`, `Project::ducking`) and a zoom block's `zoom_captions`; a
+//! (`Track::duck`, `Project::ducking`), a zoom block's `zoom_captions` and the
+//! look of new text (`Project::text_look`); a
 //! v21 build would drop them on save, so it refuses v22.
 
 use crate::project::{Project, SourceId};
@@ -330,6 +331,9 @@ pub struct ProjectFile {
     pub proxy_resolution: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autosave: Option<AutosaveInfo>,
+    /// The caption style in use, only in project templates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_look: Option<crate::CaptionStyle>,
 }
 
 impl ProjectFile {
@@ -342,6 +346,7 @@ impl ProjectFile {
             export: None,
             proxy_resolution: None,
             autosave: None,
+            caption_look: None,
         }
     }
 

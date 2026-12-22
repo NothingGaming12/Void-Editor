@@ -47,3 +47,9 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - **The prompt fades:** whisper-rs has no switch for whisper.cpp's `carry_initial_prompt`, so the prompt only leads the first windows of a run. With a word list the audio is therefore cut into stretches of 2 minutes instead of 10 (at the quietest moment, as before). Without one nothing changes.
 - **Matching** is by `clean::key` (case and punctuation ignored), longest phrase first, one pass (a correction's output is not corrected again). Punctuation around the match and a possessive `'s` are kept. Listed words also match joined or split, from six letters on.
 - **Timing:** as many words out as in keep their own times; otherwise the span is shared by length, ending exactly where the last heard word did.
+
+## F. Project templates
+- A template is an ordinary `.void` file in `<data>/templates/<name>.void`, so old templates migrate like projects. `Project::as_template(keep, look)` reduces the open project: tracks and volumes stay, clips go except the chosen ones (and what is linked to them), the gaps between those close, and blocks outside them, markers, marks, solo and unused media go.
+- **Text look:** `Project::text_look` (new in v22, absent by default) is what new text clips get. It comes from the selected text clip, else the look the project already has, else its first text clip that isn't a caption. The **caption style** in use is stored beside the project (`ProjectFile::caption_look`, only in templates); on use it becomes the chosen style, and one of the same name but another look is added under a new name, never replacing the user's.
+- **Media** is referred to, not copied: an intro of 100 MB is not duplicated per template. A file that has gone is reported by the ordinary missing-media window.
+- The new project's size and rate can still be changed in the dialog; the project is written like any new one, and the template is read before any folder is made.

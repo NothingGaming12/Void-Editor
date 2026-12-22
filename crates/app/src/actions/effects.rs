@@ -37,7 +37,10 @@ impl EditorApp {
         let len = void_core::Time::from_seconds(void_core::DEFAULT_TEXT_SECONDS);
         let mut created = None;
         self.edit("Add text", |p| {
-            created = Some(p.add_text(void_core::TextClip::default(), at, len, 1));
+            let (text, place) = p.new_text();
+            let id = p.add_text(text, at, len, 1);
+            p.set_transform(id, place);
+            created = Some(id);
             true
         });
         if let Some(id) = created {

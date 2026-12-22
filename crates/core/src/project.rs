@@ -500,6 +500,9 @@ pub struct Project {
     /// 3D LUT files that clips refer to ([`Clip::color`]).
     #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
     pub luts: Shared<Vec<crate::grade::LutEntry>>,
+    /// The look new text clips get ([`Self::new_text`]); `None`: the plain default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_look: Option<Box<crate::CaptionStyle>>,
     next_id: u64,
 }
 
@@ -530,6 +533,7 @@ impl Project {
             markers: Shared::default(),
             ramps: Shared::default(),
             luts: Shared::default(),
+            text_look: None,
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
