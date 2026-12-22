@@ -114,13 +114,15 @@ impl Transcriber {
     }
 
     /// Transcribe 16 kHz mono `pcm`; word times are seconds from its start.
-    /// `language` is a code (`en`) or `auto`. `progress` gets [`Event`]s as
+    /// `language` is a code (`en`) or `auto`. `prompt`: text whisper takes as
+    /// said before (names it should expect). `progress` gets [`Event`]s as
     /// whisper moves through the audio and finds words.
     pub fn run(
         &self,
         state: &mut WhisperState,
         pcm: &[f32],
         language: &str,
+        prompt: Option<&str>,
         progress: impl Fn(Event) + Clone + 'static,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<Word>> {
@@ -128,6 +130,9 @@ impl Transcriber {
         let lang = (!language.is_empty() && language != "auto").then_some(language);
         params.set_language(lang);
         params.set_translate(false);
+        if let Some(p) = prompt.filter(|p| !p.contains('\0')) {
+            params.set_initial_prompt(p);
+        }
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
         params.set_n_threads(threads as i32);
         params.set_print_special(false);

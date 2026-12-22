@@ -162,6 +162,7 @@ impl CaptionsDialog {
             model,
             language: "en".into(),
             prefer_gpu: true,
+            vocabulary: Default::default(),
         }));
         true
     }
@@ -596,6 +597,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         Some(crate::caption_styles_ui::Pick::Delete(name)) => app.delete_caption_style(&name),
         None => {}
     }
+    let (words, replacements) = (app.settings.caption_words.clone(), app.settings.caption_replacements.clone());
     let d = &mut app.windows.captions;
     if let Some(m) = start_download {
         d.confirm = Some(m);
@@ -624,6 +626,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             model: model_id.path(),
             language,
             prefer_gpu: gpu,
+            vocabulary: void_captions::Vocabulary::new(&words, &replacements),
         }));
     }
     if cancel_job && let Some(j) = &d.job {

@@ -41,3 +41,9 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - **When:** after every save, and every 5 minutes while the project differs from the last version. Written by the autosave thread, after the save itself; a failure is only logged, since the project is safe. A state equal to the newest version is not written again. Untitled projects have the autosave only.
 - **Restore** goes through `load_file` like crash recovery (media jobs restart, undo history starts anew, the project is unsaved). The current state is written first, on the UI thread; if that fails nothing is restored. **Open as copy** resolves media from the project's folder, then loads without a path; it asks about unsaved changes first.
 - **Limits:** `LIMITS`, `surplus` (all for 3 h, hourly for 2 days, then daily; 100 versions, 100 MB) and `clean_all` (500 MB over all projects, oldest first). The version just written is never deleted.
+
+## E. Custom caption words
+- **`void_captions::Vocabulary`** holds both lists: `prompt()` ("Glossary: A, B.", at most 600 characters) and `apply()` on the finished words of each stretch, after `fit_words`, so nothing in the clean-up or timing steps sees a corrected word.
+- **The prompt fades:** whisper-rs has no switch for whisper.cpp's `carry_initial_prompt`, so the prompt only leads the first windows of a run. With a word list the audio is therefore cut into stretches of 2 minutes instead of 10 (at the quietest moment, as before). Without one nothing changes.
+- **Matching** is by `clean::key` (case and punctuation ignored), longest phrase first, one pass (a correction's output is not corrected again). Punctuation around the match and a possessive `'s` are kept. Listed words also match joined or split, from six letters on.
+- **Timing:** as many words out as in keep their own times; otherwise the span is shared by length, ending exactly where the last heard word did.

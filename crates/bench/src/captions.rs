@@ -150,6 +150,7 @@ pub fn run(
         model: model.path(),
         language: language.into(),
         prefer_gpu: !cpu,
+        vocabulary: Default::default(),
     });
     let mut last = -1.0;
     while !job.finished() {

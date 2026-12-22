@@ -17,6 +17,10 @@ use void_media::AudioDecoder;
 /// Longest stretch given to whisper at once, seconds (memory stays at about
 /// 40 MB however long the recording is).
 pub const CHUNK_SECONDS: f64 = 600.0;
+/// The same when whisper has a prompt (the user's words): it is read at the
+/// start of a stretch and fades as text accumulates, so it is given again
+/// this often.
+pub const PROMPTED_CHUNK_SECONDS: f64 = 120.0;
 /// A long run is cut where it is quietest within this much of a chunk's end.
 pub const SEARCH_SECONDS: f64 = 30.0;
 
@@ -32,6 +36,8 @@ pub struct Request {
     /// A language code or `auto`.
     pub language: String,
     pub prefer_gpu: bool,
+    /// The user's names, terms and corrections.
+    pub vocabulary: crate::Vocabulary,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -288,7 +294,7 @@ pub struct Walked {
     pub chunks: usize,
 }
 
-/// Walk `[lo, hi)` of a stream in chunks of at most [`CHUNK_SECONDS`]:
+/// Walk `[lo, hi)` of a stream in chunks of at most `longest` seconds:
 /// `read(start, end)` decodes a range (see [`decode`]), `each(chunk, last)`
 /// gets each chunk's audio. A chunk that does not end the span is cut where
 /// it is quietest, and the next one starts there.
@@ -301,13 +307,14 @@ pub struct Walked {
 pub fn walk_span(
     lo: f64,
     hi: f64,
+    longest: f64,
     mut read: impl FnMut(f64, f64) -> Result<Option<Decoded>>,
     mut each: impl FnMut(Decoded, bool) -> Result<()>,
 ) -> Result<Walked> {
     let mut walked = Walked::default();
     let mut start = lo;
     while start < hi - END_SLACK_SECONDS {
-        let end = (start + CHUNK_SECONDS).min(hi);
+        let end = (start + longest).min(hi);
         let Some(mut chunk) = read(start, end)? else {
             // Nothing from `start` on: the stream ended exactly there.
             walked.audio_end = Some(start);
@@ -354,6 +361,8 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
         g.state = JobState::Transcribing;
     }
     let mut state = transcriber.state()?;
+    let prompt = req.vocabulary.prompt();
+    let longest = if prompt.is_some() { PROMPTED_CHUNK_SECONDS } else { CHUNK_SECONDS };
     let dump = crate::dump::Dump::from_env();
     let mut chunk_no = 0usize;
     let mut items: Vec<CaptionItem> = vec![];
@@ -371,7 +380,7 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
             requested.set((start, end));
             decode(&span.path, span.stream, start, end, cancel)
         };
-        let walked = walk_span(span.lo, span.hi, read, |chunk, _last| {
+        let walked = walk_span(span.lo, span.hi, longest, read, |chunk, _last| {
             check(cancel)?;
             let (start, end) = requested.get();
             let Decoded { base, pcm, .. } = chunk;
@@ -409,7 +418,8 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
                 // audio is never transcribed: give it silence to run into. Every
                 // chunk needs it once gated (its audio ends right after a word).
                 audio.extend(std::iter::repeat_n(0.0, (TAIL_PAD_SECONDS * SAMPLE_RATE as f64) as usize));
-                let found = transcriber.run(&mut state, &audio, &req.language, on_event, cancel.clone())?;
+                let found =
+                    transcriber.run(&mut state, &audio, &req.language, prompt.as_deref(), on_event, cancel.clone())?;
                 if let Some(d) = &dump {
                     d.whisper(chunk_no, &crate::transcribe::raw_segments(&state));
                 }
@@ -434,6 +444,11 @@ fn run(req: &Request, progress: &Arc<Mutex<Progress>>, cancel: &Arc<AtomicBool>)
                 d.speech(chunk_no, &map);
             }
             fit_words(&mut found, &map);
+            // Last, so nothing above mistakes a correction for something heard.
+            let fixed = req.vocabulary.apply(&mut found);
+            if fixed > 0 {
+                log::info!("captions: the user's words changed {fixed} places");
+            }
             if let Some(d) = &dump {
                 d.words(chunk_no, "fitted", &found);
             }
@@ -760,7 +775,7 @@ mod tests {
     /// and each chunk's (start, seconds, last).
     fn walk(lo: f64, hi: f64, audio: f64, short_by: f64) -> (Walked, Vec<(f64, f64, bool)>) {
         let mut got = vec![];
-        let w = walk_span(lo, hi, stream(audio, short_by), |c, last| {
+        let w = walk_span(lo, hi, CHUNK_SECONDS, stream(audio, short_by), |c, last| {
             got.push((c.base, c.seconds(), last));
             Ok(())
         })
@@ -805,7 +820,7 @@ mod tests {
             asked.push((a, b));
             inner(a, b)
         };
-        let w = walk_span(0.0, 700.0, read, |_, _| Ok(())).unwrap();
+        let w = walk_span(0.0, 700.0, CHUNK_SECONDS, read, |_, _| Ok(())).unwrap();
         assert_eq!((w.found, w.chunks), (true, 2));
         assert!(near(w.audio_end.unwrap(), 600.0), "{w:?}");
         assert!(asked.iter().all(|&(a, b)| a < b && b <= 700.0), "never past the span: {asked:?}");
@@ -818,7 +833,7 @@ mod tests {
             }
             Ok(Some(Decoded { base: a, pcm: vec![0.1; ((b - a) * RATE) as usize], ended: false }))
         };
-        let w = walk_span(0.0, 700.0, read, |_, _| Ok(())).unwrap();
+        let w = walk_span(0.0, 700.0, CHUNK_SECONDS, read, |_, _| Ok(())).unwrap();
         assert_eq!((w.found, w.chunks), (true, 1));
         let end = w.audio_end.unwrap();
         assert!(end > 560.0 && end < 600.0, "at the cut: {w:?}");

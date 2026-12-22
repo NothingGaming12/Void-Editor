@@ -61,6 +61,10 @@ pub struct Settings {
     pub lut_folder: Option<PathBuf>,
     /// Starred sounds, as absolute paths.
     pub sound_favourites: Vec<String>,
+    /// Names and terms auto captions should know (Preferences > Captions).
+    pub caption_words: Vec<String>,
+    /// What auto captions get wrong: `[heard, write]`.
+    pub caption_replacements: Vec<[String; 2]>,
     /// Volume of the previews in the Sounds tab, percent.
     pub sound_preview_volume: u32,
     /// Export dialog: last folder, file name and every option. Kept here so a
@@ -204,6 +208,8 @@ impl Default for Settings {
             lut_folder: None,
             sound_favourites: vec![],
             sound_preview_volume: 100,
+            caption_words: vec![],
+            caption_replacements: vec![],
             export: Default::default(),
             ramp: Default::default(),
             camera_rate: 100,

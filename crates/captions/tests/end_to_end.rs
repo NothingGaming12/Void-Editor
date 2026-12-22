@@ -74,6 +74,15 @@ fn project(wav: &Path, seconds: f64) -> (Project, TrackId, TrackId) {
 }
 
 fn run(p: &Project, track: TrackId, model: &Path) -> (Vec<CaptionItem>, Option<bool>) {
+    run_with(p, track, model, Default::default())
+}
+
+fn run_with(
+    p: &Project,
+    track: TrackId,
+    model: &Path,
+    vocabulary: void_captions::Vocabulary,
+) -> (Vec<CaptionItem>, Option<bool>) {
     let job = CaptionJob::start(Request {
         project: Arc::new(p.clone()),
         scope: Scope { track, clips: None, range: None },
@@ -81,6 +90,7 @@ fn run(p: &Project, track: TrackId, model: &Path) -> (Vec<CaptionItem>, Option<b
         language: "en".into(),
         // VOID_CAPTIONS_CPU=1 forces the processor.
         prefer_gpu: std::env::var_os("VOID_CAPTIONS_CPU").is_none(),
+        vocabulary,
     });
     let t0 = Instant::now();
     while !job.finished() {
@@ -207,6 +217,7 @@ fn cancel_stops_the_job_quickly() {
         model,
         language: "en".into(),
         prefer_gpu: false,
+        vocabulary: Default::default(),
     });
     job.cancel();
     let t0 = Instant::now();
@@ -247,6 +258,7 @@ fn jobs_cancelled_while_their_model_loads_leave_the_next_one_working() {
             model: model.clone(),
             language: "en".into(),
             prefer_gpu: std::env::var_os("VOID_CAPTIONS_CPU").is_none(),
+            vocabulary: Default::default(),
         })
     };
     let mut dropped = vec![];
@@ -382,4 +394,31 @@ fn lines_after_a_pause_and_at_the_very_end_are_captioned_where_they_are_said() {
     let tail = caps.last().unwrap();
     assert!(tail.text.to_lowercase().contains("doing"), "{tail:?}");
     assert!((tail.start + tail.duration).as_seconds() - 10.0 > starts[2] + 0.5);
+}
+
+/// The user's words and corrections reach the captions, and the timing of the
+/// words stays that of the plain run.
+#[test]
+fn own_words_and_corrections_are_used() {
+    let Some(model) = model() else {
+        eprintln!("SKIPPED: no whisper model on disk");
+        return;
+    };
+    let dir = Dir(std::env::temp_dir().join(format!("void-captions-words-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let Some((wav, seconds)) = speech(&dir.0) else {
+        eprintln!("SKIPPED: espeak-ng isn't installed");
+        return;
+    };
+    let (p, a1, _) = project(&wav, seconds);
+    let v = void_captions::Vocabulary::new(&["CHANNEL".into()], &[["captions".into(), "Sub Titles".into()]]);
+    let (items, _) = run_with(&p, a1, &model, v);
+    let text: String = items.iter().map(|i| i.text.replace('\n', " ") + " ").collect();
+    eprintln!("{text}");
+    assert!(text.contains("CHANNEL") && text.contains("Sub Titles"), "{text}");
+    assert!(!text.to_lowercase().contains("captions") && !text.contains("Glossary"), "{text}");
+    for i in &items {
+        assert!(i.start.as_seconds() >= 10.0 && (i.start + i.duration).as_seconds() <= 10.0 + seconds + 0.02);
+    }
+    assert!(items.windows(2).all(|w| w[0].start + w[0].duration <= w[1].start));
 }

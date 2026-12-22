@@ -389,6 +389,20 @@ pub const ITEMS: &[Item] = &[
         "Run whisper on the GPU (Vulkan) when it works",
         "gpu vulkan cpu whisper",
     ),
+    row(
+        S::Captions,
+        "caption_words",
+        "Your words",
+        "Names and terms captions should know and spell your way, one per line. Used on this computer only",
+        "vocabulary custom words names gamer tags terms spelling prompt whisper",
+    ),
+    row(
+        S::Captions,
+        "caption_replacements",
+        "Corrections",
+        "Written instead of what captions keep getting wrong. Upper and lower case don't matter in the first field",
+        "replace replacement heard wrong fix custom words spelling",
+    ),
     // Sounds
     row(
         S::Sounds,
@@ -585,6 +599,8 @@ plain_fields!(
     caption_model,
     caption_language,
     caption_gpu,
+    caption_words,
+    caption_replacements,
     sounds_folder,
     theme,
     accent,
@@ -802,6 +818,8 @@ pub struct PrefsUi {
     message: Option<String>,
     /// The theme file's own accent (the "Theme" swatch), loaded once.
     theme_accent: Option<egui::Color32>,
+    /// The text of "Your words" as typed.
+    caption_words: String,
     /// Statistics: "Reset statistics" waits for confirmation.
     pub stats_confirm_reset: bool,
 }
@@ -823,6 +841,7 @@ impl Default for PrefsUi {
             about_rx: None,
             message: None,
             theme_accent: None,
+            caption_words: String::new(),
             stats_confirm_reset: false,
         }
     }
@@ -1594,6 +1613,51 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                     .on_disabled_hover_text(format!("{why}. Captions run on the processor."));
             }
         },
+        "caption_words" => {
+            // What is typed, kept as typed while its words are what is saved.
+            let parse = |t: &str| -> Vec<String> {
+                t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+            };
+            let mut text = std::mem::take(&mut app.windows.prefs.caption_words);
+            if parse(&text) != s.caption_words {
+                text = s.caption_words.join("\n");
+            }
+            let edit = egui::TextEdit::multiline(&mut text).desired_rows(4).desired_width(260.0);
+            let hint = "Herobrine\nVoid Editor";
+            if crate::widgets::field(ui, edit.hint_text(hint)).changed() {
+                let words = parse(&text);
+                change(app, &ctx, |s| s.caption_words = words);
+            }
+            app.windows.prefs.caption_words = text;
+        }
+        "caption_replacements" => {
+            let mut pairs = s.caption_replacements.clone();
+            let mut remove = None;
+            ui.vertical(|ui| {
+                for (i, [heard, write]) in pairs.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let edit = egui::TextEdit::singleline(heard).desired_width(110.0).hint_text("Heard");
+                        crate::widgets::field(ui, edit);
+                        let edit = egui::TextEdit::singleline(write).desired_width(110.0).hint_text("Write");
+                        crate::widgets::field(ui, edit);
+                        if crate::widgets::icon_button(ui, theme, crate::icons::Icon::Trash, || "Remove".into())
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if crate::widgets::button(ui, "Add correction").clicked() {
+                    pairs.push(Default::default());
+                }
+            });
+            if let Some(i) = remove {
+                pairs.remove(i);
+            }
+            if pairs != s.caption_replacements {
+                change(app, &ctx, |s| s.caption_replacements = pairs);
+            }
+        }
         "sounds_folder" => {
             let (choose, open) = folder_row(ui, theme, s.sounds_folder.as_deref(), "Not set");
             if choose {
@@ -2433,6 +2497,8 @@ mod tests {
         s.project_fps = 30;
         s.autosave_seconds = 90;
         s.version_history = false;
+        s.caption_words = vec!["Mara".into()];
+        s.caption_replacements = vec![["mirror".into(), "Mara".into()]];
         s.project_folder = Some("/p".into());
         s.language = "xx".into();
         s.recent_projects = 3;
