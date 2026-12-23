@@ -1,14 +1,14 @@
 {
   "_comment": "The newest published release. build.py checks it against CHANGELOG.md; the landing page's script refreshes the version, date, download links and sizes from the GitHub API in the visitor's browser when it can. Update after each release with tools/update-release.py (see README.md, After each release).",
-  "version": "1.1.0",
-  "date": "2026-12-22",
+  "version": "1.2.0",
+  "date": "2026-12-23",
   "assets": {
-    "setup": { "name": "void-editor-1.1.0-windows-x64-setup.exe", "size": 84653821 },
-    "zip": { "name": "void-editor-1.1.0-windows-x64.zip", "size": 131833362 },
-    "appimage": { "name": "void-editor-1.1.0-x86_64.AppImage", "size": 55400952 },
+    "setup": { "name": "void-editor-1.2.0-windows-x64-setup.exe", "size": 84807067 },
+    "zip": { "name": "void-editor-1.2.0-windows-x64.zip", "size": 132048637 },
+    "appimage": { "name": "void-editor-1.2.0-x86_64.AppImage", "size": 55597560 },
     "sums": { "name": "SHA256SUMS", "size": 1062 },
     "manifest": { "name": "SOURCE-MANIFEST.txt", "size": 47404 },
-    "sources": { "name": "void-editor-1.1.0-third-party-sources.tar", "size": 929116160 },
-    "appimage_sources": { "name": "void-editor-1.1.0-appimage-sources.tar", "size": 61757440 }
+    "sources": { "name": "void-editor-1.2.0-third-party-sources.tar", "size": 929116160 },
+    "appimage_sources": { "name": "void-editor-1.2.0-appimage-sources.tar", "size": 61757440 }
   }
 }
