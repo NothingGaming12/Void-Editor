@@ -69,3 +69,23 @@ Design notes and decisions of the `batch-1.2` branch, one section per stage.
 - 13 projects without new features (zoom, effects, colour, layers; 2 to 10 s), VAAPI H.264: every file byte-identical to main's.
 - `--bench-play 10`, one 1080p60 layer: 540/540, LATE 0, underruns 0 on both; longest decode 360 ms on main, 12 ms here. With ducking: 660/661, LATE 0, underruns 0.
 - `--bench-scrub 6`, four runs each: forward 83/117 ms on both; backward p95 100 ms on both, p50 50 or 67 ms on main and 67 ms here (one 60 Hz frame apart).
+
+## Windows hand test (2026-12-22, Windows 11, 5800X / RX 9070 XT)
+Run with a renamed test build (its own AppId, name, folder and data folders) and a local release server; the installed editor was not touched.
+- **Updater:** the installed copy went from 1.1.0 to 1.2.0 in place in about 15 s and reopened its project (also from a path with spaces and accents); the registry and `winget list` then said 1.2.0. Wrong checksum, damaged file, truncated download, lost connection, foreign redirect, missing release file and Cancel each left every installed file as it was and nothing in `updates`. With one installed file locked, setup failed halfway, put all files back and started the old version, which said so. A setup that wants administrator rights is refused without a prompt.
+- **Waiting:** an export ran to its end with the update ready, and an unsaved project waited for "Save and restart".
+- **Portable zip and Scoop folder:** recognised, no download, release page or `scoop update`.
+- **Encoder probe:** no `ffmpeg.exe` left after closing or killing the editor during the probe, also with an AV1 probe made to hang.
+- **Fixed here:** template names Windows reserves (`CON`, `NUL.old`) are refused, since older Windows can't write such a file; the update pop-up is wide enough for its four buttons.
+- **Fixed here, scrubbing:** the "no seek for a step under five frames" rule of section C also applied to proxies, where every frame is a keyframe and a seek skips the frames between. A forward scrub decoded each frame it passed: p95 133 ms behind the playhead against 100 ms on main, in every run. `VideoDecoder::can_decode_forward_to` now goes forward there only for the very next frame.
+- **Known, not from this batch:** when two generated captions are on screen together, `unstack` moves the upper one, but its selection box stays at the unmoved place. Names in Chinese, Japanese or emoji show as boxes in the interface (its fonts lack them); the files work.
+
+| Windows, D3D11VA, 120 Hz window, synthetic 1080p60 80 Mbit/s with B-frames | main c6385f8 | this branch |
+|---|---|---|
+| One layer, `--bench-play 20`: presented / due, LATE | 1140 / 1140, 0 | 1140 / 1140, 0 |
+| Two layers, `--bench-play 15`: presented / due, skipped, LATE | 843-845 / 840, 3-4, 1 | 840 / 840, 0, 0 |
+| `--bench-scrub 8`, three runs: forward p50 / p95 | 50 / 100 ms | 50 / 100 ms |
+| `--bench-scrub 8`, three runs: backward p50 / p95 | 50 / 100 ms | 50 / 100 ms |
+| UI frames over 20 ms | 0 | 0 |
+
+A single audio underrun turned up now and then in both (1 in 11 two-layer runs of main, 1 in 9 of this branch after the fix). An AMD AMF H.264 export with ducking and captions agrees with the preview window: flat colours within 3 of 255, 27 to 29 dB PSNR over the whole picture (two different scalers); the music is 10 to 12 dB lower under the voice.
