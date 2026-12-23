@@ -107,7 +107,8 @@ pub fn popup(app: &mut EditorApp, ctx: &egui::Context) {
     let (mut start, mut cancel, mut restart_now, mut copy) = (false, false, false, None);
     let small = |t: String, c| egui::Label::new(RichText::new(t).size(crate::style::TEXT_SMALL).color(c)).wrap();
     let area = crate::widgets::dialog_area(ctx);
-    const WIDTH: f32 = 440.0;
+    // Wide enough for the four buttons in one row.
+    const WIDTH: f32 = 460.0;
     crate::widgets::dialog_window(ctx, "Update available", WIDTH)
         .id(egui::Id::unique("update-popup"))
         .title_bar(false)

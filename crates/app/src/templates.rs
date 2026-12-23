@@ -3,6 +3,7 @@
 //! [`void_core::Project::as_template`], plus the caption style in use. Media
 //! stays where it is; only its place is remembered.
 
+use crate::fs_util;
 use std::path::{Path, PathBuf};
 use void_core::file::{self, ProjectFile};
 
@@ -30,6 +31,9 @@ pub fn path_for(root: &Path, name: &str) -> Result<PathBuf, String> {
     let name = crate::new_project::validate_name(name)?;
     if name.contains(['<', '>', ':', '"', '|', '?', '*']) || name.chars().any(char::is_control) || name.ends_with('.') {
         return Err("The name can't contain < > : \" | ? * or end with a dot.".into());
+    }
+    if fs_util::safe_file_name(name, true) != name {
+        return Err(format!("Windows keeps the name \"{name}\" for itself. Choose another."));
     }
     if name.chars().count() > 80 {
         return Err("The name is too long.".into());
@@ -82,6 +86,9 @@ mod tests {
         assert_eq!(load(&short).unwrap(), f);
         assert!(rename(&short, "long 1.0").unwrap_err().contains("already"));
         assert!(rename(&short, "a/b").is_err() && rename(&short, "what?").is_err());
+        assert!(
+            path_for(&dir, "con").is_err() && path_for(&dir, "NUL.old").is_err() && path_for(&dir, "Console").is_ok()
+        );
         let new = rename(&short, "Vertical").unwrap();
         assert!(!short.exists() && load(&new).unwrap() == f);
         // A missing intro is reported when a project is made from it, and only that.
