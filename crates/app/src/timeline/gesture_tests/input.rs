@@ -185,3 +185,16 @@ fn right_click_opens_the_menu_on_a_cut_a_free_edge_or_a_transition() {
     assert!(matches!(h.view.menu, Some(CutMenu::Transition(t)) if t == ids[0]));
     assert_eq!(h.v1(), vec![(0.0, 10.0), (10.0, 10.0)]);
 }
+
+/// Dragging the playhead past the last clip puts it at that clip's exact end,
+/// where the line is drawn, not a frame before it.
+#[test]
+fn dragging_past_the_end_reaches_the_exact_end() {
+    let mut h = Harness::new();
+    h.drag(pos(15.0, 13.0), pos(21.0, 13.0), egui::Modifiers::NONE);
+    assert_eq!(h.player.position(), Time::from_seconds(20.0));
+    assert_eq!(h.player.position(), h.player.duration());
+    // And back off it.
+    h.drag(pos(20.0, 13.0), pos(12.0, 13.0), egui::Modifiers::NONE);
+    assert!((h.player.position().as_seconds() - 12.0).abs() < 0.05, "playhead at {}", h.player.position());
+}

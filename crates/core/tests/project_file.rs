@@ -965,3 +965,25 @@ fn version_20_file_migrates() {
     let again = file::to_string(&ProjectFile { project: q, ..f.clone() });
     assert!(again.contains("effect: \"hologram\""));
 }
+
+#[test]
+fn version_21_file_migrates() {
+    // Saved by the real v21 build (main at c6385f8, 1.1.0): `void-bench zoom`
+    // zoom-text, paths rewritten to `/clips/`.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v21.void");
+    let raw = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+    let f = file::load(&path).unwrap();
+    assert_eq!(f.version, file::VERSION);
+    assert!(!f.project.zooms.is_empty());
+    assert!(f.project.zooms.iter().all(|z| !z.zoom_captions));
+    // Without the new features only the version line differs from what v21 wrote.
+    let text = file::to_string(&f);
+    let body = |s: &str| s.split_once("project: (").unwrap().1.split_once("\n  media: [").unwrap().0.to_string();
+    assert_eq!(body(&text), body(&raw));
+
+    let mut p = f.project.clone();
+    let z = ZoomBlock { zoom_captions: true, ..p.zooms[0].clone() };
+    assert!(p.set_zoom(z.id, &z));
+    let saved = file::to_string(&ProjectFile { project: p.clone(), ..f.clone() });
+    assert_eq!(file::from_str(&saved).unwrap().project, p);
+}

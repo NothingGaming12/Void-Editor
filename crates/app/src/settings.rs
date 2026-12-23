@@ -61,6 +61,12 @@ pub struct Settings {
     pub lut_folder: Option<PathBuf>,
     /// Starred sounds, as absolute paths.
     pub sound_favourites: Vec<String>,
+    /// Names and terms auto captions should know (Preferences > Captions).
+    pub caption_words: Vec<String>,
+    /// What auto captions get wrong: `[heard, write]`.
+    pub caption_replacements: Vec<[String; 2]>,
+    /// Volume of the previews in the Sounds tab, percent.
+    pub sound_preview_volume: u32,
     /// Export dialog: last folder, file name and every option. Kept here so a
     /// new project starts from them instead of a default path.
     pub export: void_core::file::ExportPrefs,
@@ -111,6 +117,8 @@ pub struct Settings {
     pub project_fps: i64,
     /// Autosave at least this often while there are unsaved changes, seconds.
     pub autosave_seconds: u32,
+    /// Keep versions of saved projects (File > Version history).
+    pub version_history: bool,
     /// How many recent projects the start screen lists.
     pub recent_projects: usize,
     /// Size limit of the proxy cache, GB: the least recently used proxies
@@ -199,6 +207,9 @@ impl Default for Settings {
             sounds_folder: None,
             lut_folder: None,
             sound_favourites: vec![],
+            sound_preview_volume: 100,
+            caption_words: vec![],
+            caption_replacements: vec![],
             export: Default::default(),
             ramp: Default::default(),
             camera_rate: 100,
@@ -220,6 +231,7 @@ impl Default for Settings {
             project_height: 1080,
             project_fps: 60,
             autosave_seconds: crate::session::AUTOSAVE_INTERVAL.as_secs() as u32,
+            version_history: true,
             recent_projects: 10,
             proxy_cache_gb: (void_engine::disk_cache::DEFAULT_PROXY_LIMIT / void_engine::disk_cache::GB) as u32,
             reverse_cache_gb: (void_engine::disk_cache::DEFAULT_REVERSE_LIMIT / void_engine::disk_cache::GB) as u32,

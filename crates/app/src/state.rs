@@ -121,6 +121,8 @@ pub struct Background {
     pub use_proxies: bool,
     /// The daily update check (see `update`).
     pub updates: crate::update::Updates,
+    /// "Update now": the download and installation, once clicked.
+    pub installer: crate::update::install::Installer,
     /// The Discord presence thread (Preferences > Privacy).
     pub discord: crate::discord::Presence,
     /// What the last update check found, in words (Preferences > Privacy).
@@ -157,6 +159,9 @@ pub struct Windows {
     /// Preferences > Appearance's theme list and the theme editor.
     pub themes: crate::themes::ui::ThemesUi,
     pub shortcuts: crate::shortcuts_ui::ShortcutsUi,
+    /// The version history window.
+    pub versions: crate::versions_ui::VersionsUi,
+    pub templates: crate::templates_ui::TemplatesUi,
     /// The undo history window.
     pub show_history: bool,
     pub(crate) show_cheat_sheet: bool,
@@ -217,6 +222,8 @@ pub struct Launch {
     /// Screenshots only: the timeline panel at this height (points), for
     /// the `tl-*` targets that show many tracks.
     pub timeline_height: Option<f32>,
+    /// The first run of an updated version, since then: confirmed after a few seconds.
+    pub confirm_update: Option<Instant>,
 }
 
 /// Command-line overrides of the effects settings (see [`Launch::effects_override`]).

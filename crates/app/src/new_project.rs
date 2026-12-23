@@ -35,6 +35,8 @@ pub struct NewProjectSpec {
     pub fps: i64,
     /// `fps` × 1000/1001 (29.97 for 30).
     pub ntsc: bool,
+    /// The template file to start from.
+    pub template: Option<PathBuf>,
 }
 
 impl NewProjectSpec {
@@ -90,6 +92,9 @@ pub struct NewProjectDialog {
     /// into [`NTSC_RATES`] (see [`ntsc_index`]).
     fps: usize,
     custom_fps: i64,
+    /// Templates on offer, and the one to start from.
+    templates: Vec<PathBuf>,
+    template: Option<PathBuf>,
     error: Option<String>,
     /// The project file already exists: offer to open it.
     exists: Option<PathBuf>,
@@ -106,6 +111,8 @@ impl Default for NewProjectDialog {
             custom: [1920, 1080],
             fps: 4,
             custom_fps: 60,
+            templates: vec![],
+            template: None,
             error: None,
             exists: None,
         }
@@ -128,8 +135,30 @@ impl NewProjectDialog {
             custom: [size.0, size.1],
             fps: FRAME_RATES.iter().position(|&f| f == fps).unwrap_or(FRAME_RATES.len()),
             custom_fps: fps.max(1),
+            templates: crate::templates::list(&crate::templates::root()),
             ..Default::default()
         };
+    }
+
+    /// Start from the template at `path` (its frame size and rate; they can
+    /// still be changed), or from nothing.
+    pub fn choose_template(&mut self, path: Option<PathBuf>) {
+        self.error = None;
+        if let Some(p) = &path {
+            match crate::templates::load(p) {
+                Ok(f) => {
+                    let keep = std::mem::take(self);
+                    self.open_settings(f.project.width, f.project.height, f.project.frame_rate);
+                    *self =
+                        Self { res: self.res, custom: self.custom, fps: self.fps, custom_fps: self.custom_fps, ..keep };
+                }
+                Err(e) => {
+                    self.error = Some(format!("Couldn't read the template {}: {e}", crate::templates::name_of(p)));
+                    return;
+                }
+            }
+        }
+        self.template = path;
     }
 
     /// Open to edit the current project's resolution and frame rate.
@@ -183,7 +212,15 @@ impl NewProjectDialog {
         if !(1..=240).contains(&fps) {
             return Err("Frame rate must be between 1 and 240.".into());
         }
-        Ok(NewProjectSpec { parent, name: name.to_string(), width, height, fps, ntsc: self.ntsc() })
+        Ok(NewProjectSpec {
+            parent,
+            name: name.to_string(),
+            width,
+            height,
+            fps,
+            ntsc: self.ntsc(),
+            template: self.template.clone(),
+        })
     }
 }
 
@@ -232,6 +269,22 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(220.0));
                     browse = crate::widgets::button(ui, "Browse…").clicked();
                 });
+                ui.end_row();
+            }
+            if d.mode == Mode::New && !d.templates.is_empty() {
+                ui.label(RichText::new("Template").color(r.text_hint));
+                let name = |t: &Option<PathBuf>| t.as_deref().map_or("None".to_string(), crate::templates::name_of);
+                let mut pick = None;
+                crate::widgets::combo("np-template").width(220.0).selected_text(name(&d.template)).show_ui(ui, |ui| {
+                    for t in std::iter::once(None).chain(d.templates.iter().cloned().map(Some)) {
+                        if ui.selectable_label(d.template == t, name(&t)).clicked() {
+                            pick = Some(t);
+                        }
+                    }
+                });
+                if let Some(t) = pick {
+                    d.choose_template(t);
+                }
                 ui.end_row();
             }
             ui.label(RichText::new("Resolution").color(r.text_hint));
@@ -398,6 +451,7 @@ mod tests {
             height: 1080,
             fps: 60,
             ntsc: false,
+            template: None,
         };
         assert_eq!(s.path(), PathBuf::from("/v/Clip/Clip.void"));
     }

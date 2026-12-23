@@ -228,7 +228,7 @@ impl EditorApp {
     /// of the default length at the [`edge_targets`] (the linked audio fades
     /// with it), selecting the clips.
     fn add_edge_fades(&mut self) {
-        let edges = edge_targets(&self.project, &self.selection, self.player.position());
+        let edges = edge_targets(&self.project, &self.selection, self.player.picture_time());
         if edges.is_empty() {
             self.status = Some("No cut or free clip edge to put a transition on".into());
             return;

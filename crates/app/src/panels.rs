@@ -650,7 +650,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                         && crate::preview_handles::guides_on(&app.settings, ui)
                         && let Some(r) = crate::preview_handles::visible_frac(&app.player, &p, clip.id)
                     {
-                        let at = app.player.position();
+                        let at = app.player.picture_time();
                         let targets = crate::preview_handles::guide_targets(app, &project, at, Some(clip.id));
                         let snap = crate::guides::Snapper::with_threshold(targets, crate::guides::FIELD_SNAP, true);
                         nt = crate::preview_handles::snap_fields(&snap, nt, r, dragging);
@@ -689,6 +689,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
                     app.request(crate::session::Pending::Close, &ctx);
                 }
             });
+            crate::ducking_ui::properties(app, ui);
             crate::markers_ui::properties(app, ui);
             crate::widgets::section_with(ui, &theme, "Defaults", "", |ui| {
                 if ui
@@ -835,9 +836,12 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     &mut run,
                     &[
                         Some((Action::NewProject, "New project…")),
+                        Some((Action::Templates, "New from template…")),
                         Some((Action::OpenProject, "Open project…")),
                         Some((Action::Save, "Save")),
                         Some((Action::SaveAs, "Save as…")),
+                        Some((Action::SaveTemplate, "Save as template…")),
+                        Some((Action::VersionHistory, "Version history…")),
                         None,
                         Some((Action::Import, "Import media…")),
                         Some((Action::Export, "Export…")),
@@ -1196,19 +1200,16 @@ pub fn status_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             let p = &app.project;
             ui.label(small(format!("{}×{} · {} fps", p.width, p.height, p.frame_rate), r.text_hint));
             if let Some(release) = crate::update::notice(&app.settings) {
-                // Quiet: a link and a way to hide it. Opens the release page; never downloads.
+                // Quiet: a link to the update pop-up and a way to hide it.
                 let hide =
                     crate::icons::button(ui, crate::icons::Icon::Close, 16.0, r.text_hint, r.text, "Hide this notice");
                 if hide.clicked() {
                     app.settings.update_dismissed = release.tag.clone();
                     app.settings.save();
                 }
-                if ui
-                    .link(small(format!("Update available: {}", release.tag), r.accent))
-                    .on_hover_text(format!("Open the release page and notes in your browser\n{}", release.url))
-                    .clicked()
-                {
-                    app.opener.open_url(&release.url);
+                let text = crate::update_ui::status_line(app).unwrap_or(format!("Update available: {}", release.tag));
+                if ui.link(small(text, r.accent)).on_hover_text("Show the update").clicked() {
+                    crate::update_ui::open(app);
                 }
             }
             if let Some(line) = proxy_summary(&app.project, &app.jobs) {

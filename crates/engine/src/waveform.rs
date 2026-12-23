@@ -38,7 +38,7 @@ pub struct Peaks {
 }
 
 impl Peaks {
-    fn from_level0(level0: Vec<u8>, complete: bool) -> Self {
+    pub(crate) fn from_level0(level0: Vec<u8>, complete: bool) -> Self {
         let mut levels = vec![level0];
         while levels.last().unwrap().len() > 64 {
             let prev = levels.last().unwrap();
@@ -75,6 +75,8 @@ pub struct WaveformCache {
     dir: PathBuf,
     /// Set on drop: the worker abandons its queue (a new project replaced it).
     stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Waveforms queued or being made.
+    pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Drop for WaveformCache {
@@ -86,11 +88,12 @@ impl Drop for WaveformCache {
 impl WaveformCache {
     /// `notify` is called (from the worker) when new peak data is available.
     pub fn new(notify: impl Fn() + Send + 'static) -> Self {
-        let dir = void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("peaks");
+        let dir = cache_dir();
         let peaks: Arc<Mutex<HashMap<Key, Arc<Peaks>>>> = Arc::default();
         let (requests, rx) = crossbeam_channel::unbounded::<(Key, PathBuf)>();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (p, d, st) = (peaks.clone(), dir.clone(), stop.clone());
+        let pending: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let (p, d, st, left) = (peaks.clone(), dir.clone(), stop.clone(), pending.clone());
         void_media::guard::spawn("waveforms", "the waveform builder", move || {
             void_media::process::lower_thread_priority();
             let stopped = || st.load(std::sync::atomic::Ordering::Relaxed);
@@ -104,10 +107,16 @@ impl WaveformCache {
                 if let Err(e) = r {
                     log::warn!("waveform for {} stream {}: {e:#}", path.display(), key.1);
                 }
+                left.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             }
         })
         .expect("spawn waveform thread");
-        Self { peaks, requests, dir, stop }
+        Self { peaks, requests, dir, stop, pending }
+    }
+
+    /// Whether waveforms are still being made.
+    pub fn busy(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::Relaxed) > 0
     }
 
     /// Load (or queue generation of) the peaks for audio stream `stream` of a source.
@@ -128,6 +137,7 @@ impl WaveformCache {
             self.peaks.lock().insert(key, Arc::new(Peaks::from_level0(level0, true)));
             return;
         }
+        self.pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = self.requests.send((key, path.to_owned()));
     }
 
@@ -165,28 +175,81 @@ fn write_peak_file(path: &Path, level0: &[u8]) -> Result<()> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out.extend_from_slice(level0);
-    let tmp = path.with_extension("partial");
+    // A name of its own: the waveform builder and ducking may make the same file.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{n}.partial", std::process::id()));
     std::fs::write(&tmp, out)?;
     std::fs::rename(tmp, path)?;
     Ok(())
 }
 
-fn generate(
-    peaks: &Mutex<HashMap<Key, Arc<Peaks>>>,
+/// Peaks being made right now in this process, so that nobody decodes the same
+/// long recording twice at once.
+static MAKING: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+/// Holds a stream's place in [`MAKING`].
+struct Making(PathBuf, usize);
+
+impl Making {
+    /// `None`: someone else is at it.
+    fn claim(path: &Path, stream: usize) -> Option<Self> {
+        let mut all = MAKING.lock();
+        if all.iter().any(|(p, s)| p == path && *s == stream) {
+            return None;
+        }
+        all.push((path.into(), stream));
+        Some(Self(path.into(), stream))
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        MAKING.lock().retain(|(p, s)| *p != self.0 || *s != self.1);
+    }
+}
+
+fn cache_dir() -> PathBuf {
+    void_media::paths::cache().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("peaks")
+}
+
+/// The peaks of a stream: cached, or made now (and cached). `None` when
+/// `stopped` said so first.
+pub(crate) fn load_or_generate(path: &Path, stream: usize, stopped: &dyn Fn() -> bool) -> Result<Option<Peaks>> {
+    load_or_generate_in(&cache_dir(), path, stream, &mut |_| {}, stopped)
+}
+
+/// [`load_or_generate`] with the cache in `dir`; `partial` gets what there is
+/// so far every 250 ms.
+fn load_or_generate_in(
     dir: &Path,
-    key: Key,
     path: &Path,
-    notify: &dyn Fn(),
+    stream: usize,
+    partial: &mut dyn FnMut(Peaks),
     stopped: &dyn Fn() -> bool,
-) -> Result<()> {
+) -> Result<Option<Peaks>> {
+    let file = peak_path(dir, path, stream);
+    let _making = loop {
+        if stopped() {
+            return Ok(None);
+        }
+        let claim = Making::claim(path, stream);
+        if let Some(level0) = file.as_ref().ok().and_then(|f| read_peak_file(f).ok()) {
+            return Ok(Some(Peaks::from_level0(level0, true)));
+        }
+        match claim {
+            Some(c) => break c,
+            None => std::thread::sleep(std::time::Duration::from_millis(30)),
+        }
+    };
     let started = Instant::now();
-    let mut dec = AudioDecoder::open(path, Some(key.1), PEAK_RATE, 2)?;
+    let mut dec = AudioDecoder::open(path, Some(stream), PEAK_RATE, 2)?;
     let mut level0: Vec<u8> = Vec::new();
     let (mut acc, mut n) = (0f32, 0u32);
     let mut last_publish = Instant::now();
     while let Some(chunk) = dec.next_chunk()? {
         if stopped() {
-            return Ok(());
+            return Ok(None);
         }
         for [l, r] in chunk.samples.as_chunks::<2>().0 {
             acc = acc.max(l.abs()).max(r.abs());
@@ -198,29 +261,42 @@ fn generate(
         }
         // Publish partial results so long clips fill in progressively.
         if last_publish.elapsed().as_millis() >= 250 {
-            peaks.lock().insert(key, Arc::new(Peaks::from_level0(level0.clone(), false)));
-            notify();
+            partial(Peaks::from_level0(level0.clone(), false));
             last_publish = Instant::now();
         }
     }
     if n > 0 {
         level0.push((acc.min(1.0) * 255.0).round() as u8);
     }
-    let secs = level0.len() as f64 * BUCKET as f64 / PEAK_RATE as f64;
     log::info!(
-        "waveform {} stream {}: generated {:.0} s of audio in {:.2} s",
+        "waveform {} stream {stream}: generated {:.0} s of audio in {:.2} s",
         path.display(),
-        key.1,
-        secs,
+        level0.len() as f64 * BUCKET as f64 / PEAK_RATE as f64,
         started.elapsed().as_secs_f64()
     );
-    if let Ok(file) = peak_path(dir, path, key.1)
+    if let Ok(file) = file
         && let Err(e) = write_peak_file(&file, &level0)
     {
         log::warn!("writing peak file: {e:#}");
     }
-    peaks.lock().insert(key, Arc::new(Peaks::from_level0(level0, true)));
-    notify();
+    Ok(Some(Peaks::from_level0(level0, true)))
+}
+
+fn generate(
+    peaks: &Mutex<HashMap<Key, Arc<Peaks>>>,
+    dir: &Path,
+    key: Key,
+    path: &Path,
+    notify: &dyn Fn(),
+    stopped: &dyn Fn() -> bool,
+) -> Result<()> {
+    let mut publish = |p| {
+        peaks.lock().insert(key, Arc::new(p));
+        notify();
+    };
+    if let Some(p) = load_or_generate_in(dir, path, key.1, &mut publish, stopped)? {
+        publish(p);
+    }
     Ok(())
 }
 

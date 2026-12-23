@@ -85,7 +85,7 @@ pub fn choose_scope(project: &Project, selection: &BTreeSet<ClipId>, playhead: T
 impl EditorApp {
     /// Open the dialog and start analysing.
     pub fn open_silence(&mut self) {
-        let chosen = choose_scope(&self.project, &self.selection, self.player.position());
+        let chosen = choose_scope(&self.project, &self.selection, self.player.picture_time());
         let d = &mut self.windows.silence;
         d.close();
         d.open = true;

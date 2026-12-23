@@ -6,6 +6,8 @@
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use void_core::time::TICKS_PER_SECOND;
 use void_core::{SourceId, Time};
 use void_media::{HwAccel, VideoDecoder};
@@ -27,12 +29,16 @@ pub struct Thumbnail {
 pub struct ThumbnailWorker {
     requests: Sender<(SourceId, PathBuf, Time, bool)>,
     results: Receiver<Thumbnail>,
+    /// Sources queued or being worked on.
+    pending: Arc<AtomicUsize>,
 }
 
 impl ThumbnailWorker {
     pub fn new(notify: impl Fn() + Send + 'static) -> Self {
         let (requests, rx) = crossbeam_channel::unbounded::<(SourceId, PathBuf, Time, bool)>();
         let (tx, results) = crossbeam_channel::unbounded();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let left = pending.clone();
         void_media::guard::spawn("thumbnails", "the thumbnail builder", move || {
             for (id, path, duration, image) in rx {
                 // A panic fails this source's thumbnails only (audit bug 3).
@@ -41,15 +47,22 @@ impl ThumbnailWorker {
                 if let Err(e) = r {
                     log::warn!("thumbnails for {}: {e:#}", path.display());
                 }
+                left.fetch_sub(1, Ordering::Relaxed);
             }
         })
         .expect("spawn thumbnail thread");
-        Self { requests, results }
+        Self { requests, results, pending }
+    }
+
+    /// Whether thumbnails are still being made.
+    pub fn busy(&self) -> bool {
+        self.pending.load(Ordering::Relaxed) > 0
     }
 
     /// Queue a source; results stream back via [`Self::poll`]. `image`
     /// sources (stills, GIFs) get one thumbnail of their first frame.
     pub fn request(&self, source: SourceId, path: PathBuf, duration: Time, image: bool) {
+        self.pending.fetch_add(1, Ordering::Relaxed);
         let _ = self.requests.send((source, path, duration, image));
     }
 

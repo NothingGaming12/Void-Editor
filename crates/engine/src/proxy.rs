@@ -335,6 +335,11 @@ impl ProxyManager {
         self.shared.lock().status.get(&source).cloned()
     }
 
+    /// Whether proxies are queued or being built.
+    pub fn busy(&self) -> bool {
+        self.shared.lock().status.values().any(|s| matches!(s, ProxyStatus::Queued | ProxyStatus::Building(_)))
+    }
+
     /// Ready proxies, for the player.
     pub fn ready(&self) -> HashMap<SourceId, PathBuf> {
         self.shared

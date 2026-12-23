@@ -18,6 +18,7 @@
 | [Preferences and configuration](configuration.md) | settings, keymap presets, files on disk |
 | [Themes and accent colour](themes.md) | choosing, making, importing and exporting themes |
 | [Privacy](privacy.md) | what is and is not sent |
+| [Updating](updating.md) | Update now, and what each kind of installation does |
 | [Hardware](hardware.md) | tested hardware, performance, NVIDIA support |
 | [Status](status.md) | what is done and what is not yet |
 | [Development and credits](credits.md) | contributing pointers, credits, license |

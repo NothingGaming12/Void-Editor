@@ -19,6 +19,9 @@ pub struct DecodedFrame {
     pub is_hw: bool,
 }
 
+/// Reaching a frame less than this many frames ahead never takes a seek.
+const STEP_FRAMES: i64 = 5;
+
 pub struct VideoDecoder {
     input: format::context::Input,
     stream_index: usize,
@@ -417,6 +420,22 @@ impl VideoDecoder {
         Some(Time::from_pts(unsafe { (*entry).timestamp } - self.start_pts, self.time_base))
     }
 
+    /// True if the keyframes around `time` are one frame apart: the file is
+    /// all-intra there. From the container index, no decoding.
+    fn only_keyframes_at(&self, time: Time) -> bool {
+        let frame = self.frame_duration().0;
+        let Some(key) = self.keyframe_at_or_before(time) else { return false };
+        // The last frame has no keyframe after it: look at the one before.
+        let (from, to) = match self.keyframe_at_or_after(key + Time(frame / 2)) {
+            Some(next) => (key, next),
+            None => match self.keyframe_at_or_before(key - Time(frame / 2)) {
+                Some(before) => (before, key),
+                None => return false,
+            },
+        };
+        (to - from).0 * 2 < frame * 3
+    }
+
     /// Mean compressed bitrate (bit/s) of the video in `[from, from + span)`,
     /// summed from the container index (no file reads). `None` if the format
     /// has no per-packet index. Hardware decoders have a fixed bitstream
@@ -454,8 +473,20 @@ impl VideoDecoder {
     }
 
     /// True if reaching `target` from the current position means decoding
-    /// forward through no keyframe (so seeking wouldn't skip any work).
+    /// forward through no keyframe (so seeking wouldn't skip any work), or
+    /// through at most [`STEP_FRAMES`] frames.
+    ///
+    /// The second rule matters at every keyframe during playback: index
+    /// timestamps are DTS, which with B-frames lie before the PTS, so the
+    /// keyframe looks reached a frame or two early, and a seek to that time
+    /// lands on the keyframe *before* it: a whole GOP decoded again. Where
+    /// every frame is a keyframe (proxies) there is no such trap, and a seek
+    /// skips the frames in between: only the very next frame goes forward, or
+    /// a scrub would decode each frame it passes and fall behind.
     pub fn can_decode_forward_to(&self, target: Time, window: Time) -> bool {
+        if self.is_just_ahead(target, STEP_FRAMES) {
+            return self.is_just_ahead(target, 2) || !self.only_keyframes_at(target);
+        }
         let Some(pos) = self.position else { return false };
         if target < pos || target - pos >= window {
             return false;

@@ -231,6 +231,8 @@ pub enum Purpose {
     Chapters,
     /// Folder of the Sounds tab.
     SoundsFolder,
+    /// Copy the chosen files into My sounds.
+    AddSounds,
     /// Preferences > General: where the New Project dialog starts.
     ProjectsFolder,
     /// Preferences > Captions: the whisper models folder.
@@ -262,6 +264,7 @@ impl Purpose {
                 | Purpose::ExportFolder
                 | Purpose::ProjectFolder
                 | Purpose::SoundsFolder
+                | Purpose::AddSounds
                 | Purpose::ProjectsFolder
                 | Purpose::ModelsFolder
                 | Purpose::StatsExport

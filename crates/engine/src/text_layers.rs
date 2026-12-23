@@ -50,11 +50,6 @@ pub(crate) fn unstack_layers<T>(
     }
 }
 
-/// Whether a clip is a generated caption.
-pub(crate) fn is_caption(clip: &Clip) -> bool {
-    clip.text.as_ref().is_some_and(|t| t.caption_set != 0)
-}
-
 /// A rasterized text clip, ready for the compositor.
 pub struct TextPicture {
     /// Premultiplied RGBA at `scale` output pixels per canvas pixel.

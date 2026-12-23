@@ -2,6 +2,20 @@
 
 Notable changes to Void Editor.
 
+## Unreleased
+
+- **Update now.** When a newer version exists, the update pop-up has an **Update now** button: it downloads the new version with a progress bar, checks it against the release's checksums, installs it and restarts the editor with your project open again. The status bar notice and Preferences > Privacy open the same pop-up. Works for the AppImage (the file is replaced under its own name, so shortcuts keep working) and the Windows installer. It never restarts over unsaved work or a running export or caption job, a failed or cancelled update leaves your version as it was, and an AppImage that doesn't start properly is replaced by the previous one. The portable zip, Scoop, Arch packages and source builds show how to update them instead. The daily check is still the only automatic network request. See [Updating](docs/guide/updating.md).
+- **My sounds.** The Sounds tab has a **My sounds** list that keeps copies of your own sound effects (up to 10 MB each) for every project, next to **My folder**, the folder browser from before. Previews have a volume. Sounds you use from My sounds are copied next to your project, so it keeps working if you remove them. See [Audio](docs/guide/audio.md).
+- **The playhead reaches the end.** Playing to the end, the End key and dragging past the last clip now put the playhead exactly at the end of the timeline instead of one frame before it, and the timecode shows the full length. The preview keeps showing the last frame. Text, sounds and clips added there start right after the last clip, and marking the out point there includes the last frame.
+- **Version history.** File > **Version history…** lists earlier states of a saved project, kept at each save and every 5 minutes while you edit. Restore one (the current state is kept first) or open it as a copy. Old versions thin out by themselves, media files are never touched, and Preferences > General turns it off. See [Projects](docs/guide/projects.md).
+- **Music ducking.** Set an audio track to Voice and others to Music (right-click a track's header, or the project's properties with nothing selected), and the music gets quieter while the voice is heard. Off by default; the same in playback and export. See [Audio](docs/guide/audio.md).
+- **Project templates.** File > Save as template keeps a project's size, frame rate, tracks, text and caption look and, if you select them, intro and outro clips. File > New from template starts from one. See [Projects](docs/guide/projects.md).
+- **Your own words in captions.** Preferences > Captions and models has a list of names and game terms captions should know, and corrections for what they keep getting wrong ("mirror" to "Mara"). Word timing stays exact, and nothing leaves your computer. See [Text and captions](docs/guide/overlays-and-text.md).
+- **Captions stay put under a zoom** ([#97](https://github.com/NothingGaming12/Void-Editor/issues/97)). A zoom block no longer zooms generated captions, which could push them out of the frame. **This changes how existing projects with captions under a zoom look**; tick **Zoom captions too** on the zoom block to get the old look back. Other text zooms as before.
+- **Smoother playback with several layers.** Footage with B-frames (most cameras, phones and downloads, and many OBS recordings) was decoded again from the previous keyframe every time playback passed a keyframe, which made projects with two 1080p60 layers drop frames. That is gone, and exports of such footage are faster too (1.7x to 2.1x real time in our two-layer test, same output).
+- **A hung encoder check can't outlive the editor.** The test of each hardware encoder is stopped after its time limit even when the driver hangs, and ends with the editor on Linux and Windows.
+- **Newer project format (22).** Projects saved by this version can't be opened in 1.1.0 or older; older projects open and look as before (except captions under a zoom, above).
+
 ## 1.1.0 (2026-12-22)
 
 More effects, transitions and text animations, themes, and a simpler export dialog.

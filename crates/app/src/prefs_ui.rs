@@ -178,6 +178,13 @@ pub const ITEMS: &[Item] = &[
     ),
     row(
         S::General,
+        "version_history",
+        "Version history",
+        "Keeps versions of saved projects to go back to (File > Version history), in the data folder",
+        "versions snapshots backup restore undo",
+    ),
+    row(
+        S::General,
         "recent_projects",
         "Recent projects",
         "How many the start screen lists",
@@ -382,12 +389,26 @@ pub const ITEMS: &[Item] = &[
         "Run whisper on the GPU (Vulkan) when it works",
         "gpu vulkan cpu whisper",
     ),
+    row(
+        S::Captions,
+        "caption_words",
+        "Your words",
+        "Names and terms captions should know and spell your way, one per line. Used on this computer only",
+        "vocabulary custom words names gamer tags terms spelling prompt whisper",
+    ),
+    row(
+        S::Captions,
+        "caption_replacements",
+        "Corrections",
+        "Written instead of what captions keep getting wrong. Upper and lower case don't matter in the first field",
+        "replace replacement heard wrong fix custom words spelling",
+    ),
     // Sounds
     row(
         S::Sounds,
         "sounds_folder",
         "Sound effects folder",
-        "The folder the Sounds tab lists (searched recursively)",
+        "The folder the Sounds tab lists under My folder (searched recursively)",
         "sfx sound effects library folder",
     ),
     // Storage
@@ -553,6 +574,7 @@ plain_fields!(
     project_fps,
     project_folder,
     autosave_seconds,
+    version_history,
     recent_projects,
     proxy_cache_gb,
     reverse_cache_gb,
@@ -577,6 +599,8 @@ plain_fields!(
     caption_model,
     caption_language,
     caption_gpu,
+    caption_words,
+    caption_replacements,
     sounds_folder,
     theme,
     accent,
@@ -794,6 +818,8 @@ pub struct PrefsUi {
     message: Option<String>,
     /// The theme file's own accent (the "Theme" swatch), loaded once.
     theme_accent: Option<egui::Color32>,
+    /// The text of "Your words" as typed.
+    caption_words: String,
     /// Statistics: "Reset statistics" waits for confirmation.
     pub stats_confirm_reset: bool,
 }
@@ -815,6 +841,7 @@ impl Default for PrefsUi {
             about_rx: None,
             message: None,
             theme_accent: None,
+            caption_words: String::new(),
             stats_confirm_reset: false,
         }
     }
@@ -1219,9 +1246,7 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     }
     if s.sounds_folder != before.sounds_folder {
         app.panels.sounds.stop_preview(&app.player);
-        if app.panels.sounds.has_library() || s.sounds_folder.is_none() {
-            app.panels.sounds.set_folder(s.sounds_folder.as_deref());
-        }
+        app.panels.sounds.folder_changed(s.sounds_folder.as_deref());
     }
     if s.export_encoder != before.export_encoder {
         // Encoding takes effect at once (the next export, proxy or reversed
@@ -1356,6 +1381,9 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             if number(ui, &mut v, 5..=3600, " s", 1.0, 0) {
                 change(app, &ctx, |s| s.autosave_seconds = v);
             }
+        }
+        "version_history" => {
+            toggle(app, ui, &ctx, s.version_history, "At each save and every 5 minutes", |s, v| s.version_history = v)
         }
         "proxy_cache_gb" => {
             let mut v = s.proxy_cache_gb;
@@ -1585,6 +1613,51 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                     .on_disabled_hover_text(format!("{why}. Captions run on the processor."));
             }
         },
+        "caption_words" => {
+            // What is typed, kept as typed while its words are what is saved.
+            let parse = |t: &str| -> Vec<String> {
+                t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+            };
+            let mut text = std::mem::take(&mut app.windows.prefs.caption_words);
+            if parse(&text) != s.caption_words {
+                text = s.caption_words.join("\n");
+            }
+            let edit = egui::TextEdit::multiline(&mut text).desired_rows(4).desired_width(260.0);
+            let hint = "Herobrine\nVoid Editor";
+            if crate::widgets::field(ui, edit.hint_text(hint)).changed() {
+                let words = parse(&text);
+                change(app, &ctx, |s| s.caption_words = words);
+            }
+            app.windows.prefs.caption_words = text;
+        }
+        "caption_replacements" => {
+            let mut pairs = s.caption_replacements.clone();
+            let mut remove = None;
+            ui.vertical(|ui| {
+                for (i, [heard, write]) in pairs.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let edit = egui::TextEdit::singleline(heard).desired_width(110.0).hint_text("Heard");
+                        crate::widgets::field(ui, edit);
+                        let edit = egui::TextEdit::singleline(write).desired_width(110.0).hint_text("Write");
+                        crate::widgets::field(ui, edit);
+                        if crate::widgets::icon_button(ui, theme, crate::icons::Icon::Trash, || "Remove".into())
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if crate::widgets::button(ui, "Add correction").clicked() {
+                    pairs.push(Default::default());
+                }
+            });
+            if let Some(i) = remove {
+                pairs.remove(i);
+            }
+            if pairs != s.caption_replacements {
+                change(app, &ctx, |s| s.caption_replacements = pairs);
+            }
+        }
         "sounds_folder" => {
             let (choose, open) = folder_row(ui, theme, s.sounds_folder.as_deref(), "Not set");
             if choose {
@@ -1594,7 +1667,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 app.opener.open_folder(p);
             }
             if s.sounds_folder.is_some() && crate::widgets::button(ui, "Rescan").clicked() {
-                app.panels.sounds.set_folder(s.sounds_folder.as_deref());
+                app.panels.sounds.folder_changed(s.sounds_folder.as_deref());
             }
         }
         "ui_scale" => {
@@ -2150,10 +2223,9 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
             "When it is on, at most once a day a background thread makes one HTTPS GET to GitHub's releases address \
          for this project ({}) and compares the version. The request carries no id and no system information, only the program name and version \
          (void-editor/{}) as the User-Agent that GitHub requires. Like any web request it shows your IP \
-         address to GitHub. It never downloads or installs anything: a newer release shows a small pop-up at every \
-         start until you skip that version (Open release page, Later, Skip this version) and a notice in the \
-         status bar; the link opens the \
-         release page in your browser. Being offline, having no releases yet or being rate limited \
+         address to GitHub. The check itself downloads and installs nothing: a newer release shows a small pop-up at every \
+             start until you skip that version, and a notice in the status bar. Only when you click Update now are \
+             the new version and its checksums downloaded from GitHub's release hosts, checked and installed. Being offline, having no releases yet or being rate limited \
          is ignored silently.",
             crate::update::api_url(env!("CARGO_PKG_VERSION")).trim_start_matches("https://"),
             env!("CARGO_PKG_VERSION")
@@ -2180,6 +2252,9 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     if let Some(release) = crate::update::notice(&app.settings) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Version {} is available.", release.tag)).color(r.accent));
+            if crate::widgets::button(ui, "Update…").clicked() {
+                crate::update_ui::open(app);
+            }
             if crate::widgets::button(ui, "Open release page").on_hover_text(release.url.as_str()).clicked() {
                 app.opener.open_url(&release.url);
             }
@@ -2421,6 +2496,9 @@ mod tests {
         s.project_height = 1920;
         s.project_fps = 30;
         s.autosave_seconds = 90;
+        s.version_history = false;
+        s.caption_words = vec!["Mara".into()];
+        s.caption_replacements = vec![["mirror".into(), "Mara".into()]];
         s.project_folder = Some("/p".into());
         s.language = "xx".into();
         s.recent_projects = 3;

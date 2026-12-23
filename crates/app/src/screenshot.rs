@@ -8,12 +8,14 @@ use std::path::PathBuf;
 
 /// Frames to let the UI settle (fonts, thumbnails, window size) before the shot.
 const SETTLE_FRAMES: u32 = 45;
+/// Longest wait for thumbnails, waveforms, proxies and the sound list.
+const MEDIA_WAIT_SECS: f32 = 30.0;
 
 pub struct Shot {
     pub path: PathBuf,
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-dual` (`-crop`: scrolled to the crop window; `-simple`), `queue`, `export-back` (Advanced then back to Simple),
-    /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
+    /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `versions`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
     /// `properties` (the first clip selected: the properties card), `properties-<y>` (the same,
@@ -36,7 +38,7 @@ pub struct Shot {
     pub size: Option<[u32; 2]>,
     frame: u32,
     waited: u32,
-    /// When the first frame ran (`tl-*` targets let thumbnails and waveforms finish first).
+    /// When the first frame ran (thumbnails, waveforms and proxies finish first, see [`MEDIA_WAIT_SECS`]).
     started: Option<std::time::Instant>,
     requested: bool,
 }
@@ -93,9 +95,21 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             return;
         }
     }
-    // Timeline targets: give thumbnails and waveforms time to be generated.
+    // Thumbnails, waveforms and proxies come in first, then whatever the
+    // target opened (the sound list), for a limited time.
     let started = *shot.started.get_or_insert_with(std::time::Instant::now);
-    if shot.ui.starts_with("tl-") && shot.frame == 2 && started.elapsed().as_secs_f32() < 15.0 {
+    let jobs = &app.jobs;
+    let busy = match shot.frame {
+        2 => {
+            jobs.thumb_worker.busy() || jobs.waveforms.busy() || jobs.use_proxies && jobs.proxies.busy() || {
+                // A moment for them to be asked for at all.
+                started.elapsed().as_secs_f32() < 0.5
+            }
+        }
+        6 => app.panels.sounds.scanning(),
+        _ => false,
+    };
+    if busy && started.elapsed().as_secs_f32() < MEDIA_WAIT_SECS {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         return;
     }
@@ -122,6 +136,57 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         }
         match ui.as_str() {
             "new-project" => app.open_new_project_dialog(),
+            // The first audio track as the voice, a new one as music.
+            "ducking" => {
+                app.edit("Music ducking", |p| {
+                    let voice = p.tracks_of(void_core::TrackKind::Audio).next().map(|t| t.id);
+                    let music = p.add_track(void_core::TrackKind::Audio);
+                    p.set_duck_role(music, void_core::DuckRole::Music);
+                    voice.is_some_and(|v| p.set_duck_role(v, void_core::DuckRole::Voice))
+                });
+                app.selection.clear();
+            }
+            // Two templates of the open project; `-new` starts a project from the first.
+            "templates" | "templates-save" | "templates-new" | "templates-created" => {
+                let first = app.project.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.id).next();
+                app.selection = first.into_iter().collect();
+                app.open_save_template();
+                if ui != "templates-save" {
+                    let root = crate::templates::root();
+                    let f = app.template_file(&first.into_iter().collect::<Vec<_>>());
+                    for name in ["Long videos", "Shorts with intro"] {
+                        let _ = crate::templates::save(&root.join(format!("{name}.void")), &f);
+                    }
+                    app.windows.templates.open();
+                }
+                // Its intro is made missing first: reported, not fatal.
+                if ui == "templates-created" {
+                    app.windows.templates.close();
+                    let root = crate::templates::root();
+                    let mut f = app.template_file(&first.into_iter().collect::<Vec<_>>());
+                    for s in f.project.sources.iter_mut() {
+                        s.path = root.join("gone.mp4");
+                    }
+                    let t = root.join("Long videos.void");
+                    let _ = crate::templates::save(&t, &f);
+                    app.create_project(&crate::new_project::NewProjectSpec {
+                        parent: root.join("made"),
+                        name: "From template".into(),
+                        width: 1080,
+                        height: 1920,
+                        fps: 30,
+                        ntsc: false,
+                        template: Some(t),
+                    });
+                }
+                if ui == "templates-new" {
+                    app.windows.templates.close();
+                    app.open_new_project_dialog();
+                    app.windows
+                        .new_project
+                        .choose_template(crate::templates::list(&crate::templates::root()).into_iter().next());
+                }
+            }
             "export" | "export-advanced" | "export-back" | "export-focus" => {
                 app.export.dialog.open = true;
                 app.export.dialog.simple = matches!(ui.as_str(), "export" | "export-focus");
@@ -238,6 +303,23 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.run(crate::keymap::Action::RemoveSilence, ctx);
             }
             "sounds" => app.show_sounds_for_screenshot(),
+            // Of the open project; two are taken for it, and `-restored` goes back to the first.
+            "versions" | "versions-restored" => {
+                if let Some(p) = app.session.path.clone() {
+                    let _ = app.keep_version_now(&p, crate::versions::Kind::Saved);
+                    app.run(crate::keymap::Action::AddMarker, ctx);
+                    let _ = app.keep_version_now(&p, crate::versions::Kind::Automatic);
+                    app.player.seek(void_core::Time::from_seconds(1.0));
+                    app.run(crate::keymap::Action::AddMarker, ctx);
+                    let dir = crate::versions::dir_of(&crate::versions::root(), &p);
+                    if ui == "versions-restored"
+                        && let Some(first) = crate::versions::list(&dir).last()
+                    {
+                        app.restore_version(&first.path);
+                    }
+                }
+                app.windows.versions.open = true;
+            }
             "caption-style" | "caption-words" => {
                 // One word-timed caption, selected, in the Karaoke style (its
                 // words shown as spoken, the panel at the word options).

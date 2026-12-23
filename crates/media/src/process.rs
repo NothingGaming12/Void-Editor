@@ -327,7 +327,10 @@ pub fn count_children_named(name: &str) -> usize {
             while more {
                 let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
                 let exe = String::from_utf16_lossy(&e.szExeFile[..len]);
-                if e.th32ParentProcessID == me && (exe.eq_ignore_ascii_case(&want) || exe.eq_ignore_ascii_case(name)) {
+                let ours =
+                    e.th32ParentProcessID == me && (exe.eq_ignore_ascii_case(&want) || exe.eq_ignore_ascii_case(name));
+                // The snapshot can still list a child that has just exited (#100).
+                if ours && process_alive(e.th32ProcessID) {
                     n += 1;
                 }
                 more = Process32NextW(snap, &mut e) != 0;

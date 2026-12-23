@@ -61,7 +61,7 @@ pub fn target(project: &Project, selection: &BTreeSet<ClipId>, at: Time) -> Opti
 
 /// Open the dialog (`Shift+R`, the tool bar, the properties panel).
 pub fn open(app: &mut EditorApp) {
-    let at = app.player.position();
+    let at = app.player.picture_time();
     let Some(id) = target(&app.project, &app.selection, at) else {
         app.status = Some("Speed ramp: select a clip, or put the playhead on one".into());
         return;
@@ -88,7 +88,7 @@ fn apply(app: &mut EditorApp) {
         None => {
             let Some((_, clip)) = p.clip(id) else { return };
             let frame = Time::from_frame(1, p.frame_rate);
-            let (a, lo, hi) = ramp_window(clip, params.preset, app.player.position(), p.marked_range(), frame);
+            let (a, lo, hi) = ramp_window(clip, params.preset, app.player.picture_time(), p.marked_range(), frame);
             p.add_ramp(id, params, a, lo, hi)
         }
     };

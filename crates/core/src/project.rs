@@ -383,6 +383,11 @@ impl Clip {
         ramp(t - self.start, self.fade_in).min(ramp(self.end() - t, self.fade_out))
     }
 
+    /// Whether this is a generated caption (rather than any other text).
+    pub fn is_caption(&self) -> bool {
+        self.text.as_ref().is_some_and(|t| t.caption_set != 0)
+    }
+
     /// A text clip (no source file; any length).
     pub fn is_text(&self) -> bool {
         self.stream == StreamRef::Text
@@ -428,6 +433,9 @@ pub struct Track {
     pub volume_db: f32,
     pub mute: bool,
     pub solo: bool,
+    /// The track's part in music ducking.
+    #[serde(default, skip_serializing_if = "crate::DuckRole::is_none")]
+    pub duck: crate::DuckRole,
     /// Created implicitly by dragging clips past the last track (not with
     /// the + Video / + Audio buttons): such a track is removed again when a
     /// move leaves it empty ([`Project::move_clips`]). Old builds ignore it.
@@ -495,6 +503,12 @@ pub struct Project {
     /// 3D LUT files that clips refer to ([`Clip::color`]).
     #[serde(default, skip_serializing_if = "crate::shared::is_empty")]
     pub luts: Shared<Vec<crate::grade::LutEntry>>,
+    /// The look new text clips get ([`Self::new_text`]); `None`: the plain default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_look: Option<Box<crate::CaptionStyle>>,
+    /// How music tracks are lowered under a voice.
+    #[serde(default, skip_serializing_if = "crate::Ducking::is_default")]
+    pub ducking: crate::Ducking,
     next_id: u64,
 }
 
@@ -525,6 +539,8 @@ impl Project {
             markers: Shared::default(),
             ramps: Shared::default(),
             luts: Shared::default(),
+            text_look: None,
+            ducking: Default::default(),
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -588,6 +604,7 @@ impl Project {
             volume_db: 0.0,
             mute: false,
             solo: false,
+            duck: Default::default(),
             implicit: false,
         });
         id

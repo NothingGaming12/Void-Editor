@@ -21,12 +21,13 @@ pub(super) fn run(app: &mut EditorApp, action: Action) {
             });
         }
         Action::RippleTrimStart => {
+            let frame = app.player.picture_time();
             let targets = app.targets_at_playhead();
             let Some(start) = targets.first().and_then(|id| app.project.clip(*id)).map(|(_, c)| c.start) else {
                 return;
             };
-            app.edit("Ripple trim start", |p| p.trim(targets[0], Edge::Start, at, true) != Time::ZERO);
-            // The frame that was under the playhead now sits at the clip start.
+            app.edit("Ripple trim start", |p| p.trim(targets[0], Edge::Start, frame, true) != Time::ZERO);
+            // The frame that was on screen now sits at the clip start.
             app.player.seek(start);
         }
         Action::RippleTrimEnd => {
@@ -68,8 +69,9 @@ pub(super) fn run(app: &mut EditorApp, action: Action) {
         }
         Action::Deselect => app.selection.clear(),
         Action::AddMarker => crate::markers_ui::add(app),
+        // The in point is the frame on screen; at the very end that is the last one.
         Action::MarkIn => {
-            let at = app.player.position();
+            let at = app.player.picture_time();
             app.edit("Mark in", |p| {
                 let changed = p.in_point != Some(at);
                 p.in_point = Some(at);
@@ -131,7 +133,7 @@ impl EditorApp {
     /// Clips an edit at the playhead applies to: selected clips under the
     /// playhead, or else the topmost video clip there (with its links).
     fn targets_at_playhead(&self) -> Vec<ClipId> {
-        let at = self.player.position();
+        let at = self.player.picture_time();
         let selected: Vec<ClipId> = self
             .selection
             .iter()

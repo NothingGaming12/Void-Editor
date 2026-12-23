@@ -96,12 +96,10 @@ pub fn list_voices() -> Vec<Voice> {
 
 /// Start espeak-ng with `text` on stdin. Playback (no `wav`) is the preview.
 fn spawn(text: &str, voice: &str, speed: u32, pitch: u32, wav: Option<&Path>) -> std::io::Result<Child> {
-    let mut child = void_media::process::command(ESPEAK)
-        .args(arguments(voice, speed, pitch, wav))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut cmd = void_media::process::command(ESPEAK);
+    cmd.args(arguments(voice, speed, pitch, wav));
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = void_media::process::spawn_tied(&mut cmd)?;
     // A short script fits the pipe buffer, but write from a thread anyway so a
     // slow start can never block the UI.
     if let Some(mut stdin) = child.stdin.take() {

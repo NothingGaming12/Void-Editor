@@ -171,6 +171,31 @@ fn preview_rgb(p: &Project, t: Time, device: &wgpu::Device, queue: &wgpu::Queue,
     displayed_rgb(&comp.read_output(device, queue).unwrap())
 }
 
+/// Generated captions stay put under a zoom, unless the block zooms them too;
+/// what the preview's layers say is what the export draws.
+#[test]
+fn captions_stay_out_of_the_zoom() {
+    if !void_text::fonts_available() || headless_device().is_none() {
+        eprintln!("SKIPPED: no fonts or no GPU adapter");
+        return;
+    }
+    let frame = |p: &Project| void_engine::export::render_frame(p, secs(1.0), W, H, Framing::Fit).unwrap().rgba;
+    let mut p = project();
+    let zoom = p.zooms[0].id;
+    let zoomed_text = frame(&p);
+    let track = p.tracks.iter().position(|t| t.clips.iter().any(|c| c.is_text())).unwrap();
+    p.tracks[track].clips[0].text.as_mut().unwrap().caption_set = 1;
+    let still = frame(&p);
+    let mut plain = p.clone();
+    plain.zooms = Default::default();
+    assert_eq!(still, frame(&plain), "as if there were no zoom");
+    assert_ne!(still, zoomed_text);
+    let mut z = p.zoom(zoom).unwrap().clone();
+    z.zoom_captions = true;
+    assert!(p.set_zoom(zoom, &z));
+    assert_eq!(frame(&p), zoomed_text, "switched on: as text that is not a caption");
+}
+
 fn decode_frame(path: &std::path::Path, seconds: f64) -> Option<Vec<u8>> {
     let out = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-ss", &seconds.to_string(), "-i"])

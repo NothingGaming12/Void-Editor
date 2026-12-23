@@ -469,42 +469,53 @@ pub fn probe_encode(b: Backend, codec: VideoCodec, width: u32, height: u32, time
     run_with_timeout(cmd, timeout)
 }
 
+/// How long a killed probe gets to disappear, and a finished one's messages to arrive.
+const KILL_GRACE: Duration = Duration::from_secs(1);
+
 /// Run `cmd` (stdout discarded); Ok on exit status 0, else the first line of
-/// its error output. Killed after `timeout`.
+/// its error output. Killed after `timeout`, and with the editor (a driver
+/// can hang an encoder for good: seen with AMF's AV1 encoder on Windows). This
+/// returns soon after `timeout` even when the kill has no effect yet, as with
+/// a process stuck inside its driver.
 pub(crate) fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(), String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("couldn't run ffmpeg: {e}"))?;
+    let mut child = crate::process::spawn_tied(&mut cmd).map_err(|e| format!("couldn't run ffmpeg: {e}"))?;
     let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
+    let (tx, reader) = channel();
+    std::thread::spawn(move || {
         let mut s = String::new();
         if let Some(mut e) = stderr {
             use std::io::Read;
             let _ = e.read_to_string(&mut s);
         }
-        s
+        let _ = tx.send(s);
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
+            Ok(Some(s)) => break s,
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
-                let _ = child.wait();
-                break None;
+                let gone = Instant::now() + KILL_GRACE;
+                while Instant::now() < gone && matches!(child.try_wait(), Ok(None)) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                return Err(format!("timed out after {:.0} s", timeout.as_secs_f32()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Err(format!("waiting for ffmpeg: {e}")),
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("waiting for ffmpeg: {e}"));
+            }
         }
     };
-    let err = reader.join().unwrap_or_default();
-    match status {
-        None => Err(format!("timed out after {:.0} s", timeout.as_secs_f32())),
-        Some(s) if s.success() => Ok(()),
-        Some(s) => {
-            let first = err.lines().map(strip_log_prefix).find(|l| !l.is_empty()).unwrap_or("").to_string();
-            Err(if first.is_empty() { format!("ffmpeg failed ({s})") } else { first })
-        }
+    if status.success() {
+        return Ok(());
     }
+    // Something else may still hold the pipe open: don't wait for that.
+    let err = reader.recv_timeout(KILL_GRACE).unwrap_or_default();
+    let first = err.lines().map(strip_log_prefix).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    Err(if first.is_empty() { format!("ffmpeg failed ({status})") } else { first })
 }
 
 /// "[h264_nvenc @ 0x5600] Cannot load libcuda.so.1" → "Cannot load libcuda.so.1".

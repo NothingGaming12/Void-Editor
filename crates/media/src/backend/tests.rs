@@ -1239,3 +1239,16 @@ fn amf_encodes_every_codec_and_rate_mode() {
         }
     }
 }
+
+/// A program that ignores the time limit is given up on promptly, even while
+/// something it started still holds its error output open.
+#[cfg(unix)]
+#[test]
+fn a_hung_program_is_given_up_on() {
+    let started = std::time::Instant::now();
+    let mut cmd = crate::process::command("sh");
+    cmd.args(["-c", "sleep 6 & sleep 6"]);
+    let r = super::detect::run_with_timeout(cmd, Duration::from_millis(200));
+    assert!(r.unwrap_err().contains("timed out"));
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+}

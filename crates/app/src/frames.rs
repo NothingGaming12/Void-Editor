@@ -112,7 +112,7 @@ fn slug(name: &str) -> String {
 
 /// Open the freeze popup (`Shift+F`).
 pub fn open_freeze(app: &mut EditorApp) {
-    let at = app.player.position();
+    let at = app.player.picture_time();
     let Some(id) = target(&app.project, &app.selection, at) else {
         app.status = Some("Nothing to freeze: put the playhead on a video clip".into());
         return;
@@ -178,7 +178,7 @@ fn start_freeze(app: &mut EditorApp, id: ClipId, seconds: f64, ctx: &egui::Conte
         app.status = Some("Still rendering the last frame".into());
         return;
     }
-    let at = app.player.position();
+    let at = app.player.picture_time();
     let (Some(alone), Some((_, clip))) = (clip_alone(&app.project, id), app.project.clip(id)) else { return };
     if !clip.contains(at) {
         app.status = Some("The playhead moved off the clip".into());
@@ -274,7 +274,7 @@ pub fn save_frame(app: &mut EditorApp) {
         app.status = Some("Nothing on the timeline to save".into());
         return;
     }
-    let at = app.player.position();
+    let at = app.player.picture_time();
     let dir = app
         .settings
         .frame_folder

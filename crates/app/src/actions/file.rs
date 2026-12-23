@@ -12,6 +12,9 @@ pub(super) fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         Action::Import => app.open_import_dialog(),
         Action::NewProject => app.open_new_project_dialog(),
         Action::CloseProject => app.request(crate::session::Pending::Close, ctx),
+        Action::SaveTemplate => app.open_save_template(),
+        Action::Templates => app.windows.templates.open(),
+        Action::VersionHistory => app.windows.versions.open = !app.windows.versions.open,
         Action::OpenProject => app.request(crate::session::Pending::Open(None), ctx),
         Action::Save => {
             app.save(None);
@@ -111,6 +114,16 @@ impl EditorApp {
     /// audio track at or above the `audio_min`-th with room (a file already in
     /// the project is reused): one undo step, "Add sound".
     pub(crate) fn place_sound(&mut self, path: &Path, at: Time, audio_min: usize) {
+        // My sounds are copied to the project's media, so the clip outlives
+        // the sound's removal from there.
+        let copy = match crate::sounds_ui::project_copy(path, &crate::tts::media_dir(self.session.path.as_deref())) {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = Some(format!("Couldn't copy the sound: {e}"));
+                return;
+            }
+        };
+        let path = copy.as_deref().unwrap_or(path);
         let existing = void_core::file::canonical(path)
             .ok()
             .and_then(|c| self.project.sources.iter().find(|s| s.path == c).map(|s| s.id));

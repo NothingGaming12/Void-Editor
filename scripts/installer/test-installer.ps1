@@ -225,6 +225,32 @@ end;
     $code = Run-Setup $setup 'downgrade'
     Check "downgrade: refused (exit $code), still $newer" ($code -ne 0 -and (Get-Version) -eq $newer)
 
+    # --- "Update now" ----------------------------------------------------------
+    # The setup program the editor starts: it waits for the editor to close,
+    # installs over it, and starts it again.
+    $newest = '999.0.0'
+    & $iscc /Q "/DAppVersion=$newest" "/DStageDir=$stage" "/DOutputDir=$WorkDir" '/DOutputName=newest' (Join-Path $PSScriptRoot 'void-editor.iss') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+    $running = { Get-Process void-editor -ErrorAction SilentlyContinue | Where-Object Path -EQ $exe | Select-Object -First 1 }
+    $stop = { $e = & $running; if ($e) { $null = $e.CloseMainWindow(); if (-not $e.WaitForExit(10000)) { $e.Kill(); $e.WaitForExit() } } }
+    $editor = Start-Process $exe -WorkingDirectory $WorkDir -PassThru
+    Start-Sleep 5
+    $script:step++
+    $p = Start-Process (Join-Path $WorkDir 'newest.exe') -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/UPDATE=1', "/LOG=`"$(Join-Path $logs ('{0:00}-update-now.log' -f $script:step))`""
+    Start-Sleep 3
+    Check 'update now: waits while the editor is open' (-not $p.HasExited -and (Get-Version) -eq $newer)
+    & $stop; $editor = $null
+    Check 'update now: exit code 0' ($p.WaitForExit(120000) -and $p.ExitCode -eq 0)
+    Check "update now: same folder, version $newest (what winget reads)" ((Get-Version) -eq $newest -and (Get-ItemProperty -LiteralPath $uninstallKey).InstallLocation.TrimEnd('\') -eq $app)
+    Start-Sleep 5
+    Check 'update now: the editor was started again' ($null -ne (& $running))
+    & $stop
+    # A refused one (older): the installed version stays and is started again.
+    $code = Run-Setup (Join-Path $WorkDir 'newer.exe') 'update-now-refused' @('/UPDATE=1')
+    Start-Sleep 5
+    Check "update now, refused (exit $code): still $newest, started again" ($code -ne 0 -and (Get-Version) -eq $newest -and $null -ne (& $running))
+    & $stop
+
     # --- Uninstall, keeping data ---------------------------------------------------
     $keep = Join-Path $data.CACHE 'models\ggml-test.bin'
     New-Item -ItemType Directory -Force (Split-Path $keep) | Out-Null

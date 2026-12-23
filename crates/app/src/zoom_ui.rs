@@ -285,7 +285,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
                 Some(FocusMotion::Glide { .. }) => glide_end_at(&block, t),
             };
             let snap = crate::guides::Snapper::new(
-                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.picture_time(), None),
                 canvas,
                 crate::preview_handles::guides_on(&app.settings, ui),
             );
@@ -304,7 +304,7 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         let drew = !matches!(d.mode, FocusMode::Draw { .. }) || p.distance(d.start_pointer) >= MIN_DRAW_PX;
         if drew {
             let snap = crate::guides::Snapper::new(
-                crate::preview_handles::guide_targets(app, app.player.project(), app.player.position(), None),
+                crate::preview_handles::guide_targets(app, app.player.project(), app.player.picture_time(), None),
                 canvas,
                 crate::preview_handles::guides_on(&app.settings, ui),
             );
@@ -678,6 +678,15 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
             }
         }
     });
+
+    let mut zoom_captions = block.zoom_captions;
+    crate::widgets::checkbox(ui, &mut zoom_captions, "Zoom captions too").on_hover_text(
+        "Off: captions stay where they are while the picture zooms. On: they zoom with it. Other text always zooms",
+    );
+    if zoom_captions != block.zoom_captions {
+        let params = ZoomBlock { zoom_captions, ..block.clone() };
+        app.edit("Zoom captions", |p| p.set_zoom(params.id, &params));
+    }
 
     record_controls(app, ui);
     ui.add_space(6.0);
