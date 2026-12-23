@@ -2,7 +2,7 @@
 
 Notable changes to Void Editor.
 
-## 1.2.0 (2026-12-22)
+## 1.2.0 (2026-12-23)
 
 One-click updates, version history, project templates, music ducking, your own sound effects and custom words for captions.
 
