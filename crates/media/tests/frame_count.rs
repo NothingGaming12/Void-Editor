@@ -83,3 +83,28 @@ fn playing_through_keyframes_takes_no_seek() {
     assert!(!dec.can_decode_forward_to(time(5), Time::from_seconds(2.0)));
     assert!(!dec.can_decode_forward_to(time(80), Time::from_seconds(2.0)));
 }
+
+/// Proxies are all keyframes. A scrub step over a few of their frames must
+/// jump: decoding every frame it passes made scrubbing fall behind.
+#[test]
+fn a_step_over_frames_of_an_all_keyframe_file_seeks() {
+    use void_core::Time;
+    let dir = Dir(std::env::temp_dir().join(format!("void-intra-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let time = |n: i64| Time::from_frame(n, void_core::Rational::new(60, 1));
+    let window = Time::from_seconds(2.0);
+    for (name, gop, jumps) in
+        [("intra.mp4", "1", true), ("intra.mkv", "1", true), ("gop.mp4", "30", false), ("gop.mkv", "30", false)]
+    {
+        let video = &["-c:v", "libx264", "-g", gop, "-bf", "0"];
+        let Some(path) = make(&dir.0, name, 240, video, None) else { return };
+        let mut dec = void_media::VideoDecoder::open(&path, void_media::HwAccel::Software).unwrap();
+        for at in [28, 58, 235] {
+            dec.seek_exact(time(at)).unwrap().unwrap();
+            // Matroska rounds to milliseconds: count from the frame it is on.
+            let ahead = |n: i64| dec.position().unwrap() + time(n);
+            assert!(dec.can_decode_forward_to(ahead(1), window), "{name}: the frame after {at}");
+            assert_eq!(!dec.can_decode_forward_to(ahead(4), window), jumps, "{name}: 4 frames after {at}");
+        }
+    }
+}
