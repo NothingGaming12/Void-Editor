@@ -2,6 +2,8 @@
 
 When a newer version exists, the status bar says so and a small pop-up opens ([the daily check](privacy.md) can be turned off in Preferences > Privacy, which also has **Check now**).
 
+Update now is new in 1.2.0. **From 1.1.0 or older, update by hand once:** download the new installer, zip or AppImage from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) and install it as before.
+
 **Update now** downloads the new version, checks it, installs it and restarts the editor with your project open again. You can go on editing while it downloads. The editor restarts by itself only when nothing is unsaved and no export, render or caption job runs; otherwise the pop-up says what it waits for and has a **Save and restart** button. **Cancel** stops it at any point before the restart, and nothing has changed.
 
 | How you installed it | Update now |

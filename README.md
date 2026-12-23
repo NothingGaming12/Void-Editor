@@ -14,9 +14,10 @@ A fast, native video editor written in Rust, built for smooth scrubbing and play
 - Clip effects (blur, sharpen, film grain, chromatic aberration, vignette, glow) and a set of transitions from dissolves to glitch
 - Built-in and custom themes, with any accent colour
 - Zoom, camera follow, blur, shake and speed ramps, all without keyframes
-- Offline auto captions (whisper.cpp), silence removal, sound-effects browser and text to speech
+- Offline auto captions (whisper.cpp), silence removal, sound-effects browser for your own sounds, music ducking and text to speech
 - Background export queue, 16:9 and 9:16 in one click, and fit-under-a-size-limit export
-- Autosave, crash recovery and relinking of moved media
+- Autosave, crash recovery, version history, project templates and relinking of moved media
+- One-click updates for the AppImage and the Windows installer
 - No telemetry and no account: the daily update check is the only automatic network request; Discord presence and statistics stay local and can be turned off ([privacy](docs/guide/privacy.md))
 
 ## Install

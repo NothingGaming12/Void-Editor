@@ -2,7 +2,15 @@
 
 Notable changes to Void Editor.
 
-## Unreleased
+## 1.2.0 (2026-12-22)
+
+One-click updates, version history, project templates, music ducking, your own sound effects and custom words for captions.
+
+**Before you update:**
+
+- **On 1.1.0 or older you have to update by hand this once.** Those versions have no **Update now** button: download the new installer, zip or AppImage from the release page (or use winget or Scoop once they offer it). Updates after 1.2.0 can be done from inside the editor.
+- **Projects saved in 1.2.0 cannot be opened in 1.1.0 or older.** 1.2.0 saves a newer project format (22). Older projects open in 1.2.0. Keep a copy of a project if you may need to go back.
+- **Captions now stay put under a zoom.** An existing project with captions under a zoom block renders differently; tick **Zoom captions too** on the block for the old look.
 
 - **Update now.** When a newer version exists, the update pop-up has an **Update now** button: it downloads the new version with a progress bar, checks it against the release's checksums, installs it and restarts the editor with your project open again. The status bar notice and Preferences > Privacy open the same pop-up. Works for the AppImage (the file is replaced under its own name, so shortcuts keep working) and the Windows installer. It never restarts over unsaved work or a running export or caption job, a failed or cancelled update leaves your version as it was, and an AppImage that doesn't start properly is replaced by the previous one. The portable zip, Scoop, Arch packages and source builds show how to update them instead. The daily check is still the only automatic network request. See [Updating](docs/guide/updating.md).
 - **My sounds.** The Sounds tab has a **My sounds** list that keeps copies of your own sound effects (up to 10 MB each) for every project, next to **My folder**, the folder browser from before. Previews have a volume. Sounds you use from My sounds are copied next to your project, so it keeps working if you remove them. See [Audio](docs/guide/audio.md).
