@@ -125,6 +125,8 @@ Then check, signed out of GitHub, that the page, the downloads and the links in 
 
 What installed copies do: 1.0.0 and other stable versions only hear of stable releases. A release candidate hears of newer candidates and of the release. The notice appears within a day.
 
+From 1.2.0 on, the AppImage and the Windows installer copies also offer **Update now**. It downloads the release's `void-editor-<version>-x86_64.AppImage` or `-windows-x64-setup.exe` and `SHA256SUMS` by those exact names, so never rename release files. Copies of 1.1.0 and older have no such button: their users update by hand once (say so in the 1.2.0 notes). Test the first real one-click update with the release after 1.2.0.
+
 ### 6. AUR (blocked while AUR registration is closed)
 
 AUR account registration is closed at the time of writing, so this waits; nothing else depends on it. When it opens, on Arch or Artix (needs the published tag, because the package downloads its source from it):
