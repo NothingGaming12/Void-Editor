@@ -1,0 +1,25 @@
+# Created with scripts/make-package-manifests.py
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: NothingGaming12.VoidEditor
+PackageVersion: '1.2.0'
+InstallerType: inno
+# PrivilegesRequired=lowest in scripts/installer/void-editor.iss: never elevated.
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+MinimumOSVersion: 10.0.0.0
+FileExtensions:
+  - void
+# {AppId}_is1, AppId from void-editor.iss (it never changes).
+ProductCode: '{CAFEB311-6B70-4ACA-BA6C-92A0FC4E9B10}_is1'
+ReleaseDate: '2026-12-23'
+Installers:
+  - Architecture: x64
+    InstallerUrl: 'https://github.com/NothingGaming12/Void-Editor/releases/download/v1.2.0/void-editor-1.2.0-windows-x64-setup.exe'
+    InstallerSha256: '1BA8D9A017177FD8104C9EB1861C1B3BEAB9659193E4905E9F878AB92E9CF042'
+ManifestType: installer
+ManifestVersion: 1.10.0
