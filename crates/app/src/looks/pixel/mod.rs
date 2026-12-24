@@ -46,7 +46,8 @@ pub fn style(style: &mut egui::Style, compact: bool) {
     let s = &mut style.spacing;
     if !compact {
         s.item_spacing = Vec2::new(c(5.0), c(4.0));
-        s.button_padding = Vec2::new(c(6.0), c(2.0));
+        // Low enough that every button is just as high as the controls.
+        s.button_padding = Vec2::new(c(6.0), c(1.0));
     }
     // Clear of the frame.
     s.window_margin = egui::Margin::same(16);
@@ -737,7 +738,7 @@ impl State {
                 // The label of a row on the same line as the values beside it.
                 let held = pass.held.take();
                 for (i, middle, moved) in pass.free.take() {
-                    let beside = held.iter().find(|(m, _)| (m - middle).abs() < 0.6 * pass.grid.cell);
+                    let beside = held.iter().find(|(m, _)| (m - middle).abs() < 1.6 * pass.grid.cell);
                     if let Some((m, by)) = beside
                         && i != usize::MAX
                     {

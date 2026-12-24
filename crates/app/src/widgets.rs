@@ -445,8 +445,10 @@ pub fn field_min(ui: &mut Ui, widget: impl egui::Widget, min_width: f32) -> Resp
 
 /// The label of a property row, in a fixed column (clipped if it is too long).
 pub fn row_label(ui: &mut Ui, label: &str, color: Color32) {
+    // The pixel look's letters are wider.
+    let column = if crate::looks::is_pixel() { style::LABEL_W * 1.25 } else { style::LABEL_W };
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(style::LABEL_W.min(ui.available_width() * 0.5), ui.spacing().interact_size.y),
+        Vec2::new(column.min(ui.available_width() * 0.5), ui.spacing().interact_size.y),
         Sense::hover(),
     );
     ui.painter().with_clip_rect(rect).text(
@@ -797,7 +799,9 @@ pub fn dialog_title(ui: &mut Ui, theme: &Theme, title: &str) {
 pub fn dialog_spacing(ui: &mut Ui) {
     ui.spacing_mut().interact_size.y = style::DIALOG_CONTROL_H;
     ui.spacing_mut().item_spacing = Vec2::new(style::S8, style::S6);
-    ui.spacing_mut().button_padding = Vec2::new(style::S12, style::S4);
+    // The pixel look's buttons stay as high as its controls.
+    let y = if crate::looks::is_pixel() { crate::looks::pixel::CELL } else { style::S4 };
+    ui.spacing_mut().button_padding = Vec2::new(style::S12, y);
 }
 
 /// A disclosure row that opens and closes a section below it: a caret from
