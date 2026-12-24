@@ -73,6 +73,12 @@ pub fn classify(r: &RectShape, ids: &Ids) -> Option<(Kind, f32)> {
     Some((Kind::Tint { colour: Color32::from_rgb(c(cr), c(cg), c(cb)), amount }, (amount * 5.0).min(1.0)))
 }
 
+/// Whether egui painted `c` as a radio button. A slider's knob has the same
+/// fill, but its outline is the text's colour instead of a faint edge.
+pub fn is_radio(c: &egui::epaint::CircleShape) -> bool {
+    c.radius >= 5.0 && c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 && c.stroke.color.a() < 255
+}
+
 /// How lit a control with fill alpha `a` is: 0 at rest, 1 pressed.
 pub fn strength(a: u8) -> f32 {
     ((a as f32 - REST as f32).max(0.0) / (PRESSED - REST) as f32).min(1.0)

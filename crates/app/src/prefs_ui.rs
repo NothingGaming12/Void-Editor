@@ -2056,7 +2056,11 @@ fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, 
                 } else if crate::widgets::add_button_enabled(
                     ui,
                     d.download.is_none(),
-                    egui::Button::new("Download…").small(),
+                    if crate::looks::is_own() {
+                        egui::Button::new("Download…")
+                    } else {
+                        egui::Button::new("Download…").small()
+                    },
                 )
                 .on_hover_text(format!("{} from huggingface.co (asks first)", m.file_name()))
                 .clicked()

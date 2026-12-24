@@ -402,6 +402,11 @@ impl Pass<'_> {
                     *shape = new;
                 }
             }
+            // A radio button (a knob's outline is the text colour): a round well.
+            Shape::Circle(c) if super::material::is_radio(c) => {
+                let g = Glass { radius: c.radius, power: 2.0, rim: 0.6, ..well(0.42) };
+                *shape = self.glass(g, Rect::from_center_size(c.center, Vec2::splat(2.0 * c.radius)));
+            }
             Shape::Circle(c) if c.radius >= 5.0 && c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 => {
                 // A slider's knob: a clear bead.
                 let lit = strength(c.fill.a());

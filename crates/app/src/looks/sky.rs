@@ -281,6 +281,11 @@ impl Pass<'_> {
                     None => {}
                 }
             }
+            // A radio button (a knob's outline is the text colour): a round well.
+            Shape::Circle(c) if material::is_radio(c) => {
+                let g = Gloss { radius: c.radius, ..well(0.2, None) };
+                *shape = self.gloss(g, Rect::from_center_size(c.center, Vec2::splat(2.0 * c.radius)));
+            }
             // A slider's knob: a gel bead.
             Shape::Circle(c) if c.radius >= 5.0 && c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 => {
                 let lit = material::strength(c.fill.a());
