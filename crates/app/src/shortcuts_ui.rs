@@ -530,7 +530,7 @@ fn row_label(ui: &mut egui::Ui, r: &crate::theme::Roles, text: &str, label_w: f3
 /// A group title in the key list: semibold, with room above it (none above
 /// the first), sitting on the rows it names.
 fn group_title(ui: &mut egui::Ui, r: &crate::theme::Roles, text: &str, first: bool) {
-    let h = if first { crate::style::CONTROL_H } else { crate::style::CONTROL_H + crate::style::S12 };
+    let h = if first { crate::style::control_h() } else { crate::style::control_h() + crate::style::S12 };
     ui.allocate_ui_with_layout(Vec2::new(0.0, h), egui::Layout::left_to_right(egui::Align::Max), |ui| {
         ui.set_min_height(h);
         ui.label(egui::RichText::new(text).font(crate::style::semibold(crate::style::TEXT_BODY)).color(r.text));

@@ -24,13 +24,26 @@ impl TimelineView {
         let mut action = None;
         rows_painter.rect_filled(header, 0.0, r.track_header);
         // Effect lanes (zoom, blur) sit on the panel colour; tracks on `lanes`.
-        rows_painter.rect_filled(lane, 0.0, if track.is_some() { r.lanes } else { r.panel });
+        if crate::looks::is_glass() {
+            // Rows are faint light on the timeline's dark glass, which shows between them.
+            let light = if track.is_some() { 0.055 } else { 0.02 };
+            rows_painter.rect_filled(lane, 0.0, crate::theme::with_alpha(r.text, light));
+        } else {
+            rows_painter.rect_filled(lane, 0.0, if track.is_some() { r.lanes } else { r.panel });
+        }
         // A thin strip in the track type's colour down the header's left edge.
         if let Some(t) = track {
             let kind = if t.kind == TrackKind::Audio { ClipKind::Audio } else { ClipKind::Video };
             let w = crate::pixels::round(2.0, rows_painter.pixels_per_point());
             let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + w, header.bottom()));
-            rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.track_header, theme.clip_color(kind), 0.6));
+            if crate::looks::is_glass() {
+                // A small lit pill, clear of the panel's round edge.
+                let h = (header.height() * 0.4).min(22.0);
+                let pill = Rect::from_center_size(Pos2::new(header.left() + 4.5, header.center().y), Vec2::new(3.0, h));
+                rows_painter.rect_filled(pill, 1.5, theme.clip_color(kind));
+            } else {
+                rows_painter.rect_filled(strip, 0.0, crate::theme::mix(r.track_header, theme.clip_color(kind), 0.6));
+            }
         }
         let (name, color) = match track {
             // The zoom lane's header holds the add-track buttons.
@@ -180,6 +193,11 @@ impl TimelineView {
         let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 60.0, y), Vec2::new(header.width() - 66.0, 18.0));
         // Drawn as a field well, like every number field.
         let idle = ui.visuals().widgets.inactive;
+        let row = (ui.spacing().interact_size.y, ui.spacing().button_padding.y);
+        if crate::looks::is_glass() {
+            // Its taller controls don't fit an audio row.
+            (ui.spacing_mut().interact_size.y, ui.spacing_mut().button_padding.y) = (18.0, 0.0);
+        }
         ui.visuals_mut().widgets.inactive.weak_bg_fill = r.field;
         ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, r.border_subtle);
         let resp = ui
@@ -193,6 +211,7 @@ impl TimelineView {
             )
             .on_hover_text("Track volume (drag; −60 dB = silent)");
         ui.visuals_mut().widgets.inactive = idle;
+        (ui.spacing_mut().interact_size.y, ui.spacing_mut().button_padding.y) = row;
         if resp.changed() || resp.drag_stopped() || resp.lost_focus() {
             let mut p = base.clone();
             p.set_track_volume(track.id, db);

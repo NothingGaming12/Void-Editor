@@ -125,7 +125,7 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui) {
             // and committed when it loses it (one undo step).
             let key = ui.make_persistent_id(("marker-name", m.id));
             let mut buffer = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| m.name.clone());
-            let width = (ui.available_width() - crate::style::ICON_BUTTON - ui.spacing().item_spacing.x).max(40.0);
+            let width = (ui.available_width() - crate::style::icon_button() - ui.spacing().item_spacing.x).max(40.0);
             let edit = ui.add(egui::TextEdit::singleline(&mut buffer).desired_width(width).hint_text("Name"));
             if edit.changed() || edit.has_focus() {
                 ui.data_mut(|d| d.insert_temp(key, buffer.clone()));

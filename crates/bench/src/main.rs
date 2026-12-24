@@ -28,6 +28,7 @@ mod color;
 mod compare;
 mod export;
 mod frames;
+mod glass;
 mod project;
 mod timeline;
 
@@ -116,6 +117,9 @@ fn main() -> Result<()> {
             "--frame" => opts.frame = args.next().context("--frame N")?.parse()?,
             _ => opts.files.push(a.into()),
         }
+    }
+    if cmd == "glass" {
+        return glass::run();
     }
     if opts.files.is_empty() {
         bail!("usage: void-bench <probe|decode|seek|all> <files...> [--sw] [--download] [--seconds N] [--count N]");

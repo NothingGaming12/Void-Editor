@@ -215,7 +215,7 @@ impl TimelineView {
             // outline there would be all that shows.
             None if rect.width() < NARROW_CLIP_PX && sel == 0.0 => {}
             None => {
-                painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+                look::finish(painter, rect, radius, &look);
             }
             // The last piece (drawn after the others) draws the run's
             // outline, label and curve.
@@ -323,7 +323,7 @@ impl TimelineView {
                 clipped.galley(at, galley, look.label);
             }
         }
-        painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        look::finish(painter, rect, look::radius(), look);
     }
 }
 

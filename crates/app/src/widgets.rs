@@ -11,7 +11,7 @@ use egui::{Align, Color32, Layout, Response, RichText, Role, Sense, Stroke, Stro
 /// Keyboard focus is drawn by [`focus_ring`], like every other control.
 /// Side padding of a filled button: roomier in dialog rows.
 fn button_pad(ui: &Ui) -> f32 {
-    if ui.spacing().interact_size.y > style::CONTROL_H { style::S12 } else { style::S8 + style::S2 }
+    if ui.spacing().interact_size.y > style::control_h() { style::S12 } else { style::S8 + style::S2 }
 }
 
 /// The width that fits every label in `labels` as a button in this row
@@ -225,7 +225,7 @@ pub fn bar_icon_size(icon: Icon) -> f32 {
 /// (these sit in bars drawn every frame).
 pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::icon_button()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tooltip()));
     if ui.is_rect_visible(rect) {
         let i = crate::design::motion::interact(ui.ctx(), &resp);
@@ -245,7 +245,7 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: impl Fn() ->
 /// accent ink on the accent fill; hover fades the ink brighter.
 pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::icon_button()), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip()));
     if ui.is_rect_visible(rect) {
         let i = crate::design::motion::interact(ui.ctx(), &resp);
@@ -323,7 +323,7 @@ fn icon_text(
 /// button at the right), then a rule. Every panel's first row has the same
 /// height and the same rule under it, so the panels line up across the window.
 pub fn panel_header<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let row = Vec2::new(ui.available_width(), style::CONTROL_H);
+    let row = Vec2::new(ui.available_width(), style::control_h());
     let inner = ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), add).inner;
     ui.add_space(style::S6 - ui.spacing().item_spacing.y);
     rule(ui, theme);
@@ -490,7 +490,7 @@ pub fn slider<N: egui::emath::Numeric>(
     };
     let rail = |ui: &mut Ui, value: &mut N| {
         ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 14.0;
+            ui.spacing_mut().interact_size.y = if crate::looks::is_glass() { 18.0 } else { 14.0 };
             let v = ui.visuals_mut();
             // The rail and the resting knob share `inactive.bg_fill` in egui.
             v.widgets.inactive.bg_fill = r.border;
@@ -593,7 +593,9 @@ fn segmented_impl<'t, T: PartialEq + Copy>(
             let on = *value == option;
             let i = crate::design::motion::interact(ui.ctx(), resp);
             if !on && i.hover > 0.0 {
-                p.rect_filled(*rect, inner, r.widget.gamma_multiply(i.hover));
+                // Quieter than the chosen chip, which in the glass look is a lens.
+                let share = if crate::looks::is_glass() { 0.35 } else { 1.0 };
+                p.rect_filled(*rect, inner, r.widget.gamma_multiply(i.hover * share));
             }
             let ink = match (enabled, on) {
                 (false, _) => r.text_disabled,
@@ -920,7 +922,12 @@ pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) {
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
     let text: egui::WidgetText = text.into();
     let spacing = ui.spacing();
-    let (icon_w, gap, interact_h) = (spacing.icon_width, spacing.icon_spacing, spacing.interact_size.y);
+    let (mut icon_w, gap, interact_h) = (spacing.icon_width, spacing.icon_spacing, spacing.interact_size.y);
+    // In the glass look a checkbox is a switch.
+    let switch = crate::looks::is_glass();
+    if switch {
+        icon_w = SWITCH.x;
+    }
     let has_text = !text.is_empty();
     let wrap_w = ui.available_width() - icon_w - gap;
     let galley = has_text.then(|| text.into_galley(ui, None, wrap_w, egui::TextStyle::Button));
@@ -935,6 +942,14 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, &label));
     if ui.is_rect_visible(rect) {
         let visuals = *ui.style().interact(&resp);
+        if switch {
+            paint_switch(ui, &resp, egui::pos2(rect.left(), rect.center().y), *checked);
+            if let Some(g) = galley {
+                let pos = egui::pos2(rect.min.x + icon_w + gap, rect.center().y - g.size().y / 2.0);
+                ui.painter().galley(pos, g, visuals.text_color());
+            }
+            return resp;
+        }
         // egui's own checkbox frame (radius, margin, tick colour); the fill and
         // edge fade between idle and hover, and the tick fades in and out.
         let cs: egui::widget_style::CheckboxStyle = ui.widget_style(resp.id, &egui::class::Classes::default());
@@ -975,6 +990,30 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
         }
     }
     resp
+}
+
+/// Size of the glass look's switch.
+const SWITCH: Vec2 = Vec2::new(32.0, 18.0);
+
+/// The glass look's switch, from `left_center`: a well that fills with the
+/// accent while a clear bead slides across it.
+fn paint_switch(ui: &Ui, resp: &Response, left_center: egui::Pos2, on: bool) {
+    let snappy = crate::design::tokens::Spring::SNAPPY;
+    let t = crate::design::motion::spring(ui.ctx(), resp.id.with("motion-tick"), on as u8 as f32, snappy);
+    let hover = crate::design::motion::interact(ui.ctx(), resp).hover;
+    let track = egui::Rect::from_min_size(left_center - Vec2::new(0.0, SWITCH.y / 2.0), SWITCH);
+    let (v, p) = (ui.visuals(), ui.painter());
+    p.rect_filled(track, style::RADIUS, v.extreme_bg_color);
+    let lit = t.clamp(0.0, 1.0);
+    if lit > 0.02 {
+        p.rect_filled(track, style::RADIUS, v.selection.bg_fill.gamma_multiply(lit));
+    }
+    let r = SWITCH.y / 2.0 - 2.5;
+    let x = egui::lerp(track.left() + r + 2.5..=track.right() - r - 2.5, t);
+    let w = &v.widgets;
+    let fill = w.inactive.bg_fill.lerp_to_gamma(w.active.bg_fill, (0.5 * lit + 0.5 * hover).min(1.0));
+    let fill = if ui.is_enabled() { fill } else { fill.gamma_multiply(0.5) };
+    p.circle(egui::pos2(x, track.center().y), r, fill, Stroke::new(1.0, w.inactive.bg_stroke.color));
 }
 
 /// Height of [`window_title`] (title text, padding, rule), for windows with a fixed size.

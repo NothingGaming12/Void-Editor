@@ -433,6 +433,13 @@ pub const ITEMS: &[Item] = &[
     block(row(S::Storage, "cache_queue", "Export queue", "", "cache disk space clear render queue snapshots")),
     block(row(S::Storage, "cache_sounds", "Sound library index", "", "cache disk space clear sfx sounds index")),
     // Appearance
+    row(
+        S::Appearance,
+        "look",
+        "Look",
+        "The design of the whole interface. Liquid Glass floats it on glass over the colours of your video. The picture and exports never change. Applies at once",
+        "look design style skin liquid glass blur transparent experimental appearance",
+    ),
     block(row(
         S::Appearance,
         "theme",
@@ -602,6 +609,7 @@ plain_fields!(
     caption_words,
     caption_replacements,
     sounds_folder,
+    look,
     theme,
     accent,
     ui_scale,
@@ -1030,7 +1038,7 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     // behind the rows, at a spring-driven offset from the list's top).
     let highlight = ui.painter().add(egui::Shape::Noop);
     let top = ui.cursor().top();
-    let row_h = crate::style::CONTROL_H + 2.0;
+    let row_h = crate::style::control_h() + 2.0;
     let mut current_at = None;
     for (section, hits) in app.windows.prefs.visible_sections() {
         let current = !searching && app.windows.prefs.section == section;
@@ -1156,7 +1164,7 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
     let label_w = label_col(ui);
     ui.horizontal(|ui| {
         info_label(ui, label_w, item.label, r.text);
-        let control_w = (ui.available_width() - crate::style::ICON_BUTTON - crate::style::S8).max(100.0);
+        let control_w = (ui.available_width() - crate::style::icon_button() - crate::style::S8).max(100.0);
         ui.allocate_ui_with_layout(
             Vec2::new(control_w, ui.spacing().interact_size.y),
             Layout::left_to_right(Align::Center),
@@ -1185,6 +1193,14 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
         let color = if changed_restart { r.warning } else { r.text_hint };
         ui.add(egui::Label::new(RichText::new(hint).size(crate::style::TEXT_SMALL).color(color)).wrap());
     });
+    if let Some(notice) = crate::looks::current().notice().filter(|_| item.key == "look") {
+        ui.horizontal(|ui| {
+            ui.add_space(label_w + ui.spacing().item_spacing.x);
+            ui.add(
+                egui::Label::new(RichText::new(notice).size(crate::style::TEXT_SMALL).color(r.text_secondary)).wrap(),
+            );
+        });
+    }
     ui.add_space(crate::style::S4);
 }
 
@@ -1687,6 +1703,19 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             }
         }
         "compact" => toggle(app, ui, &ctx, s.compact, "Compact spacing", |s, v| s.compact = v),
+        "look" => {
+            use crate::looks::LookId;
+            let options = LookId::ALL.map(|l| (l, l.label().to_string()));
+            if let Some(l) =
+                combo(ui, "prefs-look", &app.view.looks.forced.unwrap_or(s.interface_look()), &options, 210.0)
+            {
+                change(app, &ctx, |s| s.look = l.key().into());
+            }
+            if let Some(why) = &app.view.looks.glass_problem {
+                let why = RichText::new(format!("Not available here: {why}")).size(crate::style::TEXT_SMALL);
+                ui.add(egui::Label::new(why.color(theme.roles.warning)).wrap());
+            }
+        }
         "title_bar" => {
             use crate::titlebar::Mode;
             let mut v = s.title_bar();
@@ -1739,6 +1768,34 @@ fn toggle(
 /// list, the cache rows and About.
 fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     match item.key {
+        // A look with its own colours: themes and accents wait, and say so.
+        "theme" | "accent" if crate::looks::is_glass() => {
+            let label_w = label_col(ui);
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(false, |ui| {
+                    ui.spacing_mut().interact_size.x = label_w;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(label_w, ui.spacing().interact_size.y),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(label_w);
+                            ui.label(item.label);
+                        },
+                    );
+                    let now = if item.key == "theme" { "Liquid Glass colours" } else { "Ice" };
+                    let _ = crate::widgets::button(ui, now);
+                });
+                let note = if item.key == "theme" {
+                    "Liquid Glass brings its own colours. Choose the Default look to change this."
+                } else {
+                    "Part of the look, like the theme."
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(note).size(crate::style::TEXT_SMALL).color(theme.roles.text_hint))
+                        .wrap(),
+                );
+            });
+        }
         "theme" => crate::themes::ui::theme_block(app, ui, theme),
         "accent" => {
             let label_w = label_col(ui);
@@ -2523,6 +2580,7 @@ mod tests {
         s.caption_language = "de".into();
         s.caption_gpu = false;
         s.sounds_folder = Some("/s".into());
+        s.look = "liquid-glass".into();
         s.theme = "nord".into();
         s.accent = "blue".into();
         s.ui_scale = 1.5;

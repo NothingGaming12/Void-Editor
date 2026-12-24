@@ -347,7 +347,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                     let id = ui.make_persistent_id(("sound", &e.path));
                     let bg = ui.painter().add(egui::Shape::Noop);
                     let star_w = 22.0;
-                    let slot_w = star_w + crate::style::ICON_BUTTON + ui.spacing().item_spacing.x;
+                    let slot_w = star_w + crate::style::icon_button() + ui.spacing().item_spacing.x;
                     let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_H));
                     let show_add = add_visible(ui.rect_contains_pointer(row_rect), playing);
                     let inner = ui.horizontal(|ui| {
@@ -380,7 +380,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                             }
                         } else {
                             // Keep the slot so the name doesn't shift on hover.
-                            ui.allocate_exact_size(egui::Vec2::splat(crate::style::ICON_BUTTON), Sense::hover());
+                            ui.allocate_exact_size(egui::Vec2::splat(crate::style::icon_button()), Sense::hover());
                         }
                         if star_button(ui, &theme, fav, if fav { "Remove favourite" } else { "Add favourite" })
                             .clicked()
