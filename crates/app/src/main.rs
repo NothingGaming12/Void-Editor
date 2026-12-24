@@ -213,7 +213,13 @@ fn main() -> Result<()> {
     }
     // eframe's own backends on purpose, OpenGL included: without it, scrub UI
     // frames were 0.5-1.5 ms slower at p95 on Windows (W7, docs/windows-port.md).
-    let options = eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, viewport, ..Default::default() };
+    // The system's fonts are looked up by `style::install_fonts` instead, when first needed.
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport,
+        system_font_fallback: false,
+        ..Default::default()
+    };
     eframe::run_native(
         "void-editor",
         options,
