@@ -291,12 +291,17 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: im
 
 /// A button with an icon before its label (panel headers: "Import").
 pub fn icon_text_button(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: impl Fn() -> String) -> Response {
-    icon_text(ui, theme, icon, text, style::TEXT_BODY, [style::S6, style::S4, style::S8], tooltip)
+    icon_text(ui, theme, icon, text, style::TEXT_BODY, [style::S6, icon_gap(style::S4), style::S8], tooltip)
 }
 
 /// A compact [`icon_text_button`] for tight headers (the timeline's add-track buttons).
 pub fn icon_text_chip(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: impl Fn() -> String) -> Response {
-    icon_text(ui, theme, icon, text, style::TEXT_SMALL, [style::S4, style::S2, style::S6], tooltip)
+    icon_text(ui, theme, icon, text, style::TEXT_SMALL, [style::S4, icon_gap(style::S2), style::S6], tooltip)
+}
+
+/// Between an icon and its label: at least two art pixels in the pixel look, whose icons fill their box.
+fn icon_gap(plain: f32) -> f32 {
+    if crate::looks::is_pixel() { 3.0 * crate::looks::pixel::CELL } else { plain }
 }
 
 /// An icon then a label on a widget fill; `pad` is [left, icon-to-text, right].

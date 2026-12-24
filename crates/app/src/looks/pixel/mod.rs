@@ -29,7 +29,7 @@ use draw::{Cells, Grid, Sheet};
 use egui::layers::ShapeIdx;
 use egui::{Color32, LayerId, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
 use skin::{Skin, skin};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 /// Points per art pixel.
@@ -116,14 +116,33 @@ struct Pass {
     /// The preview picture: never touched.
     keep: Option<TextureId>,
     icons: Option<TextureId>,
-    /// The last control painted: as laid out, as drawn, and whether it is down.
-    last: Cell<Option<(Rect, Cells, bool)>>,
+    /// The last two controls painted, newest first (a chosen segment and the
+    /// row it is in): as laid out, as drawn, and whether it is down.
+    last: Cell<[Option<(Rect, Cells, bool)>; 2]>,
+    /// Lines of text on controls: the middle as laid out and what moved it (y).
+    held: RefCell<Vec<(f32, f32)>>,
+    /// Lines of text on nothing: the shape, the middle as laid out, what moved it.
+    free: RefCell<Vec<(usize, f32, f32)>>,
 }
 
 impl Pass {
     fn new(ctx: &egui::Context, keep: Option<TextureId>) -> Self {
         let skin = skin();
-        Self { grid: grid(ctx), skin, ids: skin.ids(), keep, icons: icons::texture_id(ctx), last: Cell::new(None) }
+        Self {
+            grid: grid(ctx),
+            skin,
+            ids: skin.ids(),
+            keep,
+            icons: icons::texture_id(ctx),
+            last: Cell::new([None; 2]),
+            held: RefCell::default(),
+            free: RefCell::default(),
+        }
+    }
+
+    /// The control `at` is on.
+    fn on(&self, at: Pos2) -> Option<(Rect, Cells, bool)> {
+        self.last.get().into_iter().flatten().find(|(laid, ..)| laid.expand(1.0).contains(at))
     }
 
     /// Where the grid puts `at`, the corner of a letter or an icon. On a
@@ -131,9 +150,7 @@ impl Pass {
     /// holds its label at the same height, and goes down with it.
     fn place(&self, at: Pos2) -> Pos2 {
         let g = self.grid;
-        if let Some((laid, drawn, down)) = self.last.get()
-            && laid.expand(1.0).contains(at)
-        {
+        if let Some((laid, drawn, down)) = self.on(at) {
             let x = drawn.x0 + g.line(at.x - laid.left());
             let y = drawn.y0 + g.line(at.y - laid.top()) + down as i32;
             return Pos2::new(x as f32 * g.cell, y as f32 * g.cell);
@@ -141,7 +158,7 @@ impl Pass {
         Pos2::new(g.snap(at.x), g.snap(at.y))
     }
 
-    fn entry(&self, s: &mut egui::epaint::ClippedShape, window: Rect) {
+    fn entry(&self, s: &mut egui::epaint::ClippedShape, window: Rect, index: usize) {
         let panel = matches!(&s.shape, Shape::Rect(r)
             if matches!(self.classify(r), Some((Kind::Panel | Kind::Dense | Kind::Bar, _))));
         s.clip_rect = if panel {
@@ -160,7 +177,7 @@ impl Pass {
         {
             s.clip_rect = s.clip_rect.union(self.grid.rect(self.grid.sized(r.rect)));
         }
-        self.convert(&mut s.shape, s.clip_rect);
+        self.convert(&mut s.shape, s.clip_rect, index);
     }
 
     /// What `r` stands for. The theme's own accents may be any colour, grey
@@ -189,12 +206,12 @@ impl Pass {
         }
     }
 
-    fn convert(&self, shape: &mut Shape, clip: Rect) {
+    fn convert(&self, shape: &mut Shape, clip: Rect, index: usize) {
         let (g, k) = (self.grid, &self.skin);
         let new = match shape {
             Shape::Noop | Shape::Callback(_) => return,
-            Shape::Vec(list) => return list.iter_mut().for_each(|s| self.convert(s, clip)),
-            Shape::Text(t) => return self.text(t),
+            Shape::Vec(list) => return list.iter_mut().for_each(|s| self.convert(s, clip, usize::MAX)),
+            Shape::Text(t) => return self.text(t, index),
             Shape::Mesh(m) => return self.mesh(m),
             Shape::Rect(r) => {
                 if let Some(b) = &r.brush {
@@ -308,7 +325,7 @@ impl Pass {
                 }
             }
             if !matches!(kind, Kind::Panel | Kind::Dense | Kind::Floating | Kind::Bar) {
-                self.last.set(Some((r.rect, c, down)));
+                self.last.set([Some((r.rect, c, down)), self.last.get()[0]]);
             }
             return s.shape();
         }
@@ -334,7 +351,7 @@ impl Pass {
     }
 
     /// Letters are whole art pixels already; put each row's on the grid.
-    fn text(&self, t: &mut egui::epaint::TextShape) {
+    fn text(&self, t: &mut egui::epaint::TextShape, index: usize) {
         if t.angle != 0.0 {
             return;
         }
@@ -350,13 +367,31 @@ impl Pass {
             let top = t.pos.y + row.pos.y;
             let at = Pos2::new(t.pos.x + row.pos.x + v.pos.x, top + v.pos.y - letter.uv_rect.offset.y);
             let middle = top + row.size.y / 2.0;
-            Some(self.place(Pos2::new(at.x, middle + (capitals - 1.0) / 2.0 * g.cell)) - at)
+            let to = Pos2::new(at.x, middle + (capitals - 1.0) / 2.0 * g.cell);
+            let mut place = self.place(to);
+            // A label in the middle of its control has as many cells above as
+            // below it (or one more below), wherever the control sits.
+            if let Some((laid, drawn, down)) = self.on(to)
+                && (laid.center().y - middle).abs() < 1.2 * g.cell
+                && drawn.h() < 24
+            {
+                let y = drawn.y0 + (drawn.h() - capitals as i32).div_euclid(2) + capitals as i32 + down as i32;
+                place.y = y as f32 * g.cell;
+            }
+            Some(place - at)
         };
         let Some(first) = t.galley.rows.iter().find_map(off) else { return };
         let plain = |r: &egui::epaint::text::PlacedRow| {
             r.visuals.glyph_vertex_range.start == 0 && r.visuals.glyph_vertex_range.end == r.visuals.mesh.vertices.len()
         };
         if t.galley.rows.len() == 1 && plain(&t.galley.rows[0]) {
+            let row = &t.galley.rows[0];
+            let middle = t.pos.y + row.pos.y + row.size.y / 2.0;
+            if self.on(Pos2::new(t.pos.x, middle)).is_some() {
+                self.held.borrow_mut().push((middle, first.y));
+            } else {
+                self.free.borrow_mut().push((index, middle, first.y));
+            }
             t.pos += first;
             return;
         }
@@ -435,7 +470,7 @@ pub fn clip_edge(painter: &egui::Painter, rect: Rect, colour: Color32, selected:
         painter.rect_stroke(r, CLIP_R, egui::Stroke::new(width, colour), egui::StrokeKind::Inside);
     };
     // A low block is all label: no room for rims.
-    if rect.width() > 6.0 * c && rect.height() > 12.5 * c {
+    if rect.width() > 6.0 * c && rect.height() > 14.5 * c {
         let i = rect.shrink(c);
         let shade = |r: Rect, colour| painter.rect_filled(r, 0.0, colour);
         shade(Rect::from_min_max(Pos2::new(i.left(), i.bottom() - 2.0 * c), i.max), Color32::from_black_alpha(80));
@@ -695,9 +730,24 @@ impl State {
         ctx.graphics_mut(|g| {
             for layer in layers {
                 let Some(list) = g.get_mut(layer) else { continue };
-                pass.last.set(None);
+                pass.last.set([None; 2]);
                 for i in 0..list.next_idx().0 {
-                    list.mutate_shape(ShapeIdx(i), |s| pass.entry(s, window));
+                    list.mutate_shape(ShapeIdx(i), |s| pass.entry(s, window, i));
+                }
+                // The label of a row on the same line as the values beside it.
+                let held = pass.held.take();
+                for (i, middle, moved) in pass.free.take() {
+                    let beside = held.iter().find(|(m, _)| (m - middle).abs() < 0.6 * pass.grid.cell);
+                    if let Some((m, by)) = beside
+                        && i != usize::MAX
+                    {
+                        let cells = ((m + by - middle - moved) / pass.grid.cell).round();
+                        list.mutate_shape(ShapeIdx(i), |s| {
+                            if let Shape::Text(t) = &mut s.shape {
+                                t.pos.y += cells * pass.grid.cell;
+                            }
+                        });
+                    }
                 }
             }
         });

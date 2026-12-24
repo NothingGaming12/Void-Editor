@@ -88,7 +88,8 @@ pub(super) fn header(painter: &egui::Painter, rect: Rect, band_h: f32, look: &Pa
         let bottom = crate::pixels::round((rect.top() + band_h).min(rect.bottom()), ppp);
         let r = radius().nw.min((rect.width() / 2.0) as u8);
         let round = CornerRadius { nw: r, ne: r, sw: 0, se: 0 };
-        painter.rect_filled(rect.with_max_y(bottom), round, look.band);
+        // A selected clip's band is the accent: not a button for that.
+        painter.add(crate::looks::real_colour(rect.with_max_y(bottom), round, look.band));
         return;
     }
     let s = stripe(rect, ppp);

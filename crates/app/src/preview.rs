@@ -148,7 +148,9 @@ impl EditorApp {
     /// Draw the composited picture (and overlays); returns its screen rect.
     fn preview_picture(&mut self, ui: &mut egui::Ui) -> Rect {
         let r = &self.theme.roles;
-        let area = ui.max_rect().shrink(8.0);
+        // The pixel look's frame round the picture lines up with the panels' frames.
+        let margin = if crate::looks::is_pixel() { 7.0 * crate::looks::pixel::CELL } else { 8.0 };
+        let area = ui.max_rect().shrink(margin);
         let painter = ui.painter_at(ui.max_rect());
         let (w, h) = (self.project.width as f32, self.project.height as f32);
         let scale = (area.width() / w).min(area.height() / h);
@@ -210,17 +212,23 @@ impl EditorApp {
             let pos = area.left_top() + Vec2::new(8.0, 8.0);
             let galley = painter.layout_no_wrap(text, crate::style::mono(crate::style::TEXT_SMALL), r.text);
             let panel = Rect::from_min_size(pos, galley.size()).expand(crate::style::S8);
-            painter.add(crate::looks::real_colour(
-                panel,
-                crate::style::RADIUS,
-                crate::theme::with_alpha(r.letterbox, 0.85),
-            ));
-            painter.rect_stroke(
-                panel,
-                crate::style::RADIUS,
-                egui::Stroke::new(1.0, r.border_subtle),
-                egui::StrokeKind::Inside,
-            );
+            if crate::looks::is_pixel() {
+                // Solid, in the picture's frame: small letters over a picture don't read.
+                crate::looks::pixel::picture_frame(&painter, panel);
+                painter.add(crate::looks::real_colour(panel, 0.0, r.letterbox));
+            } else {
+                painter.add(crate::looks::real_colour(
+                    panel,
+                    crate::style::RADIUS,
+                    crate::theme::with_alpha(r.letterbox, 0.85),
+                ));
+                painter.rect_stroke(
+                    panel,
+                    crate::style::RADIUS,
+                    egui::Stroke::new(1.0, r.border_subtle),
+                    egui::StrokeKind::Inside,
+                );
+            }
             painter.galley(pos, galley, r.text);
         }
         rect

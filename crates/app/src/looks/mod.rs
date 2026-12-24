@@ -207,7 +207,7 @@ pub fn panel_id(name: &'static str) -> std::borrow::Cow<'static, str> {
 
 /// A filled rectangle whose colour is the user's (a caption's box), not a
 /// surface of the interface: no look turns it into its material.
-pub fn real_colour(rect: egui::Rect, radius: f32, fill: egui::Color32) -> egui::Shape {
+pub fn real_colour(rect: egui::Rect, radius: impl Into<egui::CornerRadius>, fill: egui::Color32) -> egui::Shape {
     let mut r = egui::epaint::RectShape::filled(rect, radius, fill);
     if is_own() {
         r.round_to_pixels = Some(false);

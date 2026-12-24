@@ -279,10 +279,12 @@ impl ShortcutsUi {
                 self.switch_box(ui, km, theme, p);
             }
         }
+        // The button beside the search field (its letters are wider in the pixel look).
+        let beside = if crate::looks::is_pixel() { 190.0 } else { 170.0 };
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search actions or keys")
-                .desired_width(size.x - 170.0);
+                .desired_width(size.x - beside);
             let resp = crate::widgets::field(ui, edit);
             if resp.changed() {
                 self.cancel();

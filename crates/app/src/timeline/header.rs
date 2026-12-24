@@ -120,19 +120,30 @@ impl TimelineView {
             let pixel = crate::looks::is_pixel();
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(header.shrink2(if pixel { Vec2::new(8.0, 1.0) } else { Vec2::new(4.0, 2.0) }))
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    .max_rect(if pixel {
+                        // From the labels' column, inside the lane with their outline.
+                        Rect::from_min_max(header.min + Vec2::new(HEADER_PAD, 0.8), header.max - Vec2::new(0.0, 0.8))
+                    } else {
+                        header.shrink2(Vec2::new(4.0, 2.0))
+                    })
+                    .layout(if pixel {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    } else {
+                        egui::Layout::right_to_left(egui::Align::Center)
+                    }),
             );
             (child.spacing_mut().item_spacing.x, child.spacing_mut().interact_size.y) =
-                if pixel { (4.8, 20.8) } else { (2.0, 18.0) };
+                if pixel { (4.8, 17.6) } else { (2.0, 18.0) };
             let add = |ui: &mut egui::Ui, text: &str, tip: &'static str| {
                 crate::widgets::icon_text_chip(ui, theme, crate::icons::Icon::Plus, text, || tip.to_string())
             };
-            if add(&mut child, "Audio", "Add an audio track").clicked() {
-                action = Some(TimelineAction::AddTrack(TrackKind::Audio));
-            }
-            if add(&mut child, "Video", "Add a video track (overlays go above V1)").clicked() {
-                action = Some(TimelineAction::AddTrack(TrackKind::Video));
+            let audio = (TrackKind::Audio, "Audio", "Add an audio track");
+            let video = (TrackKind::Video, "Video", "Add a video track (overlays go above V1)");
+            // Video first, whichever side they are laid out from.
+            for (kind, name, tip) in if pixel { [video, audio] } else { [audio, video] } {
+                if add(&mut child, name, tip).clicked() {
+                    action = Some(TimelineAction::AddTrack(kind));
+                }
             }
         }
         // Audio track controls (only when the row is fully visible and grown in).
