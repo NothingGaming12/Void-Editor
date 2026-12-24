@@ -41,8 +41,7 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) Regular | SIL OFL 1.1 | Bundled: [`crates/app/assets/fonts/`](crates/app/assets/fonts/JetBrainsMono-LICENSE.txt) |
 | Ubuntu Light | Ubuntu Font Licence 1.0 | Compiled in by `epaint_default_fonts` (egui) |
 | Hack | MIT and Bitstream Vera license | Compiled in by `epaint_default_fonts` |
-| [Tiny5](https://github.com/Gissio/font_TINY5) Regular (Cozy Pixel look) | SIL OFL 1.1 | Bundled: [`crates/app/assets/pixel/`](crates/app/assets/pixel/Tiny5-LICENSE.txt) |
-| [Jersey 10](https://github.com/scfried/soft-type-jersey) Regular (Cozy Pixel look) | SIL OFL 1.1 | Bundled: [`crates/app/assets/pixel/`](crates/app/assets/pixel/Jersey10-LICENSE.txt) |
+| [Galmuri](https://github.com/quiple/galmuri) 2.40.3, Galmuri7 and Galmuri9 (Cozy Pixel look), Copyright (c) 2019-2025 Lee Minseo | SIL OFL 1.1 | Bundled as bitmaps: [`crates/app/assets/pixel/`](crates/app/assets/pixel/Galmuri-LICENSE.txt) |
 | Noto Emoji | SIL OFL 1.1 | Compiled in by `epaint_default_fonts` |
 | emoji-icon-font, egui icons | MIT | Compiled in by `epaint_default_fonts` |
 
@@ -51,7 +50,7 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | Asset | License | Where |
 |---|---|---|
 | [Phosphor Icons](https://phosphoricons.com) | MIT | [`crates/app/assets/icons/`](crates/app/assets/icons/LICENSE) |
-| [Pixelarticons](https://github.com/halfmage/pixelarticons) 1.8.1 (30 icons of the Cozy Pixel look, reduced to 12 x 12), Copyright (c) 2019 Gerrit Halfmann | MIT | `crates/app/assets/pixel/icons.txt`, [licence text](crates/app/assets/pixel/pixelarticons-LICENSE.txt) |
+| [pixelart-icons](https://github.com/tstamborski/pixelart-icons) by tstamborski (6 icons of the Cozy Pixel look, recoloured; the others were drawn for Void Editor) | CC0 1.0 | [`crates/app/assets/pixel/icons.txt`](crates/app/assets/pixel/README.md) |
 | `custom-*.svg` icons | CC0 1.0 (drawn for Void Editor) | same folder |
 | Void Editor logo | Part of this project | `assets/logo/` |
 | [Catppuccin Mocha](https://github.com/catppuccin/catppuccin) colour palette (basis of the default theme, and the Catppuccin Mocha theme), Copyright (c) 2021 Catppuccin | MIT | `crates/app/assets/theme.toml`, `crates/app/assets/themes/catppuccin.toml` |

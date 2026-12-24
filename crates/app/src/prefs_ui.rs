@@ -437,7 +437,7 @@ pub const ITEMS: &[Item] = &[
         S::Appearance,
         "look",
         "Look",
-        "The design of the whole interface: glass over the colours of your video, a glossy summer sky, or a cozy pixel-art game menu. The picture and exports never change. Applies at once",
+        "The design of the whole interface: glass over the colours of your video, a shiny summer sky, or the menus of a pixel-art game. The picture and exports never change. Applies at once",
         "look design style skin liquid glass blur transparent experimental appearance",
     ),
     block(row(
