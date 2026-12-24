@@ -41,6 +41,8 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) Regular | SIL OFL 1.1 | Bundled: [`crates/app/assets/fonts/`](crates/app/assets/fonts/JetBrainsMono-LICENSE.txt) |
 | Ubuntu Light | Ubuntu Font Licence 1.0 | Compiled in by `epaint_default_fonts` (egui) |
 | Hack | MIT and Bitstream Vera license | Compiled in by `epaint_default_fonts` |
+| [Tiny5](https://github.com/Gissio/font_TINY5) Regular (Cozy Pixel look) | SIL OFL 1.1 | Bundled: [`crates/app/assets/pixel/`](crates/app/assets/pixel/Tiny5-LICENSE.txt) |
+| [Jersey 10](https://github.com/scfried/soft-type-jersey) Regular (Cozy Pixel look) | SIL OFL 1.1 | Bundled: [`crates/app/assets/pixel/`](crates/app/assets/pixel/Jersey10-LICENSE.txt) |
 | Noto Emoji | SIL OFL 1.1 | Compiled in by `epaint_default_fonts` |
 | emoji-icon-font, egui icons | MIT | Compiled in by `epaint_default_fonts` |
 
@@ -49,6 +51,7 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | Asset | License | Where |
 |---|---|---|
 | [Phosphor Icons](https://phosphoricons.com) | MIT | [`crates/app/assets/icons/`](crates/app/assets/icons/LICENSE) |
+| [Pixelarticons](https://github.com/halfmage/pixelarticons) 1.8.1 (30 icons of the Cozy Pixel look, reduced to 12 x 12), Copyright (c) 2019 Gerrit Halfmann | MIT | `crates/app/assets/pixel/icons.txt`, [licence text](crates/app/assets/pixel/pixelarticons-LICENSE.txt) |
 | `custom-*.svg` icons | CC0 1.0 (drawn for Void Editor) | same folder |
 | Void Editor logo | Part of this project | `assets/logo/` |
 | [Catppuccin Mocha](https://github.com/catppuccin/catppuccin) colour palette (basis of the default theme, and the Catppuccin Mocha theme), Copyright (c) 2021 Catppuccin | MIT | `crates/app/assets/theme.toml`, `crates/app/assets/themes/catppuccin.toml` |
@@ -70,6 +73,8 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | Code | License | Where |
 |---|---|---|
 | Parts of the glass shader adapted from [rust-glass](https://github.com/MasterKPG/rust-glass) 0.4.0 (squircle distance, bevel lens, dispersion, bicubic blur sampling), Copyright (c) 2026 Mohammad Amara | MIT (offered as MIT OR Apache-2.0) | `crates/render/src/glass.wgsl`, [licence text](crates/render/src/glass-LICENSE-rust-glass.txt) |
+
+The Glossy Sky look (`crates/render/src/gloss.wgsl`) and the drawing code of Cozy Pixel are Void Editor's own: computed shapes, no artwork.
 
 The Liquid Glass look is Void Editor's own design and code (with the shader parts above). Not affiliated with or endorsed by Apple.
 
@@ -462,6 +467,7 @@ The Liquid Glass look is Void Editor's own design and code (with the shader part
 | [windows_x86_64_msvc](https://github.com/microsoft/windows-rs) | 0.52.6 | MIT OR Apache-2.0 |
 | [winit](https://github.com/rust-windowing/winit) | 0.30.13 | Apache-2.0 |
 | [winnow](https://github.com/winnow-rs/winnow) | 1.0.4 | MIT |
+| [winresource](https://github.com/BenjaminRi/winresource) | 0.1.34 | MIT |
 | [wit-bindgen](https://github.com/bytecodealliance/wit-bindgen) | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wl-clipboard-rs](https://github.com/YaLTeR/wl-clipboard-rs) | 0.9.4 | MIT OR Apache-2.0 |
 | [x11-dl](https://github.com/AltF02/x11-rs.git) | 2.21.0 | MIT |

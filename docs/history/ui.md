@@ -210,3 +210,19 @@ An opt-in second design of the interface: Preferences > Appearance > Look (`look
 - **Bench** (Windows, fractal showcase, `--bench-play 12`, back to back): `main`, look off and look on all present every frame, LATE 0, 0 underruns, 0 UI frames over 20 ms; UI work p50 0.86 / 0.85 / 0.90 ms. Scrub the same (17 / 100 ms). Idle with the look on: 0 % CPU and GPU.
 - **Default look**: screenshots equal `main` pixel for pixel (10 screens; only the load time printed in the status bar differs).
 - **Screenshot tools**: `--screenshot-at SECS`, `--screenshot-size` now asks for the size, `look-on` / `look-off` switch the look mid-run.
+
+## Looks: Glossy Sky and Cozy Pixel (looks-aero-pixel)
+Two more looks on the structure above (`look = "glossy-sky"` / `"cozy-pixel"`, `--look`). Neither changes a project, the compositor or an export.
+- **Names** avoid products of other companies on purpose: "Glossy Sky" for the shiny, sky-and-meadow style, "Cozy Pixel" for the game-menu one.
+- **Shared part** (`looks::material`): the palettes use the glass look's code (translucent white = control, black = well, other = tinted, two opaque fills = panels), and `classify` says what a rectangle stands for. A look then only decides how each kind is drawn. Rectangles in the *user's* colours (a caption style's box, a colour swatch) are not surfaces: `looks::real_colour`, uneven corners.
+- **`looks::is_own()`** (any look but Default) replaces `is_glass()` wherever the layout is meant; `is_light()` and `lit_ink()` cover the two light looks.
+- **Glossy Sky** (`looks::sky`, `void_render::GlossRenderer`, `gloss.wgsl`): the sky, sun, ribbons of light, meadows and bubbles are computed in the shader, no artwork; drawn once per window size. Panels are white gel over a hazy copy of it, controls have a curved highlight cut across the middle and light pooled at the bottom. Contrast tests cover every ink on every surface over the darkest part of the backdrop.
+- **Cozy Pixel** (`looks::pixel`): **no mixels**.
+  - *Scale*: one art pixel is 1.6 points and always a whole number of physical ones: 2 at 100 and 125 %, 3 at 150 %, 4 at 200 % (`scale_for`: half way goes to the smaller). The interface is zoomed to match, so 100 % is drawn 1.25 x larger than the default look and 125 % the same size.
+  - *Shapes*: widgets paint as always; `State::finish` redraws every shape as whole art pixels (`pixel::draw`: snapped boxes, stepped lines, discs and polygons). Edge smoothing is off, text rows and clips are moved to the grid.
+  - *Text*: a `GlyphRasterizer` reads Tiny5 (5 px capitals) and, for headings, Jersey 10 back onto their own pixel grid. A character they lack comes from Inter reduced to the same grid; only scripts no bundled font has are left to egui.
+  - *Icons*: 47 bitmaps of 12 x 12 in `assets/pixel/icons.txt` (30 converted from Pixelarticons, 17 drawn as text).
+  - *Checked* by `no_mixels` (real widgets, tessellated, at four display scales) and on screenshots: every 2 x 2, 3 x 3 or 4 x 4 block of the main screen and the text properties is one colour. The exceptions are photographs: the preview picture and thumbnails keep their own pixels.
+- **Switching looks** now happens between two frames. Before, the first frame back in Default was laid out with the other look's sizes in part, which left Properties at another width.
+- **Default look**: screenshots equal `main` pixel for pixel, also after a trip through each look.
+- **Weak spots**: Cozy Pixel needs room; under about 1500 x 850 physical pixels at 100 % the toolbar and Properties get tight, as the default look does at Interface scale 125 %. Display scales were tested through `--zoom`, not on a screen set to them.
