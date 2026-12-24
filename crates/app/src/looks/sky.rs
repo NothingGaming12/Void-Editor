@@ -267,7 +267,11 @@ impl Pass<'_> {
                     return;
                 }
                 match material::classify(r, &IDS) {
-                    Some((kind, opacity)) => *shape = self.surface(r, kind, opacity),
+                    Some((kind, opacity)) => {
+                        // A tinted control fades with its fill (disabled, cross-fading).
+                        let opacity = if let Kind::Tint { amount, .. } = kind { (amount / 0.86).min(1.0) } else { opacity };
+                        *shape = self.surface(r, kind, opacity);
+                    }
                     // Outlines (the focus ring) follow the round controls.
                     None if r.fill.a() == 0 && r.stroke.width > 0.0 && r.corner_radius.nw > 0 => {
                         let round = control_radius(r.rect.size()).round() as u8;

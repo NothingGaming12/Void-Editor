@@ -60,6 +60,8 @@ pub fn style(style: &mut egui::Style, compact: bool) {
     s.scroll.bar_inner_margin = c(2.0);
     let v = &mut style.visuals;
     v.selection.bg_fill = palette::PIXEL_LIT;
+    // Ink on it (`looks::lit_ink`); also the edge of a focused field.
+    v.selection.stroke.color = v.strong_text_color();
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.6 };
     v.text_options.subpixel_binning = false;
 }
@@ -123,10 +125,11 @@ impl Pass {
             Shape::Circle(c) => {
                 let mut s = Sheet::new(g, 1.0);
                 if c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 && c.radius >= 5.0 {
-                    // A knob: a small chunky box.
-                    let side = Vec2::new(c.radius * 1.5, c.radius * 2.0);
-                    let r = g.sized(Rect::from_center_size(c.center, side));
-                    self.control(&mut s, r, material::strength(c.fill.a()));
+                    // A radio button (sliders have square handles): a stepped disc.
+                    let [body, light, _] = honey(material::strength(c.fill.a()));
+                    s.disc(c.center, c.radius, OUTLINE);
+                    s.disc(c.center, c.radius - g.cell, light);
+                    s.disc(c.center, c.radius - 2.0 * g.cell, body);
                 } else {
                     if c.stroke.width > 0.0 && c.stroke.color.a() > 0 {
                         s.disc(c.center, c.radius, c.stroke.color);
@@ -229,15 +232,8 @@ impl Pass {
 
     /// A raised, honey-coloured control; pressed, its light and dark edges swap.
     fn control(&self, s: &mut Sheet, c: Cells, lit: f32) {
-        let hover = material::hover();
-        let (rest, over, down) = (hex(0xeec27c), hex(0xfad999), hex(0xd89f56));
-        let body = if lit <= hover {
-            crate::theme::mix(rest, over, lit / hover)
-        } else {
-            crate::theme::mix(over, down, (lit - hover) / (1.0 - hover))
-        };
-        let (light, dark) = (crate::theme::mix(body, hex(0xfff6d8), 0.62), crate::theme::mix(body, OUTLINE, 0.34));
-        let pressed = lit > (1.0 + hover) / 2.0;
+        let [body, light, dark] = honey(lit);
+        let pressed = lit > (1.0 + material::hover()) / 2.0;
         let (light, dark) = if pressed { (dark, light) } else { (light, dark) };
         s.button(c, OUTLINE, body, light, dark);
     }
@@ -263,9 +259,12 @@ impl Pass {
             return;
         }
         let offsets: Vec<Vec2> = t.galley.rows.iter().map(|r| off(r).unwrap_or(first)).collect();
-        let origin = t.pos;
+        // The whole on the grid as well: egui rounds it on its own when it draws.
+        let origin = Pos2::new(g.snap(t.pos.x), g.snap(t.pos.y));
+        let moved = t.pos - origin;
+        t.pos = origin;
         for (row, by) in Arc::make_mut(&mut t.galley).rows.iter_mut().zip(offsets) {
-            row.pos += by;
+            row.pos += by + moved;
             if !plain(row) {
                 // Backgrounds, selections and underlines on the grid as well.
                 let base = origin.to_vec2() + row.pos.to_vec2();
@@ -285,6 +284,17 @@ impl Pass {
             return;
         }
         let g = self.grid;
+        // Flat colour with slanted edges (a fade's wedge): cell by cell.
+        let flat = m.texture_id == TextureId::default() && m.vertices.iter().all(|v| v.uv == egui::epaint::WHITE_UV);
+        if flat && !m.indices.chunks(6).all(|i| is_box(m, i)) {
+            let mut s = Sheet::new(g, 1.0);
+            for tri in m.indices.chunks_exact(3) {
+                let at = [0, 1, 2].map(|k| m.vertices[tri[k] as usize]);
+                s.polygon(&at.map(|v| v.pos), at[0].color);
+            }
+            *m = Arc::new(s.mesh());
+            return;
+        }
         let on = |v: f32| (v / g.cell - (v / g.cell).round()).abs() < 2e-3;
         if m.vertices.iter().all(|v| on(v.pos.x) && on(v.pos.y)) {
             return;
@@ -303,9 +313,31 @@ pub fn clip_edge(painter: &egui::Painter, rect: Rect, radius: egui::CornerRadius
 
 /// The wooden frame round the preview picture (painted before it).
 pub fn picture_frame(painter: &egui::Painter, picture: Rect) {
+    // The picture keeps its own size: the cells it only partly covers are frame.
+    let c = grid(painter.ctx()).cell;
+    let picture = Rect::from_min_max(
+        Pos2::new((picture.left() / c + 1e-3).floor() * c, (picture.top() / c + 1e-3).floor() * c),
+        Pos2::new((picture.right() / c - 1e-3).ceil() * c, (picture.bottom() / c - 1e-3).ceil() * c),
+    );
     for (by, colour) in [(4.0, OUTLINE), (3.0, WOOD[0]), (2.0, WOOD[1]), (1.0, OUTLINE)] {
-        painter.rect_filled(picture.expand(by * CELL), 0.0, colour);
+        painter.rect_filled(picture.expand(by * c), 0.0, colour);
     }
+}
+
+/// These six indices are the two halves of an upright rectangle.
+fn is_box(m: &Mesh, indices: &[u32]) -> bool {
+    if indices.len() != 6 {
+        return false;
+    }
+    let p = |i: &u32| m.vertices[*i as usize].pos;
+    let b = Rect::from_points(&indices.iter().map(p).collect::<Vec<_>>());
+    let corner = |c: Pos2| indices.iter().any(|i| p(i).distance_sq(c) < 1e-4);
+    [b.left_top(), b.right_top(), b.left_bottom(), b.right_bottom()].into_iter().all(corner)
+        && indices.iter().all(|i| {
+            let q = p(i);
+            ((q.x - b.left()).abs() < 1e-2 || (q.x - b.right()).abs() < 1e-2)
+                && ((q.y - b.top()).abs() < 1e-2 || (q.y - b.bottom()).abs() < 1e-2)
+        })
 }
 
 fn solid(c: &egui::epaint::ColorMode) -> Color32 {
@@ -313,6 +345,18 @@ fn solid(c: &egui::epaint::ColorMode) -> Color32 {
         egui::epaint::ColorMode::Solid(c) => *c,
         egui::epaint::ColorMode::UV(_) => OUTLINE,
     }
+}
+
+/// Body, light and dark edge of a control, by how lit it is.
+fn honey(lit: f32) -> [Color32; 3] {
+    let hover = material::hover();
+    let (rest, over, down) = (hex(0xeec27c), hex(0xfad999), hex(0xd89f56));
+    let body = if lit <= hover {
+        crate::theme::mix(rest, over, lit / hover)
+    } else {
+        crate::theme::mix(over, down, (lit - hover) / (1.0 - hover))
+    };
+    [body, crate::theme::mix(body, hex(0xfff6d8), 0.62), crate::theme::mix(body, OUTLINE, 0.34)]
 }
 
 /// The outline of an unfilled circle.

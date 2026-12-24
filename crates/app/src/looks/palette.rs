@@ -175,7 +175,7 @@ pub fn glossy_sky() -> Theme {
     r.text = rgb(0x06243c);
     r.text_secondary = rgb(0x16405f);
     r.text_hint = rgb(0x24506f);
-    r.text_disabled = rgb(0x6f8ea4);
+    r.text_disabled = rgb(0x4d6f88);
     r.accent = blue;
     r.accent_hover = rgb(0x0a6cc4);
     r.on_accent = Color32::WHITE;
@@ -242,7 +242,7 @@ pub fn cozy_pixel() -> Theme {
     r.text = rgb(0x33190c);
     r.text_secondary = rgb(0x55341d);
     r.text_hint = rgb(0x6b4527);
-    r.text_disabled = rgb(0xa58358);
+    r.text_disabled = rgb(0x835f3b);
     r.accent = brick;
     r.accent_hover = rgb(0xb8431f);
     r.on_accent = rgb(0xfff6dc);

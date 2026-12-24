@@ -437,7 +437,7 @@ pub const ITEMS: &[Item] = &[
         S::Appearance,
         "look",
         "Look",
-        "The design of the whole interface. Liquid Glass floats it on glass over the colours of your video. The picture and exports never change. Applies at once",
+        "The design of the whole interface: glass over the colours of your video, a glossy summer sky, or a cozy pixel-art game menu. The picture and exports never change. Applies at once",
         "look design style skin liquid glass blur transparent experimental appearance",
     ),
     block(row(
@@ -1043,7 +1043,7 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     for (section, hits) in app.windows.prefs.visible_sections() {
         let current = !searching && app.windows.prefs.section == section;
         let ink = if current {
-            r.accent
+            crate::looks::lit_ink(r, r.accent)
         } else if searching && hits == 0 {
             r.text_disabled
         } else {

@@ -92,6 +92,10 @@ impl Sheet {
         if self.mesh.is_empty() { Shape::Noop } else { Shape::mesh(self.mesh) }
     }
 
+    pub fn mesh(self) -> Mesh {
+        self.mesh
+    }
+
     pub fn fill(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: Color32) {
         if x1 > x0 && y1 > y0 && c.a() > 0 {
             let c = if self.opacity < 1.0 { c.gamma_multiply(self.opacity) } else { c };

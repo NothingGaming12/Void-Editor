@@ -196,6 +196,17 @@ pub fn panel_id(name: &'static str) -> std::borrow::Cow<'static, str> {
     }
 }
 
+/// Whether the look is dark ink on light panels.
+pub fn is_light() -> bool {
+    matches!(current(), LookId::GlossySky | LookId::CozyPixel)
+}
+
+/// Ink on a lit control or selected row, where the design system uses `accent`.
+pub fn lit_ink(r: &crate::theme::Roles, accent: egui::Color32) -> egui::Color32 {
+    // The accent is a brick red and what is lit an orange: too close.
+    if is_pixel() { r.text } else { accent }
+}
+
 /// Corner radius of the pictures in the media list (0 = square).
 pub fn thumb_radius() -> f32 {
     match current() {

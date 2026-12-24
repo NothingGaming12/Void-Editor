@@ -46,6 +46,10 @@ fn filled_button(
         if !ui.is_enabled() {
             let a = ui.visuals().disabled_alpha;
             (bg, ink) = (bg.gamma_multiply(a), ink.gamma_multiply(a));
+            if crate::looks::is_light() {
+                // Light ink on a faded fill over a light panel can't be read.
+                ink = ui.visuals().weak_text_color();
+            }
         }
         let p = ui.painter();
         p.rect_filled(rect, style::RADIUS, bg);
@@ -266,7 +270,7 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: im
         let ink = if ui.is_enabled() {
             let off = crate::theme::mix(r.text_secondary, r.text, i.hover);
             let on = crate::theme::mix(r.accent, r.accent_hover, i.hover);
-            crate::theme::mix(off, on, lit)
+            crate::theme::mix(off, crate::looks::lit_ink(r, on), lit)
         } else {
             r.text_disabled
         };

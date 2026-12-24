@@ -172,6 +172,8 @@ impl TimelineView {
                 )
             })
             .collect();
+        // Inside its block, whatever the line's width.
+        let painter = &painter.with_clip_rect(painter.clip_rect().intersect(rect));
         painter.add(egui::Shape::line(curve, Stroke::new(1.25, crate::theme::with_alpha(look.ink, 0.85))));
         let label = match &z.motion {
             None => format!("{:.1}×", z.amount),
@@ -215,6 +217,7 @@ impl TimelineView {
                 Pos2::new(rect.left() + rect.width() * i as f32 / steps as f32, mid - y)
             })
             .collect();
+        let painter = &painter.with_clip_rect(painter.clip_rect().intersect(rect));
         painter.add(egui::Shape::line(wave, Stroke::new(1.0, crate::theme::with_alpha(look.ink, 0.85))));
         if rect.width() > 44.0 {
             let y = rect.center().y + 1.0 - crate::style::TEXT_MICRO * 0.65;
