@@ -10,7 +10,7 @@ struct Surface {
     border: vec4f,
     gloss: vec4f,       // strength, share of the height, rim light, light pooled at the bottom
     shadow: vec4f,      // straight colour and alpha
-    cast: vec4f,        // softness px, offset px, well depth px, unused
+    drop_: vec4f,        // softness px, offset px, well depth px, unused
     pointer: vec4f,     // x, y, strength, radius
 }
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -92,7 +92,7 @@ fn dither(at: vec2f) -> f32 { return (hash(at) - 0.5) / 255.0; }
 
 struct Out { @builtin(position) pos: vec4f }
 @vertex fn vs_surface(@builtin(vertex_index) i: u32) -> Out {
-    let grow = U.cast.x * 1.6 + abs(U.cast.y) + 2.0;
+    let grow = U.drop_.x * 1.6 + abs(U.drop_.y) + 2.0;
     let q = vec2f(f32(i & 1u), f32(i >> 1u));
     let p = mix(U.rect.xy - grow, U.rect.zw + grow, q) / G.size;
     return Out(vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0));
@@ -140,8 +140,8 @@ fn box_sdf(p: vec2f, half: vec2f, r: f32) -> f32 {
         rgb += (1.0 - rgb) * l * a;
     }
     // A well: shade falling from its top edge.
-    if U.cast.z > 0.0 {
-        let s = 0.20 * exp(-max(p.y + half.y - 1.0, 0.0) / U.cast.z) + 0.08 * exp(d / U.cast.z);
+    if U.drop_.z > 0.0 {
+        let s = 0.20 * exp(-max(p.y + half.y - 1.0, 0.0) / U.drop_.z) + 0.08 * exp(d / U.drop_.z);
         rgb *= 1.0 - s;
     }
     // A bright line just inside the border.
@@ -156,8 +156,8 @@ fn box_sdf(p: vec2f, half: vec2f, r: f32) -> f32 {
     a *= inside;
     // The shadow, under and outside only.
     if U.shadow.a > 0.0 {
-        let ds = box_sdf(p - vec2f(0.0, U.cast.y), half, r);
-        let s = U.shadow.a * (1.0 - smoothstep(-U.cast.x, U.cast.x * 1.5, ds)) * (1.0 - inside);
+        let ds = box_sdf(p - vec2f(0.0, U.drop_.y), half, r);
+        let s = U.shadow.a * (1.0 - smoothstep(-U.drop_.x, U.drop_.x * 1.5, ds)) * (1.0 - inside);
         rgb += U.shadow.rgb * s * (1.0 - a);
         a += s * (1.0 - a);
     }

@@ -56,13 +56,16 @@ fn px(mut g: Gloss, k: f32) -> Gloss {
 }
 
 /// The panels of the main window: white gel, a band of light along the top.
-fn panel(height: f32) -> Gloss {
+fn panel(size: Vec2) -> Gloss {
+    // The start screen is mostly empty: let the sky through.
+    let clear = if size.x > 520.0 && size.y > 320.0 { 0.22 } else { 0.0 };
+    let height = size.y;
     Gloss {
         radius: PANEL_R as f32,
         border_width: 1.0,
         opacity: 1.0,
-        top: rgba(hex(0xf6fcff), 0.88),
-        bottom: rgba(hex(0xdff1fb), 0.84),
+        top: rgba(hex(0xf6fcff), 0.82 - clear),
+        bottom: rgba(hex(0xe6f5fd), 0.76 - clear),
         border: rgba(EDGE, 0.55),
         gloss: 0.50,
         // The same band on every panel, half of a slim bar.
@@ -76,17 +79,19 @@ fn panel(height: f32) -> Gloss {
 }
 
 /// Menus and dialogs: the same gel, almost solid (they cover other text).
-fn floating(height: f32, radius: u8) -> Gloss {
+fn floating(size: Vec2, radius: u8) -> Gloss {
+    let height = size.y;
     Gloss {
         radius: radius as f32,
         top: rgba(hex(0xf8fdff), 0.985),
         bottom: rgba(hex(0xe3f3fb), 0.975),
         gloss_to: (30.0 / height).min(0.46),
         border: rgba(EDGE, 0.75),
-        shadow: rgba(SHADE, 0.45),
+        // Darker than the rest: over black footage a blue one would glow.
+        shadow: rgba(hex(0x010a12), 0.42),
         shadow_soft: 16.0,
         shadow_y: 6.0,
-        ..panel(height)
+        ..panel(size)
     }
 }
 
@@ -97,9 +102,9 @@ fn control(lit: f32) -> Gloss {
         border_width: 1.0,
         opacity: 1.0,
         top: rgba(mix(0xeef8fe, 0xcdeeff), 1.0),
-        bottom: rgba(mix(0xb9d9ec, 0x7fcdf5), 1.0),
+        bottom: rgba(mix(0xa3cfe9, 0x6cc6f5), 1.0),
         border: rgba(mix(0x4d86ab, 0x1671b0), 0.95),
-        gloss: 0.62,
+        gloss: 0.72,
         gloss_to: 0.46,
         rim: 0.85,
         pool: 0.35 + 0.35 * lit,
@@ -125,7 +130,7 @@ fn tint(colour: Color32) -> Gloss {
         border: rgba(dark, 1.0),
         gloss: if deep { DEEP_GLOSS } else { 0.45 },
         rim: if deep { 0.50 } else { 0.8 },
-        pool: if deep { 0.30 } else { 0.5 },
+        pool: if deep { 0.55 } else { 0.6 },
         ..control(0.0)
     }
 }
@@ -285,11 +290,11 @@ impl Pass<'_> {
     fn surface(&self, r: &egui::epaint::RectShape, kind: Kind, opacity: f32) -> Shape {
         let size = r.rect.size();
         let mut g = match kind {
-            Kind::Panel => panel(size.y),
+            Kind::Panel => panel(size),
             Kind::Dense => {
-                Gloss { top: rgba(hex(0xeef8fd), 0.93), bottom: rgba(hex(0xd5eaf6), 0.93), gloss: 0.0, ..panel(size.y) }
+                Gloss { top: rgba(hex(0xeef8fd), 0.88), bottom: rgba(hex(0xdceffa), 0.86), gloss: 0.0, ..panel(size) }
             }
-            Kind::Floating => floating(size.y, r.corner_radius.nw),
+            Kind::Floating => floating(size, r.corner_radius.nw),
             Kind::Control { lit } => control(lit),
             Kind::Well { depth, edge } => well(depth, edge),
             Kind::Tint { colour, .. } => tint(colour),
@@ -310,6 +315,9 @@ impl Pass<'_> {
 /// The radius of a control of size `s`: soft, not a capsule.
 fn control_radius(s: Vec2) -> f32 {
     let short = s.min_elem();
+    if short <= 20.0 && s.max_elem() < short * 1.3 {
+        return 4.5; // A checkbox, not a radio button.
+    }
     if short <= 16.0 { short / 2.0 } else { (short * 0.32).min(9.0) }
 }
 
@@ -398,7 +406,7 @@ mod tests {
     fn inks_read_on_every_surface() {
         let t = palette::glossy_sky();
         let r = &t.roles;
-        for (name, g) in [("panel", panel(300.0)), ("menu", floating(200.0, MENU_R)), ("well", well(0.12, None))] {
+        for (name, g) in [("panel", panel(Vec2::new(250.0, 600.0))), ("start", panel(Vec2::splat(900.0))), ("menu", floating(Vec2::splat(200.0), MENU_R)), ("well", well(0.12, None))] {
             for bg in over_worst(g.bottom).into_iter().chain(over_worst(g.top)) {
                 for (ink_name, ink) in
                     [("text", r.text), ("secondary", r.text_secondary), ("hint", r.text_hint), ("accent", r.accent)]

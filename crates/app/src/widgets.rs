@@ -354,7 +354,9 @@ fn section_rule(ui: &mut Ui, theme: &Theme) {
 }
 
 fn section_text(title: &str, theme: &Theme) -> RichText {
-    RichText::new(title).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text)
+    // The pixel look has one weight: its headings stand out by colour.
+    let ink = if crate::looks::is_pixel() { theme.roles.accent } else { theme.roles.text };
+    RichText::new(title).font(style::semibold(style::TEXT_BODY)).color(ink)
 }
 
 /// Section header inside a panel: a hairline, then a semibold title.
@@ -368,7 +370,9 @@ pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
 pub fn section_with<R>(ui: &mut Ui, theme: &Theme, title: &str, tip: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
     section_rule(ui, theme);
     // The title row is as high as the text, so the section reads the same with or without a control.
-    let h = ui.text_style_height(&egui::TextStyle::Body);
+    // A look's chunkier buttons need more room than that.
+    let own = crate::looks::is_own();
+    let h = if own { style::control_h() - 3.0 } else { ui.text_style_height(&egui::TextStyle::Body) };
     let row = Vec2::new(ui.available_width(), h);
     ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
         let title = ui.label(section_text(title, theme));
@@ -451,7 +455,8 @@ pub fn value_row(ui: &mut Ui, theme: &Theme, label: &str, value: impl Into<Strin
 
 /// Small hint text under a control.
 pub fn hint(ui: &mut Ui, theme: &Theme, text: impl Into<String>) -> Response {
-    ui.label(RichText::new(text).size(style::TEXT_MICRO).color(theme.roles.text_disabled))
+    let faint = if crate::looks::is_own() { theme.roles.text_hint } else { theme.roles.text_disabled };
+    ui.label(RichText::new(text).size(style::TEXT_MICRO).color(faint))
 }
 
 /// A status line: a coloured dot, then small text in the same colour.

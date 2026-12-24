@@ -173,24 +173,6 @@ impl Source {
 }
 
 impl Bitmap {
-    /// One cell bolder: every pixel again, one to the right.
-    fn bold(self) -> Self {
-        if self.w == 0 {
-            return self;
-        }
-        let w = self.w + 1;
-        let mut bits = vec![false; w * self.h];
-        for y in 0..self.h {
-            for x in 0..self.w {
-                if self.bits[y * self.w + x] {
-                    bits[y * w + x] = true;
-                    bits[y * w + x + 1] = true;
-                }
-            }
-        }
-        Self { w, advance: self.advance + 1, bits, ..self }
-    }
-
     /// In a column `advance` wide (numbers line up in the timecode).
     fn in_column(mut self, advance: i32) -> Self {
         self.left += (advance - self.advance) / 2;
@@ -199,7 +181,8 @@ impl Bitmap {
     }
 }
 
-/// `c` as the look sets it: `size` in points.
+/// `c` as the look sets it: `size` in points. There is no bold: at five
+/// pixels a second stroke fills the letters in, so headings differ by colour.
 pub fn glyph(c: char, family: &FontFamily, size: f32) -> Option<Bitmap> {
     if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') {
         return None;
@@ -207,13 +190,11 @@ pub fn glyph(c: char, family: &FontFamily, size: f32) -> Option<Bitmap> {
     let f = fonts();
     let large = size >= LARGE;
     let first = if large { &f.large } else { &f.text };
-    let (found, own) = match first.glyph(c).or_else(|| f.text.glyph(c)) {
-        Some(g) => (g, true),
-        None => (f.fallback.iter().find_map(|s| s.glyph(c))?, false),
+    let found = match first.glyph(c).or_else(|| f.text.glyph(c)) {
+        Some(g) => g,
+        None => f.fallback.iter().find_map(|s| s.glyph(c))?,
     };
     Some(match family {
-        // Jersey 10 is bold as it is.
-        FontFamily::Name(_) if own && !large => found.bold(),
         FontFamily::Monospace if c.is_ascii_digit() && !large => {
             let widest = ('0'..='9').filter_map(|d| f.text.glyph(d)).map(|g| g.advance).max().unwrap_or(4);
             found.in_column(widest)

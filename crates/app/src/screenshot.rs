@@ -428,9 +428,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             _ => {}
         }
     }
-    if frame == SETTLE_FRAMES / 2 && (ui == "look-on" || ui == "look-off") {
-        let look = if ui == "look-on" { crate::looks::LookId::LiquidGlass } else { crate::looks::LookId::Default };
-        app.settings.look = look.key().into();
+    if frame == SETTLE_FRAMES / 2 && ui.starts_with("look-") {
+        // look-on, look-sky, look-pixel, look-off: switch while running.
+        app.settings.look = match ui.as_str() {
+            "look-on" => crate::looks::LookId::LiquidGlass,
+            "look-sky" => crate::looks::LookId::GlossySky,
+            "look-pixel" => crate::looks::LookId::CozyPixel,
+            _ => crate::looks::LookId::Default,
+        }
+        .key()
+        .into();
     }
     if frame == SETTLE_FRAMES / 2 && ui == "export-back" {
         app.export.dialog.simple = true;
@@ -520,7 +527,8 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
     let rects = &app.windows.onboarding.rects;
     let point = match shot.ui.as_str() {
         // File, after the app's logo in the custom title bar.
-        "menu-file" if crate::looks::is_glass() => Some((egui::pos2(75.0, 29.0), egui::PointerButton::Primary)),
+        "menu-file" if crate::looks::is_pixel() => Some((egui::pos2(94.0, 29.0), egui::PointerButton::Primary)),
+        "menu-file" if crate::looks::is_own() => Some((egui::pos2(75.0, 29.0), egui::PointerButton::Primary)),
         "menu-file" => {
             Some((egui::pos2(if app.view.chrome.custom() { 60.0 } else { 20.0 }, 14.0), egui::PointerButton::Primary))
         }

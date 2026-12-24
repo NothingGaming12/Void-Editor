@@ -326,6 +326,13 @@ impl GlossRenderer {
 mod tests {
     use super::*;
 
+    /// The driver takes the shaders (skipped without a GPU).
+    #[test]
+    fn shaders_compile() {
+        let Some((device, _)) = crate::headless_device() else { return };
+        GlossRenderer::try_new(&device, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+    }
+
     /// The shader reads `Gloss` as nine `vec4f`; it must fit one uniform slot.
     #[test]
     fn surface_layout_matches_the_shader() {
