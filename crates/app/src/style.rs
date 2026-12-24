@@ -130,6 +130,20 @@ pub fn fonts() -> egui::FontDefinitions {
 /// Install the fonts (once, at start-up).
 pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
+    ctx.add_font_provider(Arc::new(SystemFonts::default()));
+}
+
+/// The operating system's fonts, for characters ours lack: CJK, Thai, Hebrew
+/// or emoji in a file name. They are listed when the first such character is
+/// shown, not at start-up: listing them alone cost 0.4 ms per frame while
+/// scrubbing (`docs/history/fixes-1.3.md`), and most sessions never need them.
+#[derive(Default)]
+struct SystemFonts(std::sync::OnceLock<egui_system_font_provider::SystemFontProvider>);
+
+impl egui::epaint::text::FontProvider for SystemFonts {
+    fn font_for(&self, request: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> {
+        self.0.get_or_init(Default::default).font_for(request)
+    }
 }
 
 /// Scroll bars of every scroll area (panels, lists, dialogs, combo popups).
@@ -278,6 +292,20 @@ mod tests {
     use super::*;
 
     /// The appearance preferences scale text and tighten spacing; the default look is unchanged.
+    /// A character our fonts lack comes from the system's, and the lookup
+    /// itself is all that starts them. Skips on a system without such a font.
+    #[test]
+    fn missing_characters_use_a_system_font() {
+        use egui::epaint::text::{FallbackRequest, FontProvider as _};
+        let fonts = SystemFonts::default();
+        assert!(fonts.0.get().is_none(), "nothing is listed before it is needed");
+        let Some(found) = fonts.font_for(&FallbackRequest { cluster: "日", family: &FontFamily::Proportional }) else {
+            eprintln!("skipped: no system font for Japanese");
+            return;
+        };
+        assert!(found.name.starts_with("system:"), "{}", found.name);
+    }
+
     #[test]
     fn looks_scale_text_and_spacing() {
         let theme = Theme::load_default();
