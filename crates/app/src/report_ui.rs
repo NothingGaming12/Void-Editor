@@ -210,7 +210,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 if crate::widgets::button(ui, "Dismiss").clicked() {
                     dismiss = true;
                 }
-                if crash_dir.is_some() && ui.small_button("Open folder").clicked() {
+                if crash_dir.is_some() && crate::widgets::small_button(ui, "Open folder").clicked() {
                     folder = true;
                 }
             } else {

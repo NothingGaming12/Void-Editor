@@ -373,7 +373,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     change.merge(emphasis_rows(ui, &theme, &mut tc.emphasis));
     if !tc.anim_in.is_none() || !tc.anim_out.is_none() || !tc.emphasis.is_none() {
         row(ui, "", hint, |ui| {
-            if ui.small_button("Reset animation").on_hover_text("No In, Out or Emphasis").clicked() {
+            if crate::widgets::small_button(ui, "Reset animation").on_hover_text("No In, Out or Emphasis").clicked() {
                 (tc.anim_in, tc.anim_out, tc.emphasis) = (TextAnim::NONE, TextAnim::NONE, TextLoop::NONE);
                 change.merge(Change::Done);
             }

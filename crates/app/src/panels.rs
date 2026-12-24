@@ -406,7 +406,7 @@ fn reverse_status(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Reverse render failed").size(crate::style::TEXT_MICRO).color(r.danger))
                     .on_hover_text(e);
-                if ui.small_button("Retry").clicked() {
+                if crate::widgets::small_button(ui, "Retry").clicked() {
                     app.jobs.reverse.retry();
                     app.jobs.reverse.request(project);
                 }
@@ -699,9 +699,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             crate::ducking_ui::properties(app, ui);
             crate::markers_ui::properties(app, ui);
             crate::widgets::section_with(ui, &theme, "Defaults", "", |ui| {
-                let all = "All settings…";
-                let button = if crate::looks::is_own() { ui.button(all) } else { ui.small_button(all) };
-                if button
+                if crate::widgets::small_button(ui, "All settings…")
                     .on_hover_text(tip(
                         &app.keymap,
                         "Every setting, in the Preferences window",

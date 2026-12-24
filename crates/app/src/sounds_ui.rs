@@ -250,7 +250,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                 let name =
                     shown.file_name().map_or_else(|| shown.display().to_string(), |n| n.to_string_lossy().into());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Change folder").clicked() {
+                    if crate::widgets::small_button(ui, "Change folder").clicked() {
                         choose_folder(app);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

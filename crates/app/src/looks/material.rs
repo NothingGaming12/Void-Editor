@@ -42,7 +42,7 @@ pub enum Kind {
 /// The kind of surface `r` stands for and how far it has faded in, or `None`
 /// if it is drawn as it is.
 pub fn classify(r: &RectShape, ids: &Ids) -> Option<(Kind, f32)> {
-    if r.blur_width != 0.0 || r.brush.is_some() || r.corner_radius == CornerRadius::ZERO {
+    if !super::may_be_surface(r) {
         return None;
     }
     let (a, nw) = (r.fill.a(), r.corner_radius.nw);

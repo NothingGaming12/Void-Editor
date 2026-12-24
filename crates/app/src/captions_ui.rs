@@ -501,7 +501,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                         ui.label(RichText::new(m.note()).color(r.text_hint));
                         if d.is_installed(m) {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Delete").on_hover_text("Remove the file from disk").clicked() {
+                                if crate::widgets::small_button(ui, "Delete").on_hover_text("Remove the file from disk").clicked() {
                                     remove_model = Some(m);
                                 }
                             });
@@ -553,7 +553,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ui.label(
                     RichText::new(format!("This project has {sets} generated caption set(s).")).color(r.text_hint),
                 );
-                remove_all = ui.small_button("Remove them all").clicked();
+                remove_all = crate::widgets::small_button(ui, "Remove them all").clicked();
             });
         }
         crate::widgets::dialog_footer(ui, &theme, |ui| {

@@ -104,7 +104,8 @@ fn look_rows(
     }
     if !t.look.is_default() {
         prop_row(ui, theme, "", |ui| {
-            if ui.small_button("Reset options").on_hover_text("Back to this type's defaults").clicked() {
+            if crate::widgets::small_button(ui, "Reset options").on_hover_text("Back to this type's defaults").clicked()
+            {
                 look = TransitionLook::default();
                 hit = Some(true);
             }

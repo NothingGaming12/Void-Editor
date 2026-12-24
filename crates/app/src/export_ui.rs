@@ -1262,7 +1262,7 @@ fn encoder_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles,
                 if e.backend.experimental() {
                     ui.horizontal(|ui| {
                         ui.label(small(hw::EXPERIMENTAL_NOTE.to_string(), r.warning));
-                        if ui.small_button("Report a bug").clicked() {
+                        if crate::widgets::small_button(ui, "Report a bug").clicked() {
                             d.report_bug = true;
                         }
                     });

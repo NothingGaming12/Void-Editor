@@ -247,7 +247,7 @@ fn lut_rows(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, ids: &[void_cor
     let name = |app: &EditorApp, id: LutId| app.project.lut(id).map_or("(missing)".to_string(), |l| l.name.clone());
     let mut choose: Option<Option<LutId>> = None;
     crate::widgets::prop_row(ui, &theme, "LUT", |ui| {
-        if ui.small_button("Import…").on_hover_text("Load a .cube 3D LUT").clicked() {
+        if crate::widgets::small_button(ui, "Import…").on_hover_text("Load a .cube 3D LUT").clicked() {
             choose_lut_file(&mut app.dialogs, &app.settings);
         }
         let shown = current.map_or("None".to_string(), |u| name(app, u.id));
@@ -279,7 +279,7 @@ fn lut_rows(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip, ids: &[void_cor
     if app.project.offline_luts().contains(&use_.id) {
         ui.horizontal(|ui| {
             crate::widgets::status_dot(ui, r.danger, "LUT file missing");
-            if ui.small_button("Locate…").clicked() {
+            if crate::widgets::small_button(ui, "Locate…").clicked() {
                 let start = app.settings.lut_folder.clone();
                 app.dialogs.show(crate::file_dialog::Purpose::LocateLut(use_.id), move || {
                     crate::file_dialog::open_file("Locate LUT", Some(("LUT", &["cube"])), start.as_deref())

@@ -1899,7 +1899,10 @@ fn backend_choice(
             if v == Choice::Prefer(Backend::Nvidia) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(EXPERIMENTAL_NOTE).size(crate::style::TEXT_SMALL).color(r.warning));
-                    if ui.small_button("Report a bug").on_hover_text(void_media::backend::BUG_REPORT_URL).clicked() {
+                    if crate::widgets::small_button(ui, "Report a bug")
+                        .on_hover_text(void_media::backend::BUG_REPORT_URL)
+                        .clicked()
+                    {
                         opener.open_url(void_media::backend::BUG_REPORT_URL);
                     }
                 });
@@ -2035,19 +2038,19 @@ fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, 
                     if let ModelState::Downloading { done, total } = dl.state() {
                         let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
                         ui.add(crate::widgets::progress_bar(ui, theme, frac).desired_width(120.0).show_percentage());
-                        cancel = ui.small_button("Cancel").clicked();
+                        cancel = crate::widgets::small_button(ui, "Cancel").clicked();
                     }
                 } else if d.is_installed(m) {
                     crate::widgets::status_dot(ui, r.success, "Downloaded");
-                    if ui.small_button("Delete").on_hover_text("Remove the file from disk").clicked() {
+                    if crate::widgets::small_button(ui, "Delete").on_hover_text("Remove the file from disk").clicked() {
                         remove = Some(m);
                     }
                 } else if d.confirm == Some(m) {
                     ui.label(RichText::new(format!("Download {}?", m.size_label())).color(r.warning));
-                    if ui.small_button("Download").clicked() {
+                    if crate::widgets::small_button(ui, "Download").clicked() {
                         download = Some(m);
                     }
-                    if ui.small_button("Not now").clicked() {
+                    if crate::widgets::small_button(ui, "Not now").clicked() {
                         captions.confirm = None;
                     }
                 } else if crate::widgets::add_button_enabled(

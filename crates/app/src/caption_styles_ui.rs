@@ -69,7 +69,7 @@ fn paint_sample(ui: &egui::Ui, rect: Rect, s: &CaptionStyle) {
     let galley = painter.layout_no_wrap("Hello there".into(), font.clone(), Color32::WHITE);
     let text_rect = Rect::from_center_size(centre, galley.size());
     if st.box_color[3] > 0 {
-        painter.rect_filled(text_rect.expand(3.0), 3.0, col(st.box_color));
+        painter.add(crate::looks::real_colour(text_rect.expand(3.0), 3.0, col(st.box_color)));
     }
     let first = painter.layout_no_wrap("Hello ".into(), font.clone(), Color32::WHITE).size().x;
     let split = |ui_pos: Pos2, color: Color32, painter: &egui::Painter| {

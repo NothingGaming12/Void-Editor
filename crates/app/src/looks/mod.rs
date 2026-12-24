@@ -153,11 +153,11 @@ impl Metrics {
     /// Whole art pixels (`pixel::CELL`) wherever a control's size shows.
     const COZY_PIXEL: Self = Self {
         control_h: 14.0 * pixel::CELL,
-        icon_button: 16.0 * pixel::CELL,
-        title_bar_h: 26.0 * pixel::CELL,
-        menu_bar_h: 26.0 * pixel::CELL,
-        tool_bar_h: 26.0 * pixel::CELL,
-        status_bar_h: 18.0 * pixel::CELL,
+        icon_button: 14.0 * pixel::CELL,
+        title_bar_h: 24.0 * pixel::CELL,
+        menu_bar_h: 24.0 * pixel::CELL,
+        tool_bar_h: 24.0 * pixel::CELL,
+        status_bar_h: 16.0 * pixel::CELL,
         gap: 5.0 * pixel::CELL,
         pad: 8.0 * pixel::CELL,
         text: 1.0,
@@ -194,6 +194,27 @@ pub fn panel_id(name: &'static str) -> std::borrow::Cow<'static, str> {
         LookId::Default => name.into(),
         look => format!("{name}-{}", look.key()).into(),
     }
+}
+
+/// A filled rectangle whose colour is the user's (a caption's box), not a
+/// surface of the interface: no look turns it into its material.
+pub fn real_colour(rect: egui::Rect, radius: f32, fill: egui::Color32) -> egui::Shape {
+    let mut r = egui::epaint::RectShape::filled(rect, radius, fill);
+    if is_own() {
+        r.round_to_pixels = Some(false);
+    }
+    r.into()
+}
+
+/// Whether `r` may stand for a surface at all: plain, evenly rounded (half a
+/// colour swatch is not) and not a [`real_colour`].
+fn may_be_surface(r: &egui::epaint::RectShape) -> bool {
+    let c = r.corner_radius;
+    r.blur_width == 0.0
+        && r.brush.is_none()
+        && r.round_to_pixels != Some(false)
+        && c != egui::CornerRadius::ZERO
+        && (c.nw, c.sw) == (c.ne, c.se)
 }
 
 /// Whether the look is dark ink on light panels.

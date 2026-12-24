@@ -482,7 +482,7 @@ impl ShortcutsUi {
             }
         });
         if !km.is_default(a) {
-            if ui.small_button("Reset").on_hover_text("Back to the default keys").clicked() {
+            if crate::widgets::small_button(ui, "Reset").on_hover_text("Back to the default keys").clicked() {
                 self.reset(km, a);
             }
         } else {

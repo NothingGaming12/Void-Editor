@@ -269,7 +269,8 @@ impl Pass<'_> {
                 match material::classify(r, &IDS) {
                     Some((kind, opacity)) => {
                         // A tinted control fades with its fill (disabled, cross-fading).
-                        let opacity = if let Kind::Tint { amount, .. } = kind { (amount / 0.86).min(1.0) } else { opacity };
+                        let opacity =
+                            if let Kind::Tint { amount, .. } = kind { (amount / 0.86).min(1.0) } else { opacity };
                         *shape = self.surface(r, kind, opacity);
                     }
                     // Outlines (the focus ring) follow the round controls.
@@ -410,7 +411,12 @@ mod tests {
     fn inks_read_on_every_surface() {
         let t = palette::glossy_sky();
         let r = &t.roles;
-        for (name, g) in [("panel", panel(Vec2::new(250.0, 600.0))), ("start", panel(Vec2::splat(900.0))), ("menu", floating(Vec2::splat(200.0), MENU_R)), ("well", well(0.12, None))] {
+        for (name, g) in [
+            ("panel", panel(Vec2::new(250.0, 600.0))),
+            ("start", panel(Vec2::splat(900.0))),
+            ("menu", floating(Vec2::splat(200.0), MENU_R)),
+            ("well", well(0.12, None)),
+        ] {
             for bg in over_worst(g.bottom).into_iter().chain(over_worst(g.top)) {
                 for (ink_name, ink) in
                     [("text", r.text), ("secondary", r.text_secondary), ("hint", r.text_hint), ("accent", r.accent)]

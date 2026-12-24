@@ -105,6 +105,13 @@ impl Pass {
         } else {
             s.clip_rect
         };
+        // A control's own rounding may reach a cell past what it was clipped to.
+        if let Shape::Rect(r) = &s.shape
+            && !panel
+            && s.clip_rect.expand(0.5 * self.grid.cell).contains_rect(r.rect)
+        {
+            s.clip_rect = s.clip_rect.union(self.grid.rect(self.grid.sized(r.rect)));
+        }
         self.convert(&mut s.shape, s.clip_rect);
     }
 

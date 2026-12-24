@@ -65,6 +65,12 @@ pub fn button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
     add_button(ui, egui::Button::new(text))
 }
 
+/// egui's small button (as high as a line of text); in a look with chunkier
+/// buttons an ordinary one, whose label doesn't touch its edges.
+pub fn small_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    if crate::looks::is_own() { button(ui, text) } else { ui.small_button(text.into()) }
+}
+
 /// Add `button` with its fill and edge faded like [`button`] (for buttons
 /// built with `egui::Button::new`: sizes, shortcuts, small). Not for buttons
 /// that set their own fill or frame, or selected buttons.

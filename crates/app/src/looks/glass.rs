@@ -393,7 +393,7 @@ impl Pass<'_> {
         }
         match shape {
             Shape::Vec(list) => list.iter_mut().for_each(|s| self.convert(s, clip)),
-            Shape::Rect(r) if r.blur_width == 0.0 && r.brush.is_none() && r.corner_radius != CornerRadius::ZERO => {
+            Shape::Rect(r) if super::may_be_surface(r) => {
                 // Scrolled out of view: nothing to draw.
                 if !r.rect.expand(24.0).intersects(clip) {
                     return;
