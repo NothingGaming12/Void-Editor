@@ -93,11 +93,19 @@ fn a_step_over_frames_of_an_all_keyframe_file_seeks() {
     std::fs::create_dir_all(&dir.0).unwrap();
     let time = |n: i64| Time::from_frame(n, void_core::Rational::new(60, 1));
     let window = Time::from_seconds(2.0);
-    for (name, gop, jumps) in
-        [("intra.mp4", "1", true), ("intra.mkv", "1", true), ("gop.mp4", "30", false), ("gop.mkv", "30", false)]
-    {
-        let video = &["-c:v", "libx264", "-g", gop, "-bf", "0"];
-        let Some(path) = make(&dir.0, name, 240, video, None) else { return };
+    // OBS writes MP4 with one tick per frame: a long GOP there looked all-keyframe, and playing it at half its
+    // frame rate went back a whole GOP for every picture.
+    let tick: &[&str] = &["-video_track_timescale", "60"];
+    for (name, gop, extra, jumps) in [
+        ("intra.mp4", "1", &[][..], true),
+        ("intra.mkv", "1", &[], true),
+        ("intra-tick.mp4", "1", tick, true),
+        ("gop.mp4", "30", &[], false),
+        ("gop.mkv", "30", &[], false),
+        ("gop-tick.mp4", "30", tick, false),
+    ] {
+        let video = [&["-c:v", "libx264", "-g", gop, "-bf", "0"], extra].concat();
+        let Some(path) = make(&dir.0, name, 240, &video, None) else { return };
         let mut dec = void_media::VideoDecoder::open(&path, void_media::HwAccel::Software).unwrap();
         for at in [28, 58, 235] {
             dec.seek_exact(time(at)).unwrap().unwrap();
