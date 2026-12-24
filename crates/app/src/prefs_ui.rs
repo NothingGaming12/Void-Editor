@@ -1177,7 +1177,11 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
                 control(app, ui, theme, item.key)
             },
         );
-        let default = is_default(&app.settings, item.key);
+        let mut default = is_default(&app.settings, item.key);
+        if item.key == "look" {
+            // `--look` may show another than the saved one.
+            default = app.view.looks.wanted(app.settings.interface_look()) == Default::default();
+        }
         let tip = if default { "This is the default" } else { "Reset to the default" };
         let resp = ui.add_enabled_ui(!default, |ui| {
             crate::widgets::icon_button(ui, theme, crate::icons::Icon::Reset, || tip.to_string())
@@ -1214,6 +1218,9 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
 
 /// Reset one entry and apply it.
 fn reset_item(app: &mut EditorApp, key: &str, ctx: &egui::Context) {
+    if key == "look" {
+        app.view.looks.chosen();
+    }
     let before = app.settings.clone();
     if reset(&mut app.settings, key) {
         apply(app, &before, ctx);
@@ -1222,6 +1229,7 @@ fn reset_item(app: &mut EditorApp, key: &str, ctx: &egui::Context) {
 
 /// Reset every entry and apply it.
 fn reset_all_settings(app: &mut EditorApp, ctx: &egui::Context) {
+    app.view.looks.chosen();
     let before = app.settings.clone();
     reset_all(&mut app.settings);
     apply(app, &before, ctx);
@@ -1718,9 +1726,8 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
         "look" => {
             use crate::looks::LookId;
             let options = LookId::ALL.map(|l| (l, l.label().to_string()));
-            if let Some(l) =
-                combo(ui, "prefs-look", &app.view.looks.forced.unwrap_or(s.interface_look()), &options, 210.0)
-            {
+            if let Some(l) = combo(ui, "prefs-look", &app.view.looks.wanted(s.interface_look()), &options, 210.0) {
+                app.view.looks.chosen();
                 change(app, &ctx, |s| s.look = l.key().into());
             }
             if let Some(why) = &app.view.looks.glass_problem {

@@ -39,6 +39,8 @@ pub struct Shot {
     /// this physical size before settling, so shots of one size compare (the
     /// window manager sizes the window; see docs/design/restyle-2/README.md).
     pub size: Option<[u32; 2]>,
+    /// `--screenshot-input STEPS`: played once the target is up, before the shot.
+    pub script: Script,
     frame: u32,
     waited: u32,
     /// When the first frame ran (thumbnails, waveforms and proxies finish first, see [`MEDIA_WAIT_SECS`]).
@@ -53,12 +55,129 @@ impl Shot {
             ui: ui.unwrap_or_else(|| "main".into()),
             at: None,
             size,
+            script: Script::default(),
             frame: 0,
             waited: 0,
             started: None,
             requested: false,
         }
     }
+}
+
+/// Real input for a shot, one step after the other, separated by `;`:
+/// `click:Edit`, `rclick:V1`, `hover:Export…` (the middle of the text on top
+/// that reads so; `#2` after it: the second such text), `click:@120,40` (at a
+/// point), `scroll:-200`, `key:Escape`, `text:words`. Prints each text of the
+/// last frame that is cut off or outside the window, and the look in force.
+#[derive(Default)]
+pub struct Script {
+    steps: Vec<(String, String)>,
+    tick: u32,
+    /// Where the pointer is for the current step.
+    at: Option<egui::Pos2>,
+    /// The texts of the last frame, back to front: what, where, and the part shown.
+    texts: Vec<(String, egui::Rect, egui::Rect)>,
+}
+
+/// Frames a step takes: what it opens has finished opening.
+const STEP_FRAMES: u32 = 36;
+
+impl Script {
+    pub fn parse(steps: &str) -> Self {
+        let step = |s: &str| s.trim().split_once(':').map(|(a, b)| (a.to_owned(), b.to_owned()));
+        Self { steps: steps.split(';').filter_map(step).collect(), ..Default::default() }
+    }
+
+    fn step(&self) -> Option<&(String, String)> {
+        self.steps.get((self.tick / STEP_FRAMES) as usize)
+    }
+
+    /// Where the step's `target` is in the last frame.
+    fn find(&self, target: &str) -> Option<egui::Pos2> {
+        if let Some((x, y)) = target.strip_prefix('@').and_then(|p| p.split_once(',')) {
+            return Some(egui::pos2(x.parse().ok()?, y.parse().ok()?));
+        }
+        let (name, n) = target.rsplit_once('#').and_then(|(t, n)| Some((t, n.parse().ok()?))).unwrap_or((target, 1));
+        let hits = self.texts.iter().rev().filter(|(t, r, shown)| t == name && r.intersects(*shown));
+        hits.map(|(_, r, shown)| r.intersect(*shown).center()).nth(n - 1)
+    }
+
+    fn input(&mut self, raw: &mut egui::RawInput) {
+        let Some((what, target)) = self.step().cloned() else { return };
+        let part = self.tick % STEP_FRAMES;
+        let button = if what == "rclick" { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+        match (what.as_str(), part) {
+            ("click" | "rclick" | "hover", 0) => {
+                self.at = self.find(&target);
+                match self.at {
+                    Some(at) => raw.events.push(egui::Event::PointerMoved(at)),
+                    None => println!("screenshot: nothing reads \"{target}\""),
+                }
+            }
+            ("click" | "rclick", 2 | 3) => {
+                if let Some(pos) = self.at {
+                    let modifiers = Default::default();
+                    raw.events.push(egui::Event::PointerButton { pos, button, pressed: part == 2, modifiers });
+                }
+            }
+            ("scroll", 0..8) => raw.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, target.parse::<f32>().unwrap_or(0.0) / 8.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            }),
+            ("key", 0 | 1) => {
+                if let Some(key) = egui::Key::from_name(&target) {
+                    raw.focused = true;
+                    raw.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: part == 0,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    });
+                }
+            }
+            ("text", 0) => raw.events.push(egui::Event::Text(target)),
+            _ => {}
+        }
+        self.tick += 1;
+    }
+
+    /// Texts cut off by what they are in, or by the window (a scrolled list's are not reported in full).
+    fn report(&self, window: egui::Rect) {
+        for (text, r, shown) in &self.texts {
+            let seen = r.intersect(*shown).intersect(window);
+            if seen.is_positive() && (seen.width() < r.width() - 1.5 || seen.height() < r.height() * 0.6) {
+                println!("cut: \"{text}\" {r:?} shown {seen:?}");
+            }
+        }
+    }
+}
+
+/// End of a frame, before a look repaints it: remember every text and where it is.
+pub fn remember_texts(app: &mut EditorApp, ctx: &egui::Context) {
+    let Some(shot) = app.launch.screenshot.as_mut().filter(|s| !s.script.steps.is_empty()) else { return };
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    let texts = &mut shot.script.texts;
+    texts.clear();
+    fn add(shape: &egui::Shape, clip: egui::Rect, texts: &mut Vec<(String, egui::Rect, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                texts.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()), clip));
+            }
+            egui::Shape::Vec(list) => list.iter().for_each(|s| add(s, clip, texts)),
+            _ => {}
+        }
+    }
+    ctx.graphics(|g| {
+        for layer in layers {
+            for s in g.get(layer).into_iter().flat_map(|l| l.all_entries()) {
+                add(&s.shape, s.clip_rect, texts);
+            }
+        }
+    });
 }
 
 /// Screenshots: time `secs` on the row of the `n`th video track from V1
@@ -121,6 +240,10 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     if busy && started.elapsed().as_secs_f32() < MEDIA_WAIT_SECS {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         return;
+    }
+    if shot.frame == SETTLE_FRAMES - 1 && shot.script.step().is_some() {
+        // The input script runs first (`input` counts its frames).
+        return ctx.request_repaint();
     }
     shot.frame += 1;
     let frame = shot.frame;
@@ -501,6 +624,10 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     let Some(shot) = app.launch.screenshot.as_mut() else { return };
     if frame == SETTLE_FRAMES && !shot.requested {
         shot.requested = true;
+        if !shot.script.steps.is_empty() {
+            shot.script.report(ctx.content_rect());
+            println!("look: {}, saved: {}", crate::looks::current().key(), app.settings.look);
+        }
         let path = shot.path.clone();
         let ppp = ctx.pixels_per_point();
         let done = ctx.clone();
@@ -531,7 +658,10 @@ pub fn properties_offset(app: &EditorApp) -> Option<f32> {
 /// Synthetic input for the targets that show a menu, a hover or keyboard
 /// focus (`raw_input_hook`, before each frame of a screenshot run): a click or
 /// key presses at a fixed frame, at a place taken from the last frame's layout.
-pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
+pub fn input(app: &mut EditorApp, raw: &mut egui::RawInput) {
+    if let Some(shot) = app.launch.screenshot.as_mut().filter(|s| s.frame == SETTLE_FRAMES - 1) {
+        shot.script.input(raw);
+    }
     let Some(shot) = app.launch.screenshot.as_ref() else { return };
     let frame = shot.frame + 1; // the frame `raw` is for
     let rects = &app.windows.onboarding.rects;

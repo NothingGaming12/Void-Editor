@@ -820,6 +820,7 @@ impl eframe::App for EditorApp {
         crate::widgets::file_drop_highlight(&ctx, &self.theme);
         crate::widgets::pop_in_layers(&ctx);
         self.view.chrome.end_frame(&ctx, &self.theme);
+        crate::screenshot::remember_texts(self, &ctx);
         self.finish_look(&ctx, frame, preview.response.rect);
         self.follow_look(&ctx, frame);
 
@@ -838,7 +839,7 @@ fn bench_queue() -> bool {
 }
 
 impl EditorApp {
-    /// Follow the Look chosen in Preferences (`--look` wins): fonts, sizes,
+    /// Follow the Look chosen in Preferences (`--look` until then): fonts, sizes,
     /// colours and material change together, between two frames: sizes, fonts
     /// and zoom reach egui with the next one, and a frame laid out half in
     /// each look would leave its panels at a width of neither.

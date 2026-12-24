@@ -304,8 +304,9 @@ pub fn outer_height(part: Part, h: f32) -> f32 {
 pub struct Looks {
     /// The choice last followed by [`Looks::follow`].
     followed: Option<LookId>,
-    /// `--look`: for this run only, never saved.
-    pub forced: Option<LookId>,
+    /// `--look`: what this run starts with, never saved. Choosing a look in
+    /// Preferences ends it ([`Looks::chosen`]).
+    forced: Option<LookId>,
     /// Why this computer can't draw Liquid Glass (`None` = it can).
     pub glass_problem: Option<String>,
     pub glass: glass::State,
@@ -339,6 +340,7 @@ impl Looks {
         ctx: &egui::Context,
         rs: &eframe::egui_wgpu::RenderState,
     ) -> Option<(LookId, Option<String>)> {
+        let wanted = self.wanted(wanted);
         if self.followed == Some(wanted) {
             return None;
         }
@@ -368,10 +370,22 @@ impl Looks {
         Some((look, why))
     }
 
-    /// The look to draw when `wanted` is chosen in Preferences, and the
-    /// message to show if it is not that one.
-    pub fn resolve(&self, wanted: LookId) -> (LookId, Option<String>) {
-        resolve(self.forced.unwrap_or(wanted), self.glass_problem.as_deref())
+    /// The look asked for while `saved` is the one in the settings: that of
+    /// `--look` until another is chosen.
+    pub fn wanted(&self, saved: LookId) -> LookId {
+        self.forced.unwrap_or(saved)
+    }
+
+    /// A look was chosen in Preferences (even the one already saved): from
+    /// now on the settings decide, whatever this run was started with.
+    pub fn chosen(&mut self) {
+        self.forced = None;
+    }
+
+    /// The look to draw when `saved` is the one in the settings, and the
+    /// message to show if it is not the one asked for.
+    pub fn resolve(&self, saved: LookId) -> (LookId, Option<String>) {
+        resolve(self.wanted(saved), self.glass_problem.as_deref())
     }
 }
 
@@ -435,5 +449,25 @@ mod tests {
         assert!(why.unwrap().contains("no graphics card is in use"));
         assert_eq!(resolve(LookId::LiquidGlass, None), (LookId::LiquidGlass, None));
         assert_eq!(resolve(LookId::Default, Some("x")), (LookId::Default, None));
+    }
+
+    /// `--look` only starts the run: any choice in Preferences ends it, also of the look already saved.
+    #[test]
+    fn a_choice_in_preferences_beats_the_command_line() {
+        for forced in LookId::ALL {
+            for saved in LookId::ALL {
+                let mut looks = Looks {
+                    followed: None,
+                    forced: Some(forced),
+                    glass_problem: None,
+                    glass: Default::default(),
+                    aero: Default::default(),
+                    pixel: Default::default(),
+                };
+                assert_eq!(looks.resolve(saved).0, forced);
+                looks.chosen();
+                assert_eq!(looks.resolve(saved).0, saved);
+            }
+        }
     }
 }
