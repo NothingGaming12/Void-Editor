@@ -1,4 +1,4 @@
-//! The glossy sky look's material: a computed sky behind the interface and
+//! The Frutiger Aero look's material: a computed sky behind the interface and
 //! shiny rounded surfaces over it (`gloss.wgsl`). The interface's paint pass
 //! calls [`GlossRenderer::paint`] once per surface, in its own order.
 //!

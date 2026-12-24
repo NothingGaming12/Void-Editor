@@ -166,8 +166,8 @@ pub(super) fn finish(painter: &egui::Painter, rect: Rect, radius: CornerRadius, 
         LookId::LiquidGlass if rect.width() >= 10.0 => {
             crate::looks::glass::clip_light(painter, rect, look.hover, look.selected, look.halo);
         }
-        LookId::GlossySky if rect.width() >= 10.0 => {
-            crate::looks::sky::clip_light(painter, rect, look.hover, look.selected, look.halo);
+        LookId::FrutigerAero if rect.width() >= 10.0 => {
+            crate::looks::aero::clip_light(painter, rect, look.hover, look.selected, look.halo);
         }
         LookId::CozyPixel => crate::looks::pixel::clip_edge(painter, rect, radius, look.border, look.selected),
         _ => {

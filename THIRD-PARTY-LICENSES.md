@@ -74,7 +74,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 |---|---|---|
 | Parts of the glass shader adapted from [rust-glass](https://github.com/MasterKPG/rust-glass) 0.4.0 (squircle distance, bevel lens, dispersion, bicubic blur sampling), Copyright (c) 2026 Mohammad Amara | MIT (offered as MIT OR Apache-2.0) | `crates/render/src/glass.wgsl`, [licence text](crates/render/src/glass-LICENSE-rust-glass.txt) |
 
-The Glossy Sky look (`crates/render/src/gloss.wgsl`) and the drawing code of Cozy Pixel are Void Editor's own: computed shapes, no artwork.
+The Frutiger Aero look (`crates/render/src/gloss.wgsl`) and the drawing code of Cozy Pixel are Void Editor's own: computed shapes, no artwork.
 
 The Liquid Glass look is Void Editor's own design and code (with the shader parts above). Not affiliated with or endorsed by Apple.
 

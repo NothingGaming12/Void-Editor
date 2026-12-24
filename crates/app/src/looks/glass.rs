@@ -576,7 +576,7 @@ impl State {
         SURFACES.with_borrow_mut(Vec::clear);
         let now = Instant::now();
         let ppp = ctx.pixels_per_point();
-        let size = window_px(ctx);
+        let size = window_px(ctx, rs);
         let has_picture = scene.picture.is_some();
         if scene.changed || has_picture != self.had_picture || self.last_field.is_none() {
             self.settled_at = Some(now + SETTLE);
@@ -649,7 +649,7 @@ impl State {
         // Something floats: draw the main window into a texture for it to
         // look through.
         self.frames[2] += 1;
-        let size = window_px(ctx);
+        let size = window_px(ctx, rs);
         let target = g.interface_target(&rs.device, size).clone();
         let shapes = ctx.graphics(|g| {
             g.get(LayerId::background()).map(|l| l.all_entries().cloned().collect::<Vec<_>>()).unwrap_or_default()
@@ -684,9 +684,12 @@ impl State {
     }
 }
 
-pub(super) fn window_px(ctx: &egui::Context) -> [u32; 2] {
+/// The window's size in pixels, never more than the graphics card can draw to:
+/// before the first real frame egui assumes a window of 10000 points.
+pub(super) fn window_px(ctx: &egui::Context, rs: &egui_wgpu::RenderState) -> [u32; 2] {
     let s = ctx.content_rect().size() * ctx.pixels_per_point();
-    [s.x.round().max(1.0) as u32, s.y.round().max(1.0) as u32]
+    let most = rs.device.limits().max_texture_dimension_2d;
+    [s.x, s.y].map(|v| (v.round().max(1.0) as u32).min(most))
 }
 
 #[cfg(test)]

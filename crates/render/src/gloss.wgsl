@@ -1,4 +1,4 @@
-// The glossy sky look (`gloss.rs`): a drawn sky behind the interface and
+// The Frutiger Aero look (`gloss.rs`): a drawn sky behind the interface and
 // rounded, shiny surfaces over it. Everything is computed, no pictures.
 
 struct Globals { size: vec2f, ppp: f32, haze: f32 }

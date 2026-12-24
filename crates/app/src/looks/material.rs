@@ -1,5 +1,5 @@
 //! What a painted shape stands for, shared by the looks that turn the
-//! finished frame into their own material (`sky`, `pixel`; `glass` has its
+//! finished frame into their own material (`aero`, `pixel`; `glass` has its
 //! own copy tuned to its lenses).
 //!
 //! Widgets paint plain rectangles in the look's palette, and the palette

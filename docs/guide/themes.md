@@ -9,7 +9,7 @@ Everything here is on **Preferences > Appearance** (Ctrl+,).
 **Look** changes the design of the whole interface, not only its colours. *Default* is the normal editor. The other three are experimental:
 
 - *Liquid Glass* floats the panels as glass over soft colours taken from your video. Without a video on screen the glass is smoky and neutral.
-- *Glossy Sky* is bright and shiny: a summer sky with bubbles, white glassy panels, blue and green buttons.
+- *Frutiger Aero* is bright and shiny: a summer sky with bubbles, white glassy panels, blue and green buttons.
 - *Cozy Pixel* looks like the menu of a cozy pixel-art game, with its own letters and icons. Everything sits on one grid of pixels, so it is a little larger than the other looks and is best on a window of at least 1600 x 900.
 
 A look applies at once. The picture in the preview and your exports are the same in every look. While one of the three is on, the theme and accent settings below are off, because a look brings its own colours. If your graphics card can't draw it, the editor stays in the Default look and Preferences says why.

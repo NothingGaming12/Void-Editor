@@ -144,23 +144,23 @@ fn finish_light(t: &mut Theme, on_video: Color32, primary: [u32; 2], danger: u32
     t.set_clip_bands(bands);
 }
 
-// ---- Glossy Sky ----------------------------------------------------------------
+// ---- Frutiger Aero ----------------------------------------------------------------
 
-/// Fills of Glossy Sky's panels and of its timeline (`sky` draws them as gel).
-pub const SKY_PANEL: Color32 = rgb(0xeaf6fd);
-pub const SKY_DENSE: Color32 = rgb(0xe2f1fa);
+/// Fills of Frutiger Aero's panels and of its timeline (`aero` draws them as gel).
+pub const AERO_PANEL: Color32 = rgb(0xeaf6fd);
+pub const AERO_DENSE: Color32 = rgb(0xe2f1fa);
 /// Active toggles and selected rows: clear aqua.
-pub const SKY_LIT: Color32 = Color32::from_rgba_premultiplied(97, 180, 224, 228);
+pub const AERO_LIT: Color32 = Color32::from_rgba_premultiplied(97, 180, 224, 228);
 
 /// Deep blue ink on white gel, sky blue accents and fresh green buttons.
-pub fn glossy_sky() -> Theme {
+pub fn frutiger_aero() -> Theme {
     let mut t = Theme::nothing().clone();
-    t.name = "Glossy Sky".into();
+    t.name = "Frutiger Aero".into();
     coded_widgets(&mut t);
     let blue = rgb(0x07529a);
     let r = &mut t.roles;
-    r.panel = SKY_PANEL;
-    r.raised = SKY_PANEL;
+    r.panel = AERO_PANEL;
+    r.raised = AERO_PANEL;
     r.letterbox = rgb(0x0a2f4c);
     r.scrim = rgb(0x0a3454);
     r.lanes = rgb(0xd3e8f4);
@@ -206,8 +206,8 @@ pub fn glossy_sky() -> Theme {
     t.clip_fill_mix = 0.42;
     t.selection_alpha = 0.18;
     finish_light(&mut t, rgb(0x7fdcff), [0x216b11, 0x257214], 0xa81f2c, 0.80);
-    t.accent_fill = SKY_LIT;
-    t.accent_pressed = SKY_LIT;
+    t.accent_fill = AERO_LIT;
+    t.accent_pressed = AERO_LIT;
     t
 }
 

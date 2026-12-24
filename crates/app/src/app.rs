@@ -863,7 +863,7 @@ impl EditorApp {
         let Some(rs) = frame.wgpu_render_state() else { return };
         match crate::looks::current() {
             LookId::Default => return,
-            LookId::GlossySky => return self.view.looks.sky.begin(ctx, rs),
+            LookId::FrutigerAero => return self.view.looks.aero.begin(ctx, rs),
             LookId::CozyPixel => return self.view.looks.pixel.begin(ctx),
             LookId::LiquidGlass => {}
         }
@@ -887,7 +887,7 @@ impl EditorApp {
         match crate::looks::current() {
             LookId::Default => {}
             LookId::LiquidGlass => self.view.looks.glass.finish(ctx, rs, &skip),
-            LookId::GlossySky => self.view.looks.sky.finish(ctx, rs, &skip),
+            LookId::FrutigerAero => self.view.looks.aero.finish(ctx, rs, &skip),
             LookId::CozyPixel => self.view.looks.pixel.finish(ctx, self.preview.texture),
         }
     }

@@ -286,7 +286,7 @@ impl TimelineView {
             if crate::looks::is_glass() {
                 crate::looks::glass::bead(painter, drop, lit);
             } else {
-                crate::looks::sky::bead(painter, drop, color, lit);
+                crate::looks::aero::bead(painter, drop, color, lit);
             }
             return;
         }

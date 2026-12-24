@@ -1,4 +1,4 @@
-//! Glossy Sky: bright, glassy and wet. A computed summer sky with bubbles
+//! Frutiger Aero: bright, glassy and wet. A computed summer sky with bubbles
 //! behind white gel panels, and shiny blue and green controls.
 //!
 //! Widgets paint plain shapes; [`State::finish`] turns those that stand for a
@@ -19,18 +19,18 @@ pub const WINDOW_R: u8 = 14;
 /// Clips and blocks on the timeline.
 pub const CLIP_R: u8 = 5;
 
-const IDS: Ids = Ids { panel: palette::SKY_PANEL, dense: palette::SKY_DENSE, panel_r: PANEL_R, menu_r: MENU_R };
+const IDS: Ids = Ids { panel: palette::AERO_PANEL, dense: palette::AERO_DENSE, panel_r: PANEL_R, menu_r: MENU_R };
 /// Share of a deep button lightened by its highlight: more would wash out its white label.
 pub const DEEP_GLOSS: f32 = 0.09;
 
 pub fn style(style: &mut egui::Style, compact: bool) {
-    material::style(style, &Metrics::GLOSSY_SKY, compact, MENU_R, WINDOW_R);
+    material::style(style, &Metrics::FRUTIGER_AERO, compact, MENU_R, WINDOW_R);
     style.spacing.icon_width = 15.0;
-    style.visuals.selection.bg_fill = palette::SKY_LIT;
+    style.visuals.selection.bg_fill = palette::AERO_LIT;
 }
 
 pub fn frame(part: Part, flat: egui::Frame) -> egui::Frame {
-    let m = Metrics::GLOSSY_SKY;
+    let m = Metrics::FRUTIGER_AERO;
     material::frame(part, flat, &IDS, m.gap, m.pad)
 }
 
@@ -331,7 +331,7 @@ fn control_radius(s: Vec2) -> f32 {
     if short <= 16.0 { short / 2.0 } else { (short * 0.32).min(9.0) }
 }
 
-/// Glossy Sky over the frames of one run.
+/// Frutiger Aero over the frames of one run.
 #[derive(Default)]
 pub struct State {
     ready: bool,
@@ -342,7 +342,7 @@ impl State {
     pub fn prepare(&mut self, rs: &egui_wgpu::RenderState) -> Result<(), String> {
         if !self.ready {
             let made = GlossRenderer::try_new(&rs.device, rs.target_format).map_err(|e| {
-                log::error!("glossy sky: {e}");
+                log::error!("frutiger aero: {e}");
                 "the graphics driver refused its shaders".to_string()
             })?;
             rs.renderer.write().callback_resources.insert(made);
@@ -363,7 +363,7 @@ impl State {
     /// Start of the frame: the sky behind everything.
     pub fn begin(&mut self, ctx: &egui::Context, rs: &egui_wgpu::RenderState) {
         SURFACES.with_borrow_mut(Vec::clear);
-        let size = super::glass::window_px(ctx);
+        let size = super::glass::window_px(ctx, rs);
         if let Some(g) = rs.renderer.write().callback_resources.get_mut::<GlossRenderer>() {
             g.prepare_sky(&rs.device, &rs.queue, size, ctx.pixels_per_point());
         }
@@ -414,7 +414,7 @@ mod tests {
     /// Dark text reads on every light surface at its darkest point.
     #[test]
     fn inks_read_on_every_surface() {
-        let t = palette::glossy_sky();
+        let t = palette::frutiger_aero();
         let r = &t.roles;
         for (name, g) in [
             ("panel", panel(Vec2::new(250.0, 600.0))),
@@ -439,7 +439,7 @@ mod tests {
     /// White labels read on the deep buttons, under their highlight too.
     #[test]
     fn labels_read_on_shiny_buttons() {
-        let t = palette::glossy_sky();
+        let t = palette::frutiger_aero();
         for fill in [t.primary(), t.primary_hover, t.danger_fill()] {
             let [r, g, b, _] = fill.to_srgba_unmultiplied();
             let shiny = crate::theme::mix(Color32::from_rgb(r, g, b), Color32::WHITE, DEEP_GLOSS);

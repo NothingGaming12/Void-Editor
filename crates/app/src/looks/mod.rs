@@ -9,17 +9,17 @@
 //! - [`LookId::style`]: the last word on egui's style;
 //! - [`frame`]: how the main window's panels sit in it;
 //! - [`Looks`]: what is drawn behind the interface and how the frame's shapes
-//!   become the look's material (`glass`, `sky`, `pixel`; `material` tells what
+//!   become the look's material (`glass`, `aero`, `pixel`; `material` tells what
 //!   a shape stands for).
 //!
 //! The look in force is a thread-local ([`current`]), read by widgets that
 //! draw themselves differently in one; it changes only between frames.
 
+pub mod aero;
 pub mod glass;
 mod material;
 mod palette;
 pub mod pixel;
-pub mod sky;
 
 use crate::theme::Theme;
 use std::cell::Cell;
@@ -30,19 +30,19 @@ pub enum LookId {
     #[default]
     Default,
     LiquidGlass,
-    GlossySky,
+    FrutigerAero,
     CozyPixel,
 }
 
 impl LookId {
-    pub const ALL: [Self; 4] = [Self::Default, Self::LiquidGlass, Self::GlossySky, Self::CozyPixel];
+    pub const ALL: [Self; 4] = [Self::Default, Self::LiquidGlass, Self::FrutigerAero, Self::CozyPixel];
 
     /// The value in settings.toml (and of `--look`).
     pub fn key(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::LiquidGlass => "liquid-glass",
-            Self::GlossySky => "glossy-sky",
+            Self::FrutigerAero => "frutiger-aero",
             Self::CozyPixel => "cozy-pixel",
         }
     }
@@ -51,7 +51,7 @@ impl LookId {
         match self {
             Self::Default => "Default",
             Self::LiquidGlass => "Liquid Glass (experimental)",
-            Self::GlossySky => "Glossy Sky (experimental)",
+            Self::FrutigerAero => "Frutiger Aero (experimental)",
             Self::CozyPixel => "Cozy Pixel (experimental)",
         }
     }
@@ -59,7 +59,7 @@ impl LookId {
     /// A line shown under the Look option while the look is chosen.
     pub fn notice(self) -> Option<&'static str> {
         match self {
-            Self::Default | Self::GlossySky | Self::CozyPixel => None,
+            Self::Default | Self::FrutigerAero | Self::CozyPixel => None,
             Self::LiquidGlass => Some("Not affiliated with or endorsed by Apple."),
         }
     }
@@ -73,7 +73,7 @@ impl LookId {
         match self {
             Self::Default => None,
             Self::LiquidGlass => Some(palette::liquid_glass()),
-            Self::GlossySky => Some(palette::glossy_sky()),
+            Self::FrutigerAero => Some(palette::frutiger_aero()),
             Self::CozyPixel => Some(palette::cozy_pixel()),
         }
     }
@@ -82,7 +82,7 @@ impl LookId {
         match self {
             Self::Default => &Metrics::DEFAULT,
             Self::LiquidGlass => &Metrics::LIQUID_GLASS,
-            Self::GlossySky => &Metrics::GLOSSY_SKY,
+            Self::FrutigerAero => &Metrics::FRUTIGER_AERO,
             Self::CozyPixel => &Metrics::COZY_PIXEL,
         }
     }
@@ -92,7 +92,7 @@ impl LookId {
         match self {
             Self::Default => {}
             Self::LiquidGlass => glass::style(style, compact),
-            Self::GlossySky => sky::style(style, compact),
+            Self::FrutigerAero => aero::style(style, compact),
             Self::CozyPixel => pixel::style(style, compact),
         }
     }
@@ -139,7 +139,7 @@ impl Metrics {
         pad: 12.0,
         text: 1.04,
     };
-    const GLOSSY_SKY: Self = Self {
+    const FRUTIGER_AERO: Self = Self {
         control_h: 25.0,
         icon_button: 25.0,
         title_bar_h: 38.0,
@@ -219,7 +219,7 @@ fn may_be_surface(r: &egui::epaint::RectShape) -> bool {
 
 /// Whether the look is dark ink on light panels.
 pub fn is_light() -> bool {
-    matches!(current(), LookId::GlossySky | LookId::CozyPixel)
+    matches!(current(), LookId::FrutigerAero | LookId::CozyPixel)
 }
 
 /// Ink on a lit control or selected row, where the design system uses `accent`.
@@ -233,7 +233,7 @@ pub fn thumb_radius() -> f32 {
     match current() {
         LookId::Default | LookId::CozyPixel => 0.0,
         LookId::LiquidGlass => 7.0,
-        LookId::GlossySky => 5.0,
+        LookId::FrutigerAero => 5.0,
     }
 }
 
@@ -242,7 +242,7 @@ pub fn clip_radius() -> Option<u8> {
     match current() {
         LookId::Default => None,
         LookId::LiquidGlass => Some(glass::CLIP_R),
-        LookId::GlossySky => Some(sky::CLIP_R),
+        LookId::FrutigerAero => Some(aero::CLIP_R),
         LookId::CozyPixel => Some(pixel::CLIP_R),
     }
 }
@@ -252,7 +252,7 @@ pub fn own_names() -> (&'static str, &'static str) {
     match current() {
         LookId::Default => ("", ""),
         LookId::LiquidGlass => ("Liquid Glass colours", "Ice"),
-        LookId::GlossySky => ("Glossy Sky colours", "Sky blue"),
+        LookId::FrutigerAero => ("Frutiger Aero colours", "Sky blue"),
         LookId::CozyPixel => ("Cozy Pixel colours", "Brick"),
     }
 }
@@ -288,7 +288,7 @@ pub fn frame(part: Part, flat: egui::Frame) -> egui::Frame {
     match current() {
         LookId::Default => flat,
         LookId::LiquidGlass => glass::frame(part, flat),
-        LookId::GlossySky => sky::frame(part, flat),
+        LookId::FrutigerAero => aero::frame(part, flat),
         LookId::CozyPixel => pixel::frame(part, flat),
     }
 }
@@ -308,7 +308,7 @@ pub struct Looks {
     /// Why this computer can't draw Liquid Glass (`None` = it can).
     pub glass_problem: Option<String>,
     pub glass: glass::State,
-    pub sky: sky::State,
+    pub aero: aero::State,
     pub pixel: pixel::State,
 }
 
@@ -319,7 +319,7 @@ impl Looks {
             forced: forced_by_args(),
             glass_problem: glass::support(rs).err(),
             glass: Default::default(),
-            sky: Default::default(),
+            aero: Default::default(),
             pixel: Default::default(),
         }
     }
@@ -347,17 +347,17 @@ impl Looks {
             self.glass_problem = self.glass.failed.clone();
             (look, why) = self.resolve(wanted);
         }
-        if look == LookId::GlossySky
-            && let Err(e) = self.sky.prepare(rs)
+        if look == LookId::FrutigerAero
+            && let Err(e) = self.aero.prepare(rs)
         {
-            why = Some(format!("Glossy Sky isn't available here, so the default look is used: {e}."));
+            why = Some(format!("Frutiger Aero isn't available here, so the default look is used: {e}."));
             look = LookId::Default;
         }
         if look != LookId::LiquidGlass {
             self.glass.stop(rs);
         }
-        if look != LookId::GlossySky {
-            self.sky.stop(rs);
+        if look != LookId::FrutigerAero {
+            self.aero.stop(rs);
         }
         if look == LookId::CozyPixel {
             self.pixel.start(ctx)
