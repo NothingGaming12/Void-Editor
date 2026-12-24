@@ -53,7 +53,7 @@ impl TimelineView {
         if let Some(target) = self.menu {
             let length = self.transition_length;
             let fade_length = self.fade_length;
-            crate::widgets::context_menu(&resp, |ui| {
+            crate::widgets::context_menu(resp, |ui| {
                 if let CutMenu::Edge(clip, edge) = target {
                     // A free edge: fade from black at the start, to black at the end.
                     let (label, current) = match (edge, base.clip(clip)) {
