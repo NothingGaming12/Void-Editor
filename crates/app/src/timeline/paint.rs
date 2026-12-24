@@ -277,12 +277,21 @@ impl TimelineView {
             // A soft halo while the head is hovered.
             look::vline(painter, x, ruler.top(), body.bottom(), 3.0, crate::theme::with_alpha(r.playhead, 0.22 * lit));
         }
+        if crate::looks::is_glass() {
+            let c = crate::pixels::stroke_center(x, 1.0, ppp);
+            // As many whole pixels on either side of the line.
+            let half = ((3.0 * ppp).round() + 0.5) / ppp;
+            let rod = Rect::from_x_y_ranges(c - half..=c + half, ruler.top() + 8.0..=body.bottom());
+            crate::looks::glass::rod(painter, rod, lit);
+        }
         look::vline(painter, x, ruler.top(), body.bottom(), 1.0, color);
         if crate::looks::is_own() && !crate::looks::is_pixel() {
             // A drop on the line instead of the tab.
             let c = crate::pixels::stroke_center(x, 1.0, ppp);
-            let w = 11.0 + 1.5 * lit;
-            let drop = Rect::from_min_size(Pos2::new(c - w / 2.0, ruler.top() + 0.5), Vec2::new(w, 16.0 + lit));
+            let glass = if crate::looks::is_glass() { 4.0 } else { 0.0 };
+            let w = 11.0 + glass + 1.5 * lit;
+            let size = Vec2::new(w, 16.0 + glass / 2.0 + lit);
+            let drop = Rect::from_min_size(Pos2::new(c - w / 2.0, ruler.top() + 0.5), size);
             if crate::looks::is_glass() {
                 crate::looks::glass::bead(painter, drop, lit);
             } else {

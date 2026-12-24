@@ -136,19 +136,19 @@ fn panel() -> Glass {
     Glass {
         radius: PANEL_R as f32,
         power: 2.5,
-        bend: 30.0,
-        bend_depth: 17.0,
-        outer: 4.0,
+        bend: 78.0,
+        bend_depth: 22.0,
+        outer: 7.0,
         outer_depth: 4.0,
-        dispersion: 0.12,
-        blur: 15.0,
+        dispersion: 0.17,
+        blur: 9.0,
         saturation: 0.95,
-        spill: 0.40,
+        spill: 0.22,
         lo: 0.055,
         hi: PANEL_HI - 0.02,
-        turn: 0.16,
-        rim: 0.88,
-        rim_width: 1.0,
+        turn: 0.30,
+        rim: 0.92,
+        rim_width: 1.25,
         inner_shadow: 0.03,
         inner_glow: 0.06,
         base: [0.075, 0.095, 0.145, 0.22],
@@ -168,9 +168,9 @@ fn dense() -> Glass {
 fn floating(radius: u8) -> Glass {
     Glass {
         radius: radius as f32,
-        bend: 34.0,
-        bend_depth: 20.0,
-        blur: 26.0,
+        bend: 90.0,
+        bend_depth: 24.0,
+        blur: 24.0,
         saturation: 1.1,
         lo: 0.075,
         hi: PANEL_HI - 0.03,
@@ -187,17 +187,17 @@ fn floating(radius: u8) -> Glass {
 fn control(strength: f32) -> Glass {
     Glass {
         power: 2.2,
-        bend: 9.0,
-        bend_depth: 8.0,
-        outer: 2.0,
+        bend: 26.0,
+        bend_depth: 10.0,
+        outer: 3.0,
         outer_depth: 2.5,
-        dispersion: 0.16,
-        blur: 4.0,
-        saturation: 1.15,
-        spill: 0.30,
+        dispersion: 0.20,
+        blur: 2.5,
+        saturation: 0.65,
+        spill: 0.16,
         lo: 0.15 + 0.08 * strength,
         hi: 0.33 + 0.07 * strength,
-        turn: 0.10,
+        turn: 0.20,
         rim: 0.50 + 0.28 * strength,
         rim_width: 0.8,
         inner_shadow: 0.10,
@@ -312,14 +312,43 @@ pub fn clip_light(painter: &egui::Painter, rect: Rect, hover: f32, selected: f32
     painter.add(surface(g, rect, rect, painter.pixels_per_point(), 1.0, Behind::Field));
 }
 
+/// The playhead's line: a slim rod of clear glass round the exact column.
+pub fn rod(painter: &egui::Painter, rect: Rect, lit: f32) {
+    let g = Glass {
+        radius: rect.width() / 2.0,
+        bend: 40.0,
+        bend_depth: rect.width() / 2.0,
+        dispersion: 0.30,
+        blur: 0.5,
+        tint: [0.93, 0.98, 1.0, 0.30],
+        opacity: 0.55 + 0.2 * lit,
+        lo: 0.22,
+        hi: 0.70,
+        rim: 0.75,
+        rim_width: 0.7,
+        turn: 0.0,
+        inner_shadow: 0.0,
+        shadow: 0.35,
+        shadow_soft: 3.0,
+        shadow_y: 0.0,
+        ..control(1.0)
+    };
+    painter.add(surface(g, rect, rect, painter.pixels_per_point(), 1.0, Behind::Field));
+}
+
 /// A drop of clear, bright glass (the playhead's head); `lit` 0 to 1.
 pub fn bead(painter: &egui::Painter, rect: Rect, lit: f32) {
     let g = Glass {
         radius: rect.size().min_elem() / 2.0,
-        tint: [0.93, 0.98, 1.0, 0.52 + 0.25 * lit],
-        lo: 0.45,
-        hi: 0.85,
-        rim: 0.95,
+        tint: [0.93, 0.98, 1.0, 0.24 + 0.25 * lit],
+        bend: 46.0,
+        bend_depth: 8.0,
+        dispersion: 0.28,
+        blur: 0.5,
+        lo: 0.38,
+        hi: 0.92,
+        rim: 1.0,
+        rim_width: 1.1,
         inner_shadow: 0.0,
         shadow: 0.55,
         shadow_soft: 3.0 + 3.0 * lit,
