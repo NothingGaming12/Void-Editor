@@ -44,7 +44,8 @@ impl TimelineView {
         if let (ClipKind::Audio, Some(source), StreamRef::Audio(stream)) = (kind, source, clip.stream)
             && let Some(peaks) = waveforms.get(source.id, stream)
         {
-            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 2.0));
+            let body =
+                Rect::from_min_max(Pos2::new(rect.left(), rect.top() + label_h()), rect.max - Vec2::new(0.0, 2.0));
             // Columns on whole physical pixels, the middle on a pixel row: crisp at any scale.
             let ppp = painter.pixels_per_point();
             let visible = body.intersect(lanes).intersect(painter.clip_rect());

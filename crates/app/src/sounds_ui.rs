@@ -403,7 +403,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                         click = Some(e.path.clone());
                     }
                     if place == Place::Mine {
-                        resp.context_menu(|ui| {
+                        crate::widgets::context_menu(&resp, |ui| {
                             if crate::widgets::button(ui, "Remove from My sounds").clicked() {
                                 remove = Some(e.path.clone());
                                 ui.close();

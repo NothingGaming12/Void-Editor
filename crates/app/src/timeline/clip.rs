@@ -70,7 +70,8 @@ impl TimelineView {
             && rect.width() > 24.0
             && let Some(source) = source
         {
-            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H), rect.max - Vec2::new(0.0, 1.0));
+            let body =
+                Rect::from_min_max(Pos2::new(rect.left(), rect.top() + label_h()), rect.max - Vec2::new(0.0, 1.0));
             let tile_w = body.height() * 16.0 / 9.0;
             let visible = body.intersect(lanes);
             let first = ((visible.left() - run_left) / tile_w).floor().max(0.0) as i64;
@@ -102,7 +103,7 @@ impl TimelineView {
         self.draw_waveform(painter, lanes, rect, clip, kind, source, waveforms, look.ink, audible);
 
         // The kind's stripe and the label band along the top (the accent while selected).
-        look::header(painter, rect, LABEL_H, &look);
+        look::header(painter, rect, label_h(), &look);
 
         // Fades (audio, text): shade the faded part above the gain curve
         // (equal-power for audio, linear for text opacity), and draw the
@@ -163,8 +164,11 @@ impl TimelineView {
         // The label, light on the body (a ramp's is drawn once, over the run),
         // elided to the room it has.
         let fades = matches!(kind, ClipKind::Audio | ClipKind::Text);
-        let text_x = rect.left().max(lanes.left()) + if fades { LABEL_INSET_FADES } else { 5.0 };
-        let room = rect.right().min(lanes.right()) - text_x - 4.0;
+        let pixel = crate::looks::is_pixel();
+        // The pixel look's letters are wider: they need the room more than a handle at rest does.
+        let inset = if fades && !pixel { LABEL_INSET_FADES } else { 5.0 };
+        let text_x = rect.left().max(lanes.left()) + inset;
+        let room = rect.right().min(lanes.right()) - text_x - if pixel { crate::looks::pixel::CELL } else { 4.0 };
         if room > 21.0 && ramp.is_none() {
             let label = match (source, clip.stream) {
                 (_, StreamRef::Shape) => clip.shape.as_ref().map_or("Shape", |s| s.kind.label()).to_string(),
@@ -208,7 +212,7 @@ impl TimelineView {
             }
             // Under about four letters of room only short labels show (no "w…").
             if room > 21.0 && (room >= MIN_ELIDED_LABEL || letters as f32 * 6.0 <= room) {
-                let y = rect.top() + (LABEL_H + 1.0 - galley.size().y) / 2.0;
+                let y = rect.top() + label_top(galley.size().y);
                 painter.galley(Pos2::new(text_x, crate::pixels::round(y, ppp)), galley, look.label);
             }
         }
@@ -264,7 +268,7 @@ impl TimelineView {
         let clipped = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         // The curve, in the body below the label strip.
         let body =
-            Rect::from_min_max(Pos2::new(rect.left(), rect.top() + LABEL_H + 3.0), rect.max - Vec2::new(0.0, 3.0));
+            Rect::from_min_max(Pos2::new(rect.left(), rect.top() + label_h() + 3.0), rect.max - Vec2::new(0.0, 3.0));
         let ramp = project.ramp(id);
         let base = ramp.map_or(1.0, |r| r.base.as_f64());
         let speeds = pieces.iter().map(|c| c.speed.as_f64()).chain([base]);
@@ -320,13 +324,19 @@ impl TimelineView {
                 galley = look::label_galley(&clipped, galley.job.text.clone(), font, look.label, room);
             }
             if room > 21.0 {
-                let y = rect.top() + (LABEL_H + 1.0 - galley.size().y) / 2.0;
+                let y = rect.top() + label_top(galley.size().y);
                 let at = Pos2::new(text_x, crate::pixels::round(y, clipped.pixels_per_point()));
                 clipped.galley(at, galley, look.label);
             }
         }
         look::finish(painter, rect, look::radius(), look);
     }
+}
+
+/// Where a line of text `h` high starts in the label band, from the clip's top.
+fn label_top(h: f32) -> f32 {
+    // In the pixel look between the outline with its lit edge and the band's last row.
+    if crate::looks::is_pixel() { 5.5 * crate::looks::pixel::CELL - h / 2.0 } else { (label_h() + 1.0 - h) / 2.0 }
 }
 
 /// Where a clip label starts on a clip with fades: past the fade-in handle

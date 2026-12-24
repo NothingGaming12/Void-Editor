@@ -75,6 +75,7 @@ The mirror lines are found on a 64 px plain raster of the drawing (`mirror_lines
 | `crosshair-simple.svg` | Phosphor `raw/regular/` | `320b2e9b27161a71` |
 | `custom-caret-up.svg` | Phosphor `caret-down`, flipped here (MIT) | `c2eb3a15b5315ef9` |
 | `custom-fit.svg` | custom, CC0 | `8de8de209e9eb489` |
+| `custom-track-height.svg` | custom, CC0 | `e9123404bbf59d56` |
 | `custom-shake.svg` | custom, CC0 | `39e3eeb7116fa736` |
 | `custom-silence.svg` | custom, CC0 | `f20feec119b93d9f` |
 | `custom-transition.svg` | custom, CC0 | `a44d275efe62263b` |

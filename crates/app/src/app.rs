@@ -209,10 +209,13 @@ impl EditorApp {
             show_queue: bench.is_none() && std::env::args().all(|a| a != "--screenshot") && queue_held,
             counted: Default::default(),
         };
+        let mut timeline = TimelineView::default();
+        timeline.set_track_height(settings.track_height);
         let view = crate::state::ViewState {
-            timeline: TimelineView::default(),
+            timeline,
             snapping: settings.snapping,
             fit_pending: false,
+            track_height_unsaved: false,
             chrome: crate::titlebar::Chrome::new(settings.title_bar(), settings.window),
             looks,
         };
@@ -705,7 +708,7 @@ impl eframe::App for EditorApp {
             let project = self.player.project().clone();
             self.view.timeline.transition_length = self.transition_length();
             self.view.timeline.fade_length = self.fade_length();
-            self.view.timeline.show(
+            let action = self.view.timeline.show(
                 ui,
                 &self.theme,
                 &project,
@@ -714,7 +717,18 @@ impl eframe::App for EditorApp {
                 &self.jobs.thumbs,
                 &self.jobs.waveforms,
                 self.view.snapping,
-            )
+            );
+            // Its slider and Alt+wheel: remembered once the hand is off them.
+            let height = self.view.timeline.track_height();
+            if height != self.settings.track_height {
+                self.settings.track_height = height;
+                self.view.track_height_unsaved = true;
+            }
+            if self.view.track_height_unsaved && !ui.input(|i| i.pointer.any_down() || i.is_scrolling()) {
+                self.view.track_height_unsaved = false;
+                self.settings.save();
+            }
+            action
         });
         self.windows.onboarding.rects.timeline = Some(timeline_panel.response.rect);
         let action = timeline_panel.inner;

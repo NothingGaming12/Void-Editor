@@ -62,15 +62,38 @@ fn ruler_h() -> f32 {
     // Two rows of seven pixel letters.
     if crate::looks::is_pixel() { 19.0 * crate::looks::pixel::CELL } else { 26.0 }
 }
-const ZOOM_LANE_H: f32 = 24.0;
-const BLUR_LANE_H: f32 = 22.0;
+/// `h` points of the default look, as tall on screen in the look in force
+/// (the pixel look zooms the interface, and rounds down to its own pixels).
+fn same_height(h: f32) -> f32 {
+    if crate::looks::is_pixel() { crate::looks::pixel::like_default(h) } else { h }
+}
+fn zoom_lane_h() -> f32 {
+    same_height(24.0)
+}
+fn blur_lane_h() -> f32 {
+    same_height(22.0)
+}
 /// The shake lane is a slim strip: shakes are used rarely, and the lane is
 /// only there while the project has one.
-const SHAKE_LANE_H: f32 = 16.0;
+fn shake_lane_h() -> f32 {
+    same_height(16.0)
+}
+/// Heights of a video and an audio track at the default track height.
 const VIDEO_H: f32 = 62.0;
 const AUDIO_H: f32 = 44.0;
-const ROW_GAP: f32 = 2.0;
-const LABEL_H: f32 = 15.0;
+/// The least an audio track needs for its controls.
+const AUDIO_MIN_H: f32 = 24.0;
+/// The track heights to choose from, times the default.
+pub const TRACK_HEIGHTS: std::ops::RangeInclusive<f32> = 0.4..=2.0;
+/// The steps of the Taller / Shorter tracks commands.
+const HEIGHT_STEPS: [f32; 8] = [0.4, 0.5, 0.65, 0.8, 1.0, 1.25, 1.6, 2.0];
+fn row_gap() -> f32 {
+    same_height(2.0)
+}
+/// The label strip along a clip's top.
+fn label_h() -> f32 {
+    if crate::looks::is_pixel() { 10.0 * crate::looks::pixel::CELL } else { 15.0 }
+}
 /// Narrowest room (px) a clip or block label is elided into; below it only
 /// labels that fit whole are drawn (an ellipsis after one letter reads as noise).
 const MIN_ELIDED_LABEL: f32 = 34.0;
@@ -117,6 +140,8 @@ pub struct TimelineView {
     pub scroll: f64,
     /// Vertical scroll of the track rows, pixels.
     pub scroll_y: f32,
+    /// Height of the tracks, times the default (see [`Self::set_track_height`]).
+    track_height: f32,
     drag: Drag,
     lanes_width: f32,
     /// Fit this duration into view once the lane width is known.
@@ -174,6 +199,7 @@ impl Default for TimelineView {
             px_per_sec: 20.0,
             scroll: 0.0,
             scroll_y: 0.0,
+            track_height: 1.0,
             drag: Drag::None,
             transition_length: Time::from_seconds(void_core::DEFAULT_TRANSITION_SECONDS),
             fade_length: Time::from_seconds(void_core::DEFAULT_TRANSITION_SECONDS),
@@ -199,6 +225,41 @@ impl Default for TimelineView {
 }
 
 impl TimelineView {
+    /// Height of the tracks, times the default.
+    pub fn track_height(&self) -> f32 {
+        self.track_height
+    }
+
+    /// Make the tracks `height` times as high as the default (within
+    /// [`TRACK_HEIGHTS`]); the rows in view stay in view.
+    pub fn set_track_height(&mut self, height: f32) {
+        let height = if height.is_finite() { height } else { 1.0 };
+        let height = height.clamp(*TRACK_HEIGHTS.start(), *TRACK_HEIGHTS.end());
+        if height != self.track_height {
+            self.scroll_y *= height / self.track_height;
+            self.track_height = height;
+        }
+    }
+
+    /// The next step up (or down) from the track height now.
+    pub fn next_track_height(&self, taller: bool) -> f32 {
+        let now = self.track_height;
+        let next = if taller {
+            HEIGHT_STEPS.iter().find(|s| **s > now + 0.01)
+        } else {
+            HEIGHT_STEPS.iter().rev().find(|s| **s < now - 0.01)
+        };
+        next.copied().unwrap_or(now)
+    }
+
+    /// Height of a video or audio track's row, points.
+    fn track_h(&self, kind: TrackKind) -> f32 {
+        same_height(match kind {
+            TrackKind::Video => VIDEO_H * self.track_height,
+            TrackKind::Audio => (AUDIO_H * self.track_height).max(AUDIO_MIN_H),
+        })
+    }
+
     /// Zoom around the playhead (keyboard `=` / `-`), eased over
     /// `dur::MOVE` with the playhead kept in place.
     pub fn zoom_keyboard(&mut self, factor: f32, playhead: Time) {
@@ -340,6 +401,8 @@ impl TimelineView {
             action = Some(a);
         }
         self.paint_playhead(&cx, &painter);
+        let corner = Rect::from_min_max(full.min, area.ruler.left_bottom());
+        self.height_control(ui, theme, corner);
         self.was_dragging = dragging || !matches!(self.drag, Drag::None);
         if action.is_some() {
             self.row_motion.edited(now);

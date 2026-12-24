@@ -119,6 +119,8 @@ icon_set! {
     Image => "image",
     /// Fit the timeline: arrows out to two bars (custom).
     Fit => "custom-fit",
+    /// The height of the timeline's tracks: arrows up and down to two bars (custom).
+    TrackHeight => "custom-track-height",
     // Window controls (the custom title bar, `crate::titlebar`)
     /// Minimise the window: a bar (custom).
     WindowMinimize => "custom-window-minimize",
@@ -495,6 +497,7 @@ mod tests {
             Keyboard,
             Video,
             Fit,
+            TrackHeight,
             WindowMinimize,
             WindowMaximize,
         ];
@@ -516,6 +519,7 @@ mod tests {
             ChevronRight,
             Video,
             Fit,
+            TrackHeight,
             WindowMinimize,
             WindowMaximize,
         ];

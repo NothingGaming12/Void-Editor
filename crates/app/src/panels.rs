@@ -206,7 +206,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                 }
                 let offline = app.offline.contains(&s.id);
                 let has_proxy = s.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Video);
-                resp.context_menu(|ui| {
+                crate::widgets::context_menu(&resp, |ui| {
                     if offline && crate::widgets::button(ui, "Relink…").clicked() {
                         relink = Some(s.id);
                         ui.close();
@@ -840,7 +840,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                 ui.spacing_mut().button_padding.x = 8.0;
                 ui.spacing_mut().item_spacing.x = 1.0;
             }
-            ui.menu_button("File", |ui| {
+            crate::widgets::menu_button(ui, "File", |ui| {
                 entries(
                     ui,
                     app,
@@ -864,7 +864,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ],
                 );
             });
-            ui.menu_button("Edit", |ui| {
+            crate::widgets::menu_button(ui, "Edit", |ui| {
                 entries(
                     ui,
                     app,
@@ -952,7 +952,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     );
                 });
             });
-            ui.menu_button("View", |ui| {
+            crate::widgets::menu_button(ui, "View", |ui| {
                 entries(
                     ui,
                     app,
@@ -961,6 +961,10 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::ZoomIn, "Zoom timeline in")),
                         Some((Action::ZoomOut, "Zoom timeline out")),
                         Some((Action::ZoomFit, "Fit timeline")),
+                        None,
+                        Some((Action::TracksTaller, "Taller tracks")),
+                        Some((Action::TracksShorter, "Shorter tracks")),
+                        Some((Action::TracksNormal, "Normal track height")),
                         None,
                         Some((Action::ToggleSnap, "Snapping on / off")),
                         Some((Action::ToggleProxies, "Proxies on / off")),
@@ -974,7 +978,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ],
                 );
             });
-            ui.menu_button("Help", |ui| {
+            crate::widgets::menu_button(ui, "Help", |ui| {
                 entries(
                     ui,
                     app,
@@ -1156,11 +1160,9 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     let wide = bar.width() >= 980.0;
     let middle_w = if wide { 400.0 } else { 250.0 };
     let mut middle = egui::Rect::from_center_size(bar.center(), egui::vec2(middle_w, bar.height()));
-    if crate::looks::is_own() {
-        // A look's larger buttons can need the middle to give way.
-        let push = (tools_end + crate::style::S8 - middle.left()).max(0.0);
-        middle = middle.translate(egui::vec2(push, 0.0));
-    }
+    // In a narrow window (or with a look's larger buttons) the middle gives way to the tools.
+    let push = (tools_end + crate::style::S8 - middle.left()).max(0.0);
+    middle = middle.translate(egui::vec2(push, 0.0));
     group(ui, middle, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
         let playing = app.player.is_playing();
         let buttons = [

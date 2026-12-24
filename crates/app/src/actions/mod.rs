@@ -123,6 +123,9 @@ pub fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         | A::ZoomIn
         | A::ZoomOut
         | A::ZoomFit
+        | A::TracksTaller
+        | A::TracksShorter
+        | A::TracksNormal
         | A::CheatSheet
         | A::Preferences
         | A::ToggleStats

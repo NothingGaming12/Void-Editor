@@ -53,17 +53,19 @@ impl TimelineView {
             Some(t) => (t.name.clone(), r.text_secondary),
         };
         let is_audio = track.is_some_and(|t| t.kind == TrackKind::Audio);
-        // Names line up on one column; an audio track's sits above its controls.
-        let name_pos = if is_audio {
+        // Names line up on one column; an audio track's sits above its
+        // controls, or beside them in a low row.
+        let above = is_audio && self.two_lines(track);
+        let name_pos = if above {
             header.left_top() + Vec2::new(HEADER_PAD, if crate::looks::is_pixel() { 1.0 } else { 4.0 })
         } else if track.is_none() {
-            Pos2::new(header.left() + HEADER_PAD, header.top() + (BLUR_LANE_H.min(header.height())) / 2.0)
+            Pos2::new(header.left() + HEADER_PAD, header.top() + (blur_lane_h().min(header.height())) / 2.0)
         } else {
             header.left_center() + Vec2::new(HEADER_PAD, 0.0)
         };
         rows_painter.text(
             name_pos,
-            if is_audio { Align2::LEFT_TOP } else { Align2::LEFT_CENTER },
+            if above { Align2::LEFT_TOP } else { Align2::LEFT_CENTER },
             name,
             if track.is_none() {
                 FontId::proportional(crate::style::TEXT_SMALL)
@@ -73,7 +75,7 @@ impl TimelineView {
             color,
         );
         // Its part in music ducking, at the header's right edge.
-        if let Some(t) = track.filter(|t| !t.duck.is_none()) {
+        if let Some(t) = track.filter(|t| !t.duck.is_none() && above) {
             let label = if t.duck == void_core::DuckRole::Voice { "Voice" } else { "Music" };
             let font = FontId::proportional(crate::style::TEXT_SMALL);
             let at = header.right_top() + Vec2::new(-6.0, 5.0);
@@ -85,7 +87,7 @@ impl TimelineView {
         {
             let resp = ui.interact(header, ui.scope_id().with(("track-header", t.id)), Sense::click());
             let last = project.tracks_of(t.kind).count() <= 1;
-            resp.context_menu(|ui| {
+            crate::widgets::context_menu(&resp, |ui| {
                 if t.kind == TrackKind::Audio {
                     ui.label(RichText::new("Music ducking").size(crate::style::TEXT_SMALL).color(r.text_hint));
                     for (role, label) in crate::ducking_ui::ROLES {
@@ -136,7 +138,7 @@ impl TimelineView {
         // Audio track controls (only when the row is fully visible and grown in).
         if let Some(t) = track.filter(|t| t.kind == TrackKind::Audio)
             && body.contains_rect(header)
-            && header.height() >= AUDIO_H - 0.5
+            && header.height() >= self.track_h(TrackKind::Audio) - 0.5
             && let Some(a) = self.track_controls(ui, theme, base, t, header)
         {
             action = Some(a);
@@ -146,6 +148,44 @@ impl TimelineView {
 }
 
 impl TimelineView {
+    /// Whether an audio track's name has a line of its own above the controls.
+    fn two_lines(&self, track: Option<&Track>) -> bool {
+        let full = if crate::looks::is_pixel() { 46.0 } else { 40.0 };
+        track.is_some_and(|t| t.kind == TrackKind::Audio) && self.track_h(TrackKind::Audio) >= full
+    }
+
+    /// The track height's slider, in the corner left of the ruler.
+    pub(super) fn height_control(&mut self, ui: &mut egui::Ui, theme: &Theme, corner: Rect) {
+        let r = &theme.roles;
+        let side = crate::design::tokens::icon::SM;
+        let icon = Rect::from_center_size(
+            Pos2::new(corner.left() + HEADER_PAD + side / 2.0, corner.center().y),
+            Vec2::splat(side),
+        );
+        let resp = ui.interact(icon.expand(4.0), ui.scope_id().with("track-height-reset"), Sense::click());
+        let hover = crate::design::motion::interact(ui.ctx(), &resp).hover;
+        let ink = crate::theme::mix(r.text_hint, r.text, hover);
+        crate::icons::paint_sized(ui.painter(), icon.center(), side, crate::icons::Icon::TrackHeight, ink);
+        if resp.on_hover_text("Track height (click: back to normal)").clicked() {
+            self.set_track_height(1.0);
+        }
+        let rail = Rect::from_min_max(
+            Pos2::new(icon.right() + crate::style::S8, corner.top()),
+            Pos2::new(corner.right() - HEADER_PAD, corner.bottom()),
+        );
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rail).layout(layout));
+        child.spacing_mut().slider_width = rail.width();
+        let mut height = self.track_height;
+        let resp = crate::widgets::slider_rail(&mut child, r, &mut height, TRACK_HEIGHTS, true);
+        if resp.changed() {
+            // Catches the default on the way past it.
+            self.set_track_height(if (height - 1.0).abs() < 0.05 { 1.0 } else { height });
+        }
+        let percent = (self.track_height * 100.0).round();
+        resp.on_hover_text(format!("Track height: {percent} %\nAlt + wheel over the timeline changes it too"));
+    }
+
     /// Mute / solo toggles and a volume control in an audio track's header.
     pub(super) fn track_controls(
         &self,
@@ -158,14 +198,24 @@ impl TimelineView {
         let r = &theme.roles;
         let mut action = None;
         let pixel = crate::looks::is_pixel();
-        let y = header.top() + if pixel { 22.0 } else { 21.0 };
+        let cell = crate::looks::pixel::CELL;
+        let two = self.two_lines(Some(track));
+        // Low rows: everything on one line, right of the name.
+        let h = if pixel { 10.0 * cell } else { 18.0 };
+        let y = if two { header.top() + if pixel { 13.0 * cell } else { 21.0 } } else { header.center().y - h / 2.0 };
+        let [mute_x, solo_x, volume_x, w] = match (two, pixel) {
+            (true, false) => [10.0, 34.0, 60.0, 22.0],
+            (true, true) => [6.0 * cell, 21.0 * cell, 37.0 * cell, 14.0 * cell],
+            (false, false) => [34.0, 56.0, 79.0, 20.0],
+            (false, true) => [22.0 * cell, 36.0 * cell, 51.0 * cell, 13.0 * cell],
+        };
         // Mute and solo: icons (speaker off, headphones) on a small flat
         // well; on = the state's colour as ink on a quiet tint of it (like
         // every icon toggle, so the header stays calm); hover and the
         // switch fade.
         let toggle =
             |ui: &mut egui::Ui, x: f32, icon: crate::icons::Icon, on: bool, on_color: egui::Color32, id: &str| {
-                let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(22.0, 18.0));
+                let rect = Rect::from_min_size(Pos2::new(header.left() + x, y), Vec2::new(w, h));
                 let resp = ui.interact(rect, ui.scope_id().with((track.id, id)), Sense::click());
                 let hover = crate::design::motion::interact(ui.ctx(), &resp).hover;
                 let spring = crate::design::tokens::Spring::SNAPPY;
@@ -186,27 +236,29 @@ impl TimelineView {
                 crate::icons::paint_sized(ui.painter(), rect.center(), size, icon, ink);
                 resp
             };
-        let mute = toggle(ui, 10.0, crate::icons::Icon::Mute, track.mute, r.danger, "mute").on_hover_text("Mute track");
+        let mute =
+            toggle(ui, mute_x, crate::icons::Icon::Mute, track.mute, r.danger, "mute").on_hover_text("Mute track");
         if mute.clicked() {
             let mut p = base.clone();
             p.set_track_mute(track.id, !track.mute);
             action = Some(TimelineAction::Edit(if track.mute { "Unmute track" } else { "Mute track" }, p));
         }
         let solo =
-            toggle(ui, 34.0, crate::icons::Icon::Solo, track.solo, r.warning, "solo").on_hover_text("Solo track");
+            toggle(ui, solo_x, crate::icons::Icon::Solo, track.solo, r.warning, "solo").on_hover_text("Solo track");
         if solo.clicked() {
             let mut p = base.clone();
             p.set_track_solo(track.id, !track.solo);
             action = Some(TimelineAction::Edit(if track.solo { "Unsolo track" } else { "Solo track" }, p));
         }
         let mut db = track.volume_db;
-        let vol_rect = Rect::from_min_size(Pos2::new(header.left() + 60.0, y), Vec2::new(header.width() - 66.0, 18.0));
+        let vol_rect =
+            Rect::from_min_size(Pos2::new(header.left() + volume_x, y), Vec2::new(header.width() - volume_x - 6.0, h));
         // Drawn as a field well, like every number field.
         let idle = ui.visuals().widgets.inactive;
         let row = (ui.spacing().interact_size.y, ui.spacing().button_padding.y);
         if crate::looks::is_own() {
             // Its taller controls don't fit an audio row.
-            (ui.spacing_mut().interact_size.y, ui.spacing_mut().button_padding.y) = (18.0, 0.0);
+            (ui.spacing_mut().interact_size.y, ui.spacing_mut().button_padding.y) = (h, 0.0);
         }
         ui.visuals_mut().widgets.inactive.weak_bg_fill = r.field;
         ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, r.border_subtle);
@@ -217,7 +269,7 @@ impl TimelineView {
                     .range(void_core::edit::MIN_GAIN_DB..=void_core::edit::MAX_GAIN_DB)
                     .speed(0.25)
                     .fixed_decimals(1)
-                    .suffix(" dB"),
+                    .suffix(if two || pixel { " dB" } else { "" }),
             )
             .on_hover_text("Track volume (drag; −60 dB = silent)");
         ui.visuals_mut().widgets.inactive = idle;

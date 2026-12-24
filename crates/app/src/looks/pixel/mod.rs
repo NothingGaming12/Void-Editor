@@ -81,6 +81,14 @@ pub fn scale_for(scale: f32) -> u32 {
     ((scale * 2.0 - 0.5 - 1e-3).ceil() as u32).clamp(2, 12)
 }
 
+thread_local!(static ZOOMED: Cell<f32> = const { Cell::new(CELL / 2.0) });
+
+/// `h` points of the default look as points of this one, the same height on
+/// screen, rounded down to whole art pixels.
+pub fn like_default(h: f32) -> f32 {
+    (h * ZOOMED.get() / CELL + 1e-3).floor().max(1.0) * CELL
+}
+
 /// The least room the layout needs, in art pixels: the whole tool bar on one
 /// line, and panels tall enough to use.
 const MIN_CELLS: Vec2 = Vec2::new(640.0, 360.0);
@@ -426,7 +434,8 @@ pub fn clip_edge(painter: &egui::Painter, rect: Rect, colour: Color32, selected:
     let ring = |r: Rect, width: f32, colour| {
         painter.rect_stroke(r, CLIP_R, egui::Stroke::new(width, colour), egui::StrokeKind::Inside);
     };
-    if rect.width() > 6.0 * c {
+    // A low block is all label: no room for rims.
+    if rect.width() > 6.0 * c && rect.height() > 12.5 * c {
         let i = rect.shrink(c);
         let shade = |r: Rect, colour| painter.rect_filled(r, 0.0, colour);
         shade(Rect::from_min_max(Pos2::new(i.left(), i.bottom() - 2.0 * c), i.max), Color32::from_black_alpha(80));
@@ -663,6 +672,7 @@ impl State {
         let scale = scale_in(native * self.plain_zoom, window);
         font::set_scale(scale);
         icons::set_plain_ppp(native * self.plain_zoom);
+        ZOOMED.set(native * self.plain_zoom * CELL / scale as f32);
         let zoom = scale as f32 / CELL / native;
         if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
             ctx.set_zoom_factor(zoom);
@@ -692,6 +702,18 @@ impl State {
             }
         });
     }
+}
+
+/// Tests: the scale of a large window on a display at `native`.
+#[cfg(test)]
+pub fn test_scale(state: &mut State, ctx: &egui::Context, native: f32) {
+    state.plain_zoom = 1.0;
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(3733.0, 2411.0))),
+        ..Default::default()
+    };
+    input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(native);
+    ctx.run_ui(input, |_| state.keep_scale(ctx)).textures_delta.clear();
 }
 
 #[cfg(test)]

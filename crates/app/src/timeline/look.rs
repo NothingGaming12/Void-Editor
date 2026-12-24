@@ -80,6 +80,9 @@ pub(super) fn paint(theme: &Theme, kind: ClipKind, hover: f32, selected: f32, di
 /// it, `band_h` tall in all, as one mesh (one shape).
 pub(super) fn header(painter: &egui::Painter, rect: Rect, band_h: f32, look: &Paint) {
     let ppp = painter.pixels_per_point();
+    if crate::looks::is_pixel() && band_h <= 0.0 {
+        return;
+    }
     if crate::looks::is_own() {
         // One band with the clip's round top corners; `finish` lights its edge.
         let bottom = crate::pixels::round((rect.top() + band_h).min(rect.bottom()), ppp);
@@ -239,8 +242,8 @@ impl RowMotion {
     /// live or just ended, Reduce animations, a bench run).
     pub(super) fn update(&mut self, project: &Project, now: f64, jump: bool) {
         self.now = now;
-        let shake = if project.shakes.is_empty() { 0.0 } else { SHAKE_LANE_H };
-        let blur = BLUR_LANE_H * project.blur_lanes().max(1) as f32;
+        let shake = if project.shakes.is_empty() { 0.0 } else { shake_lane_h() };
+        let blur = blur_lane_h() * project.blur_lanes().max(1) as f32;
         let same_tracks = self.known.len() == project.tracks.len()
             && self.known.iter().zip(project.tracks.iter()).all(|(a, t)| *a == t.id);
         let changed = !same_tracks || shake != self.shake.to || blur != self.blur.to;

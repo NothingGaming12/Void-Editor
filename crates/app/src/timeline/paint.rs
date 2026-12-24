@@ -65,7 +65,7 @@ impl TimelineView {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 if project.blurs.is_empty() {
                     lane_painter.text(
-                        Pos2::new(lane.left() + crate::style::S8, lane.top() + ZOOM_LANE_H / 2.0),
+                        Pos2::new(lane.left() + crate::style::S8, lane.top() + zoom_lane_h() / 2.0),
                         Align2::LEFT_CENTER,
                         "Blur lane · B adds a blur block",
                         FontId::proportional(crate::style::TEXT_SMALL),
@@ -90,7 +90,7 @@ impl TimelineView {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 if project.zooms.is_empty() {
                     lane_painter.text(
-                        Pos2::new(lane.left() + crate::style::S8, lane.top() + ZOOM_LANE_H / 2.0),
+                        Pos2::new(lane.left() + crate::style::S8, lane.top() + zoom_lane_h() / 2.0),
                         Align2::LEFT_CENTER,
                         "Zoom lane · Z adds a zoom block",
                         FontId::proportional(crate::style::TEXT_SMALL),

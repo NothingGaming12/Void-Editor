@@ -9,6 +9,8 @@ use super::*;
 impl TimelineView {
     /// A box's rectangle on lane `lane` from `x0` to `x1`, edges on whole pixels.
     fn box_rect(painter: &egui::Painter, lane: Rect, x0: f32, x1: f32) -> Rect {
+        // The pixel look needs the whole lane for seven pixel letters in their outline.
+        let lane = if crate::looks::is_pixel() { lane.expand2(Vec2::new(0.0, 1.0)) } else { lane };
         look::crisp_x(
             Rect::from_min_max(Pos2::new(x0, lane.top() + 1.0), Pos2::new(x1.max(x0 + 1.0), lane.bottom() - 1.0)),
             painter.pixels_per_point(),
@@ -33,6 +35,8 @@ impl TimelineView {
         }
         let font = FontId::proportional(crate::style::TEXT_MICRO);
         let galley = look::label_galley(painter, text, font, look.line, room);
+        // Pixel letters are centred: a line cut off by the outline shows at once.
+        let y = if crate::looks::is_pixel() { rect.center().y - galley.size().y / 2.0 } else { y };
         let y = crate::pixels::round(y, painter.pixels_per_point());
         painter.with_clip_rect(rect.intersect(painter.clip_rect())).galley(Pos2::new(x, y), galley, look.line);
     }
@@ -162,13 +166,16 @@ impl TimelineView {
         };
         // The zoom curve: how far in the picture is across the block.
         let steps = ((rect.width() / 3.0).ceil() as usize).clamp(2, 400);
+        // Clear of the block's outline, and above the label at its top.
+        let cell = crate::looks::pixel::CELL;
+        let (foot, head) = if crate::looks::is_pixel() { (1.5 * cell, 3.0 * cell) } else { (3.0, 9.0) };
         let curve: Vec<Pos2> = (0..=steps)
             .map(|i| {
                 let t = z.start + Time((z.duration.0 as f64 * i as f64 / steps as f64) as i64);
                 let e = z.progress(t.min(z.end() - Time(1)));
                 Pos2::new(
                     rect.left() + rect.width() * i as f32 / steps as f32,
-                    rect.bottom() - 3.0 - e * (rect.height() - 9.0),
+                    rect.bottom() - foot - e * (rect.height() - head),
                 )
             })
             .collect();
@@ -184,8 +191,7 @@ impl TimelineView {
         let ramp_in = (z.ease_in.as_seconds() as f32 * self.px_per_sec).min(rect.width() / 2.0);
         let after = Rect::from_min_max(Pos2::new(rect.left() + ramp_in, rect.top()), rect.max);
         let y = rect.top() + 6.0 + (rect.height() - 6.0 - crate::style::TEXT_MICRO * 1.3) / 2.0;
-        // Its capitals sit a pixel lower in their line.
-        let y = if crate::looks::is_pixel() { y - crate::looks::pixel::CELL } else { y };
+        let after = if crate::looks::is_pixel() { after.with_min_y(after.top() + cell) } else { after };
         Self::box_label(painter, lanes, after, y, label, &look, 22.0);
         look::finish(painter, rect, look::radius(), &look);
         self.block_edge(painter, rect, z.id, theme);
@@ -220,7 +226,8 @@ impl TimelineView {
             .collect();
         let painter = &inside_block(painter, rect);
         painter.add(egui::Shape::line(wave, Stroke::new(1.0, crate::theme::with_alpha(look.ink, 0.85))));
-        if rect.width() > 44.0 {
+        // Seven pixel letters don't fit a shake lane.
+        if rect.width() > 44.0 && !crate::looks::is_pixel() {
             let y = rect.center().y + 1.0 - crate::style::TEXT_MICRO * 0.65;
             Self::box_label(painter, lanes, rect, y, format!("Shake {:.0}%", z.amount * 100.0), &look, 30.0);
         }

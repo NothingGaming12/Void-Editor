@@ -36,6 +36,11 @@ pub(super) fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         Action::ZoomIn => app.view.timeline.zoom_keyboard(1.5, at),
         Action::ZoomOut => app.view.timeline.zoom_keyboard(1.0 / 1.5, at),
         Action::ZoomFit => app.view.timeline.fit_smooth(app.player.duration()),
+        Action::TracksTaller | Action::TracksShorter => {
+            let height = app.view.timeline.next_track_height(action == Action::TracksTaller);
+            app.set_track_height(height, true);
+        }
+        Action::TracksNormal => app.set_track_height(1.0, true),
         Action::CheatSheet => app.windows.show_cheat_sheet = !app.windows.show_cheat_sheet,
         Action::Preferences => {
             app.windows.prefs.toggle();
@@ -58,6 +63,17 @@ impl EditorApp {
         self.jobs.use_proxies = !self.jobs.use_proxies;
         self.jobs.proxy_changes = None; // push on the next frame
         self.status = Some(format!("Proxies {}", if self.jobs.use_proxies { "on" } else { "off (originals)" }));
+    }
+
+    /// Make the timeline's tracks `height` times as high as the default;
+    /// `save` = remember it (not at every step of a drag).
+    pub fn set_track_height(&mut self, height: f32, save: bool) {
+        self.view.timeline.set_track_height(height);
+        self.settings.track_height = self.view.timeline.track_height();
+        if save {
+            self.settings.save();
+            self.status = Some(format!("Track height {:.0} %", self.settings.track_height * 100.0));
+        }
     }
 
     pub fn toggle_audio_scrub(&mut self) {

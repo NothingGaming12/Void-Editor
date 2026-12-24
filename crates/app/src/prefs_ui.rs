@@ -456,6 +456,13 @@ pub const ITEMS: &[Item] = &[
         "accent color colour theme palette mauve custom picker playhead selection focus reset",
     )),
     row(S::Appearance, "ui_scale", "Interface scale", "Size of the whole interface", "ui scale zoom size dpi hidpi"),
+    row(
+        S::Appearance,
+        "track_height",
+        "Track height",
+        "Height of the timeline's tracks. The slider left of the ruler and Alt + wheel over the timeline change it too",
+        "track height timeline compact tall short rows size",
+    ),
     row(S::Appearance, "font_scale", "Text size", "Size of body text, buttons and numbers", "font text size"),
     row(S::Appearance, "compact", "Compact mode", "Tighter spacing in panels and lists", "compact dense spacing"),
     row(
@@ -613,6 +620,7 @@ plain_fields!(
     theme,
     accent,
     ui_scale,
+    track_height,
     font_scale,
     compact,
     title_bar,
@@ -1269,6 +1277,7 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     {
         app.reload_theme(ctx);
     }
+    app.view.timeline.set_track_height(s.track_height);
     if s.ui_scale != before.ui_scale {
         let zoom = s.ui_scale.clamp(0.5, 3.0);
         // The pixel look rounds it to whole pixels itself.
@@ -1713,6 +1722,14 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             if let Some(n) = combo(ui, "prefs-scale", &v, &options, 120.0) {
                 v = n;
                 change(app, &ctx, |s| s.ui_scale = v);
+            }
+        }
+        "track_height" => {
+            let mut percent = (s.track_height * 100.0).round();
+            let (lo, hi) = (*crate::timeline::TRACK_HEIGHTS.start(), *crate::timeline::TRACK_HEIGHTS.end());
+            let range = lo * 100.0..=hi * 100.0;
+            if crate::widgets::slider(ui, &theme.roles, &mut percent, range, " %", true).changed() {
+                change(app, &ctx, |s| s.track_height = percent.round() / 100.0);
             }
         }
         "font_scale" => {
@@ -2611,6 +2628,7 @@ mod tests {
         s.theme = "nord".into();
         s.accent = "blue".into();
         s.ui_scale = 1.5;
+        s.track_height = 0.5;
         s.font_scale = 1.2;
         s.compact = true;
         s.title_bar = "system".into();

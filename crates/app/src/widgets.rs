@@ -490,6 +490,29 @@ pub fn status_dot(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Respo
     .inner
 }
 
+/// The rail and knob of [`slider`] alone, `spacing.slider_width` wide.
+pub fn slider_rail<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    r: &crate::theme::Roles,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    logarithmic: bool,
+) -> Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = if crate::looks::is_own() { 18.0 } else { 14.0 };
+        let v = ui.visuals_mut();
+        // The rail and the resting knob share `inactive.bg_fill` in egui.
+        v.widgets.inactive.bg_fill = r.border;
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, r.text_secondary);
+        v.widgets.hovered.bg_fill = r.widget_active;
+        v.widgets.active.bg_fill = r.widget_active;
+        v.widgets.active.fg_stroke = Stroke::new(1.0, r.accent);
+        v.selection.bg_fill = crate::theme::mix(r.panel, r.accent, 0.55);
+        ui.add(egui::Slider::new(value, range).show_value(false).logarithmic(logarithmic))
+    })
+    .inner
+}
+
 /// A slider: a slim rail with a small knob, then the value in a number
 /// field like every other field. egui sizes a slider's knob from the row
 /// height (a 21 px ring in a dialog row) and draws its value box as a
@@ -513,21 +536,7 @@ pub fn slider<N: egui::emath::Numeric>(
         }
         field_min(ui, drag, 80.0)
     };
-    let rail = |ui: &mut Ui, value: &mut N| {
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = if crate::looks::is_own() { 18.0 } else { 14.0 };
-            let v = ui.visuals_mut();
-            // The rail and the resting knob share `inactive.bg_fill` in egui.
-            v.widgets.inactive.bg_fill = r.border;
-            v.widgets.inactive.fg_stroke = Stroke::new(1.0, r.text_secondary);
-            v.widgets.hovered.bg_fill = r.widget_active;
-            v.widgets.active.bg_fill = r.widget_active;
-            v.widgets.active.fg_stroke = Stroke::new(1.0, r.accent);
-            v.selection.bg_fill = crate::theme::mix(r.panel, r.accent, 0.55);
-            ui.add(egui::Slider::new(value, range.clone()).show_value(false).logarithmic(logarithmic))
-        })
-        .inner
-    };
+    let rail = |ui: &mut Ui, value: &mut N| slider_rail(ui, r, value, range.clone(), logarithmic);
     ui.horizontal(|ui| {
         if rtl {
             let f = number(ui, value);
@@ -920,6 +929,59 @@ pub fn collapsing_icon(ui: &mut Ui, openness: f32, response: &Response) {
     icons::paint_sized(ui.painter(), response.rect.center(), crate::design::tokens::icon::SM, icon, color);
 }
 
+/// The entries of a menu, never taller than the window: a menu that fits is
+/// left exactly as it is, a longer one scrolls. `room` is the height there is
+/// for it, its frame included.
+fn menu_items<R>(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if crate::looks::is_pixel() {
+        // Its rows are tall as they are; the key under the pointer needs clear sides.
+        let cell = crate::looks::pixel::CELL;
+        ui.spacing_mut().item_spacing.y = cell;
+        ui.spacing_mut().button_padding.x = 4.0 * cell;
+    }
+    let limit = room - ui.spacing().menu_margin.sum().y;
+    // Clear of the window's edge, but a few entries even in the smallest window.
+    let limit = (limit - style::S8).max(4.0 * ui.spacing().interact_size.y);
+    let id = ui.scope_id().with("void-menu-items");
+    let last: Option<Vec2> = ui.data(|d| d.get_temp(id));
+    let Some(size) = last.filter(|s| s.y > limit) else {
+        let r = add(ui);
+        let size = ui.min_rect().size();
+        ui.data_mut(|d| d.insert_temp(id, size));
+        if size.y > limit {
+            // Laid out in full once, to measure it.
+            ui.ctx().request_repaint();
+        }
+        return r;
+    };
+    let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin;
+    ui.set_width(size.x + bar);
+    let out = egui::ScrollArea::vertical()
+        .id_salt("void-menu-scroll")
+        .max_height(limit)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            ui.set_width(size.x);
+            add(ui)
+        });
+    ui.data_mut(|d| d.insert_temp(id, Vec2::new(size.x, out.content_size.y)));
+    out.inner
+}
+
+/// A menu of the menu bar (use instead of `ui.menu_button`).
+pub fn menu_button<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) {
+    // Under its title: with less room egui would open it beside, over the bar.
+    let bottom = ui.max_rect().center().y + ui.spacing().interact_size.y / 2.0;
+    let room = ui.ctx().content_rect().bottom() - bottom.max(ui.max_rect().bottom());
+    ui.menu_button(title, |ui| menu_items(ui, room, add));
+}
+
+/// The context menu of `resp` (use instead of `Response::context_menu`).
+pub fn context_menu(resp: &Response, add: impl FnOnce(&mut Ui)) {
+    let room = resp.ctx.content_rect().height();
+    resp.context_menu(|ui| menu_items(ui, room, add));
+}
+
 /// A submenu entry with the icon set's caret at the right (use instead of a nested `ui.menu_button`).
 pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) {
     use egui::containers::menu::SubMenuButton;
@@ -942,7 +1004,8 @@ pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) {
             },
         }
     });
-    SubMenuButton::from_button(egui::Button::new(label).right_text(caret)).ui(ui, add);
+    let room = ui.ctx().content_rect().height();
+    SubMenuButton::from_button(egui::Button::new(label).right_text(caret)).ui(ui, |ui| menu_items(ui, room, add));
 }
 
 /// A checkbox with the icon set's tick (use instead of `ui.checkbox`):
@@ -1256,6 +1319,38 @@ mod tests {
         style::install_fonts(&ctx);
         style::apply(&ctx, &theme);
         (ctx, theme)
+    }
+
+    /// A menu longer than its room scrolls inside it, still reaches its last
+    /// entry, and one that fits is laid out as without the helper.
+    #[test]
+    fn long_menus_scroll_in_the_room_they_have() {
+        let run = |entries: usize, room: f32| {
+            let ctx = egui::Context::default();
+            let (mut height, mut plain, mut last) = (0.0, 0.0, false);
+            for frame in 0..6 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut list = |ui: &mut Ui| {
+                        for i in 0..entries {
+                            let r = ui.label(format!("entry {i}"));
+                            if i + 1 == entries && frame >= 3 {
+                                r.scroll_to_me(None);
+                                last = ui.is_rect_visible(r.rect);
+                            }
+                        }
+                    };
+                    height = ui.vertical(|ui| menu_items(ui, room, &mut list)).response.rect.height();
+                    plain = ui.vertical(&mut list).response.rect.height();
+                });
+                out.textures_delta.clear();
+            }
+            (height, plain, last)
+        };
+        let (height, plain, _) = run(5, 400.0);
+        assert_eq!(height, plain);
+        let (height, plain, last) = run(60, 400.0);
+        assert!(plain > 800.0 && height <= 400.0, "{height} of {plain}");
+        assert!(last, "the last entry can be scrolled to");
     }
 
     #[test]

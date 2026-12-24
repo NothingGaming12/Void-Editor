@@ -223,7 +223,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 if resp.clicked() {
                     chosen = Some(preset.clone());
                 }
-                resp.context_menu(|ui| {
+                crate::widgets::context_menu(&resp, |ui| {
                     if crate::widgets::button(ui, "Delete style").clicked() {
                         delete = Some(preset.name.clone());
                         ui.close();
