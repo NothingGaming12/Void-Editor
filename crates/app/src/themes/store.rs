@@ -94,6 +94,12 @@ impl Store {
         self.customs.iter().find(|c| c.data.name.to_lowercase() == name.to_lowercase())
     }
 
+    /// The custom theme that looks exactly like `data`, whatever its texts say.
+    pub fn same_colours(&self, data: &ThemeData) -> Option<&str> {
+        let same = |c: &&Custom| (c.data.base, &c.data.colors, &c.data.style) == (data.base, &data.colors, &data.style);
+        self.customs.iter().find(same).map(|c| c.stem.as_str())
+    }
+
     /// `name`, or `name 2`, `name 3`, ... if a theme or a theme file already
     /// uses it (within the length limit).
     pub fn free_name(&self, name: &str) -> String {

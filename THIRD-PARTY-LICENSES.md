@@ -38,6 +38,7 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | Font | License | Where |
 |---|---|---|
 | [Inter](https://github.com/rsms/inter) Regular, SemiBold | SIL OFL 1.1 | Bundled: [`crates/app/assets/fonts/`](crates/app/assets/fonts/Inter-LICENSE.txt) |
+| Inter Regular, SemiBold (the community site) | SIL OFL 1.1 | [`community/public/fonts/`](community/public/fonts/Inter-LICENSE.txt) |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) Regular | SIL OFL 1.1 | Bundled: [`crates/app/assets/fonts/`](crates/app/assets/fonts/JetBrainsMono-LICENSE.txt) |
 | Ubuntu Light | Ubuntu Font Licence 1.0 | Compiled in by `epaint_default_fonts` (egui) |
 | Hack | MIT and Bitstream Vera license | Compiled in by `epaint_default_fonts` |

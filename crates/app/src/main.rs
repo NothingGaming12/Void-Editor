@@ -53,6 +53,7 @@ mod markers_ui;
 mod new_project;
 mod notices;
 mod onboarding;
+mod online;
 mod opener;
 mod panels;
 mod pixels;

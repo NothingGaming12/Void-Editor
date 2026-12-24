@@ -67,7 +67,10 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     crate::widgets::panel_header(ui, &theme, |ui| {
         use crate::sounds_ui::MediaTab;
         let mut tab = app.panels.sounds.tab;
-        crate::widgets::segmented(ui, &theme, &mut tab, &[(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds")]);
+        let tabs = [(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds"), (MediaTab::Online, "Online")];
+        if crate::widgets::segmented(ui, &theme, &mut tab, &tabs) {
+            app.panels.sounds.stop_preview(&app.player);
+        }
         app.panels.sounds.tab = tab;
         // Switching tabs cross-fades the list in (below the header).
         let fade = crate::design::motion::fade_on_change(ui.ctx(), egui::Id::unique("media-tab"), tab as u64);
@@ -75,7 +78,13 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
         if tab == MediaTab::Media {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let import = || tip(&app.keymap, "Import media", Action::Import);
-                if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked() {
+                // Three tabs and the word don't fit a narrow panel.
+                let clicked = if ui.available_width() < 80.0 {
+                    crate::widgets::icon_button(ui, &theme, Icon::Import, import).clicked()
+                } else {
+                    crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked()
+                };
+                if clicked {
                     app.open_import_dialog();
                 }
             });
@@ -85,9 +94,10 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     if fade < 1.0 {
         ui.multiply_opacity(fade);
     }
-    if app.panels.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
-        crate::sounds_ui::show(app, ui);
-        return;
+    match app.panels.sounds.tab {
+        crate::sounds_ui::MediaTab::Media => {}
+        crate::sounds_ui::MediaTab::Sounds => return crate::sounds_ui::show(app, ui),
+        crate::sounds_ui::MediaTab::Online => return crate::online::show(app, ui),
     }
     if app.project.sources.is_empty() {
         ui.add_space(crate::style::S12);

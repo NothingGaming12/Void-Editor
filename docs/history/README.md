@@ -20,6 +20,7 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 | [effects.md](effects.md) | zoom lane, camera follow, blur and black box, chroma key, vignette/glow/shake, colour grading and LUTs, blurred background fill, shapes, the shared block code (`Block` trait, R6) |
 | [creative-batch.md](creative-batch.md) | 1.1: the clip effect stack (`void_core::fx`, `FxRenderer`), the later vignette / glow / colour options, the `EXTRAS` pipelines, transitions that combine whole pictures (`PairRenderer`), open enums, text emphasis, glitch and word reveal, format v21 |
 | [batch-1.2.md](batch-1.2.md) | 1.2: the updater (`app::update::{install, source, restart}`, the installer's `/UPDATE=1`), My sounds, playhead at the exact end, captions outside zoom, keyframe seeks, version history, caption words, templates, music ducking |
+| [community.md](community.md) | the community site (`community/`) and the editor's Online tab: design, limits, security decisions, what is untested |
 | [transitions.md](transitions.md) | cut transitions, the A/B resolver, edge fades |
 | [small-tools.md](small-tools.md) | markers, freeze frame, frame to PNG, undo history window |
 | [hardware-backends.md](hardware-backends.md) | VAAPI / NVIDIA / D3D11VA / AMF / software layer, detection, fallbacks, AV1 on VAAPI |
