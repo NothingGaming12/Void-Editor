@@ -164,6 +164,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | [egui-wgpu](https://github.com/emilk/egui/tree/main/crates/egui-wgpu) | 0.37.0 | MIT OR Apache-2.0 |
 | [egui-winit](https://github.com/emilk/egui/tree/main/crates/egui-winit) | 0.37.0 | MIT OR Apache-2.0 |
 | [egui_glow](https://github.com/emilk/egui/tree/main/crates/egui_glow) | 0.37.0 | MIT OR Apache-2.0 |
+| [egui_system_font_provider](https://github.com/emilk/egui/tree/main/crates/egui_system_font_provider) | 0.37.0 | MIT OR Apache-2.0 |
 | [either](https://github.com/rayon-rs/either) | 1.19.0 | MIT OR Apache-2.0 |
 | [emath](https://github.com/emilk/egui/tree/main/crates/emath) | 0.37.0 | MIT OR Apache-2.0 |
 | [env_filter](https://github.com/rust-cli/env_logger) | 2.0.0 | MIT OR Apache-2.0 |
@@ -191,6 +192,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | [font-types](https://github.com/googlefonts/fontations) | 0.11.3, 0.12.7 | MIT OR Apache-2.0 |
 | [fontconfig-parser](https://github.com/Riey/fontconfig-parser) | 0.5.8 | MIT |
 | [fontdb](https://github.com/RazrFalcon/fontdb) | 0.23.0 | MIT |
+| [fontique](https://github.com/linebender/parley) | 0.11.1 | Apache-2.0 OR MIT |
 | [foreign-types](https://github.com/sfackler/foreign-types) | 0.5.0 | MIT OR Apache-2.0 |
 | [foreign-types-macros](https://github.com/sfackler/foreign-types) | 0.2.4 | MIT OR Apache-2.0 |
 | [foreign-types-shared](https://github.com/sfackler/foreign-types) | 0.3.1 | MIT OR Apache-2.0 |
@@ -274,6 +276,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | [objc2-core-graphics](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | [objc2-core-image](https://github.com/madsmtm/objc2) | 0.2.2 | MIT |
 | [objc2-core-location](https://github.com/madsmtm/objc2) | 0.2.2 | MIT |
+| [objc2-core-text](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | [objc2-encode](https://github.com/madsmtm/objc2) | 4.1.0 | MIT |
 | [objc2-foundation](https://github.com/madsmtm/objc2) | 0.2.2, 0.3.2 | MIT |
 | [objc2-io-surface](https://github.com/madsmtm/objc2) | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
@@ -292,6 +295,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | [os_pipe](https://github.com/oconnor663/os_pipe.rs) | 1.2.3 | MIT |
 | [parking_lot](https://github.com/Amanieu/parking_lot) | 0.12.5 | MIT OR Apache-2.0 |
 | [parking_lot_core](https://github.com/Amanieu/parking_lot) | 0.9.12 | MIT OR Apache-2.0 |
+| [parlance](https://github.com/linebender/parley) | 0.1.2 | Apache-2.0 OR MIT |
 | [peniko](https://github.com/linebender/peniko) | 0.6.1 | Apache-2.0 OR MIT |
 | [percent-encoding](https://github.com/servo/rust-url/) | 2.3.2 | MIT OR Apache-2.0 |
 | [petgraph](https://github.com/petgraph/petgraph) | 0.8.3 | MIT OR Apache-2.0 |
@@ -302,6 +306,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | [pkg-config](https://github.com/rust-lang/pkg-config-rs) | 0.3.34 | MIT OR Apache-2.0 |
 | [plain](https://github.com/randomites/plain) | 0.2.3 | MIT OR Apache-2.0 |
 | [png](https://github.com/image-rs/image-png) | 0.18.1 | MIT OR Apache-2.0 |
+| [poll-promise](https://github.com/EmbarkStudios/poll-promise) | 0.3.0 | MIT OR Apache-2.0 |
 | [polling](https://github.com/smol-rs/polling) | 3.11.0 | Apache-2.0 OR MIT |
 | [pollster](https://github.com/zesterer/pollster) | 0.4.0, 1.0.1 | Apache-2.0 OR MIT |
 | [polycool](https://github.com/linebender/kurbo) | 0.4.0 | MIT OR Apache-2.0 |
@@ -454,6 +459,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | [windows_x86_64_msvc](https://github.com/microsoft/windows-rs) | 0.52.6 | MIT OR Apache-2.0 |
 | [winit](https://github.com/rust-windowing/winit) | 0.30.13 | Apache-2.0 |
 | [winnow](https://github.com/winnow-rs/winnow) | 1.0.4 | MIT |
+| [winresource](https://github.com/BenjaminRi/winresource) | 0.1.34 | MIT |
 | [wit-bindgen](https://github.com/bytecodealliance/wit-bindgen) | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [wl-clipboard-rs](https://github.com/YaLTeR/wl-clipboard-rs) | 0.9.4 | MIT OR Apache-2.0 |
 | [x11-dl](https://github.com/AltF02/x11-rs.git) | 2.21.0 | MIT |
@@ -464,6 +470,7 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 | [xkeysym](https://github.com/notgull/xkeysym) | 0.2.1 | MIT OR Apache-2.0 OR Zlib |
 | [xml-rs](https://github.com/kornelski/xml-rs) | 0.8.29 | MIT |
 | [yazi](https://github.com/dfrg/yazi) | 0.2.1 | Apache-2.0 OR MIT |
+| [yeslogic-fontconfig-sys](https://github.com/yeslogic/fontconfig-rs) | 6.0.2 | MIT |
 | [zeno](https://github.com/dfrg/zeno) | 0.3.3 | Apache-2.0 OR MIT |
 | [zerocopy](https://github.com/google/zerocopy) | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zerocopy-derive](https://github.com/google/zerocopy) | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT |
