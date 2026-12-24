@@ -122,7 +122,19 @@ fn blob(p: vec2f, at: vec2f, r: f32) -> f32 {
     return exp(-dot(d, d));
 }
 
-// The field without a picture: deep water at dusk, a warm light low on one side.
+// The field without a picture: smoke, with a breath of several colours in it
+// and none of them leading.
+fn smoke(uv: vec2f) -> vec3f {
+    var c = mix(vec3f(0.255, 0.240, 0.262), vec3f(0.215, 0.218, 0.232), smoothstep(0.0, 1.0, uv.y * 0.7 + uv.x * 0.3));
+    c = mix(c, vec3f(0.430, 0.285, 0.450), 0.85 * blob(uv, vec2f(0.06, 0.04), 0.40));
+    c = mix(c, vec3f(0.220, 0.390, 0.350), 0.80 * blob(uv, vec2f(0.56, 0.00), 0.34));
+    c = mix(c, vec3f(0.530, 0.380, 0.270), 0.80 * blob(uv, vec2f(1.02, 0.58), 0.38));
+    c = mix(c, vec3f(0.265, 0.315, 0.440), 0.80 * blob(uv, vec2f(0.70, 1.02), 0.36));
+    c = mix(c, vec3f(0.470, 0.285, 0.310), 0.80 * blob(uv, vec2f(0.14, 1.00), 0.40));
+    return c;
+}
+
+// The hues colourless footage borrows: deep water at dusk, a warm light low on one side.
 fn dusk(uv: vec2f) -> vec3f {
     var c = mix(vec3f(0.10, 0.15, 0.36), vec3f(0.05, 0.26, 0.36), smoothstep(0.0, 1.0, uv.y * 0.7 + uv.x * 0.3));
     c = mix(c, vec3f(0.40, 0.27, 0.66), 0.80 * blob(uv, vec2f(0.12, 0.02), 0.42));
@@ -164,11 +176,11 @@ fn fs_field(in: Full) -> @location(0) vec4f {
     let level = luma(raw);
     let chroma = max(raw.r, max(raw.g, raw.b)) - min(raw.r, min(raw.g, raw.b));
     let own = dusk(at);
-    // Colourless footage borrows the hue of the built-in field: silver over
+    // Colourless footage borrows the hues of dusk: silver over
     // white, deep blue over black.
     let quiet = vibrance(own, mix(0.85, 0.30, smoothstep(0.25, 0.95, level))) * mix(0.45, 1.65, smoothstep(0.0, 0.9, level));
     let footage = mix(quiet, vibrance(raw, 1.35), smoothstep(0.03, 0.20, chroma));
-    var c = mix(own, footage, seen);
+    var c = mix(smoke(at), footage, seen);
 
     // An even level: rich enough to colour glass, never a glare next to the picture.
     let l = max(luma(c), 0.001);

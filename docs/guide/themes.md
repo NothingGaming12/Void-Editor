@@ -6,7 +6,9 @@ Everything here is on **Preferences > Appearance** (Ctrl+,).
 
 ## Look (experimental)
 
-**Look** changes the design of the whole interface, not only its colours. *Default* is the normal editor. *Liquid Glass (experimental)* floats the panels as glass over soft colours taken from your video. It applies at once. The picture in the preview and your exports are the same in every look. While Liquid Glass is on, the theme and accent settings below are off, because the look brings its own colours. If your graphics card can't draw it, the editor stays in the Default look and Preferences says why.
+**Look** changes the design of the whole interface, not only its colours. *Default* is the normal editor. *Liquid Glass (experimental)* floats the panels as glass over soft colours taken from your video. It applies at once. The picture in the preview and your exports are the same in every look. While Liquid Glass is on, the theme and accent settings below are off, because the look brings its own colours. If your graphics card can't draw it, the editor stays in the Default look and Preferences says why. Without a video on screen the glass is smoky and neutral.
+
+Liquid Glass is not affiliated with or endorsed by Apple.
 
 ## Choose a theme
 

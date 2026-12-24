@@ -329,8 +329,33 @@ pub fn bead(painter: &egui::Painter, rect: Rect, lit: f32) {
     painter.add(surface(g, rect, rect, painter.pixels_per_point(), 1.0, Behind::Field));
 }
 
+/// Without a picture there is no colour to take up, so the glass itself goes
+/// from cool to smoky: `idle` 1 = no picture, 0 = the look's own tints. The
+/// lightness stays, so text on it reads the same.
+fn smoky(mut g: Glass, idle: f32) -> Glass {
+    // Warnings and errors keep their colour whatever is on screen.
+    let cool = |c: &[f32; 4]| c[2] >= c[0];
+    let grey = |c: &mut [f32; 4], share: f32| {
+        let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for (v, warm) in c.iter_mut().zip([1.05, 0.985, 1.0]) {
+            *v += (l * warm - *v) * share * idle;
+        }
+    };
+    if g.kind == Glass::LENS {
+        if cool(&g.base) {
+            grey(&mut g.base, 0.9);
+        }
+        if cool(&g.tint) {
+            grey(&mut g.tint, 0.68);
+        }
+    }
+    g
+}
+
 /// What the end-of-frame pass knows about the layer it is in.
 struct Pass<'a> {
+    /// How far the field has gone to its colours without a picture, 0 to 1.
+    idle: f32,
     ppp: f32,
     /// The layer's transform (a window popping in).
     scale: f32,
@@ -347,7 +372,7 @@ impl Pass<'_> {
             (rect.min.to_vec2() * self.scale + self.offset).to_pos2(),
             (rect.max.to_vec2() * self.scale + self.offset).to_pos2(),
         );
-        surface(g, global, rect, self.ppp, self.scale, self.behind)
+        surface(smoky(g, self.idle), global, rect, self.ppp, self.scale, self.behind)
     }
 
     /// Convert one entry of a paint list. A panel's shadow falls outside the
@@ -490,6 +515,9 @@ pub struct State {
     settled_at: Option<Instant>,
     phase: f32,
     had_picture: bool,
+    /// How much of the field is the picture's: the two easing stages of the
+    /// shader's mood, followed here for the tints.
+    seen: [f32; 2],
     window: ([u32; 2], f32),
     /// Counters for benches: frames drawn, of those with a new field, and
     /// with the interface drawn again for a menu or dialog.
@@ -559,6 +587,9 @@ impl State {
             if scene.playing && !scene.still {
                 self.phase += dt * 0.35;
             }
+            let share = if self.last_field.is_none() { 1.0 } else { k };
+            self.seen[0] += (has_picture as u8 as f32 - self.seen[0]) * share;
+            self.seen[1] += (self.seen[0] - self.seen[1]) * share;
             let mut renderer = rs.renderer.write();
             if let Some(g) = renderer.callback_resources.get_mut::<GlassRenderer>() {
                 let mut encoder = rs.device.create_command_encoder(&Default::default());
@@ -585,10 +616,11 @@ impl State {
         let pointer = ctx.input(|i| i.pointer.latest_pos());
         let layers: Vec<LayerId> =
             ctx.memory(|m| m.layer_ids().filter(|l| *l != LayerId::background()).collect::<Vec<_>>());
+        let idle = 1.0 - self.seen[1];
         let floating_from = SURFACES.with_borrow(Vec::len);
         let convert = |layer: LayerId, behind| {
             let t = ctx.layer_transform_to_global(layer).unwrap_or(egui::emath::TSTransform::IDENTITY);
-            let pass = Pass { ppp, scale: t.scaling, offset: t.translation, behind, pointer, skip };
+            let pass = Pass { idle, ppp, scale: t.scaling, offset: t.translation, behind, pointer, skip };
             ctx.graphics_mut(|g| {
                 let Some(list) = g.get_mut(layer) else { return };
                 for i in 0..list.next_idx().0 {
@@ -658,7 +690,8 @@ mod tests {
 
     fn converted(fill: Color32, size: Vec2, radius: u8, clip: Rect, skip: &[Rect]) -> Option<Glass> {
         SURFACES.with_borrow_mut(Vec::clear);
-        let pass = Pass { ppp: 2.0, scale: 1.0, offset: Vec2::ZERO, behind: Behind::Field, pointer: None, skip };
+        let pass =
+            Pass { idle: 0.0, ppp: 2.0, scale: 1.0, offset: Vec2::ZERO, behind: Behind::Field, pointer: None, skip };
         let mut shape = Shape::rect_filled(Rect::from_min_size(Pos2::new(10.0, 10.0), size), radius, fill);
         pass.convert(&mut shape, clip);
         let got = SURFACES.with_borrow(|s| s.first().copied());
@@ -691,6 +724,21 @@ mod tests {
         assert!(one(r.roles.accent, row, 3).is_none());
         assert!(one(r.roles.widget, row, 0).is_none());
         assert!(one(r.roles.widget, Vec2::new(80.0, 4.0), 2).is_none());
+    }
+
+    /// Without a picture the tints lose their blue but not their lightness; danger stays red.
+    #[test]
+    fn idle_glass_is_smoky() {
+        let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let spread = |c: [f32; 4]| c[2] - c[0];
+        let blue = Glass { tint: [0.08, 0.42, 0.59, 0.8], ..control(0.4) };
+        assert_eq!(smoky(blue, 0.0), blue);
+        let idle = smoky(blue, 1.0);
+        assert!(spread(idle.tint) < 0.4 * spread(blue.tint));
+        assert!((luma(idle.tint) - luma(blue.tint)).abs() < 0.01);
+        assert!(spread(smoky(panel(), 1.0).base).abs() < 0.2 * spread(panel().base));
+        let red = Glass { tint: [0.7, 0.19, 0.26, 0.8], ..control(0.4) };
+        assert_eq!(smoky(red, 1.0).tint, red.tint);
     }
 
     /// Nothing drawn inside the picture or the timeline's lanes is touched.

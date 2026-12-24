@@ -135,9 +135,10 @@ fn text_reads_on_a_panel_over_any_footage() {
         ("yellow", [255, 255, 0]),
         ("cyan", [0, 255, 255]),
     ];
-    for (name, colour) in footage {
-        let picture = gpu.picture(|_, _| colour);
-        gpu.ease(Some(&picture), 1.0);
+    // And over the idle field, before any video is loaded.
+    for (name, colour) in footage.map(|(n, c)| (n, Some(c))).into_iter().chain([("no video", None)]) {
+        let picture = colour.map(|c| gpu.picture(|_, _| c));
+        gpu.ease(picture.as_ref(), 1.0);
         let px = gpu.draw(&[panel()]);
         // Everywhere text can be (12 px inside the panel).
         let worst = (52..236)

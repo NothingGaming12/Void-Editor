@@ -46,6 +46,14 @@ impl LookId {
         }
     }
 
+    /// A line shown under the Look option while the look is chosen.
+    pub fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::LiquidGlass => Some("Not affiliated with or endorsed by Apple."),
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|l| l.key() == s)
     }

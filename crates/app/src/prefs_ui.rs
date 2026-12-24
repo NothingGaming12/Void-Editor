@@ -1193,6 +1193,14 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
         let color = if changed_restart { r.warning } else { r.text_hint };
         ui.add(egui::Label::new(RichText::new(hint).size(crate::style::TEXT_SMALL).color(color)).wrap());
     });
+    if let Some(notice) = crate::looks::current().notice().filter(|_| item.key == "look") {
+        ui.horizontal(|ui| {
+            ui.add_space(label_w + ui.spacing().item_spacing.x);
+            ui.add(
+                egui::Label::new(RichText::new(notice).size(crate::style::TEXT_SMALL).color(r.text_secondary)).wrap(),
+            );
+        });
+    }
     ui.add_space(crate::style::S4);
 }
 
