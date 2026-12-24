@@ -80,7 +80,7 @@ pub(super) fn paint(theme: &Theme, kind: ClipKind, hover: f32, selected: f32, di
 /// it, `band_h` tall in all, as one mesh (one shape).
 pub(super) fn header(painter: &egui::Painter, rect: Rect, band_h: f32, look: &Paint) {
     let ppp = painter.pixels_per_point();
-    if crate::looks::is_glass() {
+    if crate::looks::is_own() {
         // One band with the clip's round top corners; `finish` lights its edge.
         let bottom = crate::pixels::round((rect.top() + band_h).min(rect.bottom()), ppp);
         let r = radius().nw.min((rect.width() / 2.0) as u8);
@@ -159,19 +159,27 @@ pub(super) fn label_galley(
 }
 
 /// The edge of a clip or block, drawn last: an outline in the state's colour,
-/// or in the glass look light on its rim and a halo while selected.
+/// or the look's own light on its rim.
 pub(super) fn finish(painter: &egui::Painter, rect: Rect, radius: CornerRadius, look: &Paint) {
-    if crate::looks::is_glass() && rect.width() >= 10.0 {
-        crate::looks::glass::clip_light(painter, rect, look.hover, look.selected, look.halo);
-    } else {
-        painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+    use crate::looks::LookId;
+    match crate::looks::current() {
+        LookId::LiquidGlass if rect.width() >= 10.0 => {
+            crate::looks::glass::clip_light(painter, rect, look.hover, look.selected, look.halo);
+        }
+        LookId::GlossySky if rect.width() >= 10.0 => {
+            crate::looks::sky::clip_light(painter, rect, look.hover, look.selected, look.halo);
+        }
+        LookId::CozyPixel => crate::looks::pixel::clip_edge(painter, rect, radius, look.border, look.selected),
+        _ => {
+            painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        }
     }
 }
 
 /// The corner radius of clips and blocks.
 pub(super) fn radius() -> CornerRadius {
-    if crate::looks::is_glass() {
-        return CornerRadius::same(crate::looks::glass::CLIP_R);
+    if let Some(r) = crate::looks::clip_radius() {
+        return CornerRadius::same(r);
     }
     crate::design::tokens::radius::corners(crate::design::tokens::radius::XS)
 }

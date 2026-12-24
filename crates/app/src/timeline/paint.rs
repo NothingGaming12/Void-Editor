@@ -190,7 +190,7 @@ impl TimelineView {
             // Through the ruler too, so the snapped time reads against the ticks.
             look::vline(painter, self.x(lanes, t), ruler.top(), body.bottom(), 1.0, r.warning);
         }
-        if !crate::looks::is_glass() {
+        if !crate::looks::is_own() {
             look::vline(painter, lanes_x - 0.5, body.top(), body.bottom(), 1.0, r.border_subtle);
         }
 
@@ -278,12 +278,16 @@ impl TimelineView {
             look::vline(painter, x, ruler.top(), body.bottom(), 3.0, crate::theme::with_alpha(r.playhead, 0.22 * lit));
         }
         look::vline(painter, x, ruler.top(), body.bottom(), 1.0, color);
-        if crate::looks::is_glass() {
-            // A drop of glass on the line instead of the tab.
+        if crate::looks::is_own() && !crate::looks::is_pixel() {
+            // A drop on the line instead of the tab.
             let c = crate::pixels::stroke_center(x, 1.0, ppp);
             let w = 11.0 + 1.5 * lit;
             let drop = Rect::from_min_size(Pos2::new(c - w / 2.0, ruler.top() + 0.5), Vec2::new(w, 16.0 + lit));
-            crate::looks::glass::bead(painter, drop, lit);
+            if crate::looks::is_glass() {
+                crate::looks::glass::bead(painter, drop, lit);
+            } else {
+                crate::looks::sky::bead(painter, drop, color, lit);
+            }
             return;
         }
         // A tab with a point, sitting in the ruler, centred on the line's pixel column.

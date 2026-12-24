@@ -140,7 +140,7 @@ impl EditorApp {
         if self.launch.bench.is_none() {
             crate::preview_handles::show(self, ui, canvas);
         }
-        if shown > 0.0 && !crate::looks::is_glass() {
+        if shown > 0.0 && !crate::looks::is_own() {
             ui.painter().rect_filled(ui.max_rect(), 0.0, self.theme.roles.letterbox.gamma_multiply(shown));
         }
     }
@@ -155,7 +155,9 @@ impl EditorApp {
         let rect = Rect::from_center_size(area.center(), Vec2::new(w, h) * scale);
         match self.preview.texture.filter(|_| self.player.has_picture()) {
             Some(id) => {
-                if crate::looks::is_glass() {
+                if crate::looks::is_pixel() {
+                    crate::looks::pixel::picture_frame(&painter, rect);
+                } else if crate::looks::is_own() {
                     // The picture floats too: a soft shadow round it, nothing on it.
                     let shadow = egui::Shadow {
                         offset: [0, 6],

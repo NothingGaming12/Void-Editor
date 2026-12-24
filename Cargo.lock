@@ -3505,6 +3505,7 @@ dependencies = [
  "serde",
  "toml",
  "toml_edit",
+ "ttf-parser",
  "void-audio",
  "void-captions",
  "void-core",

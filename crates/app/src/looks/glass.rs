@@ -268,7 +268,7 @@ impl egui_wgpu::CallbackTrait for Surface {
 }
 
 /// Surfaces are placed in window pixels.
-fn whole_window(info: &egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>) {
+pub(super) fn whole_window(info: &egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>) {
     pass.set_viewport(0.0, 0.0, info.screen_size_px[0] as f32, info.screen_size_px[1] as f32, 0.0, 1.0);
 }
 
@@ -679,7 +679,7 @@ impl State {
     }
 }
 
-fn window_px(ctx: &egui::Context) -> [u32; 2] {
+pub(super) fn window_px(ctx: &egui::Context) -> [u32; 2] {
     let s = ctx.content_rect().size() * ctx.pixels_per_point();
     [s.x.round().max(1.0) as u32, s.y.round().max(1.0) as u32]
 }

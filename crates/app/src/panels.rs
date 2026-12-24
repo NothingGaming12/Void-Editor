@@ -53,7 +53,7 @@ fn media_thumb(ui: &mut egui::Ui, theme: &crate::theme::Theme, jobs: &crate::sta
             if let Some(tex) = jobs.thumbs.nearest(s.id, at) {
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
                 // Rounder in the glass look (`with_texture` draws the same picture in a rounded box).
-                let r = if crate::looks::is_glass() { 7.0 } else { 0.0 };
+                let r = crate::looks::thumb_radius();
                 if r > 0.0 {
                     let tile = egui::epaint::RectShape::filled(rect, r, crate::theme::NO_TINT);
                     ui.painter().add(tile.with_texture(tex, uv));
@@ -700,7 +700,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             crate::markers_ui::properties(app, ui);
             crate::widgets::section_with(ui, &theme, "Defaults", "", |ui| {
                 let all = "All settings…";
-                let button = if crate::looks::is_glass() { ui.button(all) } else { ui.small_button(all) };
+                let button = if crate::looks::is_own() { ui.button(all) } else { ui.small_button(all) };
                 if button
                     .on_hover_text(tip(
                         &app.keymap,
@@ -837,7 +837,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.visuals_mut().override_text_color = Some(crate::theme::mix(r.text_hint, r.text, focus));
         }
         egui::MenuBar::new().ui(ui, |ui| {
-            if crate::looks::is_glass() {
+            if crate::looks::is_own() {
                 // Room for the hover capsule round each title.
                 ui.spacing_mut().button_padding.x = 8.0;
                 ui.spacing_mut().item_spacing.x = 1.0;

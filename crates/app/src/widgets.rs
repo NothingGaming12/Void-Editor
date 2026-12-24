@@ -490,7 +490,7 @@ pub fn slider<N: egui::emath::Numeric>(
     };
     let rail = |ui: &mut Ui, value: &mut N| {
         ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = if crate::looks::is_glass() { 18.0 } else { 14.0 };
+            ui.spacing_mut().interact_size.y = if crate::looks::is_own() { 18.0 } else { 14.0 };
             let v = ui.visuals_mut();
             // The rail and the resting knob share `inactive.bg_fill` in egui.
             v.widgets.inactive.bg_fill = r.border;
@@ -594,7 +594,7 @@ fn segmented_impl<'t, T: PartialEq + Copy>(
             let i = crate::design::motion::interact(ui.ctx(), resp);
             if !on && i.hover > 0.0 {
                 // Quieter than the chosen chip, which in the glass look is a lens.
-                let share = if crate::looks::is_glass() { 0.35 } else { 1.0 };
+                let share = if crate::looks::is_own() { 0.35 } else { 1.0 };
                 p.rect_filled(*rect, inner, r.widget.gamma_multiply(i.hover * share));
             }
             let ink = match (enabled, on) {
@@ -719,7 +719,8 @@ pub fn pop_in_layers(ctx: &egui::Context) {
         if new {
             motion::start_pop(ctx, layer.id);
         }
-        let (scale, _) = motion::pop_in(ctx, layer.id);
+        // Scaling would leave the pixel look's grid.
+        let scale = if crate::looks::is_pixel() { 1.0 } else { motion::pop_in(ctx, layer.id).0 };
         let was_scaled = pops.scaled.contains(&layer);
         if scale < 1.0 {
             let whole_screen = rect.width() >= screen.width() * 0.9 && rect.height() >= screen.height() * 0.9;

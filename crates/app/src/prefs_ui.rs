@@ -1254,7 +1254,11 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
         app.reload_theme(ctx);
     }
     if s.ui_scale != before.ui_scale {
-        ctx.set_zoom_factor(s.ui_scale.clamp(0.5, 3.0));
+        let zoom = s.ui_scale.clamp(0.5, 3.0);
+        // The pixel look rounds it to whole pixels itself.
+        if !app.view.looks.pixel.set_plain_zoom(zoom) {
+            ctx.set_zoom_factor(zoom);
+        }
     }
     if s.caption_models_folder != before.caption_models_folder {
         void_captions::model::set_models_dir(s.caption_models_folder.clone());
@@ -1769,7 +1773,7 @@ fn toggle(
 fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     match item.key {
         // A look with its own colours: themes and accents wait, and say so.
-        "theme" | "accent" if crate::looks::is_glass() => {
+        "theme" | "accent" if crate::looks::is_own() => {
             let label_w = label_col(ui);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(false, |ui| {
@@ -1782,11 +1786,12 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                             ui.label(item.label);
                         },
                     );
-                    let now = if item.key == "theme" { "Liquid Glass colours" } else { "Ice" };
+                    let (theme_name, accent) = crate::looks::own_names();
+                    let now = if item.key == "theme" { theme_name } else { accent };
                     let _ = crate::widgets::button(ui, now);
                 });
                 let note = if item.key == "theme" {
-                    "Liquid Glass brings its own colours. Choose the Default look to change this."
+                    "This look brings its own colours. Choose the Default look to change this."
                 } else {
                     "Part of the look, like the theme."
                 };

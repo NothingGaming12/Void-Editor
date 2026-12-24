@@ -333,7 +333,7 @@ fn window_button(
             if close { (theme.danger_fill(), theme.danger_pressed()) } else { (r.widget_hover, r.widget_active) };
         if i.hover > 0.0 {
             let fill = crate::theme::mix(hover, pressed, i.press);
-            if crate::looks::is_glass() {
+            if crate::looks::is_own() {
                 // A capsule inside the floating bar.
                 ui.painter().rect_filled(rect.shrink2(Vec2::new(3.0, 6.0)), 3.0, fill.gamma_multiply(i.hover));
             } else {

@@ -545,10 +545,10 @@ fn with_accent(user: Option<&str>, name: &str) -> Option<String> {
 
 /// `a` → `b` by `t` (0 = a, 1 = b), in gamma space (what designers expect).
 ///
-/// Alpha is dropped (themes are opaque), except in a look whose colours are
-/// light in glass: there translucent colours stay translucent.
+/// Alpha is dropped (themes are opaque), except in a look with its own
+/// material: there translucent colours stay translucent.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    if (a.a() < 255 || b.a() < 255) && crate::looks::is_glass() {
+    if (a.a() < 255 || b.a() < 255) && crate::looks::is_own() {
         return a.lerp_to_gamma(b, t);
     }
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;

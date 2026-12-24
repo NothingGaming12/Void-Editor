@@ -655,10 +655,8 @@ impl eframe::App for EditorApp {
         // Bars and the timeline span the window; the side panels flank the preview.
         // A look may float them instead (`looks::frame`; neutral in the default look).
         use crate::looks::{self, Part};
-        let glass = looks::is_glass();
+        let own = looks::is_own();
         let sizes = looks::metrics();
-        // Each look remembers its own panel sizes, so switching leaves the other's alone.
-        let id = |plain: &'static str, floating: &'static str| if glass { floating } else { plain };
         let bar = |fill| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(crate::style::S8 as i8, 0));
         let panel_fill = self.theme.roles.panel;
         // The custom title bar holds the menus and ends in the window
@@ -673,22 +671,22 @@ impl eframe::App for EditorApp {
         let top = egui::Panel::top("menu")
             .exact_size(looks::outer_height(Part::Top, top_h))
             .frame(looks::frame(Part::Top, top_frame))
-            .show_separator_line(!glass)
+            .show_separator_line(!own)
             .show(ui, |ui| panels::menu_bar(self, ui));
         // Floating windows stay below the bar and its menus (#95).
         crate::widgets::set_top_bar_bottom(&ctx, top.response.rect.bottom());
         egui::Panel::bottom("status")
             .exact_size(looks::outer_height(Part::Status, sizes.status_bar_h))
             .frame(looks::frame(Part::Status, bar(panel_fill)))
-            .show_separator_line(!glass)
+            .show_separator_line(!own)
             .show(ui, |ui| panels::status_bar(self, ui));
         let mut timeline_panel =
-            egui::Panel::bottom(id("timeline", "timeline-glass")).resizable(true).default_size(300.0).min_size(140.0);
+            egui::Panel::bottom(looks::panel_id("timeline")).resizable(true).default_size(300.0).min_size(140.0);
         if let Some(h) = self.launch.timeline_height {
             timeline_panel = timeline_panel.exact_size(h);
         }
         let timeline_panel = timeline_panel.frame(looks::frame(Part::Timeline, egui::Frame::NONE));
-        let timeline_panel = timeline_panel.show_separator_line(!glass).show(ui, |ui| {
+        let timeline_panel = timeline_panel.show_separator_line(!own).show(ui, |ui| {
             let project = self.player.project().clone();
             self.view.timeline.transition_length = self.transition_length();
             self.view.timeline.fade_length = self.fade_length();
@@ -767,20 +765,20 @@ impl eframe::App for EditorApp {
         egui::Panel::bottom("transport")
             .exact_size(looks::outer_height(Part::Tools, sizes.tool_bar_h))
             .frame(looks::frame(Part::Tools, bar(panel_fill)))
-            .show_separator_line(!glass)
+            .show_separator_line(!own)
             .show(ui, |ui| panels::tool_bar(self, ui));
         let side = egui::Frame::NONE.fill(panel_fill).inner_margin(egui::Margin::same(crate::style::S8 as i8));
-        let media = egui::Panel::left(id("media", "media-glass"))
+        let media = egui::Panel::left(looks::panel_id("media"))
             .resizable(true)
             .default_size(240.0 + 2.0 * sizes.gap)
             .frame(looks::frame(Part::Left, side))
-            .show_separator_line(!glass)
+            .show_separator_line(!own)
             .show(ui, |ui| panels::media_list(self, ui));
-        let mut properties = egui::Panel::right(id("properties", "properties-glass"))
+        let mut properties = egui::Panel::right(looks::panel_id("properties"))
             .resizable(true)
             .default_size(250.0)
             .min_size(crate::style::PROPS_MIN_W);
-        if glass {
+        if own {
             // Room for the gap, the roomier padding and the larger text.
             properties = properties.default_size(292.0).min_size(crate::style::PROPS_MIN_W + 40.0);
         }
@@ -790,7 +788,7 @@ impl eframe::App for EditorApp {
         }
         let properties = properties
             .frame(looks::frame(Part::Right, side))
-            .show_separator_line(!glass)
+            .show_separator_line(!own)
             .show(ui, |ui| panels::properties(self, ui));
         let preview = egui::CentralPanel::default()
             .frame(looks::frame(
@@ -828,7 +826,7 @@ impl EditorApp {
     /// colours and material change together, before this frame is laid out.
     fn follow_look(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(rs) = frame.wgpu_render_state() else { return };
-        let Some((look, why)) = self.view.looks.follow(self.settings.interface_look(), rs) else { return };
+        let Some((look, why)) = self.view.looks.follow(self.settings.interface_look(), ctx, rs) else { return };
         if why.is_some() {
             self.status = why;
         }
@@ -842,10 +840,14 @@ impl EditorApp {
     /// What the look draws behind the interface (nothing in the default look).
     fn begin_look(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let changed = std::mem::take(&mut self.preview.composited);
-        if !crate::looks::is_glass() {
-            return;
-        }
+        use crate::looks::LookId;
         let Some(rs) = frame.wgpu_render_state() else { return };
+        match crate::looks::current() {
+            LookId::Default => return,
+            LookId::GlossySky => return self.view.looks.sky.begin(ctx, rs),
+            LookId::CozyPixel => return self.view.looks.pixel.begin(ctx),
+            LookId::LiquidGlass => {}
+        }
         let shown = self.preview.texture.is_some() && self.player.has_picture() && !self.shows_start_screen();
         let scene = crate::looks::glass::Scene {
             picture: self.preview.renderer.output_view().filter(|_| shown),
@@ -859,12 +861,16 @@ impl EditorApp {
 
     /// Turn the painted interface into the look's material.
     fn finish_look(&mut self, ctx: &egui::Context, frame: &eframe::Frame, preview: egui::Rect) {
-        if !crate::looks::is_glass() {
-            return;
-        }
+        use crate::looks::LookId;
         let Some(rs) = frame.wgpu_render_state() else { return };
         let preview = if self.shows_start_screen() { egui::Rect::NOTHING } else { preview };
-        self.view.looks.glass.finish(ctx, rs, &[preview, self.view.timeline.lanes_rect]);
+        let skip = [preview, self.view.timeline.lanes_rect];
+        match crate::looks::current() {
+            LookId::Default => {}
+            LookId::LiquidGlass => self.view.looks.glass.finish(ctx, rs, &skip),
+            LookId::GlossySky => self.view.looks.sky.finish(ctx, rs, &skip),
+            LookId::CozyPixel => self.view.looks.pixel.finish(ctx, self.preview.texture),
+        }
     }
 
     /// The preview's place shows the start screen (no project, no media).

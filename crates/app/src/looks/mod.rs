@@ -9,13 +9,17 @@
 //! - [`LookId::style`]: the last word on egui's style;
 //! - [`frame`]: how the main window's panels sit in it;
 //! - [`Looks`]: what is drawn behind the interface and how the frame's shapes
-//!   become the look's material (`glass` for Liquid Glass).
+//!   become the look's material (`glass`, `sky`, `pixel`; `material` tells what
+//!   a shape stands for).
 //!
 //! The look in force is a thread-local ([`current`]), read by widgets that
 //! draw themselves differently in one; it changes only between frames.
 
 pub mod glass;
+mod material;
 mod palette;
+pub mod pixel;
+pub mod sky;
 
 use crate::theme::Theme;
 use std::cell::Cell;
@@ -26,16 +30,20 @@ pub enum LookId {
     #[default]
     Default,
     LiquidGlass,
+    GlossySky,
+    CozyPixel,
 }
 
 impl LookId {
-    pub const ALL: [Self; 2] = [Self::Default, Self::LiquidGlass];
+    pub const ALL: [Self; 4] = [Self::Default, Self::LiquidGlass, Self::GlossySky, Self::CozyPixel];
 
     /// The value in settings.toml (and of `--look`).
     pub fn key(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::LiquidGlass => "liquid-glass",
+            Self::GlossySky => "glossy-sky",
+            Self::CozyPixel => "cozy-pixel",
         }
     }
 
@@ -43,13 +51,15 @@ impl LookId {
         match self {
             Self::Default => "Default",
             Self::LiquidGlass => "Liquid Glass (experimental)",
+            Self::GlossySky => "Glossy Sky (experimental)",
+            Self::CozyPixel => "Cozy Pixel (experimental)",
         }
     }
 
     /// A line shown under the Look option while the look is chosen.
     pub fn notice(self) -> Option<&'static str> {
         match self {
-            Self::Default => None,
+            Self::Default | Self::GlossySky | Self::CozyPixel => None,
             Self::LiquidGlass => Some("Not affiliated with or endorsed by Apple."),
         }
     }
@@ -63,6 +73,8 @@ impl LookId {
         match self {
             Self::Default => None,
             Self::LiquidGlass => Some(palette::liquid_glass()),
+            Self::GlossySky => Some(palette::glossy_sky()),
+            Self::CozyPixel => Some(palette::cozy_pixel()),
         }
     }
 
@@ -70,6 +82,8 @@ impl LookId {
         match self {
             Self::Default => &Metrics::DEFAULT,
             Self::LiquidGlass => &Metrics::LIQUID_GLASS,
+            Self::GlossySky => &Metrics::GLOSSY_SKY,
+            Self::CozyPixel => &Metrics::COZY_PIXEL,
         }
     }
 
@@ -78,6 +92,8 @@ impl LookId {
         match self {
             Self::Default => {}
             Self::LiquidGlass => glass::style(style, compact),
+            Self::GlossySky => sky::style(style, compact),
+            Self::CozyPixel => pixel::style(style, compact),
         }
     }
 }
@@ -123,6 +139,29 @@ impl Metrics {
         pad: 12.0,
         text: 1.04,
     };
+    const GLOSSY_SKY: Self = Self {
+        control_h: 25.0,
+        icon_button: 25.0,
+        title_bar_h: 38.0,
+        menu_bar_h: 38.0,
+        tool_bar_h: 40.0,
+        status_bar_h: 24.0,
+        gap: 8.0,
+        pad: 11.0,
+        text: 1.02,
+    };
+    /// Whole art pixels (`pixel::CELL`) wherever a control's size shows.
+    const COZY_PIXEL: Self = Self {
+        control_h: 14.0 * pixel::CELL,
+        icon_button: 16.0 * pixel::CELL,
+        title_bar_h: 26.0 * pixel::CELL,
+        menu_bar_h: 26.0 * pixel::CELL,
+        tool_bar_h: 26.0 * pixel::CELL,
+        status_bar_h: 18.0 * pixel::CELL,
+        gap: 5.0 * pixel::CELL,
+        pad: 8.0 * pixel::CELL,
+        text: 1.0,
+    };
 }
 
 thread_local!(static CURRENT: Cell<LookId> = const { Cell::new(LookId::Default) });
@@ -135,6 +174,55 @@ pub fn current() -> LookId {
 /// Whether the interface is glass right now.
 pub fn is_glass() -> bool {
     current() == LookId::LiquidGlass
+}
+
+/// Whether every shape goes onto one pixel grid (`pixel`).
+pub fn is_pixel() -> bool {
+    current() == LookId::CozyPixel
+}
+
+/// Whether the look has a material of its own: floating panels, coded
+/// translucent fills, its own backdrop. Everything but the default look.
+pub fn is_own() -> bool {
+    current() != LookId::Default
+}
+
+/// The id salt of a resizable panel (the default look's hashes like the plain name): each look remembers its own sizes, so
+/// switching leaves the others' alone.
+pub fn panel_id(name: &'static str) -> std::borrow::Cow<'static, str> {
+    match current() {
+        LookId::Default => name.into(),
+        look => format!("{name}-{}", look.key()).into(),
+    }
+}
+
+/// Corner radius of the pictures in the media list (0 = square).
+pub fn thumb_radius() -> f32 {
+    match current() {
+        LookId::Default | LookId::CozyPixel => 0.0,
+        LookId::LiquidGlass => 7.0,
+        LookId::GlossySky => 5.0,
+    }
+}
+
+/// Corner radius of clips and blocks (`None` = the design system's).
+pub fn clip_radius() -> Option<u8> {
+    match current() {
+        LookId::Default => None,
+        LookId::LiquidGlass => Some(glass::CLIP_R),
+        LookId::GlossySky => Some(sky::CLIP_R),
+        LookId::CozyPixel => Some(pixel::CLIP_R),
+    }
+}
+
+/// What stands in the disabled Theme and Accent controls.
+pub fn own_names() -> (&'static str, &'static str) {
+    match current() {
+        LookId::Default => ("", ""),
+        LookId::LiquidGlass => ("Liquid Glass colours", "Ice"),
+        LookId::GlossySky => ("Glossy Sky colours", "Sky blue"),
+        LookId::CozyPixel => ("Cozy Pixel colours", "Brick"),
+    }
 }
 
 pub fn set_current(look: LookId) {
@@ -168,6 +256,8 @@ pub fn frame(part: Part, flat: egui::Frame) -> egui::Frame {
     match current() {
         LookId::Default => flat,
         LookId::LiquidGlass => glass::frame(part, flat),
+        LookId::GlossySky => sky::frame(part, flat),
+        LookId::CozyPixel => pixel::frame(part, flat),
     }
 }
 
@@ -186,6 +276,8 @@ pub struct Looks {
     /// Why this computer can't draw Liquid Glass (`None` = it can).
     pub glass_problem: Option<String>,
     pub glass: glass::State,
+    pub sky: sky::State,
+    pub pixel: pixel::State,
 }
 
 impl Looks {
@@ -195,26 +287,46 @@ impl Looks {
             forced: forced_by_args(),
             glass_problem: glass::support(rs).err(),
             glass: Default::default(),
+            sky: Default::default(),
+            pixel: Default::default(),
         }
     }
 
     /// Once per frame, before anything is laid out: whether the choice in
     /// Preferences changed since the last frame, and if so the look to draw
     /// now and why it is not the chosen one. A compare while nothing changed.
-    pub fn follow(&mut self, wanted: LookId, rs: &eframe::egui_wgpu::RenderState) -> Option<(LookId, Option<String>)> {
+    pub fn follow(
+        &mut self,
+        wanted: LookId,
+        ctx: &egui::Context,
+        rs: &eframe::egui_wgpu::RenderState,
+    ) -> Option<(LookId, Option<String>)> {
         if self.followed == Some(wanted) {
             return None;
         }
         self.followed = Some(wanted);
-        let (look, why) = self.resolve(wanted);
-        if look == LookId::LiquidGlass {
-            if self.glass.prepare(rs) {
-                return Some((look, None));
-            }
+        let (mut look, mut why) = self.resolve(wanted);
+        if look == LookId::LiquidGlass && !self.glass.prepare(rs) {
             self.glass_problem = self.glass.failed.clone();
-            return Some(self.resolve(wanted));
+            (look, why) = self.resolve(wanted);
         }
-        self.glass.stop(rs);
+        if look == LookId::GlossySky
+            && let Err(e) = self.sky.prepare(rs)
+        {
+            why = Some(format!("Glossy Sky isn't available here, so the default look is used: {e}."));
+            look = LookId::Default;
+        }
+        if look != LookId::LiquidGlass {
+            self.glass.stop(rs);
+        }
+        if look != LookId::GlossySky {
+            self.sky.stop(rs);
+        }
+        if look == LookId::CozyPixel {
+            self.pixel.start(ctx)
+        } else {
+            self.pixel.stop(ctx)
+        }
         Some((look, why))
     }
 

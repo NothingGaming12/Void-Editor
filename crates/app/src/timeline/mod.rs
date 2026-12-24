@@ -257,8 +257,8 @@ impl TimelineView {
         // Claim the space so the (resizable) panel keeps its size.
         ui.allocate_rect(full, Sense::hover());
         let painter = ui.painter_at(full);
-        let glass = crate::looks::is_glass();
-        if !glass {
+        let own = crate::looks::is_own();
+        if !own {
             painter.rect_filled(full, 0.0, theme.roles.panel);
         }
         self.motion.begin(ui.ctx());

@@ -133,13 +133,25 @@ fn texture(ctx: &egui::Context) -> Option<TextureHandle> {
 pub fn paint(ui: &Ui, slot: Rect, opacity: f32) {
     let Some(t) = texture(ui.ctx()) else { return };
     let [w, h] = t.size();
-    let (rect, _) = placement([w as u32, h as u32], slot, ui.ctx().pixels_per_point());
+    let rect = if crate::looks::is_pixel() {
+        // One texel of the logo is a whole number of the look's own pixels.
+        let grid = crate::looks::pixel::grid(ui.ctx());
+        let art = Vec2::new(w as f32, h as f32) * grid.cell;
+        let k = ((slot.width() / art.x).min(slot.height() / art.y) + 1e-3).floor().max(1.0);
+        let min = slot.center() - art * k / 2.0;
+        Rect::from_min_size(egui::pos2(grid.snap(min.x), grid.snap(min.y)), art * k)
+    } else {
+        placement([w as u32, h as u32], slot, ui.ctx().pixels_per_point()).0
+    };
     let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     ui.painter().image(t.id(), rect, uv, Color32::WHITE.gamma_multiply(opacity.clamp(0.0, 1.0)));
 }
 
 /// Allocates a slot of `size` points and paints the logo in it.
 pub fn show(ui: &mut Ui, size: Vec2, opacity: f32) -> Response {
+    // The pixel look never shows it smaller than its own pixels: 30 x 19 of them.
+    let size =
+        if crate::looks::is_pixel() { size.max(Vec2::new(30.0, 19.0) * crate::looks::pixel::CELL) } else { size };
     let (slot, resp) = ui.allocate_exact_size(size, Sense::hover());
     paint(ui, slot, opacity);
     resp

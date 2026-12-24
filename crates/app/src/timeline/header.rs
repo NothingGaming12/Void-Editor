@@ -24,8 +24,8 @@ impl TimelineView {
         let mut action = None;
         rows_painter.rect_filled(header, 0.0, r.track_header);
         // Effect lanes (zoom, blur) sit on the panel colour; tracks on `lanes`.
-        if crate::looks::is_glass() {
-            // Rows are faint light on the timeline's dark glass, which shows between them.
+        if crate::looks::is_own() {
+            // Rows are faint light on the timeline's own material, which shows between them.
             let light = if track.is_some() { 0.055 } else { 0.02 };
             rows_painter.rect_filled(lane, 0.0, crate::theme::with_alpha(r.text, light));
         } else {
@@ -36,7 +36,7 @@ impl TimelineView {
             let kind = if t.kind == TrackKind::Audio { ClipKind::Audio } else { ClipKind::Video };
             let w = crate::pixels::round(2.0, rows_painter.pixels_per_point());
             let strip = Rect::from_min_max(header.min, Pos2::new(header.left() + w, header.bottom()));
-            if crate::looks::is_glass() {
+            if crate::looks::is_own() {
                 // A small lit pill, clear of the panel's round edge.
                 let h = (header.height() * 0.4).min(22.0);
                 let pill = Rect::from_center_size(Pos2::new(header.left() + 4.5, header.center().y), Vec2::new(3.0, h));
@@ -194,7 +194,7 @@ impl TimelineView {
         // Drawn as a field well, like every number field.
         let idle = ui.visuals().widgets.inactive;
         let row = (ui.spacing().interact_size.y, ui.spacing().button_padding.y);
-        if crate::looks::is_glass() {
+        if crate::looks::is_own() {
             // Its taller controls don't fit an audio row.
             (ui.spacing_mut().interact_size.y, ui.spacing_mut().button_padding.y) = (18.0, 0.0);
         }
