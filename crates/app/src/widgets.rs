@@ -149,7 +149,9 @@ pub fn progress_bar(ui: &Ui, theme: &Theme, fraction: f32) -> egui::ProgressBar 
         ctx.data_mut(|d| d.insert_temp(target_id, f));
     }
     let shown = motion::ease(ctx, id, f, tokens::dur::MOVE, tokens::Easing::STANDARD);
-    egui::ProgressBar::new(shown).fill(theme.progress_fill())
+    let bar = egui::ProgressBar::new(shown).fill(theme.progress_fill());
+    // Round ends are no shape for the pixel grid.
+    if crate::looks::is_pixel() { bar.corner_radius(0) } else { bar }
 }
 
 /// A small busy indicator (14 px): an arc turning once a second on a faint

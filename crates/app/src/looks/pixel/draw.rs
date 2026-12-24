@@ -195,7 +195,7 @@ impl Sheet {
                 }
             }
             cuts.sort_by(f32::total_cmp);
-            for run in cuts.chunks_exact(2) {
+            for run in cuts.as_chunks::<2>().0 {
                 self.fill((run[0] + 0.5).floor() as i32, y, (run[1] + 0.5).floor() as i32, y + 1, c);
             }
         }

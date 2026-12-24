@@ -295,7 +295,7 @@ impl Pass {
         let flat = m.texture_id == TextureId::default() && m.vertices.iter().all(|v| v.uv == egui::epaint::WHITE_UV);
         if flat && !m.indices.chunks(6).all(|i| is_box(m, i)) {
             let mut s = Sheet::new(g, 1.0);
-            for tri in m.indices.chunks_exact(3) {
+            for tri in m.indices.as_chunks::<3>().0 {
                 let at = [0, 1, 2].map(|k| m.vertices[tri[k] as usize]);
                 s.polygon(&at.map(|v| v.pos), at[0].color);
             }
@@ -421,7 +421,7 @@ fn boards() -> ColorImage {
                 (11, _) | (_, 0) => dark,
                 (0, _) => light,
                 (_, 2 | 62) if row == 3 || row == 8 => dark,
-                _ if grain || (row % 3 == 1 && (along / 9 + board * 5 + row) % 5 == 0) => hex(0x4c301b),
+                _ if grain || (row % 3 == 1 && (along / 9 + board * 5 + row).is_multiple_of(5)) => hex(0x4c301b),
                 _ => base,
             };
         }

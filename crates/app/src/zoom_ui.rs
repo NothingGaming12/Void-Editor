@@ -379,7 +379,8 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         };
         let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), roles.text);
         let pos = rect.left_top() + Vec2::new(4.0, 4.0);
-        painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand(3.0), 3.0, dim);
+        let chip = Rect::from_min_size(pos, galley.size()).expand(3.0);
+        painter.add(crate::looks::real_colour(chip, 3.0, dim));
         painter.galley(pos, galley, roles.text);
     }
     if app.tools.zoom_drag.is_none() {

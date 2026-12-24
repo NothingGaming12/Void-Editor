@@ -192,7 +192,11 @@ impl EditorApp {
             let pos = rect.right_top() + Vec2::new(-galley.size().x - 14.0, 10.0);
             // A small tag: same fill, outline and radius as the other overlays.
             let tag = Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(6.0, 3.0));
-            painter.rect_filled(tag, crate::style::RADIUS, crate::theme::with_alpha(r.letterbox, 0.8));
+            painter.add(crate::looks::real_colour(
+                tag,
+                crate::style::RADIUS,
+                crate::theme::with_alpha(r.letterbox, 0.8),
+            ));
             painter.rect_stroke(
                 tag,
                 crate::style::RADIUS,
@@ -206,7 +210,11 @@ impl EditorApp {
             let pos = area.left_top() + Vec2::new(8.0, 8.0);
             let galley = painter.layout_no_wrap(text, crate::style::mono(crate::style::TEXT_SMALL), r.text);
             let panel = Rect::from_min_size(pos, galley.size()).expand(crate::style::S8);
-            painter.rect_filled(panel, crate::style::RADIUS, crate::theme::with_alpha(r.letterbox, 0.85));
+            painter.add(crate::looks::real_colour(
+                panel,
+                crate::style::RADIUS,
+                crate::theme::with_alpha(r.letterbox, 0.85),
+            ));
             painter.rect_stroke(
                 panel,
                 crate::style::RADIUS,

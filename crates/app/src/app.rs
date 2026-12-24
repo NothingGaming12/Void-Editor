@@ -17,6 +17,9 @@ use void_engine::{Player, ProxyManager, ThumbnailWorker, WaveformCache};
 use void_media::HwAccel;
 use void_render::Compositor;
 
+/// Least height, points, of the side panels and the preview in a look with floating panels.
+const SIDE_PANEL_MIN_H: f32 = 150.0;
+
 /// The editor: the project, the engine player and every piece of UI state.
 ///
 /// The fields most modules need (project, player, selection, history,
@@ -687,6 +690,15 @@ impl eframe::App for EditorApp {
             egui::Panel::bottom(looks::panel_id("timeline")).resizable(true).default_size(300.0).min_size(140.0);
         if let Some(h) = self.launch.timeline_height {
             timeline_panel = timeline_panel.exact_size(h);
+        }
+        if own {
+            // The tools and a strip of the side panels always fit above it.
+            let tools = looks::outer_height(Part::Tools, sizes.tool_bar_h);
+            let room = (ui.available_height() - tools - SIDE_PANEL_MIN_H).max(140.0);
+            timeline_panel = match self.launch.timeline_height {
+                Some(h) => timeline_panel.exact_size(h.min(room)),
+                None => timeline_panel.max_size(room),
+            };
         }
         let timeline_panel = timeline_panel.frame(looks::frame(Part::Timeline, egui::Frame::NONE));
         let timeline_panel = timeline_panel.show_separator_line(!own).show(ui, |ui| {
