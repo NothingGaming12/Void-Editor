@@ -234,6 +234,13 @@ pub fn layers(files: &[PathBuf], max: usize, out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The part of a clip of `duration` seconds the generators use: up to 60 s
+/// from its 10 s mark, or all of a clip too short for that.
+fn footage_window(duration: f64) -> (f64, f64) {
+    let from = if duration >= 11.0 { 10.0 } else { 0.0 };
+    (from, (duration - from).clamp(0.1, 60.0))
+}
+
 /// Text benches from one footage file (60 s from its 10 s mark on V1):
 /// `text-few.void` has five styled captions with fades on V2 (outline,
 /// shadow, box, big and small, left/centre/right); `text-many.void` has a
@@ -245,13 +252,13 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let src = void_engine::probe_source(file)?;
     let secs = |s: f64| Time::from_seconds(s);
-    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let (from, length) = footage_window(src.duration.as_seconds());
     let base = |p: &mut Project| {
         let id = p.add_source(src.clone());
         let ids = p.place_source(id, Time::ZERO);
         for t in &mut p.tracks {
             for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-                c.source_in = secs(10.0);
+                c.source_in = secs(from);
                 c.duration = secs(length);
             }
         }
@@ -291,7 +298,7 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
     let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
     base(&mut p);
     p.add_track(void_core::TrackKind::Video);
-    for i in 0..(length * 2.0) as usize - 2 {
+    for i in 0..((length * 2.0) as usize).saturating_sub(2) {
         let mut t = TextClip::new(format!("Caption number {i}: the quick brown fox"));
         t.style.size = 56.0 + (i % 5) as f32 * 8.0;
         t.style.box_color[3] = if i % 2 == 0 { 170 } else { 0 };
@@ -320,7 +327,7 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
         AnimKind::SlideRight,
         AnimKind::SlideDown,
     ];
-    for i in 0..((length / 1.5) as usize - 1) {
+    for i in 0..((length / 1.5) as usize).saturating_sub(1).max(1) {
         let mut t = TextClip::new(format!("Animated text number {i}"));
         t.style.size = 90.0;
         t.style.bold = true;
@@ -388,7 +395,7 @@ pub fn text(file: &Path, out: &Path) -> Result<()> {
     for (name, w, h) in [("text-fx", 1920, 1080), ("text-fx-tall", 1080, 1920)] {
         let mut p = Project::new(void_core::Rational::new(60, 1), w, h);
         base(&mut p);
-        for i in 0..((length / 1.5) as usize - 1) {
+        for i in 0..((length / 1.5) as usize).saturating_sub(1).max(1) {
             let mut t = TextClip::new(format!("Look at this title {i}"));
             t.style.size = 110.0;
             t.style.bold = true;
@@ -439,11 +446,12 @@ pub fn speed(file: &Path, out: &Path) -> Result<()> {
         p.set_keep_pitch(&ids, keep);
         p.duration()
     };
-    let room = (src.duration.as_seconds() - 10.0).max(1.0);
+    let (from, _) = footage_window(src.duration.as_seconds());
+    let room = (src.duration.as_seconds() - from).max(0.1);
     for speed in [0.25_f64, 0.5, 1.5, 2.0, 3.0, 4.0] {
         let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
         let id = p.add_source(src.clone());
-        place(&mut p, id, Time::ZERO, 10.0, (20.0 * speed).min(room), speed, true);
+        place(&mut p, id, Time::ZERO, from, (20.0 * speed).min(room), speed, true);
         write(p, &format!("speed-{:.0}", speed * 100.0))?;
     }
     let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
@@ -452,8 +460,8 @@ pub fn speed(file: &Path, out: &Path) -> Result<()> {
     for (i, (speed, keep)) in
         [(1.0, true), (0.5, true), (2.0, true), (4.0, true), (1.5, false), (0.25, true), (3.0, true)].iter().enumerate()
     {
-        let from = 10.0 + (i as f64 * 6.0) % (room - 6.0).max(1.0);
-        at = place(&mut p, id, at, from, 6.0_f64.min(room), *speed, *keep);
+        let from = from + (i as f64 * 6.0) % (room - 6.0).max(1.0);
+        at = place(&mut p, id, at, from, 6.0_f64.min(src.duration.as_seconds() - from), *speed, *keep);
     }
     write(p, "speed-mixed")
 }
@@ -619,14 +627,14 @@ pub fn zoom(file: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let src = void_engine::probe_source(file)?;
     let secs = |s: f64| Time::from_seconds(s);
-    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let (from, length) = footage_window(src.duration.as_seconds());
     let base = || {
         let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
         let id = p.add_source(src.clone());
         let ids = p.place_source(id, Time::ZERO);
         for t in &mut p.tracks {
             for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-                c.source_in = secs(10.0);
+                c.source_in = secs(from);
                 c.duration = secs(length);
             }
         }
@@ -781,14 +789,14 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let src = void_engine::probe_source(file)?;
     let secs = |s: f64| Time::from_seconds(s);
-    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let (from, length) = footage_window(src.duration.as_seconds());
     let base = || {
         let mut p = Project::new(void_core::Rational::new(60, 1), 1920, 1080);
         let id = p.add_source(src.clone());
         let ids = p.place_source(id, Time::ZERO);
         for t in &mut p.tracks {
             for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-                c.source_in = secs(10.0);
+                c.source_in = secs(from);
                 c.duration = secs(length);
             }
         }
@@ -855,7 +863,7 @@ pub fn effects(file: &Path, out: &Path) -> Result<()> {
         let ids = p.place_source_at(source, Time::ZERO, 1);
         for t in &mut p.tracks {
             for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-                c.source_in = secs(10.0);
+                c.source_in = secs(from);
                 c.duration = secs(length);
             }
         }
@@ -1033,7 +1041,7 @@ pub fn color(file: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let src = void_engine::probe_source(file)?;
     let secs = |s: f64| Time::from_seconds(s);
-    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let (from, length) = footage_window(src.duration.as_seconds());
     // A 33-point LUT: a gentle teal and orange split with a lifted black.
     let cube_path = out.join("look.cube");
     let n = 33;
@@ -1069,7 +1077,7 @@ pub fn color(file: &Path, out: &Path) -> Result<()> {
             let ids = p.place_source(id, Time::ZERO);
             for t in &mut p.tracks {
                 for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-                    c.source_in = secs(10.0);
+                    c.source_in = secs(from);
                     c.duration = secs(length);
                 }
             }
@@ -1103,7 +1111,7 @@ pub fn color(file: &Path, out: &Path) -> Result<()> {
         let second = p.place_source_at(id, Time::ZERO, 1);
         for t in &mut p.tracks {
             for c in t.clips.iter_mut().filter(|c| second.contains(&c.id)) {
-                c.source_in = secs(10.0);
+                c.source_in = secs(from);
                 c.duration = secs(length);
             }
         }
@@ -1198,7 +1206,7 @@ pub fn shapes(file: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let src = void_engine::probe_source(file)?;
     let secs = |s: f64| Time::from_seconds(s);
-    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let (from, length) = footage_window(src.duration.as_seconds());
     let write = |p: Project, name: &str| -> Result<()> {
         let path = out.join(format!("{name}.void"));
         let mut f = ProjectFile::new(p);
@@ -1214,7 +1222,7 @@ pub fn shapes(file: &Path, out: &Path) -> Result<()> {
         let ids = p.place_source_at(id, Time::ZERO, 0);
         for t in &mut p.tracks {
             for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-                c.source_in = secs(10.0);
+                c.source_in = secs(from);
                 c.duration = secs(length);
             }
         }
@@ -1277,12 +1285,12 @@ pub fn crop(file: &Path, out: &Path) -> Result<()> {
     std::fs::create_dir_all(out)?;
     let src = void_engine::probe_source(file)?;
     let secs = |s: f64| Time::from_seconds(s);
-    let length = 60.0_f64.min((src.duration.as_seconds() - 10.0).max(1.0));
+    let (from, length) = footage_window(src.duration.as_seconds());
     let place = |p: &mut Project, id, video_min| {
         let ids = p.place_source_at(id, Time::ZERO, video_min);
         for t in &mut p.tracks {
             for c in t.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
-                c.source_in = secs(10.0);
+                c.source_in = secs(from);
                 c.duration = secs(length);
             }
         }
@@ -1654,4 +1662,21 @@ pub fn reverse_prepare(path: &Path) -> Result<()> {
         bytes as f64 / 1e6
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_clips_are_used_from_their_start() {
+        assert_eq!(footage_window(3600.0), (10.0, 60.0));
+        assert_eq!(footage_window(30.0), (10.0, 20.0));
+        assert_eq!(footage_window(10.5), (0.0, 10.5));
+        assert_eq!(footage_window(0.5), (0.0, 0.5));
+        for d in [0.0, 0.2, 1.0, 3.0, 9.9, 10.0, 11.0, 75.0] {
+            let (from, length) = footage_window(d);
+            assert!(length > 0.0 && (d < 0.1 || from + length <= d + 1e-9), "{d}: {from} {length}");
+        }
+    }
 }

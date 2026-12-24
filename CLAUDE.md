@@ -95,7 +95,7 @@ Claims in earlier versions of this file that do not match the code or the repo (
 
 ## Index: when to read what
 - [docs/design-system.md](docs/design-system.md): the restyle (flat compact style: colour roles, type, density scale, layout, icons and their pipeline, borders, components, motion, accessibility) and its PR plan (section 15: the timeline's look); read before any visual change.
-- [docs/history/README.md](docs/history/README.md): index of the 19 history files (one per phase or feature area); read the row for the area you touch.
+- [docs/history/README.md](docs/history/README.md): index of the history files (one per phase or feature area); read the row for the area you touch.
 - [docs/audit-bugs.md](docs/audit-bugs.md): ranked list of 24 known bugs with repro and suggested fixes; read before touching `repair()`, workers, caches, history gestures, queue, or time maths.
 - [docs/audit-code.md](docs/audit-code.md): code health audit, oversized files, duplicated logic, test gaps, Windows blockers and the R1-R14 refactor plan; read before a refactor or when adding to `app.rs`, `timeline/`, `prefs_ui.rs` or `export/`.
 - [docs/camera-follow-design.md](docs/camera-follow-design.md): camera follow design and the decisions made autonomously.
