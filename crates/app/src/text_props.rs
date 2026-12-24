@@ -154,6 +154,9 @@ pub(crate) fn color_button_with(
     if changed {
         *c = hsva.to_srgba_unmultiplied();
     }
+    if crate::looks::is_pixel() {
+        crate::looks::pixel::swatch(ui.painter(), button.rect, *c);
+    }
     ui.data_mut(|d| d.insert_temp(id, hsva));
     if changed { Change::Live } else { Change::None }
 }

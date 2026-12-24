@@ -318,6 +318,31 @@ pub fn clip_edge(painter: &egui::Painter, rect: Rect, radius: egui::CornerRadius
     painter.rect_stroke(rect, radius, egui::Stroke::new(width, colour), egui::StrokeKind::Inside);
 }
 
+/// A colour button's face over egui's own, whose checkers follow no grid: the
+/// colour, and on the left how much it lets through when it is not opaque.
+pub fn swatch(painter: &egui::Painter, rect: Rect, [r, g, b, a]: [u8; 4]) {
+    let grid = grid(painter.ctx());
+    let c = grid.sized(rect);
+    let mut s = Sheet::new(grid, painter.opacity());
+    let solid = Color32::from_rgb(r, g, b);
+    s.fill(c.x0, c.y0, c.x1, c.y1, OUTLINE);
+    let c = c.shrink(1);
+    s.fill(c.x0, c.y0, c.x1, c.y1, solid);
+    if a < 255 {
+        const SQUARE: i32 = 3;
+        let half = c.x0 + c.w() / 2;
+        for y in (c.y0..c.y1).step_by(SQUARE as usize) {
+            for x in (c.x0..half).step_by(SQUARE as usize) {
+                let light = ((x - c.x0) + (y - c.y0)) / SQUARE % 2 == 0;
+                let under = if light { Color32::from_gray(190) } else { Color32::from_gray(110) };
+                let seen = crate::theme::mix(under, solid, f32::from(a) / 255.0);
+                s.fill(x, y, (x + SQUARE).min(half), (y + SQUARE).min(c.y1), seen);
+            }
+        }
+    }
+    painter.add(s.shape());
+}
+
 /// The wooden frame round the preview picture (painted before it).
 pub fn picture_frame(painter: &egui::Painter, picture: Rect) {
     // The picture keeps its own size: the cells it only partly covers are frame.
@@ -584,6 +609,7 @@ mod tests {
                     }
                     wedge.add_triangle(0, 1, 2);
                     p.add(Shape::mesh(wedge));
+                    swatch(p, Rect::from_min_size(at(150.3, 3.7), Vec2::new(40.0, 21.0)), [200, 30, 90, 120]);
                     state.finish(&ctx, None);
                 });
                 out.textures_delta.clear();

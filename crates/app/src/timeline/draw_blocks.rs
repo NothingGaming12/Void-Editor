@@ -172,8 +172,7 @@ impl TimelineView {
                 )
             })
             .collect();
-        // Inside its block, whatever the line's width.
-        let painter = &painter.with_clip_rect(painter.clip_rect().intersect(rect));
+        let painter = &inside_block(painter, rect);
         painter.add(egui::Shape::line(curve, Stroke::new(1.25, crate::theme::with_alpha(look.ink, 0.85))));
         let label = match &z.motion {
             None => format!("{:.1}×", z.amount),
@@ -217,7 +216,7 @@ impl TimelineView {
                 Pos2::new(rect.left() + rect.width() * i as f32 / steps as f32, mid - y)
             })
             .collect();
-        let painter = &painter.with_clip_rect(painter.clip_rect().intersect(rect));
+        let painter = &inside_block(painter, rect);
         painter.add(egui::Shape::line(wave, Stroke::new(1.0, crate::theme::with_alpha(look.ink, 0.85))));
         if rect.width() > 44.0 {
             let y = rect.center().y + 1.0 - crate::style::TEXT_MICRO * 0.65;
@@ -251,4 +250,10 @@ impl TimelineView {
         look::finish(painter, rect, look::radius(), &look);
         self.block_edge(painter, rect, b.id, theme);
     }
+}
+
+/// The painter for a curve in the block `rect`. The looks' wider lines would
+/// reach past the block's edge, so they are cut there.
+fn inside_block(painter: &egui::Painter, rect: Rect) -> egui::Painter {
+    if crate::looks::is_own() { painter.with_clip_rect(painter.clip_rect().intersect(rect)) } else { painter.clone() }
 }
