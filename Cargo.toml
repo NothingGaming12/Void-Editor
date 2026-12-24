@@ -41,6 +41,8 @@ windows-sys = "0.61"
 bytemuck = { version = "1", features = ["derive"] }
 # SVG icons (crates/app/assets/icons): parse and rasterize only, no text or raster images.
 resvg = { version = "0.51", default-features = false }
+# Glyph outlines of the pixel fonts (already in the tree through resvg and fontdb).
+ttf-parser = "0.25"
 
 [profile.release]
 debug = 1

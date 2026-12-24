@@ -422,18 +422,35 @@ impl VideoDecoder {
 
     /// True if the keyframes around `time` are one frame apart: the file is
     /// all-intra there. From the container index, no decoding.
+    ///
+    /// The neighbours are looked up one tick away, not half a frame: OBS
+    /// writes files whose tick is a whole frame (1/120 s at 120 fps), where
+    /// half a frame rounds to no tick at all, the "next" keyframe is the same
+    /// one, and any file would pass for all-intra.
     fn only_keyframes_at(&self, time: Time) -> bool {
-        let frame = self.frame_duration().0;
-        let Some(key) = self.keyframe_at_or_before(time) else { return false };
+        const AT_OR_AFTER: i32 = 0;
+        let ts = time.to_pts(self.time_base) + self.start_pts;
+        let Some(key) = self.keyframe_ts(ts, sys::AVSEEK_FLAG_BACKWARD) else { return false };
         // The last frame has no keyframe after it: look at the one before.
-        let (from, to) = match self.keyframe_at_or_after(key + Time(frame / 2)) {
-            Some(next) => (key, next),
-            None => match self.keyframe_at_or_before(key - Time(frame / 2)) {
-                Some(before) => (before, key),
-                None => return false,
-            },
+        let Some(ticks) = self
+            .keyframe_ts(key + 1, AT_OR_AFTER)
+            .map(|next| next - key)
+            .or_else(|| self.keyframe_ts(key - 1, sys::AVSEEK_FLAG_BACKWARD).map(|before| key - before))
+        else {
+            return false;
         };
-        (to - from).0 * 2 < frame * 3
+        ticks > 0 && Time::from_pts(ticks, self.time_base).0 * 2 < self.frame_duration().0 * 3
+    }
+
+    /// Timestamp of the index's keyframe next to `ts`: at or before it with
+    /// `AVSEEK_FLAG_BACKWARD`, else at or after it.
+    fn keyframe_ts(&self, ts: i64, flags: i32) -> Option<i64> {
+        let stream = self.input.stream(self.stream_index)?;
+        // SAFETY: the stream belongs to `self.input`; the entry is read before anything can change the index.
+        unsafe {
+            let entry = sys::avformat_index_get_entry_from_timestamp(stream.as_ptr() as *mut _, ts, flags);
+            (!entry.is_null()).then(|| (*entry).timestamp)
+        }
     }
 
     /// Mean compressed bitrate (bit/s) of the video in `[from, from + span)`,

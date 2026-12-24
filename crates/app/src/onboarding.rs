@@ -236,6 +236,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     };
     // One window for every step (its own id), so it opens once and then moves.
     let mut window = crate::widgets::dialog_window(ctx, &title, 440.0).id(card_id).order(egui::Order::Tooltip);
+    // egui's title bar is a box of its own, which the looks would draw as a second panel.
+    let own = crate::looks::is_own();
+    window = window.title_bar(!own);
     let size = egui::AreaState::load(ctx, card_id).and_then(|s| s.size);
     let target = match (step, rect, size) {
         (Step::Tour(a), Some(rect), Some(size)) => {
@@ -267,6 +270,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         ui.set_width(420.0);
         if fade < 1.0 {
             ui.multiply_opacity(fade);
+        }
+        if own {
+            ui.label(egui::RichText::new(&title).font(crate::style::semibold(crate::style::TEXT_TITLE)).color(r.text));
         }
         let small = |t: &str| egui::RichText::new(t.to_string()).size(crate::style::TEXT_SMALL).color(r.text_hint);
         match step {

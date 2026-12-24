@@ -6,9 +6,15 @@ Everything here is on **Preferences > Appearance** (Ctrl+,).
 
 ## Look (experimental)
 
-**Look** changes the design of the whole interface, not only its colours. *Default* is the normal editor. *Liquid Glass (experimental)* floats the panels as glass over soft colours taken from your video. It applies at once. The picture in the preview and your exports are the same in every look. While Liquid Glass is on, the theme and accent settings below are off, because the look brings its own colours. If your graphics card can't draw it, the editor stays in the Default look and Preferences says why. Without a video on screen the glass is smoky and neutral.
+**Look** changes the design of the whole interface, not only its colours. *Default* is the normal editor. The other three are experimental:
 
-Liquid Glass is not affiliated with or endorsed by Apple.
+- *Liquid Glass* floats the panels as glass over soft colours taken from your video. Without a video on screen the glass is smoky and neutral.
+- *Frutiger Aero* is bright and shiny: a summer sky with bubbles, white glassy panels, blue and green buttons.
+- *Cozy Pixel* looks like the menus of a cozy game: bevelled frames, buttons like keys, and its own letters and icons. It uses your theme and accent like the Default look. Everything sits on one grid of pixels, so its letters and buttons are a little larger than in the other looks. It grows with your display scale in whole steps, as far as your window has room.
+
+A look applies at once. The picture in the preview and your exports are the same in every look. While Liquid Glass or Frutiger Aero is on, the theme and accent settings below are off, because those two bring their own colours. If your graphics card can't draw it, the editor stays in the Default look and Preferences says why.
+
+Liquid Glass is not affiliated with or endorsed by Apple. Cozy Pixel uses the font Galmuri (SIL Open Font License).
 
 ## Choose a theme
 

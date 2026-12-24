@@ -279,10 +279,12 @@ impl ShortcutsUi {
                 self.switch_box(ui, km, theme, p);
             }
         }
+        // The button beside the search field (its letters are wider in the pixel look).
+        let beside = if crate::looks::is_pixel() { 190.0 } else { 170.0 };
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut self.query)
                 .hint_text("Search actions or keys")
-                .desired_width(size.x - 170.0);
+                .desired_width(size.x - beside);
             let resp = crate::widgets::field(ui, edit);
             if resp.changed() {
                 self.cancel();
@@ -482,7 +484,7 @@ impl ShortcutsUi {
             }
         });
         if !km.is_default(a) {
-            if ui.small_button("Reset").on_hover_text("Back to the default keys").clicked() {
+            if crate::widgets::small_button(ui, "Reset").on_hover_text("Back to the default keys").clicked() {
                 self.reset(km, a);
             }
         } else {
@@ -547,14 +549,18 @@ fn cap(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool, sense: Sense)
     let r = &theme.roles;
     let ink = if active { r.accent } else { r.text_secondary };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), crate::style::mono(crate::style::TEXT_MICRO), ink);
-    let (rect, resp) =
-        ui.allocate_exact_size(galley.size() + Vec2::new(2.0 * crate::style::S4, crate::style::S4), sense);
+    let pixel = crate::looks::is_pixel();
+    let pad = if pixel { Vec2::new(12.8, 6.4) } else { Vec2::new(2.0 * crate::style::S4, crate::style::S4) };
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + pad, sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let fill = if resp.hovered() && sense.senses_click() { r.widget_hover } else { r.widget };
         let edge = if active { r.accent } else { r.border };
         p.rect_filled(rect, crate::style::RADIUS_SMALL, fill);
-        p.rect_stroke(rect, crate::style::RADIUS_SMALL, Stroke::new(1.0, edge), StrokeKind::Inside);
+        // The pixel look's key brings its own edge.
+        if !pixel || active {
+            p.rect_stroke(rect, crate::style::RADIUS_SMALL, Stroke::new(1.0, edge), StrokeKind::Inside);
+        }
         p.galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
     resp

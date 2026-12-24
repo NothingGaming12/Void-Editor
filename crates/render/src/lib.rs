@@ -9,6 +9,7 @@ mod color;
 mod compositor;
 mod fx;
 mod glass;
+mod gloss;
 mod headless;
 mod nv12;
 mod pair;
@@ -21,6 +22,7 @@ pub use color::ColorSpaceExt;
 pub use compositor::{Compositor, Layer};
 pub use fx::FxRenderer;
 pub use glass::{Behind, Glass, GlassRenderer, support as glass_support};
+pub use gloss::{Gloss, GlossRenderer};
 #[cfg(windows)]
 pub use headless::windows_backends;
 pub use headless::{displayed_rgb, headless_device};

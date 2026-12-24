@@ -278,11 +278,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             roles.text,
         );
         let pos = screen.left_bottom() + Vec2::new(8.0, -galley.size().y - 8.0);
-        painter.rect_filled(
+        painter.add(crate::looks::real_colour(
             Rect::from_min_size(pos, galley.size()).expand(3.0),
             3.0,
             crate::theme::with_alpha(roles.letterbox, 0.7),
-        );
+        ));
         painter.galley(pos, galley, roles.text);
     }
     if app.tools.blur_drag.is_none() {

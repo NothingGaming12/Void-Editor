@@ -37,7 +37,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             }
             let scrolled_to = ui.make_persistent_id("history-scrolled-to");
             let last: Option<usize> = ui.data(|d| d.get_temp(scrolled_to));
-            let room = (ui.available_height() - 22.0).max(60.0);
+            // The hint under the list takes two lines in the pixel look.
+            let foot = if crate::looks::is_pixel() { 46.0 } else { 22.0 };
+            let room = (ui.available_height() - foot).max(60.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(room).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 // New edits fade in at the end; the current state's highlight

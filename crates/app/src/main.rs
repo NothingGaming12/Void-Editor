@@ -135,6 +135,7 @@ fn main() -> Result<()> {
     let mut screenshot_ui = None;
     let mut screenshot_size = None;
     let mut screenshot_at = None;
+    let mut screenshot_input = screenshot::Script::default();
     let mut zoom = None;
     let mut effects = state::EffectsOverride::default();
     let mut bench_ui = None;
@@ -171,6 +172,9 @@ fn main() -> Result<()> {
                 })
             }
             "--screenshot-at" => screenshot_at = args.next().and_then(|s| s.parse::<f64>().ok()),
+            "--screenshot-input" => {
+                screenshot_input = args.next().map(|s| screenshot::Script::parse(&s)).unwrap_or_default()
+            }
             "--zoom" => zoom = args.next().and_then(|s| s.parse::<f32>().ok()),
             "--effects" => effects.quality = args.next().and_then(|s| design::Quality::parse(&s)),
             // Read by `looks::Looks::new`: the first frame already needs it.
@@ -254,6 +258,7 @@ fn main() -> Result<()> {
                 app.launch.screenshot = screenshot.map(|p| {
                     let mut shot = screenshot::Shot::new(p, screenshot_ui, screenshot_size);
                     shot.at = screenshot_at;
+                    shot.script = screenshot_input;
                     shot
                 });
                 if app.launch.screenshot.is_some() {

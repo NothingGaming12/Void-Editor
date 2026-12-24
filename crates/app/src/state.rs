@@ -15,6 +15,8 @@ pub struct ViewState {
     pub snapping: bool,
     /// Fit the timeline to the project on the next frame (after first import).
     pub(crate) fit_pending: bool,
+    /// The track height was dragged or scrolled and is not saved yet.
+    pub(crate) track_height_unsaved: bool,
     /// The window's title bar: custom or system, the window's state, the
     /// edge resize in progress and the size remembered for the next start.
     pub chrome: crate::titlebar::Chrome,

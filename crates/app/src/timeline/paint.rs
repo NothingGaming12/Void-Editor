@@ -65,7 +65,7 @@ impl TimelineView {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 if project.blurs.is_empty() {
                     lane_painter.text(
-                        Pos2::new(lane.left() + crate::style::S8, lane.top() + ZOOM_LANE_H / 2.0),
+                        Pos2::new(lane.left() + crate::style::S8, lane.top() + zoom_lane_h() / 2.0),
                         Align2::LEFT_CENTER,
                         "Blur lane · B adds a blur block",
                         FontId::proportional(crate::style::TEXT_SMALL),
@@ -90,7 +90,7 @@ impl TimelineView {
                 let lane_painter = rows_painter.with_clip_rect(lane.intersect(body));
                 if project.zooms.is_empty() {
                     lane_painter.text(
-                        Pos2::new(lane.left() + crate::style::S8, lane.top() + ZOOM_LANE_H / 2.0),
+                        Pos2::new(lane.left() + crate::style::S8, lane.top() + zoom_lane_h() / 2.0),
                         Align2::LEFT_CENTER,
                         "Zoom lane · Z adds a zoom block",
                         FontId::proportional(crate::style::TEXT_SMALL),
@@ -190,7 +190,7 @@ impl TimelineView {
             // Through the ruler too, so the snapped time reads against the ticks.
             look::vline(painter, self.x(lanes, t), ruler.top(), body.bottom(), 1.0, r.warning);
         }
-        if !crate::looks::is_glass() {
+        if !crate::looks::is_own() {
             look::vline(painter, lanes_x - 0.5, body.top(), body.bottom(), 1.0, r.border_subtle);
         }
 
@@ -277,13 +277,26 @@ impl TimelineView {
             // A soft halo while the head is hovered.
             look::vline(painter, x, ruler.top(), body.bottom(), 3.0, crate::theme::with_alpha(r.playhead, 0.22 * lit));
         }
-        look::vline(painter, x, ruler.top(), body.bottom(), 1.0, color);
         if crate::looks::is_glass() {
-            // A drop of glass on the line instead of the tab.
             let c = crate::pixels::stroke_center(x, 1.0, ppp);
-            let w = 11.0 + 1.5 * lit;
-            let drop = Rect::from_min_size(Pos2::new(c - w / 2.0, ruler.top() + 0.5), Vec2::new(w, 16.0 + lit));
-            crate::looks::glass::bead(painter, drop, lit);
+            // As many whole pixels on either side of the line.
+            let half = ((3.0 * ppp).round() + 0.5) / ppp;
+            let rod = Rect::from_x_y_ranges(c - half..=c + half, ruler.top() + 8.0..=body.bottom());
+            crate::looks::glass::rod(painter, rod, lit);
+        }
+        look::vline(painter, x, ruler.top(), body.bottom(), 1.0, color);
+        if crate::looks::is_own() && !crate::looks::is_pixel() {
+            // A drop on the line instead of the tab.
+            let c = crate::pixels::stroke_center(x, 1.0, ppp);
+            let glass = if crate::looks::is_glass() { 4.0 } else { 0.0 };
+            let w = 11.0 + glass + 1.5 * lit;
+            let size = Vec2::new(w, 16.0 + glass / 2.0 + lit);
+            let drop = Rect::from_min_size(Pos2::new(c - w / 2.0, ruler.top() + 0.5), size);
+            if crate::looks::is_glass() {
+                crate::looks::glass::bead(painter, drop, lit);
+            } else {
+                crate::looks::aero::bead(painter, drop, color, lit);
+            }
             return;
         }
         // A tab with a point, sitting in the ruler, centred on the line's pixel column.

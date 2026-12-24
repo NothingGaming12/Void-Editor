@@ -136,19 +136,19 @@ fn panel() -> Glass {
     Glass {
         radius: PANEL_R as f32,
         power: 2.5,
-        bend: 30.0,
-        bend_depth: 17.0,
-        outer: 4.0,
+        bend: 78.0,
+        bend_depth: 22.0,
+        outer: 7.0,
         outer_depth: 4.0,
-        dispersion: 0.12,
-        blur: 15.0,
+        dispersion: 0.17,
+        blur: 9.0,
         saturation: 0.95,
-        spill: 0.40,
+        spill: 0.22,
         lo: 0.055,
         hi: PANEL_HI - 0.02,
-        turn: 0.16,
-        rim: 0.88,
-        rim_width: 1.0,
+        turn: 0.30,
+        rim: 0.92,
+        rim_width: 1.25,
         inner_shadow: 0.03,
         inner_glow: 0.06,
         base: [0.075, 0.095, 0.145, 0.22],
@@ -168,9 +168,9 @@ fn dense() -> Glass {
 fn floating(radius: u8) -> Glass {
     Glass {
         radius: radius as f32,
-        bend: 34.0,
-        bend_depth: 20.0,
-        blur: 26.0,
+        bend: 90.0,
+        bend_depth: 24.0,
+        blur: 24.0,
         saturation: 1.1,
         lo: 0.075,
         hi: PANEL_HI - 0.03,
@@ -187,17 +187,17 @@ fn floating(radius: u8) -> Glass {
 fn control(strength: f32) -> Glass {
     Glass {
         power: 2.2,
-        bend: 9.0,
-        bend_depth: 8.0,
-        outer: 2.0,
+        bend: 26.0,
+        bend_depth: 10.0,
+        outer: 3.0,
         outer_depth: 2.5,
-        dispersion: 0.16,
-        blur: 4.0,
-        saturation: 1.15,
-        spill: 0.30,
+        dispersion: 0.20,
+        blur: 2.5,
+        saturation: 0.65,
+        spill: 0.16,
         lo: 0.15 + 0.08 * strength,
         hi: 0.33 + 0.07 * strength,
-        turn: 0.10,
+        turn: 0.20,
         rim: 0.50 + 0.28 * strength,
         rim_width: 0.8,
         inner_shadow: 0.10,
@@ -268,7 +268,7 @@ impl egui_wgpu::CallbackTrait for Surface {
 }
 
 /// Surfaces are placed in window pixels.
-fn whole_window(info: &egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>) {
+pub(super) fn whole_window(info: &egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>) {
     pass.set_viewport(0.0, 0.0, info.screen_size_px[0] as f32, info.screen_size_px[1] as f32, 0.0, 1.0);
 }
 
@@ -312,14 +312,43 @@ pub fn clip_light(painter: &egui::Painter, rect: Rect, hover: f32, selected: f32
     painter.add(surface(g, rect, rect, painter.pixels_per_point(), 1.0, Behind::Field));
 }
 
+/// The playhead's line: a slim rod of clear glass round the exact column.
+pub fn rod(painter: &egui::Painter, rect: Rect, lit: f32) {
+    let g = Glass {
+        radius: rect.width() / 2.0,
+        bend: 40.0,
+        bend_depth: rect.width() / 2.0,
+        dispersion: 0.30,
+        blur: 0.5,
+        tint: [0.93, 0.98, 1.0, 0.30],
+        opacity: 0.55 + 0.2 * lit,
+        lo: 0.22,
+        hi: 0.70,
+        rim: 0.75,
+        rim_width: 0.7,
+        turn: 0.0,
+        inner_shadow: 0.0,
+        shadow: 0.35,
+        shadow_soft: 3.0,
+        shadow_y: 0.0,
+        ..control(1.0)
+    };
+    painter.add(surface(g, rect, rect, painter.pixels_per_point(), 1.0, Behind::Field));
+}
+
 /// A drop of clear, bright glass (the playhead's head); `lit` 0 to 1.
 pub fn bead(painter: &egui::Painter, rect: Rect, lit: f32) {
     let g = Glass {
         radius: rect.size().min_elem() / 2.0,
-        tint: [0.93, 0.98, 1.0, 0.52 + 0.25 * lit],
-        lo: 0.45,
-        hi: 0.85,
-        rim: 0.95,
+        tint: [0.93, 0.98, 1.0, 0.24 + 0.25 * lit],
+        bend: 46.0,
+        bend_depth: 8.0,
+        dispersion: 0.28,
+        blur: 0.5,
+        lo: 0.38,
+        hi: 0.92,
+        rim: 1.0,
+        rim_width: 1.1,
         inner_shadow: 0.0,
         shadow: 0.55,
         shadow_soft: 3.0 + 3.0 * lit,
@@ -393,7 +422,7 @@ impl Pass<'_> {
         }
         match shape {
             Shape::Vec(list) => list.iter_mut().for_each(|s| self.convert(s, clip)),
-            Shape::Rect(r) if r.blur_width == 0.0 && r.brush.is_none() && r.corner_radius != CornerRadius::ZERO => {
+            Shape::Rect(r) if super::may_be_surface(r) => {
                 // Scrolled out of view: nothing to draw.
                 if !r.rect.expand(24.0).intersects(clip) {
                     return;
@@ -401,6 +430,11 @@ impl Pass<'_> {
                 if let Some(new) = self.rect(r) {
                     *shape = new;
                 }
+            }
+            // A radio button (a knob's outline is the text colour): a round well.
+            Shape::Circle(c) if super::material::is_radio(c) => {
+                let g = Glass { radius: c.radius, power: 2.0, rim: 0.6, ..well(0.42) };
+                *shape = self.glass(g, Rect::from_center_size(c.center, Vec2::splat(2.0 * c.radius)));
             }
             Shape::Circle(c) if c.radius >= 5.0 && c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 => {
                 // A slider's knob: a clear bead.
@@ -571,7 +605,7 @@ impl State {
         SURFACES.with_borrow_mut(Vec::clear);
         let now = Instant::now();
         let ppp = ctx.pixels_per_point();
-        let size = window_px(ctx);
+        let size = window_px(ctx, rs);
         let has_picture = scene.picture.is_some();
         if scene.changed || has_picture != self.had_picture || self.last_field.is_none() {
             self.settled_at = Some(now + SETTLE);
@@ -644,7 +678,7 @@ impl State {
         // Something floats: draw the main window into a texture for it to
         // look through.
         self.frames[2] += 1;
-        let size = window_px(ctx);
+        let size = window_px(ctx, rs);
         let target = g.interface_target(&rs.device, size).clone();
         let shapes = ctx.graphics(|g| {
             g.get(LayerId::background()).map(|l| l.all_entries().cloned().collect::<Vec<_>>()).unwrap_or_default()
@@ -679,9 +713,12 @@ impl State {
     }
 }
 
-fn window_px(ctx: &egui::Context) -> [u32; 2] {
+/// The window's size in pixels, never more than the graphics card can draw to:
+/// before the first real frame egui assumes a window of 10000 points.
+pub(super) fn window_px(ctx: &egui::Context, rs: &egui_wgpu::RenderState) -> [u32; 2] {
     let s = ctx.content_rect().size() * ctx.pixels_per_point();
-    [s.x.round().max(1.0) as u32, s.y.round().max(1.0) as u32]
+    let most = rs.device.limits().max_texture_dimension_2d;
+    [s.x, s.y].map(|v| (v.round().max(1.0) as u32).min(most))
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ fn media_thumb(ui: &mut egui::Ui, theme: &crate::theme::Theme, jobs: &crate::sta
             if let Some(tex) = jobs.thumbs.nearest(s.id, at) {
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
                 // Rounder in the glass look (`with_texture` draws the same picture in a rounded box).
-                let r = if crate::looks::is_glass() { 7.0 } else { 0.0 };
+                let r = crate::looks::thumb_radius();
                 if r > 0.0 {
                     let tile = egui::epaint::RectShape::filled(rect, r, crate::theme::NO_TINT);
                     ui.painter().add(tile.with_texture(tex, uv));
@@ -206,7 +206,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                 }
                 let offline = app.offline.contains(&s.id);
                 let has_proxy = s.video.as_ref().is_some_and(|v| v.kind == void_core::VideoKind::Video);
-                resp.context_menu(|ui| {
+                crate::widgets::context_menu(&resp, |ui| {
                     if offline && crate::widgets::button(ui, "Relink…").clicked() {
                         relink = Some(s.id);
                         ui.close();
@@ -406,7 +406,7 @@ fn reverse_status(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Reverse render failed").size(crate::style::TEXT_MICRO).color(r.danger))
                     .on_hover_text(e);
-                if ui.small_button("Retry").clicked() {
+                if crate::widgets::small_button(ui, "Retry").clicked() {
                     app.jobs.reverse.retry();
                     app.jobs.reverse.request(project);
                 }
@@ -699,9 +699,7 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             crate::ducking_ui::properties(app, ui);
             crate::markers_ui::properties(app, ui);
             crate::widgets::section_with(ui, &theme, "Defaults", "", |ui| {
-                let all = "All settings…";
-                let button = if crate::looks::is_glass() { ui.button(all) } else { ui.small_button(all) };
-                if button
+                if crate::widgets::small_button(ui, "All settings…")
                     .on_hover_text(tip(
                         &app.keymap,
                         "Every setting, in the Preferences window",
@@ -837,12 +835,12 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.visuals_mut().override_text_color = Some(crate::theme::mix(r.text_hint, r.text, focus));
         }
         egui::MenuBar::new().ui(ui, |ui| {
-            if crate::looks::is_glass() {
+            if crate::looks::is_own() {
                 // Room for the hover capsule round each title.
                 ui.spacing_mut().button_padding.x = 8.0;
                 ui.spacing_mut().item_spacing.x = 1.0;
             }
-            ui.menu_button("File", |ui| {
+            crate::widgets::menu_button(ui, "File", |ui| {
                 entries(
                     ui,
                     app,
@@ -866,7 +864,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ],
                 );
             });
-            ui.menu_button("Edit", |ui| {
+            crate::widgets::menu_button(ui, "Edit", |ui| {
                 entries(
                     ui,
                     app,
@@ -954,7 +952,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     );
                 });
             });
-            ui.menu_button("View", |ui| {
+            crate::widgets::menu_button(ui, "View", |ui| {
                 entries(
                     ui,
                     app,
@@ -963,6 +961,10 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                         Some((Action::ZoomIn, "Zoom timeline in")),
                         Some((Action::ZoomOut, "Zoom timeline out")),
                         Some((Action::ZoomFit, "Fit timeline")),
+                        None,
+                        Some((Action::TracksTaller, "Taller tracks")),
+                        Some((Action::TracksShorter, "Shorter tracks")),
+                        Some((Action::TracksNormal, "Normal track height")),
                         None,
                         Some((Action::ToggleSnap, "Snapping on / off")),
                         Some((Action::ToggleProxies, "Proxies on / off")),
@@ -976,7 +978,7 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
                     ],
                 );
             });
-            ui.menu_button("Help", |ui| {
+            crate::widgets::menu_button(ui, "Help", |ui| {
                 entries(
                     ui,
                     app,
@@ -1069,6 +1071,7 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
     };
 
     // Left: edit tools.
+    let mut tools_end = bar.left();
     group(ui, bar, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
         let tools = [
             (Icon::Split, "Split at playhead", Action::Split),
@@ -1109,41 +1112,11 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         if icon_button(ui, &theme, Icon::Bleep, || bleep_tip(&app.keymap)).clicked() {
             run = Some(Action::AddBleep);
         }
-    });
-
-    // Middle: transport and the clock. The clock sits at a fixed place so its
-    // digits don't shift the buttons.
-    let wide = bar.width() >= 980.0;
-    let middle_w = if wide { 400.0 } else { 250.0 };
-    let middle = egui::Rect::from_center_size(bar.center(), egui::vec2(middle_w, bar.height()));
-    group(ui, middle, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
-        let playing = app.player.is_playing();
-        let buttons = [
-            (Icon::PrevEdit, "Previous edit point", Action::PrevEdit),
-            (Icon::StepBack, "Previous frame", Action::StepBack),
-            (if playing { Icon::Pause } else { Icon::Play }, if playing { "Pause" } else { "Play" }, Action::PlayPause),
-            (Icon::StepForward, "Next frame", Action::StepForward),
-            (Icon::NextEdit, "Next edit point", Action::NextEdit),
-        ];
-        for (icon, text, action) in buttons {
-            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
-                run = Some(action);
-            }
-        }
-        ui.add_space(crate::style::S6);
-        let fps = app.player.frame_rate();
-        let pos = app.player.position();
-        clock(ui, &theme, &pos.to_string());
-        if wide {
-            ui.add_space(crate::style::S2);
-            let small = crate::style::mono(crate::style::TEXT_SMALL);
-            ui.label(RichText::new(format!("/ {}", app.player.duration())).font(small.clone()).color(r.text_hint));
-            ui.add_space(crate::style::S4);
-            ui.label(RichText::new(format!("frame {}", pos.to_frame(fps))).font(small).color(r.text_hint));
-        }
+        tools_end = ui.min_rect().right();
     });
 
     // Right: toggles and the master meter.
+    let mut toggles_start = bar.right();
     group(ui, bar, egui::Layout::right_to_left(egui::Align::Center), &mut |ui| {
         let levels = app.player.levels();
         app.panels.meter.update(levels, ui.input(|i| i.stable_dt));
@@ -1178,6 +1151,51 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         gap(ui);
         if icon_button(ui, &theme, Icon::Fit, || tip(&app.keymap, "Fit the timeline", Action::ZoomFit)).clicked() {
             run = Some(Action::ZoomFit);
+        }
+        toggles_start = ui.min_rect().left();
+    });
+
+    // Middle: transport and the clock. The clock sits at a fixed place so its
+    // digits don't shift the buttons.
+    let wide = bar.width() >= 980.0;
+    let middle_w = if wide { 400.0 } else { 250.0 };
+    let mut middle = egui::Rect::from_center_size(bar.center(), egui::vec2(middle_w, bar.height()));
+    // In a narrow window (or with a look's larger buttons) the middle gives way to the tools.
+    let push = (tools_end + crate::style::S8 - middle.left()).max(0.0);
+    middle = middle.translate(egui::vec2(push, 0.0));
+    group(ui, middle, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
+        let playing = app.player.is_playing();
+        let buttons = [
+            (Icon::PrevEdit, "Previous edit point", Action::PrevEdit),
+            (Icon::StepBack, "Previous frame", Action::StepBack),
+            (if playing { Icon::Pause } else { Icon::Play }, if playing { "Pause" } else { "Play" }, Action::PlayPause),
+            (Icon::StepForward, "Next frame", Action::StepForward),
+            (Icon::NextEdit, "Next edit point", Action::NextEdit),
+        ];
+        for (icon, text, action) in buttons {
+            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
+                run = Some(action);
+            }
+        }
+        ui.add_space(crate::style::S6);
+        let fps = app.player.frame_rate();
+        let pos = app.player.position();
+        clock(ui, &theme, &pos.to_string());
+        // The length and the frame number, as far as there is room before the toggles.
+        if wide {
+            let small = crate::style::mono(crate::style::TEXT_SMALL);
+            let notes = [
+                (crate::style::S2, format!("/ {}", app.player.duration())),
+                (crate::style::S4, format!("frame {}", pos.to_frame(fps))),
+            ];
+            for (space, text) in notes {
+                let galley = ui.painter().layout_no_wrap(text, small.clone(), r.text_hint);
+                if ui.cursor().left() + space + galley.size().x + crate::style::S8 > toggles_start {
+                    break;
+                }
+                ui.add_space(space);
+                ui.label(galley);
+            }
         }
     });
     if let Some(action) = run {
@@ -1328,8 +1346,10 @@ impl MeterState {
 fn meter(ui: &mut egui::Ui, r: &crate::theme::Roles, m: &MeterState) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(120.0, 16.0), Sense::hover());
     let p = ui.painter();
+    // A control's resting fill is white on the light looks' panels.
+    let track = if crate::looks::is_light() { r.border_subtle } else { r.widget };
     let clip_light = egui::Rect::from_min_size(egui::pos2(rect.right() - 6.0, rect.top() + 2.0), egui::vec2(6.0, 12.0));
-    p.rect_filled(clip_light, 1.0, if m.now < m.clip_until { r.danger } else { r.widget });
+    p.rect_filled(clip_light, 1.0, if m.now < m.clip_until { r.danger } else { track });
     let bars = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 10.0, rect.bottom()));
     let frac = |db: f32| ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0);
     for c in 0..2 {
@@ -1337,7 +1357,7 @@ fn meter(ui: &mut egui::Ui, r: &crate::theme::Roles, m: &MeterState) {
             egui::pos2(bars.left(), bars.top() + 2.0 + c as f32 * 7.0),
             egui::vec2(bars.width(), 5.0),
         );
-        p.rect_filled(row, 1.0, r.widget);
+        p.rect_filled(row, 1.0, track);
         let db = m.level[c];
         let color = if db > -6.0 { r.warning } else { r.success };
         let fill = egui::Rect::from_min_size(row.min, egui::vec2(row.width() * frac(db), row.height()));

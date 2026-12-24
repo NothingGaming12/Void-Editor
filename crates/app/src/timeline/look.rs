@@ -80,12 +80,16 @@ pub(super) fn paint(theme: &Theme, kind: ClipKind, hover: f32, selected: f32, di
 /// it, `band_h` tall in all, as one mesh (one shape).
 pub(super) fn header(painter: &egui::Painter, rect: Rect, band_h: f32, look: &Paint) {
     let ppp = painter.pixels_per_point();
-    if crate::looks::is_glass() {
+    if crate::looks::is_pixel() && band_h <= 0.0 {
+        return;
+    }
+    if crate::looks::is_own() {
         // One band with the clip's round top corners; `finish` lights its edge.
         let bottom = crate::pixels::round((rect.top() + band_h).min(rect.bottom()), ppp);
         let r = radius().nw.min((rect.width() / 2.0) as u8);
         let round = CornerRadius { nw: r, ne: r, sw: 0, se: 0 };
-        painter.rect_filled(rect.with_max_y(bottom), round, look.band);
+        // A selected clip's band is the accent: not a button for that.
+        painter.add(crate::looks::real_colour(rect.with_max_y(bottom), round, look.band));
         return;
     }
     let s = stripe(rect, ppp);
@@ -159,19 +163,27 @@ pub(super) fn label_galley(
 }
 
 /// The edge of a clip or block, drawn last: an outline in the state's colour,
-/// or in the glass look light on its rim and a halo while selected.
+/// or the look's own light on its rim.
 pub(super) fn finish(painter: &egui::Painter, rect: Rect, radius: CornerRadius, look: &Paint) {
-    if crate::looks::is_glass() && rect.width() >= 10.0 {
-        crate::looks::glass::clip_light(painter, rect, look.hover, look.selected, look.halo);
-    } else {
-        painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+    use crate::looks::LookId;
+    match crate::looks::current() {
+        LookId::LiquidGlass if rect.width() >= 10.0 => {
+            crate::looks::glass::clip_light(painter, rect, look.hover, look.selected, look.halo);
+        }
+        LookId::FrutigerAero if rect.width() >= 10.0 => {
+            crate::looks::aero::clip_light(painter, rect, look.hover, look.selected, look.halo);
+        }
+        LookId::CozyPixel => crate::looks::pixel::clip_edge(painter, rect, look.border, look.selected),
+        _ => {
+            painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        }
     }
 }
 
 /// The corner radius of clips and blocks.
 pub(super) fn radius() -> CornerRadius {
-    if crate::looks::is_glass() {
-        return CornerRadius::same(crate::looks::glass::CLIP_R);
+    if let Some(r) = crate::looks::clip_radius() {
+        return CornerRadius::same(r);
     }
     crate::design::tokens::radius::corners(crate::design::tokens::radius::XS)
 }
@@ -231,8 +243,8 @@ impl RowMotion {
     /// live or just ended, Reduce animations, a bench run).
     pub(super) fn update(&mut self, project: &Project, now: f64, jump: bool) {
         self.now = now;
-        let shake = if project.shakes.is_empty() { 0.0 } else { SHAKE_LANE_H };
-        let blur = BLUR_LANE_H * project.blur_lanes().max(1) as f32;
+        let shake = if project.shakes.is_empty() { 0.0 } else { shake_lane_h() };
+        let blur = blur_lane_h() * project.blur_lanes().max(1) as f32;
         let same_tracks = self.known.len() == project.tracks.len()
             && self.known.iter().zip(project.tracks.iter()).all(|(a, t)| *a == t.id);
         let changed = !same_tracks || shake != self.shake.to || blur != self.blur.to;

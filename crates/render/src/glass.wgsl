@@ -144,27 +144,35 @@ fn dusk(uv: vec2f) -> vec3f {
     return c;
 }
 
-// One set of folds of soft cloth: each rises slowly and falls away fast, so
-// there is an edge for the glass to bend. x = light, y = which fold.
-fn folds(p: vec2f, dir: vec2f, freq: f32, seed: f32) -> vec2f {
+// One set of broad folds: each brightens slowly and ends in a clean edge, which
+// is what the glass visibly bends (nothing soft would show it).
+// x = light, y = which fold, z = the fine bright crease along the edge.
+fn folds(p: vec2f, dir: vec2f, freq: f32, seed: f32) -> vec3f {
     let across = vec2f(-dir.y, dir.x);
     let bend = 0.34 * sin(dot(p, across) * 1.7 + seed + G.phase * 0.21)
         + 0.13 * sin(dot(p, across) * 3.9 - seed * 1.7 + G.phase * 0.13);
     let t = dot(p, dir) * freq + bend * freq * 0.55 + seed;
     let f = fract(t);
-    let rise = pow(f, 1.5);
-    let fall = smoothstep(1.0, 0.80, f);
-    // The fold's number glides to the next one as the light dies, so no
-    // crease shows where they meet.
-    return vec2f(rise * fall, floor(t) + smoothstep(0.62, 1.0, f));
+    // About two pixels of the (half size) field wide.
+    let edge = smoothstep(1.0 - 2.2 * freq * G.ppp / G.size.y * 2.0, 1.0, f);
+    let crease = exp(-pow((1.0 - f) / (3.2 * freq * G.ppp / G.size.y) - 1.6, 2.0));
+    return vec3f(pow(f, 1.6) * (1.0 - edge), floor(t) + edge, crease);
+}
+
+// A big round pane at `at`: x = how much of it covers `p`, y = light, growing
+// towards its lower right edge.
+fn pane(p: vec2f, at: vec2f, r: f32) -> vec2f {
+    let o = p - at;
+    let w = 2.0 * G.ppp / G.size.y;
+    return vec2f(smoothstep(w, -w, length(o) - r), clamp(0.5 + dot(o, vec2f(0.5, 0.6)) / r, 0.0, 1.0));
 }
 
 @fragment
 fn fs_field(in: Full) -> @location(0) vec4f {
     let uv = in.uv;
     let p = vec2f(uv.x * G.aspect, uv.y);
-    let a = folds(p, normalize(vec2f(0.80, 0.60)), 1.35, 0.35);
-    let b = folds(p, normalize(vec2f(0.55, -0.84)), 1.05, 2.10);
+    let a = folds(p, normalize(vec2f(0.80, 0.60)), 2.60, 0.35);
+    let b = folds(p, normalize(vec2f(0.55, -0.84)), 1.90, 2.10);
     // Each fold takes its colour from a slightly different place, so
     // neighbouring folds differ in hue and not only in brightness.
     let shift = vec2f(sin(a.y * 2.4 + 0.5), cos(b.y * 1.9 + a.y * 0.6)) * 0.075;
@@ -189,8 +197,15 @@ fn fs_field(in: Full) -> @location(0) vec4f {
     let over = max(max(c.r, max(c.g, c.b)) - 0.92, 0.0);
     c = mix(c, vec3f(luma(c)), clamp(over * 0.8, 0.0, 0.6));
 
-    let light = 0.50 + 0.72 * a.x + 0.44 * b.x;
-    c = c * light + vec3f(1.0) * 0.07 * pow(a.x, 3.0) * (0.4 + b.x);
+    var light = 0.52 + 0.62 * a.x + 0.38 * b.x;
+    let drift = 0.03 * sin(G.phase * 0.17);
+    for (var i = 0; i < 4; i++) {
+        let spots = array(vec3f(0.10, 0.62, 0.30), vec3f(0.42, 0.06, 0.20), vec3f(0.80, 0.94, 0.34), vec3f(0.97, 0.30, 0.24));
+        let s = pane(p, vec2f(spots[i].x * G.aspect + drift, spots[i].y), spots[i].z);
+        light = mix(light, light * 0.72 + 0.58 * s.y, 0.62 * s.x);
+    }
+    c = c * light + vec3f(1.0) * 0.05 * pow(a.x, 3.0) * (0.4 + b.x);
+    c += (vibrance(c, 0.6) * 0.45 + 0.07) * (0.75 * a.z + 0.50 * b.z);
     let v = length((uv - 0.5) * vec2f(1.0, 0.9));
     c *= 1.0 - 0.35 * smoothstep(0.35, 0.85, v);
     return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0);
@@ -382,7 +397,7 @@ fn fs_glass(in: VOut) -> @location(0) vec4f {
     // Bend the ray, then look at what it hits; the rim stays clearer than the body.
     let shift = lens(depth);
     let foot = abs(1.0 + lens(max(depth - 0.5, 0.0)) - lens(depth + 0.5));
-    let blur = max(S.optics.y * mix(0.35, 1.0, smoothstep(0.0, max(S.lens.y, 1.0), depth)), min((foot - 1.0) * 0.4, 6.0));
+    let blur = max(S.optics.y * mix(0.06, 1.0, smoothstep(0.35 * S.lens.y, max(1.25 * S.lens.y, 1.0), depth)), min((foot - 1.0) * 0.4, 6.0));
     var c: vec3f;
     let split = shift * S.optics.x;
     if (abs(split) > 0.35) {
@@ -404,9 +419,11 @@ fn fs_glass(in: VOut) -> @location(0) vec4f {
 
     // Where the glass curves away nobody reads anything: it may be brighter
     // there and show more of what it bends.
-    let curve = exp(-depth / max(S.lens.y * 0.30, 0.5));
-    let lit = curve * (0.26 + 0.74 * pow(max(near, far), 1.8));
-    c = tone(vibrance(c, mix(S.optics.z, 1.15, lit)), S.tone.x, S.tone.y + (0.66 - S.tone.y) * lit);
+    let curve = 1.0 - smoothstep(0.0, max(S.lens.y * 0.62, 0.5), depth);
+    let lit = curve * (0.62 + 0.38 * pow(max(near, far), 1.8));
+    // More contrast where the light is bent, so what is bent stands out.
+    c *= mix(1.0, 0.55 + 3.2 * luma(c), 0.8 * lit);
+    c = tone(vibrance(c, mix(S.optics.z, 1.05, lit)), S.tone.x, S.tone.y + (0.66 - S.tone.y) * lit);
     c = mix(c, S.base.rgb, S.base.a * (1.0 - 0.7 * lit));
     c = mix(c, S.tint.rgb * (0.86 + 0.40 * luma(c)), S.tint.a);
 

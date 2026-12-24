@@ -250,7 +250,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                 let name =
                     shown.file_name().map_or_else(|| shown.display().to_string(), |n| n.to_string_lossy().into());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Change folder").clicked() {
+                    if crate::widgets::small_button(ui, "Change folder").clicked() {
                         choose_folder(app);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -403,7 +403,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                         click = Some(e.path.clone());
                     }
                     if place == Place::Mine {
-                        resp.context_menu(|ui| {
+                        crate::widgets::context_menu(&resp, |ui| {
                             if crate::widgets::button(ui, "Remove from My sounds").clicked() {
                                 remove = Some(e.path.clone());
                                 ui.close();

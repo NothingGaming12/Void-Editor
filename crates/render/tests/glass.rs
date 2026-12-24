@@ -97,13 +97,13 @@ fn panel() -> Glass {
         rect: [40.0, 40.0, 472.0, 248.0],
         radius: 17.0,
         power: 2.5,
-        bend: 30.0,
-        bend_depth: 17.0,
-        blur: 15.0,
-        spill: 0.4,
+        bend: 78.0,
+        bend_depth: 22.0,
+        blur: 9.0,
+        spill: 0.22,
         lo: 0.055,
         hi: 0.23,
-        rim: 0.88,
+        rim: 0.92,
         base: [0.075, 0.095, 0.145, 0.22],
         ..Default::default()
     }

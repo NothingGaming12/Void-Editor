@@ -82,7 +82,7 @@ impl Harness {
 
     /// A y inside the clip body of `track`'s row (above the transition band).
     pub(super) fn row_y(&mut self, track: TrackId) -> f32 {
-        let body = Rect::from_min_size(Pos2::new(0.0, RULER_H), Vec2::new(W, H));
+        let body = Rect::from_min_size(Pos2::new(0.0, ruler_h()), Vec2::new(W, H));
         let rows = self.view.layout(&self.project, body);
         let r = rows.iter().find(|l| l.track == Some(track)).expect("a row for the track").rect;
         r.top() + r.height() * 0.4

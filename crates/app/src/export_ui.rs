@@ -1011,7 +1011,11 @@ fn progress_view(ui: &mut egui::Ui, theme: &crate::theme::Theme, d: &ExportDialo
             crate::widgets::progress_bar(ui, theme, d.view.fraction())
                 .fill(theme.primary())
                 .desired_height(crate::style::S8)
-                .corner_radius(crate::design::tokens::radius::corners(crate::design::tokens::radius::MD)),
+                .corner_radius(if crate::looks::is_pixel() {
+                    egui::CornerRadius::ZERO
+                } else {
+                    crate::design::tokens::radius::corners(crate::design::tokens::radius::MD)
+                }),
         );
         ui.add_space(crate::style::S6);
         ui.label(RichText::new(remaining_label(&phase, &d.view, now)).color(r.text_secondary));
@@ -1262,7 +1266,7 @@ fn encoder_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles,
                 if e.backend.experimental() {
                     ui.horizontal(|ui| {
                         ui.label(small(hw::EXPERIMENTAL_NOTE.to_string(), r.warning));
-                        if ui.small_button("Report a bug").clicked() {
+                        if crate::widgets::small_button(ui, "Report a bug").clicked() {
                             d.report_bug = true;
                         }
                     });

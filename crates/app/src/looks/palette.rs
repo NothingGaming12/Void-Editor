@@ -8,12 +8,12 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 /// White light `a` strong: a control lifted off the glass.
-const fn light(a: u8) -> Color32 {
+pub(super) const fn light(a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(a, a, a, a)
 }
 
 /// Shade `a` strong: a well pressed into it.
-const fn shade(a: u8) -> Color32 {
+pub(super) const fn shade(a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(0, 0, 0, a)
 }
 
@@ -108,6 +108,107 @@ pub fn liquid_glass() -> Theme {
     // Clearer hues than the default look's calm bands: they sit on near-black glass.
     let bands = ClipKind::ALL.map(|k| crate::theme::clip_band_of(t.clip_color(k), text, 4.6, 0.62));
     t.set_clip_bands(bands);
+    t
+}
+
+/// What the code of translucent widget fills looks like in every look (see `material`).
+fn coded_widgets(t: &mut Theme) {
+    let r = &mut t.roles;
+    r.widget = light(REST);
+    r.widget_hover = light(HOVER);
+    r.widget_active = light(PRESSED);
+    r.timeline = Color32::TRANSPARENT;
+    r.ruler = Color32::TRANSPARENT;
+    r.track_header = Color32::TRANSPARENT;
+}
+
+/// The last steps of a look with solid controls: what `derive` can't know.
+fn finish(t: &mut Theme, on_video: Color32, primary: [u32; 2], danger: u32, band_sat: f32) {
+    let solid = |hex: u32| {
+        let c = rgb(hex);
+        // Nearly opaque: a tinted control, not a plain fill.
+        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 240)
+    };
+    t.palette.clear();
+    t.derive();
+    t.light = false;
+    t.overlay = Theme::nothing().overlay.clone();
+    (t.overlay.accent, t.overlay.accent_hover) = (on_video, on_video);
+    (t.overlay.focus, t.overlay.glow, t.overlay.selection, t.overlay.playhead) =
+        (on_video, on_video, on_video, on_video);
+    t.primary = solid(primary[0]);
+    t.primary_hover = solid(primary[1]);
+    t.danger_fill = solid(danger);
+    let ink = t.roles.on_fill;
+    let bands = ClipKind::ALL.map(|k| crate::theme::clip_band_of(t.clip_color(k), ink, 4.7, band_sat));
+    t.set_clip_bands(bands);
+}
+
+// ---- Frutiger Aero ----------------------------------------------------------------
+
+/// Fills of Frutiger Aero's panels and of its timeline (`aero` draws them as gel).
+pub const AERO_PANEL: Color32 = rgb(0xeaf6fd);
+pub const AERO_DENSE: Color32 = rgb(0xe2f1fa);
+/// Active toggles and selected rows: clear aqua.
+pub const AERO_LIT: Color32 = Color32::from_rgba_premultiplied(97, 180, 224, 228);
+
+/// Deep blue ink on white gel, sky blue accents and fresh green buttons.
+pub fn frutiger_aero() -> Theme {
+    let mut t = Theme::nothing().clone();
+    t.name = "Frutiger Aero".into();
+    coded_widgets(&mut t);
+    let blue = rgb(0x07529a);
+    let r = &mut t.roles;
+    r.panel = AERO_PANEL;
+    r.raised = AERO_PANEL;
+    r.letterbox = rgb(0x0a2f4c);
+    r.scrim = rgb(0x0a3454);
+    r.lanes = rgb(0xd3e8f4);
+    r.field = shade(28);
+    r.border = Color32::from_rgba_premultiplied(9, 40, 66, 110);
+    r.border_subtle = Color32::from_rgba_premultiplied(5, 22, 36, 52);
+    r.clip_border = rgb(0x1f5c8a);
+    r.clip_hover = rgb(0x0a3f6b);
+    r.gridline = Color32::from_rgba_premultiplied(3, 16, 27, 40);
+    r.tick_minor = Color32::from_rgba_premultiplied(8, 38, 62, 110);
+    r.tick_major = Color32::from_rgba_premultiplied(10, 46, 76, 180);
+    r.text = rgb(0x06243c);
+    r.text_secondary = rgb(0x16405f);
+    r.text_hint = rgb(0x24506f);
+    r.text_disabled = rgb(0x4d6f88);
+    r.accent = blue;
+    r.accent_hover = rgb(0x0a6cc4);
+    r.on_accent = Color32::WHITE;
+    r.on_fill = Color32::WHITE;
+    r.focus = rgb(0x0a7fdc);
+    r.glow = rgb(0x4fc3ff);
+    r.selection = blue;
+    r.playhead = rgb(0xd6401c);
+    r.clip_video = rgb(0x1f86dc);
+    r.clip_image = rgb(0x18a9bd);
+    r.clip_audio = rgb(0x3aa52c);
+    r.clip_text = rgb(0xd84c94);
+    r.clip_zoom = rgb(0x7f5ade);
+    r.clip_blur = rgb(0x4470e2);
+    r.clip_shake = rgb(0xe47a1c);
+    r.clip_shape = rgb(0x86b81f);
+    r.clip_transition = rgb(0xd8a512);
+    r.marker = rgb(0xc26a00);
+    r.danger = rgb(0xb3202f);
+    r.destructive = r.danger;
+    r.warning = rgb(0x8a4a00);
+    r.success = rgb(0x17692c);
+    r.proxy_ready = r.success;
+    r.proxy_building = r.warning;
+    r.info = blue;
+    r.highlight = blue;
+    r.shadow = rgb(0x06304f);
+    t.clip_fill_mix = 0.42;
+    t.selection_alpha = 0.18;
+    finish(&mut t, rgb(0x7fdcff), [0x216b11, 0x257214], 0xa81f2c, 0.80);
+    t.light = true;
+    t.accent_fill = AERO_LIT;
+    t.accent_pressed = AERO_LIT;
     t
 }
 

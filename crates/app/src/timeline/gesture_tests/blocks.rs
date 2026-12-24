@@ -48,14 +48,14 @@ fn the_shake_lane_exists_only_while_there_is_a_shake_and_is_slim() {
     let without = rows(&mut h);
     assert!(without.iter().all(|l| !l.shake), "hidden without shake blocks");
     let v1_y = without.iter().find(|l| l.track.is_some()).unwrap().rect.top();
-    assert!((v1_y - (body.top() + ZOOM_LANE_H + BLUR_LANE_H + 2.0 * ROW_GAP)).abs() < 0.01, "takes no height");
+    assert!((v1_y - (body.top() + zoom_lane_h() + blur_lane_h() + 2.0 * row_gap())).abs() < 0.01, "takes no height");
     // Adding one (what J does) shows a lane slimmer than the zoom and blur lanes.
     let id = h.project.add_shake(secs(4.0), secs(1.0)).unwrap();
     let with = rows(&mut h);
     let lane = with.iter().find(|l| l.shake).expect("shown with a shake");
-    assert!(lane.rect.height() < BLUR_LANE_H && lane.rect.height() < ZOOM_LANE_H);
+    assert!(lane.rect.height() < blur_lane_h() && lane.rect.height() < zoom_lane_h());
     let v1_with = with.iter().find(|l| l.track.is_some()).unwrap().rect.top();
-    assert!((v1_with - v1_y - (SHAKE_LANE_H + ROW_GAP)).abs() < 0.01);
+    assert!((v1_with - v1_y - (shake_lane_h() + row_gap())).abs() < 0.01);
     // Deleting the last one hides it again, and everything below returns.
     h.project.delete_shakes(&[id]);
     let back = rows(&mut h);

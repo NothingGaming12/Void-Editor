@@ -437,7 +437,7 @@ pub const ITEMS: &[Item] = &[
         S::Appearance,
         "look",
         "Look",
-        "The design of the whole interface. Liquid Glass floats it on glass over the colours of your video. The picture and exports never change. Applies at once",
+        "The design of the whole interface: glass over the colours of your video, a shiny summer sky, or the menus of a pixel-art game. The picture and exports never change. Applies at once",
         "look design style skin liquid glass blur transparent experimental appearance",
     ),
     block(row(
@@ -456,6 +456,13 @@ pub const ITEMS: &[Item] = &[
         "accent color colour theme palette mauve custom picker playhead selection focus reset",
     )),
     row(S::Appearance, "ui_scale", "Interface scale", "Size of the whole interface", "ui scale zoom size dpi hidpi"),
+    row(
+        S::Appearance,
+        "track_height",
+        "Track height",
+        "Height of the timeline's tracks. The slider left of the ruler and Alt + wheel over the timeline change it too",
+        "track height timeline compact tall short rows size",
+    ),
     row(S::Appearance, "font_scale", "Text size", "Size of body text, buttons and numbers", "font text size"),
     row(S::Appearance, "compact", "Compact mode", "Tighter spacing in panels and lists", "compact dense spacing"),
     row(
@@ -613,6 +620,7 @@ plain_fields!(
     theme,
     accent,
     ui_scale,
+    track_height,
     font_scale,
     compact,
     title_bar,
@@ -1038,7 +1046,11 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     // behind the rows, at a spring-driven offset from the list's top).
     let highlight = ui.painter().add(egui::Shape::Noop);
     let top = ui.cursor().top();
-    let row_h = crate::style::control_h() + 2.0;
+    // The pixel look's rows are roomy as they are.
+    let row_h = crate::style::control_h() + if crate::looks::is_pixel() { 0.0 } else { 2.0 };
+    if crate::looks::is_pixel() {
+        ui.spacing_mut().item_spacing.y = 2.0 * crate::looks::pixel::CELL;
+    }
     let mut current_at = None;
     for (section, hits) in app.windows.prefs.visible_sections() {
         let current = !searching && app.windows.prefs.section == section;
@@ -1173,7 +1185,11 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
                 control(app, ui, theme, item.key)
             },
         );
-        let default = is_default(&app.settings, item.key);
+        let mut default = is_default(&app.settings, item.key);
+        if item.key == "look" {
+            // `--look` may show another than the saved one.
+            default = app.view.looks.wanted(app.settings.interface_look()) == Default::default();
+        }
         let tip = if default { "This is the default" } else { "Reset to the default" };
         let resp = ui.add_enabled_ui(!default, |ui| {
             crate::widgets::icon_button(ui, theme, crate::icons::Icon::Reset, || tip.to_string())
@@ -1183,6 +1199,10 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
         }
     });
     ui.horizontal(|ui| {
+        if crate::looks::is_pixel() {
+            // Whole-pixel letters may end a little past the width egui wrapped at.
+            ui.set_max_width(ui.available_width() - crate::style::S8);
+        }
         ui.add_space(label_w + ui.spacing().item_spacing.x);
         let mut hint = item.hint.to_string();
         if changed_restart {
@@ -1206,6 +1226,9 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
 
 /// Reset one entry and apply it.
 fn reset_item(app: &mut EditorApp, key: &str, ctx: &egui::Context) {
+    if key == "look" {
+        app.view.looks.chosen();
+    }
     let before = app.settings.clone();
     if reset(&mut app.settings, key) {
         apply(app, &before, ctx);
@@ -1214,6 +1237,7 @@ fn reset_item(app: &mut EditorApp, key: &str, ctx: &egui::Context) {
 
 /// Reset every entry and apply it.
 fn reset_all_settings(app: &mut EditorApp, ctx: &egui::Context) {
+    app.view.looks.chosen();
     let before = app.settings.clone();
     reset_all(&mut app.settings);
     apply(app, &before, ctx);
@@ -1253,8 +1277,13 @@ pub fn apply(app: &mut EditorApp, before: &Settings, ctx: &egui::Context) {
     {
         app.reload_theme(ctx);
     }
+    app.view.timeline.set_track_height(s.track_height);
     if s.ui_scale != before.ui_scale {
-        ctx.set_zoom_factor(s.ui_scale.clamp(0.5, 3.0));
+        let zoom = s.ui_scale.clamp(0.5, 3.0);
+        // The pixel look rounds it to whole pixels itself.
+        if !app.view.looks.pixel.set_plain_zoom(zoom) {
+            ctx.set_zoom_factor(zoom);
+        }
     }
     if s.caption_models_folder != before.caption_models_folder {
         void_captions::model::set_models_dir(s.caption_models_folder.clone());
@@ -1695,6 +1724,14 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 change(app, &ctx, |s| s.ui_scale = v);
             }
         }
+        "track_height" => {
+            let mut percent = (s.track_height * 100.0).round();
+            let (lo, hi) = (*crate::timeline::TRACK_HEIGHTS.start(), *crate::timeline::TRACK_HEIGHTS.end());
+            let range = lo * 100.0..=hi * 100.0;
+            if crate::widgets::slider(ui, &theme.roles, &mut percent, range, " %", true).changed() {
+                change(app, &ctx, |s| s.track_height = percent.round() / 100.0);
+            }
+        }
         "font_scale" => {
             let options: Vec<(f32, String)> =
                 crate::style::FONT_SCALES.iter().map(|f| (*f, format!("{:.0}%", f * 100.0))).collect();
@@ -1706,9 +1743,8 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
         "look" => {
             use crate::looks::LookId;
             let options = LookId::ALL.map(|l| (l, l.label().to_string()));
-            if let Some(l) =
-                combo(ui, "prefs-look", &app.view.looks.forced.unwrap_or(s.interface_look()), &options, 210.0)
-            {
+            if let Some(l) = combo(ui, "prefs-look", &app.view.looks.wanted(s.interface_look()), &options, 210.0) {
+                app.view.looks.chosen();
                 change(app, &ctx, |s| s.look = l.key().into());
             }
             if let Some(why) = &app.view.looks.glass_problem {
@@ -1769,7 +1805,7 @@ fn toggle(
 fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     match item.key {
         // A look with its own colours: themes and accents wait, and say so.
-        "theme" | "accent" if crate::looks::is_glass() => {
+        "theme" | "accent" if crate::looks::current().theme().is_some() => {
             let label_w = label_col(ui);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(false, |ui| {
@@ -1782,11 +1818,12 @@ fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item
                             ui.label(item.label);
                         },
                     );
-                    let now = if item.key == "theme" { "Liquid Glass colours" } else { "Ice" };
+                    let (theme_name, accent) = crate::looks::own_names();
+                    let now = if item.key == "theme" { theme_name } else { accent };
                     let _ = crate::widgets::button(ui, now);
                 });
                 let note = if item.key == "theme" {
-                    "Liquid Glass brings its own colours. Choose the Default look to change this."
+                    "This look brings its own colours. Choose the Default look to change this."
                 } else {
                     "Part of the look, like the theme."
                 };
@@ -1894,7 +1931,10 @@ fn backend_choice(
             if v == Choice::Prefer(Backend::Nvidia) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(EXPERIMENTAL_NOTE).size(crate::style::TEXT_SMALL).color(r.warning));
-                    if ui.small_button("Report a bug").on_hover_text(void_media::backend::BUG_REPORT_URL).clicked() {
+                    if crate::widgets::small_button(ui, "Report a bug")
+                        .on_hover_text(void_media::backend::BUG_REPORT_URL)
+                        .clicked()
+                    {
                         opener.open_url(void_media::backend::BUG_REPORT_URL);
                     }
                 });
@@ -2030,25 +2070,29 @@ fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, 
                     if let ModelState::Downloading { done, total } = dl.state() {
                         let frac = (done as f32 / total.max(1) as f32).clamp(0.0, 1.0);
                         ui.add(crate::widgets::progress_bar(ui, theme, frac).desired_width(120.0).show_percentage());
-                        cancel = ui.small_button("Cancel").clicked();
+                        cancel = crate::widgets::small_button(ui, "Cancel").clicked();
                     }
                 } else if d.is_installed(m) {
                     crate::widgets::status_dot(ui, r.success, "Downloaded");
-                    if ui.small_button("Delete").on_hover_text("Remove the file from disk").clicked() {
+                    if crate::widgets::small_button(ui, "Delete").on_hover_text("Remove the file from disk").clicked() {
                         remove = Some(m);
                     }
                 } else if d.confirm == Some(m) {
                     ui.label(RichText::new(format!("Download {}?", m.size_label())).color(r.warning));
-                    if ui.small_button("Download").clicked() {
+                    if crate::widgets::small_button(ui, "Download").clicked() {
                         download = Some(m);
                     }
-                    if ui.small_button("Not now").clicked() {
+                    if crate::widgets::small_button(ui, "Not now").clicked() {
                         captions.confirm = None;
                     }
                 } else if crate::widgets::add_button_enabled(
                     ui,
                     d.download.is_none(),
-                    egui::Button::new("Download…").small(),
+                    if crate::looks::is_own() {
+                        egui::Button::new("Download…")
+                    } else {
+                        egui::Button::new("Download…").small()
+                    },
                 )
                 .on_hover_text(format!("{} from huggingface.co (asks first)", m.file_name()))
                 .clicked()
@@ -2584,6 +2628,7 @@ mod tests {
         s.theme = "nord".into();
         s.accent = "blue".into();
         s.ui_scale = 1.5;
+        s.track_height = 0.5;
         s.font_scale = 1.2;
         s.compact = true;
         s.title_bar = "system".into();
