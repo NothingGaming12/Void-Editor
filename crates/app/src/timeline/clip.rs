@@ -122,7 +122,9 @@ impl TimelineView {
                     let u = i as f32 / steps as f32; // 0..1 across the fade
                     let g = if kind == ClipKind::Text { u } else { (u * std::f32::consts::FRAC_PI_2).sin() };
                     let x = if from_left { rect.left() + u * w } else { rect.right() - u * w };
-                    Pos2::new(x, rect.bottom() - g * (rect.bottom() - top))
+                    let p = Pos2::new(x, rect.bottom() - g * (rect.bottom() - top));
+                    // Whole cells: one on the edge would stick out of the clip.
+                    if crate::looks::is_pixel() { rect.shrink(1.5 * crate::looks::pixel::CELL).clamp(p) } else { p }
                 };
                 let line: Vec<Pos2> = (0..=steps).map(pt).collect();
                 // Shade between the curve and the top edge: one mesh (a strip of quads).

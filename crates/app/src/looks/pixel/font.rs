@@ -196,14 +196,17 @@ impl Bitmap {
         self
     }
 
-    /// Every stroke a pixel wider: the pixel fonts' own way to be bold.
+    /// Every stroke a pixel wider, the pixel fonts' own way to be bold; gaps
+    /// of one pixel (in an m) stay open.
     fn bold(self) -> Self {
         if self.w == 0 {
             return self;
         }
         let w = self.w + 1;
         let on = |x: usize, y: usize| x < self.w && self.bits[y * self.w + x];
-        let bits = (0..w * self.h).map(|i| on(i % w, i / w) || (i % w > 0 && on(i % w - 1, i / w))).collect();
+        let bits = (0..w * self.h)
+            .map(|i| on(i % w, i / w) || (i % w > 0 && on(i % w - 1, i / w) && !on(i % w + 1, i / w)))
+            .collect();
         Self { w, bits, advance: self.advance + 1, ..self }
     }
 }

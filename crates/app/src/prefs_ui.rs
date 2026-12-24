@@ -1187,6 +1187,10 @@ fn setting_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Ite
         }
     });
     ui.horizontal(|ui| {
+        if crate::looks::is_pixel() {
+            // Whole-pixel letters may end a little past the width egui wrapped at.
+            ui.set_max_width(ui.available_width() - crate::style::S8);
+        }
         ui.add_space(label_w + ui.spacing().item_spacing.x);
         let mut hint = item.hint.to_string();
         if changed_restart {

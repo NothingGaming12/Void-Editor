@@ -544,7 +544,8 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
         }
         "media-menu" => rects.media.map(|r| (r.left_top() + egui::vec2(60.0, 60.0), egui::PointerButton::Secondary)),
         "track-menu" => {
-            rects.timeline.map(|r| (egui::pos2(r.left() + 40.0, r.top() + 110.0), egui::PointerButton::Secondary))
+            let down = if crate::looks::is_pixel() { 157.0 } else { 110.0 };
+            rects.timeline.map(|r| (egui::pos2(r.left() + 40.0, r.top() + down), egui::PointerButton::Secondary))
         }
         "titlebar-hover-close" | "titlebar-hover-max" => {
             let n = if shot.ui == "titlebar-hover-close" { 0.5 } else { 1.5 };

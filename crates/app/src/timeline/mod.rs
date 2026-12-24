@@ -52,6 +52,10 @@ use menu::*;
 use waveform::*;
 
 const HEADER_W: f32 = 132.0;
+/// The headers' width in the current look (the pixel letters are wider).
+fn header_w() -> f32 {
+    if crate::looks::is_pixel() { 95.0 * crate::looks::pixel::CELL } else { HEADER_W }
+}
 /// Left padding of the track names in the headers.
 const HEADER_PAD: f32 = 10.0;
 fn ruler_h() -> f32 {

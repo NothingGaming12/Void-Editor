@@ -55,7 +55,7 @@ impl TimelineView {
         let is_audio = track.is_some_and(|t| t.kind == TrackKind::Audio);
         // Names line up on one column; an audio track's sits above its controls.
         let name_pos = if is_audio {
-            header.left_top() + Vec2::new(HEADER_PAD, 4.0)
+            header.left_top() + Vec2::new(HEADER_PAD, if crate::looks::is_pixel() { 1.0 } else { 4.0 })
         } else if track.is_none() {
             Pos2::new(header.left() + HEADER_PAD, header.top() + (BLUR_LANE_H.min(header.height())) / 2.0)
         } else {
@@ -115,13 +115,14 @@ impl TimelineView {
         }
         // The corner header (zoom lane row): add tracks.
         if track.is_none() && !row.blur && !row.shake && body.contains_rect(header) {
+            let pixel = crate::looks::is_pixel();
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(header.shrink2(Vec2::new(4.0, 2.0)))
+                    .max_rect(header.shrink2(if pixel { Vec2::new(8.0, 1.0) } else { Vec2::new(4.0, 2.0) }))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            child.spacing_mut().item_spacing.x = 2.0;
-            child.spacing_mut().interact_size.y = 18.0;
+            (child.spacing_mut().item_spacing.x, child.spacing_mut().interact_size.y) =
+                if pixel { (4.8, 20.8) } else { (2.0, 18.0) };
             let add = |ui: &mut egui::Ui, text: &str, tip: &'static str| {
                 crate::widgets::icon_text_chip(ui, theme, crate::icons::Icon::Plus, text, || tip.to_string())
             };
@@ -156,7 +157,8 @@ impl TimelineView {
     ) -> Option<TimelineAction> {
         let r = &theme.roles;
         let mut action = None;
-        let y = header.top() + 21.0;
+        let pixel = crate::looks::is_pixel();
+        let y = header.top() + if pixel { 22.0 } else { 21.0 };
         // Mute and solo: icons (speaker off, headphones) on a small flat
         // well; on = the state's colour as ink on a quiet tint of it (like
         // every icon toggle, so the header stays calm); hover and the
@@ -170,11 +172,17 @@ impl TimelineView {
                 let on_t = crate::design::motion::spring(ui.ctx(), resp.id.with("on"), on as u8 as f32, spring);
                 let idle = crate::theme::mix(r.widget, r.widget_hover, hover);
                 let lit = crate::theme::mix(crate::theme::mix(r.panel, on_color, 0.22), r.widget_hover, hover * 0.3);
-                ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, crate::theme::mix(idle, lit, on_t));
+                let fill = if pixel {
+                    // Coloured drawings read best on a dark slot; on, a key in the state's colour.
+                    if on { crate::theme::with_alpha(crate::theme::mix(r.lanes, on_color, 0.5), 0.94) } else { r.field }
+                } else {
+                    crate::theme::mix(idle, lit, on_t)
+                };
+                ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, fill);
                 let idle_ink = crate::theme::mix(r.text_secondary, r.text, hover);
                 let ink = crate::theme::mix(idle_ink, on_color, on_t);
                 // The pixel look's small drawings: its large ones don't fit.
-                let size = if crate::looks::is_pixel() { crate::style::ICON } else { crate::design::tokens::icon::MD };
+                let size = if pixel { crate::style::ICON } else { crate::design::tokens::icon::MD };
                 crate::icons::paint_sized(ui.painter(), rect.center(), size, icon, ink);
                 resp
             };

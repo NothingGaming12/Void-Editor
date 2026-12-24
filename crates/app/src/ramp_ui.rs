@@ -233,10 +233,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 /// curve, and the steps the clip is cut into at `fps` (what plays).
 pub fn curve(ui: &mut egui::Ui, theme: &Theme, params: &RampParams, base: Speed, fps: void_core::Rational) {
     let r = &theme.roles;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0), egui::Sense::hover());
+    // Room for the upper label over its line.
+    let margin = if crate::looks::is_pixel() { 20.0 } else { 12.0 };
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0 + 2.0 * (margin - 12.0)), egui::Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, crate::style::RADIUS_SMALL, r.field);
-    let plot = rect.shrink2(Vec2::new(8.0, 12.0));
+    let plot = rect.shrink2(Vec2::new(8.0, margin));
     let shape = params.shape_seconds(base).max(0.05);
     let pad = (shape * 0.15).max(0.1);
     let total = shape + 2.0 * pad;

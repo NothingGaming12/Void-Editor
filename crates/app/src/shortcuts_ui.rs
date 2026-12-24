@@ -547,14 +547,18 @@ fn cap(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool, sense: Sense)
     let r = &theme.roles;
     let ink = if active { r.accent } else { r.text_secondary };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), crate::style::mono(crate::style::TEXT_MICRO), ink);
-    let (rect, resp) =
-        ui.allocate_exact_size(galley.size() + Vec2::new(2.0 * crate::style::S4, crate::style::S4), sense);
+    let pixel = crate::looks::is_pixel();
+    let pad = if pixel { Vec2::new(12.8, 6.4) } else { Vec2::new(2.0 * crate::style::S4, crate::style::S4) };
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + pad, sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let fill = if resp.hovered() && sense.senses_click() { r.widget_hover } else { r.widget };
         let edge = if active { r.accent } else { r.border };
         p.rect_filled(rect, crate::style::RADIUS_SMALL, fill);
-        p.rect_stroke(rect, crate::style::RADIUS_SMALL, Stroke::new(1.0, edge), StrokeKind::Inside);
+        // A wooden key brings its own edge.
+        if !pixel || active {
+            p.rect_stroke(rect, crate::style::RADIUS_SMALL, Stroke::new(1.0, edge), StrokeKind::Inside);
+        }
         p.galley(rect.center() - galley.size() / 2.0, galley, ink);
     }
     resp

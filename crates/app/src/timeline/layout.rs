@@ -69,7 +69,7 @@ impl TimelineView {
     /// The screen areas of a widget filling `full`; also records the lane
     /// width (for keyboard zoom and fitting) and applies a pending fit.
     pub(super) fn areas(&mut self, full: Rect) -> Areas {
-        let lanes_x = full.left() + HEADER_W;
+        let lanes_x = full.left() + header_w();
         self.lanes_width = (full.right() - lanes_x).max(1.0);
         if let Some(d) = self.fit_request.take() {
             self.fit(d);
@@ -141,7 +141,7 @@ impl TimelineView {
     /// Screenshots: the point at time `t` in the middle of the row of
     /// `track` (`None` = the zoom lane) of a timeline drawn in `full`.
     pub(crate) fn shot_point(&self, project: &Project, full: Rect, track: Option<TrackId>, t: Time) -> Option<Pos2> {
-        let lanes_x = full.left() + HEADER_W;
+        let lanes_x = full.left() + header_w();
         let body = Rect::from_min_max(Pos2::new(full.left(), full.top() + ruler_h()), full.max);
         let lanes = Rect::from_min_max(Pos2::new(lanes_x, body.top()), body.max);
         let (rows, _) = self.rows(project, body);

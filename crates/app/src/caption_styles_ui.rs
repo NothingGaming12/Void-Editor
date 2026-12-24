@@ -55,7 +55,9 @@ pub fn with_saved(custom: &[CaptionStyle], mut style: CaptionStyle) -> Vec<Capti
 }
 
 /// Width and height of a gallery card.
-const CARD: Vec2 = Vec2::new(96.0, 46.0);
+fn card_size() -> Vec2 {
+    if crate::looks::is_pixel() { Vec2::new(96.0, 54.4) } else { Vec2::new(96.0, 46.0) }
+}
 
 /// A small sample of a style: "Hello there" in its font colours, outline,
 /// box and highlight, painted on the card. (Approximate: the real picture
@@ -108,12 +110,13 @@ pub fn gallery(
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         for e in entries {
             let usable = words_ok || !e.style.needs_words();
-            let (rect, resp) = ui.allocate_exact_size(CARD, Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(card_size(), Sense::click());
             let on = selected == Some(e.style.name.as_str());
             let bg = if resp.hovered() && usable { r.widget_hover } else { r.field };
             ui.painter().rect_filled(rect, 4.0, bg);
+            let name_h = if crate::looks::is_pixel() { 20.0 } else { 15.0 };
             // Dark backdrop for the sample, like a video frame.
-            let sample = Rect::from_min_max(rect.min + Vec2::new(3.0, 3.0), rect.max - Vec2::new(3.0, 15.0));
+            let sample = Rect::from_min_max(rect.min + Vec2::new(3.0, 3.0), rect.max - Vec2::new(3.0, name_h));
             ui.painter().rect_filled(sample, 3.0, theme.overlay.lanes);
             let mut art = ui.new_child(egui::UiBuilder::new().max_rect(sample));
             if !usable {
@@ -121,7 +124,7 @@ pub fn gallery(
             }
             paint_sample(&art, sample, &e.style);
             ui.painter().text(
-                Pos2::new(rect.center().x, rect.bottom() - 7.0),
+                Pos2::new(rect.center().x, rect.bottom() - 0.5 * name_h + 0.5),
                 Align2::CENTER_CENTER,
                 &e.style.name,
                 FontId::proportional(crate::style::TEXT_MICRO),
@@ -294,7 +297,9 @@ mod tests {
     #[test]
     fn clicking_a_card_applies_that_style_and_word_styles_wait_for_timings() {
         // Cards are laid out left to right from the panel's corner.
-        let card = |i: usize| Pos2::new(8.0 + (CARD.x + 6.0) * i as f32 + CARD.x / 2.0, 8.0 + CARD.y / 2.0);
+        let card = |i: usize| {
+            Pos2::new(8.0 + (card_size().x + 6.0) * i as f32 + card_size().x / 2.0, 8.0 + card_size().y / 2.0)
+        };
         for (words_ok, index, expect) in
             [(true, 1, Some("Boxed")), (true, 4, Some("Karaoke")), (false, 4, None), (false, 5, Some("Minimal"))]
         {

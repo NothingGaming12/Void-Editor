@@ -1193,10 +1193,18 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
     // recent projects as rows the width of the column.
     let column = 520.0_f32.min(ui.available_width() - 2.0 * crate::style::S16).max(0.0);
     let left = ui.max_rect().center().x - column / 2.0;
-    let top = ui.max_rect().top() + (ui.available_height() * 0.18).max(crate::style::S16);
+    // The pixel look's whole cells can leave little height (150 % on a 1080p
+    // screen): then no logo and a small margin, and the column scrolls
+    // instead of growing over the timeline.
+    let pixel = crate::looks::is_pixel();
+    let short = pixel && ui.available_height() < 260.0;
+    let margin = if short { crate::style::S4 } else { (ui.available_height() * 0.18).max(crate::style::S16) };
+    let top = ui.max_rect().top() + margin;
     let area = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(column, ui.max_rect().bottom() - top));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-        crate::logo::show(ui, crate::logo::START_SLOT, 1.0);
+    let mut column = |ui: &mut egui::Ui| {
+        if !short {
+            crate::logo::show(ui, crate::logo::START_SLOT, 1.0);
+        }
         ui.add_space(crate::style::S4);
         ui.label(RichText::new("Void Editor").font(crate::style::semibold(crate::style::TEXT_DISPLAY)).color(r.text));
         ui.add_space(crate::style::S2);
@@ -1244,6 +1252,13 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
                     }
                 }
             });
+        }
+    };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        if pixel {
+            egui::ScrollArea::vertical().show(ui, column);
+        } else {
+            column(ui);
         }
     });
     if let Some(p) = forget {

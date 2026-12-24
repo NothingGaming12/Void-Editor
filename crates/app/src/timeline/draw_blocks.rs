@@ -184,6 +184,8 @@ impl TimelineView {
         let ramp_in = (z.ease_in.as_seconds() as f32 * self.px_per_sec).min(rect.width() / 2.0);
         let after = Rect::from_min_max(Pos2::new(rect.left() + ramp_in, rect.top()), rect.max);
         let y = rect.top() + 6.0 + (rect.height() - 6.0 - crate::style::TEXT_MICRO * 1.3) / 2.0;
+        // Its capitals sit a pixel lower in their line.
+        let y = if crate::looks::is_pixel() { y - crate::looks::pixel::CELL } else { y };
         Self::box_label(painter, lanes, after, y, label, &look, 22.0);
         look::finish(painter, rect, look::radius(), &look);
         self.block_edge(painter, rect, z.id, theme);

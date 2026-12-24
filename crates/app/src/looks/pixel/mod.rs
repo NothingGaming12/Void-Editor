@@ -6,7 +6,8 @@
 //!
 //! **No mixels.** One art pixel ([`CELL`] points) is always a whole number of
 //! physical pixels: [`scale_for`] picks it from the display's scale and the
-//! interface scale, and the whole interface is zoomed to match (125 % uses
+//! interface scale (smaller when the window has no room for that, [`MIN_CELLS`]),
+//! and the whole interface is zoomed to match (125 % uses
 //! the same 2 px as 100 %, 150 % uses 3, 200 % uses 4). Widgets lay
 //! themselves out as always, in fractions of a point; at the end of the frame
 //! [`State::finish`] redraws every painted shape as whole art pixels, so
@@ -58,9 +59,10 @@ pub fn style(style: &mut egui::Style, compact: bool) {
     }
     // Clear of the wooden frame.
     s.window_margin = egui::Margin::same(16);
-    s.menu_margin = egui::Margin::same(8);
+    s.menu_margin = egui::Margin::symmetric(16, 13);
     s.icon_width = c(12.0);
     s.icon_spacing = c(4.0);
+    s.indent = c(14.0);
     s.slider_rail_height = c(4.0);
     s.scroll.bar_width = c(4.0);
     s.scroll.bar_inner_margin = c(2.0);
@@ -89,6 +91,18 @@ pub fn frame(part: Part, flat: egui::Frame) -> egui::Frame {
 /// leaves more room.
 pub fn scale_for(scale: f32) -> u32 {
     ((scale * 2.0 - 0.5 - 1e-3).ceil() as u32).clamp(2, 12)
+}
+
+/// The least room the layout needs, in art pixels: the whole tool bar on one
+/// line, and panels tall enough to use.
+const MIN_CELLS: Vec2 = Vec2::new(840.0, 470.0);
+
+/// [`scale_for`], but never so large that a window of `window` physical pixels
+/// has less room than [`MIN_CELLS`]. Whole steps are coarse: 150 % on a 1080p
+/// screen would push the tool bar's buttons over the time code.
+fn scale_in(scale: f32, window: Vec2) -> u32 {
+    let room = (window / MIN_CELLS).min_elem();
+    scale_for(scale).min(room.clamp(2.0, 12.0) as u32)
 }
 
 /// The grid of the current frame.
@@ -672,7 +686,8 @@ impl State {
     /// Once per frame: the window may have moved to a display with another scale.
     pub fn keep_scale(&mut self, ctx: &egui::Context) {
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
-        let scale = scale_for(native * self.plain_zoom);
+        let window = (ctx.content_rect().size() * ctx.pixels_per_point()).round();
+        let scale = scale_in(native * self.plain_zoom, window);
         font::set_scale(scale);
         let zoom = scale as f32 / CELL / native;
         if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
@@ -725,6 +740,16 @@ mod tests {
         assert_eq!(scale_for(0.5), 2);
     }
 
+    #[test]
+    fn a_small_window_gets_smaller_art_pixels() {
+        let (hd, qhd, uhd) = (Vec2::new(1920.0, 1080.0), Vec2::new(2560.0, 1440.0), Vec2::new(3840.0, 2160.0));
+        assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, hd)), [2, 2, 2, 2]);
+        assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, qhd)), [2, 2, 3, 3]);
+        assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, uhd)), [2, 2, 3, 4]);
+        // Never below two, however small the window.
+        assert_eq!(scale_in(1.0, Vec2::splat(300.0)), 2);
+    }
+
     /// The rule itself, on real widgets at every display scale: nothing that
     /// reaches the screen has an edge between two art pixels.
     #[test]
@@ -743,7 +768,7 @@ mod tests {
             // The zoom reaches egui a frame later.
             for _ in 0..3 {
                 let mut input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(733.0, 611.0))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(3733.0, 2411.0))),
                     ..Default::default()
                 };
                 input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(native);
@@ -807,7 +832,7 @@ mod tests {
             for p in ctx.tessellate(shapes, ppp) {
                 for c in [p.clip_rect.min, p.clip_rect.max] {
                     let edge =
-                        [733.0, 611.0].iter().any(|e| (c.x * ppp - e).abs() < 1.5 || (c.y * ppp - e).abs() < 1.5);
+                        [3733.0, 2411.0].iter().any(|e| (c.x * ppp - e).abs() < 1.5 || (c.y * ppp - e).abs() < 1.5);
                     assert!(edge || (on_grid(c.x) && on_grid(c.y)), "clip {c:?} at {native}");
                 }
                 let egui::epaint::Primitive::Mesh(m) = p.primitive else { continue };
