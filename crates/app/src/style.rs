@@ -138,11 +138,25 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// shown, not at start-up: listing them alone cost 0.4 ms per frame while
 /// scrubbing (`docs/history/fixes-1.3.md`), and most sessions never need them.
 #[derive(Default)]
-struct SystemFonts(std::sync::OnceLock<egui_system_font_provider::SystemFontProvider>);
+struct SystemFonts {
+    provider: std::sync::OnceLock<egui_system_font_provider::SystemFontProvider>,
+    /// The library gave up: it panics where fontconfig knows no font at all.
+    /// Such characters then stay boxes, as before.
+    broken: std::sync::atomic::AtomicBool,
+}
 
 impl egui::epaint::text::FontProvider for SystemFonts {
     fn font_for(&self, request: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> {
-        self.0.get_or_init(Default::default).font_for(request)
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.broken.load(Relaxed) {
+            return None;
+        }
+        let ask = || self.provider.get_or_init(Default::default).font_for(request);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or_else(|_| {
+            log::warn!("this system's fonts can't be listed: characters outside the bundled fonts show as boxes");
+            self.broken.store(true, Relaxed);
+            None
+        })
     }
 }
 
@@ -298,7 +312,7 @@ mod tests {
     fn missing_characters_use_a_system_font() {
         use egui::epaint::text::{FallbackRequest, FontProvider as _};
         let fonts = SystemFonts::default();
-        assert!(fonts.0.get().is_none(), "nothing is listed before it is needed");
+        assert!(fonts.provider.get().is_none(), "nothing is listed before it is needed");
         let Some(found) = fonts.font_for(&FallbackRequest { cluster: "日", family: &FontFamily::Proportional }) else {
             eprintln!("skipped: no system font for Japanese");
             return;
