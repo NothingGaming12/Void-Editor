@@ -116,13 +116,20 @@ legend{font-weight:600;margin-bottom:6px;padding:0}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th{text-align:left;color:var(--hint);font-weight:400;font-size:14px}
 th,td{padding:8px 12px 8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-td.actions{justify-content:flex-end}
+td.actions{text-align:right;white-space:nowrap}
+td.actions>*{display:inline-block;margin-left:6px}
 td:last-child:not(.actions){text-align:right}
 .panel{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:16px;margin:12px 0}
 .panel ul{margin:8px 0 16px}
 .log{color:var(--hint);font-size:14px;list-style:none;padding:0}
 @media (max-width:640px){
   .sorts{margin-left:0;width:100%}
+  .admin table,.admin tbody,.admin tr,.admin td{display:block}
+  .admin thead{display:none}
+  .admin tr{border-bottom:1px solid var(--line);padding:10px 0}
+  .admin td{border:0;padding:2px 0}
+  .admin td.actions{text-align:left;padding-top:8px}
+  .admin td.actions>*{margin:0 6px 0 0}
   .get{padding-inline:4px}
   table:has(td:nth-child(5)) :is(th,td):nth-child(2),table:has(td:nth-child(5)) :is(th,td):nth-child(4){display:none}
 }

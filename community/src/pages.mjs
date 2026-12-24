@@ -247,11 +247,11 @@ ${action(view, "/admin/ban", "Delete all and ban the author", { cls: "danger", c
 ${hidden.length ? html`<ul>${hidden.map((i) => html`<li><a href="/item/${i.id}">${i.title}</a> by ${i.author} ${action(view, "/admin/clear", "Show again", { cls: "small", fields: { item: i.id } })}</li>`)}</ul>` : html`<p>Nothing.</p>`}
 <h2>Accounts</h2>
 <form class="search" action="/admin"><label class="sr-only" for="u">Name or Discord ID</label><input id="u" name="user" type="search" value="${query}" maxlength="60" placeholder="Name or Discord ID"><button>Find</button></form>
-<table><thead><tr><th>Name</th><th>Discord ID</th><th>Uploads</th><th></th></tr></thead><tbody>
+<div class="admin"><table><thead><tr><th>Name</th><th>Discord ID</th><th>Uploads</th><th></th></tr></thead><tbody>
 ${users.map((u) => html`<tr><td>${u.name}${u.trusted ? html` <span class="tag">trusted</span>` : ""}${u.banned ? html` <span class="tag">banned</span>` : ""}</td><td>${u.discord_id}</td><td>${u.items}, ${fileSize(u.used)}</td><td class="actions">
 ${action(view, "/admin/trust", u.trusted ? "Remove trust" : "Trust", { cls: "small", fields: { user: u.id, on: u.trusted ? "" : "1" } })}
 ${u.discord_id === config.adminId ? "" : action(view, "/admin/ban", "Ban", { cls: "danger small", confirm: `Ban ${u.name} and delete all their uploads?`, fields: { user: u.id } })}</td></tr>`)}
-</tbody></table>
+</tbody></table></div>
 <h2>Bans</h2>
 ${bans.length ? html`<ul>${bans.map((b) => html`<li>${b.name ?? "Deleted account"}, ${b.discord_id}, since ${day(b.at)} ${action(view, "/admin/unban", "Lift", { cls: "small", fields: { discord: b.discord_id } })}</li>`)}</ul>` : html`<p>None.</p>`}
 <h2>What you did</h2>

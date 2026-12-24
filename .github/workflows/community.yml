@@ -1,0 +1,30 @@
+name: Community site
+
+on:
+  push:
+    branches: [main]
+    paths: ["community/**", ".github/workflows/community.yml"]
+  pull_request:
+    paths: ["community/**", ".github/workflows/community.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: community
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: node --test
+      # The image is built, started without settings (which must fail) and thrown away.
+      - run: docker build -t void-community .
+      - run: "! docker run --rm void-community"
+      - run: docker run --rm void-community sh -c 'test ! -e dev && test ! -e test && test ! -e .env && id -u | grep -qv "^0$" && ffmpeg -v error -version > /dev/null'

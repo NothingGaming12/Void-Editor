@@ -345,7 +345,7 @@ test("sizes: 10 MB, 25 MB for trusted accounts, declared or not", sound, async (
   const big = (mb) => wav((mb * MB) / 96000, (t) => Math.sin(t * 300) * 0.3);
   const over = await c.upload(big(10.2), { title: "Big" });
   assert.equal(over.status, 413);
-  assert.match(await message(over), /10\.0 MB/);
+  assert.match(await message(over), /10 MB/);
   // Sent in pieces, without saying how much is coming.
   const body = new ReadableStream({
     start(q) { this.n = 0; },
