@@ -54,7 +54,10 @@ use waveform::*;
 const HEADER_W: f32 = 132.0;
 /// Left padding of the track names in the headers.
 const HEADER_PAD: f32 = 10.0;
-const RULER_H: f32 = 26.0;
+fn ruler_h() -> f32 {
+    // Two rows of seven pixel letters.
+    if crate::looks::is_pixel() { 19.0 * crate::looks::pixel::CELL } else { 26.0 }
+}
 const ZOOM_LANE_H: f32 = 24.0;
 const BLUR_LANE_H: f32 = 22.0;
 /// The shake lane is a slim strip: shakes are used rarely, and the lane is

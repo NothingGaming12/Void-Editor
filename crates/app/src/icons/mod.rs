@@ -180,7 +180,7 @@ pub fn place_centred(rect: Rect, size: f32, ppp: f32, mut ink: impl FnMut(u32) -
 /// where half a pixel shows (the title bar's window buttons).
 pub fn paint_centred(painter: &Painter, rect: Rect, size: f32, icon: Icon, color: Color32) {
     if crate::looks::is_pixel() {
-        return crate::looks::pixel::icons::paint(painter, rect.center(), icon, color);
+        return crate::looks::pixel::icons::paint(painter, rect.center(), size, icon, color);
     }
     let ppp = painter.pixels_per_point();
     let ctx = painter.ctx();
@@ -201,7 +201,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 /// Draw `icon` `size` points square centred on `center`, tinted `color`.
 pub fn paint_sized(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32) {
     if crate::looks::is_pixel() {
-        return crate::looks::pixel::icons::paint(painter, center, icon, color);
+        return crate::looks::pixel::icons::paint(painter, center, size, icon, color);
     }
     let ppp = painter.pixels_per_point();
     let (rect, size_px) = place(center, size, ppp);

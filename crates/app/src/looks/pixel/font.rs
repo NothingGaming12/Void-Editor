@@ -1,15 +1,16 @@
 //! The look's lettering: bitmap glyphs, one bit per art pixel.
 //!
-//! Tiny5 (5 pixel capitals) sets everything, Jersey 10 the large headings.
-//! Both are outline files whose outlines follow a pixel grid; each glyph is
-//! read back onto that grid once and handed to egui as whole art pixels
-//! ([`rasterizer`]). A character neither has is taken from the interface's
-//! ordinary fonts and reduced to the same grid. Only scripts none of them has
-//! (a Chinese file name) are left to egui and the fonts of the system: being
-//! able to read the name matters more than the grid.
+//! Galmuri7 (7 pixel capitals) sets everything, Galmuri9 the large headings;
+//! both are kept as the bitmaps they are (`assets/pixel/galmuri*.txt`) and
+//! handed to egui as whole art pixels ([`rasterizer`]), never at another size.
+//! A character neither has is taken from the interface's ordinary fonts and
+//! reduced to the same grid. Only scripts none of them has (a Chinese file
+//! name) are left to egui and the fonts of the system: being able to read the
+//! name matters more than the grid.
 
 use egui::epaint::text::{FontPriority, GlyphBitmap, GlyphRasterizer, GlyphRasterizerRequest, RasterizedGlyph};
 use egui::{Color32, ColorImage, FontFamily, Vec2};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use ttf_parser::{Face, OutlineBuilder};
@@ -21,8 +22,8 @@ pub fn set_scale(physical: u32) {
     SCALE.store(physical.max(1), Ordering::Relaxed);
 }
 
-/// Headings from this size (points) up are set in Jersey 10.
-const LARGE: f32 = 15.5;
+/// Headings from this size (points) up are set in Galmuri9.
+pub const LARGE: f32 = 15.5;
 
 /// One glyph on the art grid.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,36 +37,54 @@ pub struct Bitmap {
     pub bits: Vec<bool>,
 }
 
-struct Source {
+/// A pixel font: its glyphs by character. One line each in its file: code
+/// point, advance, left, top, width, then the rows as hexadecimal numbers.
+type Glyphs = HashMap<char, Bitmap>;
+
+fn parse(text: &str) -> Glyphs {
+    let glyph = |line: &str| {
+        let mut f = line.split(' ');
+        let c = char::from_u32(u32::from_str_radix(f.next()?, 16).ok()?)?;
+        let mut n = || f.next()?.parse::<i32>().ok();
+        let (advance, left, top, w) = (n()?, n()?, n()?, n()? as usize);
+        let rows: Vec<u32> = f.filter_map(|r| u32::from_str_radix(r, 16).ok()).collect();
+        let bits = rows.iter().flat_map(|r| (0..w).rev().map(move |x| r >> x & 1 == 1)).collect();
+        Some((c, Bitmap { w, h: rows.len(), left, top, advance, bits }))
+    };
+    let mut all: Glyphs = text.lines().filter_map(glyph).collect();
+    // Its ellipsis floats at half height, as Korean sets it: three full stops instead.
+    if let Some(dot) = all.get(&'.').cloned() {
+        let w = 5;
+        let bits = (0..w * dot.h).map(|i| i % w % 2 == 0).collect();
+        all.insert('…', Bitmap { w, bits, advance: w as i32 + 1, ..dot });
+    }
+    all
+}
+
+/// An ordinary font, reduced to the grid by how much of each cell it covers.
+struct Smooth {
     face: Face<'static>,
     /// Font units per art pixel.
     unit: f32,
-    /// The outlines follow the grid: sample cell centres. Otherwise measure coverage.
-    exact: bool,
 }
 
 struct Fonts {
-    text: Source,
-    large: Source,
-    fallback: Vec<Source>,
+    text: Glyphs,
+    large: Glyphs,
+    fallback: Vec<Smooth>,
 }
 
 fn fonts() -> &'static Fonts {
     static FONTS: OnceLock<Fonts> = OnceLock::new();
     FONTS.get_or_init(|| {
-        let exact = |bytes: &'static [u8], unit| Source {
-            face: Face::parse(bytes, 0).expect("an embedded font"),
-            unit,
-            exact: true,
-        };
         let smooth = |bytes: &'static [u8]| {
             let face = Face::parse(bytes, 0).ok()?;
-            // Capitals about six cells tall.
+            // Capitals seven cells tall.
             let cap = face.capital_height().filter(|c| *c > 0).map_or(face.units_per_em() as f32 * 0.7, f32::from);
-            Some(Source { unit: cap / 6.0, face, exact: false })
+            Some(Smooth { unit: cap / 7.0, face })
         };
         // The interface's own fonts, for what the pixel fonts lack.
-        let mut fallback: Vec<Source> =
+        let mut fallback: Vec<Smooth> =
             smooth(include_bytes!("../../../assets/fonts/Inter-Regular.ttf")).into_iter().collect();
         let builtin: &'static egui::FontDefinitions = Box::leak(Box::new(egui::FontDefinitions::default()));
         for name in &builtin.families[&FontFamily::Proportional] {
@@ -74,8 +93,8 @@ fn fonts() -> &'static Fonts {
             }
         }
         Fonts {
-            text: exact(include_bytes!("../../../assets/pixel/Tiny5.ttf"), 128.0),
-            large: exact(include_bytes!("../../../assets/pixel/Jersey10-Regular.ttf"), 75.0),
+            text: parse(include_str!("../../../assets/pixel/galmuri7.txt")),
+            large: parse(include_str!("../../../assets/pixel/galmuri9.txt")),
             fallback,
         }
     })
@@ -144,7 +163,7 @@ impl OutlineBuilder for Contours {
     fn close(&mut self) {}
 }
 
-impl Source {
+impl Smooth {
     fn glyph(&self, c: char) -> Option<Bitmap> {
         let id = self.face.glyph_index(c)?;
         let advance = (self.face.glyph_hor_advance(id)? as f32 / self.unit).round() as i32;
@@ -160,17 +179,12 @@ impl Source {
         for row in 0..h {
             for col in 0..w {
                 let (x, y) = ((x0 + col as i32) as f32, (y1 - 1 - row as i32) as f32);
-                bits.push(if self.exact {
-                    o.inside(x + 0.5, y + 0.5)
-                } else {
-                    let hit = |i: usize| o.inside(x + (i % 4) as f32 / 4.0 + 0.125, y + (i / 4) as f32 / 4.0 + 0.125);
-                    (0..16).filter(|i| hit(*i)).count() >= 7
-                });
+                let hit = |i: usize| o.inside(x + (i % 4) as f32 / 4.0 + 0.125, y + (i / 4) as f32 / 4.0 + 0.125);
+                bits.push((0..16).filter(|i| hit(*i)).count() >= 7);
             }
         }
-        // Advances of smooth fonts round down often enough to touch: leave a gap.
-        let advance = if self.exact { advance } else { advance.max(x1 + 1) };
-        Some(Bitmap { w, h, left: x0, top: y1, advance, bits })
+        // Rounded advances often let letters touch: leave a gap.
+        Some(Bitmap { w, h, left: x0, top: y1, advance: advance.max(x1 + 1), bits })
     }
 }
 
@@ -181,10 +195,20 @@ impl Bitmap {
         self.advance = advance;
         self
     }
+
+    /// Every stroke a pixel wider: the pixel fonts' own way to be bold.
+    fn bold(self) -> Self {
+        if self.w == 0 {
+            return self;
+        }
+        let w = self.w + 1;
+        let on = |x: usize, y: usize| x < self.w && self.bits[y * self.w + x];
+        let bits = (0..w * self.h).map(|i| on(i % w, i / w) || (i % w > 0 && on(i % w - 1, i / w))).collect();
+        Self { w, bits, advance: self.advance + 1, ..self }
+    }
 }
 
-/// `c` as the look sets it: `size` in points. There is no bold: at five
-/// pixels a second stroke fills the letters in, so headings differ by colour.
+/// `c` as the look sets it: `size` in points only picks the face.
 pub fn glyph(c: char, family: &FontFamily, size: f32) -> Option<Bitmap> {
     if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') {
         return None;
@@ -192,15 +216,17 @@ pub fn glyph(c: char, family: &FontFamily, size: f32) -> Option<Bitmap> {
     let f = fonts();
     let large = size >= LARGE;
     let first = if large { &f.large } else { &f.text };
-    let found = match first.glyph(c).or_else(|| f.text.glyph(c)) {
-        Some(g) => g,
+    let found = match first.get(&c).or_else(|| f.text.get(&c)) {
+        Some(g) => g.clone(),
         None => f.fallback.iter().find_map(|s| s.glyph(c))?,
     };
     Some(match family {
         FontFamily::Monospace if c.is_ascii_digit() && !large => {
-            let widest = ('0'..='9').filter_map(|d| f.text.glyph(d)).map(|g| g.advance).max().unwrap_or(4);
+            let widest = ('0'..='9').filter_map(|d| f.text.get(&d)).map(|g| g.advance).max().unwrap_or(5);
             found.in_column(widest)
         }
+        // Dots a pixel apart would run into a line.
+        FontFamily::Name(n) if n.contains("bold") && c != '…' => found.bold(),
         _ => found,
     })
 }
@@ -240,12 +266,13 @@ mod tests {
         g.bits.chunks(g.w).map(row).collect::<Vec<_>>().join("\n")
     }
 
-    /// The outlines are read back exactly: whole pixels, five tall capitals.
     #[test]
-    fn letters_come_back_on_their_own_grid() {
-        assert_eq!(art('H', 12.5), "#..#\n#..#\n####\n#..#\n#..#");
-        let big = glyph('H', &FontFamily::Proportional, 20.0).unwrap();
-        assert_eq!(big.h, 10);
+    fn letters_are_the_fonts_own_pixels() {
+        assert_eq!(art('A', 12.5), ".##.\n#..#\n#..#\n####\n#..#\n#..#\n#..#");
+        assert_eq!(art('…', 12.5), "#.#.#");
+        assert_eq!(glyph('H', &FontFamily::Proportional, 20.0).unwrap().h, 9);
+        let bold = glyph('I', &FontFamily::Name("semibold".into()), 12.5).unwrap();
+        assert_eq!(bold.w, glyph('I', &FontFamily::Proportional, 12.5).unwrap().w + 1);
     }
 
     /// Everything the interface says has a glyph, in every face.

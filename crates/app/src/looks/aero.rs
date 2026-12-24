@@ -19,7 +19,13 @@ pub const WINDOW_R: u8 = 14;
 /// Clips and blocks on the timeline.
 pub const CLIP_R: u8 = 5;
 
-const IDS: Ids = Ids { panel: palette::AERO_PANEL, dense: palette::AERO_DENSE, panel_r: PANEL_R, menu_r: MENU_R };
+const IDS: Ids = Ids {
+    panel: palette::AERO_PANEL,
+    dense: palette::AERO_DENSE,
+    bar: palette::AERO_DENSE,
+    panel_r: PANEL_R,
+    menu_r: MENU_R,
+};
 /// Share of a deep button lightened by its highlight: more would wash out its white label.
 pub const DEEP_GLOSS: f32 = 0.09;
 
@@ -301,7 +307,7 @@ impl Pass<'_> {
         let size = r.rect.size();
         let mut g = match kind {
             Kind::Panel => panel(size),
-            Kind::Dense => {
+            Kind::Dense | Kind::Bar => {
                 Gloss { top: rgba(hex(0xeef8fd), 0.88), bottom: rgba(hex(0xdceffa), 0.86), gloss: 0.0, ..panel(size) }
             }
             Kind::Floating => floating(size, r.corner_radius.nw),

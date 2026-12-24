@@ -173,7 +173,9 @@ impl TimelineView {
                 ui.painter().rect_filled(rect, crate::style::RADIUS_SMALL, crate::theme::mix(idle, lit, on_t));
                 let idle_ink = crate::theme::mix(r.text_secondary, r.text, hover);
                 let ink = crate::theme::mix(idle_ink, on_color, on_t);
-                crate::icons::paint_sized(ui.painter(), rect.center(), crate::design::tokens::icon::MD, icon, ink);
+                // The pixel look's small drawings: its large ones don't fit.
+                let size = if crate::looks::is_pixel() { crate::style::ICON } else { crate::design::tokens::icon::MD };
+                crate::icons::paint_sized(ui.painter(), rect.center(), size, icon, ink);
                 resp
             };
         let mute = toggle(ui, 10.0, crate::icons::Icon::Mute, track.mute, r.danger, "mute").on_hover_text("Mute track");

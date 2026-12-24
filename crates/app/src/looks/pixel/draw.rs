@@ -128,20 +128,6 @@ impl Sheet {
         }
     }
 
-    /// A chunky box: outline with cut corners, body, a light top and left
-    /// edge and a dark bottom and right one.
-    pub fn button(&mut self, r: Cells, outline: Color32, body: Color32, light: Color32, dark: Color32) {
-        self.ring(r, 1, true, outline);
-        let i = r.shrink(1);
-        self.cells(i, body);
-        if i.h() >= 5 && i.w() >= 5 {
-            self.fill(i.x0, i.y0, i.x1, i.y0 + 1, light);
-            self.fill(i.x0, i.y0 + 1, i.x0 + 1, i.y1 - 1, light);
-            self.fill(i.x0, i.y1 - 1, i.x1, i.y1, dark);
-            self.fill(i.x1 - 1, i.y0 + 1, i.x1, i.y1 - 1, dark);
-        }
-    }
-
     /// A line between two points, stepped like any pixel line, `w` cells thick.
     pub fn line(&mut self, a: Pos2, b: Pos2, w: i32, c: Color32) {
         let cell = |v: f32| (v / self.grid.cell + 1e-3).floor() as i32;
@@ -227,13 +213,7 @@ mod tests {
     #[test]
     fn everything_lands_on_the_grid() {
         let mut s = Sheet::new(G, 1.0);
-        s.button(
-            G.sized(Rect::from_min_size(Pos2::new(3.3, 7.7), egui::vec2(41.0, 22.4))),
-            Color32::RED,
-            Color32::RED,
-            Color32::RED,
-            Color32::RED,
-        );
+        s.ring(G.sized(Rect::from_min_size(Pos2::new(3.3, 7.7), egui::vec2(41.0, 22.4))), 2, true, Color32::RED);
         s.line(Pos2::new(1.0, 2.0), Pos2::new(33.0, 17.0), 1, Color32::RED);
         s.disc(Pos2::new(20.3, 9.1), 6.0, Color32::RED);
         s.polygon(&[Pos2::new(0.0, 0.0), Pos2::new(11.0, 3.0), Pos2::new(5.0, 17.0)], Color32::RED);

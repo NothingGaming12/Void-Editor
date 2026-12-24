@@ -1038,7 +1038,11 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     // behind the rows, at a spring-driven offset from the list's top).
     let highlight = ui.painter().add(egui::Shape::Noop);
     let top = ui.cursor().top();
-    let row_h = crate::style::control_h() + 2.0;
+    // The pixel look's rows are roomy as they are.
+    let row_h = crate::style::control_h() + if crate::looks::is_pixel() { 0.0 } else { 2.0 };
+    if crate::looks::is_pixel() {
+        ui.spacing_mut().item_spacing.y = 3.0;
+    }
     let mut current_at = None;
     for (section, hits) in app.windows.prefs.visible_sections() {
         let current = !searching && app.windows.prefs.section == section;

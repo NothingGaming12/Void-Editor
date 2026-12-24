@@ -18,6 +18,8 @@ pub const MIN_SIDE: f32 = 10.0;
 pub struct Ids {
     pub panel: Color32,
     pub dense: Color32,
+    /// A bar of a material of its own (the same as `dense`: none).
+    pub bar: Color32,
     pub panel_r: u8,
     /// Menus and windows are filled `panel` with at least this radius.
     pub menu_r: u8,
@@ -29,6 +31,8 @@ pub enum Kind {
     Panel,
     /// The timeline.
     Dense,
+    /// A bar of the main window, in a look where bars are no panels.
+    Bar,
     /// A menu, popup or dialog.
     Floating,
     /// A raised control, 0 at rest to 1 pressed.
@@ -48,6 +52,9 @@ pub fn classify(r: &RectShape, ids: &Ids) -> Option<(Kind, f32)> {
     let (a, nw) = (r.fill.a(), r.corner_radius.nw);
     if r.fill == ids.dense && nw == ids.panel_r {
         return Some((Kind::Dense, 1.0));
+    }
+    if r.fill == ids.bar && nw == ids.panel_r {
+        return Some((Kind::Bar, 1.0));
     }
     if nw >= ids.menu_r && a > 0 && is_faded(r.fill, ids.panel) {
         let kind = if nw == ids.panel_r { Kind::Panel } else { Kind::Floating };
@@ -152,8 +159,13 @@ mod tests {
 
     #[test]
     fn the_palette_is_a_code_for_surfaces() {
-        let ids =
-            Ids { panel: Color32::from_rgb(240, 220, 180), dense: Color32::from_rgb(1, 2, 3), panel_r: 9, menu_r: 7 };
+        let ids = Ids {
+            panel: Color32::from_rgb(240, 220, 180),
+            dense: Color32::from_rgb(1, 2, 3),
+            bar: Color32::from_rgb(9, 8, 7),
+            panel_r: 9,
+            menu_r: 7,
+        };
         let of = |fill, r: u8, size| {
             let rect = Rect::from_min_size(egui::Pos2::ZERO, size);
             classify(&RectShape::filled(rect, r, fill), &ids).map(|k| k.0)
@@ -162,6 +174,7 @@ mod tests {
         assert_eq!(of(ids.panel, 9, big), Some(Kind::Panel));
         assert_eq!(of(ids.panel.gamma_multiply(0.5), 7, big), Some(Kind::Floating));
         assert_eq!(of(ids.dense, 9, big), Some(Kind::Dense));
+        assert_eq!(of(ids.bar, 9, big), Some(Kind::Bar));
         assert_eq!(of(super::super::palette::light(REST), 3, big), Some(Kind::Control { lit: 0.0 }));
         assert_eq!(of(super::super::palette::light(PRESSED), 3, big), Some(Kind::Control { lit: 1.0 }));
         assert!(matches!(of(super::super::palette::shade(90), 3, big), Some(Kind::Well { edge: None, .. })));

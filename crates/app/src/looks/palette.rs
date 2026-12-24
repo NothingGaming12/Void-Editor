@@ -122,8 +122,8 @@ fn coded_widgets(t: &mut Theme) {
     r.track_header = Color32::TRANSPARENT;
 }
 
-/// The last steps of a light look: what `derive` can't know.
-fn finish_light(t: &mut Theme, on_video: Color32, primary: [u32; 2], danger: u32, band_sat: f32) {
+/// The last steps of a look with solid controls: what `derive` can't know.
+fn finish(t: &mut Theme, on_video: Color32, primary: [u32; 2], danger: u32, band_sat: f32) {
     let solid = |hex: u32| {
         let c = rgb(hex);
         // Nearly opaque: a tinted control, not a plain fill.
@@ -131,7 +131,7 @@ fn finish_light(t: &mut Theme, on_video: Color32, primary: [u32; 2], danger: u32
     };
     t.palette.clear();
     t.derive();
-    t.light = true;
+    t.light = false;
     t.overlay = Theme::nothing().overlay.clone();
     (t.overlay.accent, t.overlay.accent_hover) = (on_video, on_video);
     (t.overlay.focus, t.overlay.glow, t.overlay.selection, t.overlay.playhead) =
@@ -205,7 +205,8 @@ pub fn frutiger_aero() -> Theme {
     r.shadow = rgb(0x06304f);
     t.clip_fill_mix = 0.42;
     t.selection_alpha = 0.18;
-    finish_light(&mut t, rgb(0x7fdcff), [0x216b11, 0x257214], 0xa81f2c, 0.80);
+    finish(&mut t, rgb(0x7fdcff), [0x216b11, 0x257214], 0xa81f2c, 0.80);
+    t.light = true;
     t.accent_fill = AERO_LIT;
     t.accent_pressed = AERO_LIT;
     t
@@ -213,66 +214,113 @@ pub fn frutiger_aero() -> Theme {
 
 // ---- Cozy Pixel ----------------------------------------------------------------
 
-/// Parchment inside the wooden frames, and the timeline's darker sheet.
-pub const PIXEL_PANEL: Color32 = rgb(0xf6e5bd);
-pub const PIXEL_DENSE: Color32 = rgb(0xecd4a0);
-/// Active toggles and selected rows: a ripe orange.
-pub const PIXEL_LIT: Color32 = Color32::from_rgba_premultiplied(242, 152, 62, 250);
+/// Every colour of Cozy Pixel: a cabin in the forest. Each material has its
+/// steps from shadow to light, and nothing is painted in between.
+pub mod cabin {
+    use super::{Color32, rgb};
 
-/// Brown ink on parchment, honey buttons, brick red and leaf green.
+    /// Outlines: the darkest bark.
+    pub const OUTLINE: Color32 = rgb(0x1d120c);
+    /// Wood: the wall behind everything, shadow, planks, frames, light edge.
+    pub const WALL: Color32 = rgb(0x2a1a10);
+    pub const WALL_SEAM: Color32 = rgb(0x180e08);
+    pub const WALL_GRAIN: Color32 = rgb(0x22150d);
+    pub const WALL_LIGHT: Color32 = rgb(0x362215);
+    pub const WOOD_SHADE: Color32 = rgb(0x40281a);
+    pub const PLANK: Color32 = rgb(0x583822);
+    pub const WOOD: Color32 = rgb(0x8a5a33);
+    pub const WOOD_LIGHT: Color32 = rgb(0xc08a52);
+    /// Keys (buttons): their face and, under the pointer, their lit face.
+    pub const KEY: Color32 = rgb(0x764a2a);
+    pub const KEY_HOVER: Color32 = rgb(0x8c5a32);
+    /// Moss: wells, the timeline, panels, light edge.
+    pub const MOSS_SHADE: Color32 = rgb(0x18221a);
+    pub const MOSS_DEEP: Color32 = rgb(0x212e23);
+    pub const MOSS: Color32 = rgb(0x2d3f2d);
+    pub const MOSS_LIGHT: Color32 = rgb(0x4d6844);
+    /// Cream ink and its shade.
+    pub const CREAM: Color32 = rgb(0xf7ecc9);
+    pub const CREAM_SHADE: Color32 = rgb(0xc9b489);
+    /// The accent: lantern light.
+    pub const AMBER: Color32 = rgb(0xf2b13c);
+    pub const AMBER_DEEP: Color32 = rgb(0xc4731f);
+    pub const EMBER: Color32 = rgb(0xdd6240);
+    pub const EMBER_DEEP: Color32 = rgb(0x9c3423);
+    pub const LEAF: Color32 = rgb(0x9ac24f);
+    pub const LEAF_DEEP: Color32 = rgb(0x5a8a38);
+    /// What is chosen.
+    pub const LEAF_KEY: Color32 = rgb(0x446b2b);
+    pub const SKY: Color32 = rgb(0x8fc7cf);
+    pub const SKY_DEEP: Color32 = rgb(0x4b8496);
+    pub const STEEL: Color32 = rgb(0xc9cfb8);
+    pub const STEEL_DEEP: Color32 = rgb(0x8c957f);
+}
+
+/// The fills of its panels, its timeline and its bars (`pixel` frames them).
+pub const PIXEL_PANEL: Color32 = cabin::MOSS;
+pub const PIXEL_DENSE: Color32 = cabin::MOSS_DEEP;
+pub const PIXEL_BAR: Color32 = cabin::PLANK;
+/// Active toggles and selected rows: `cabin::LEAF_KEY`, as a tint (`material`).
+pub const PIXEL_LIT: Color32 = Color32::from_rgba_premultiplied(66, 104, 42, 248);
+/// Ink of what can't be used; icons in it are drawn dimmed.
+pub const PIXEL_DISABLED: Color32 = rgb(0x8f9478);
+
+/// Cream ink on mossy green, wooden keys, one warm lantern accent.
 pub fn cozy_pixel() -> Theme {
+    use cabin::*;
     let mut t = Theme::nothing().clone();
     t.name = "Cozy Pixel".into();
     coded_widgets(&mut t);
-    let brick = rgb(0x99351a);
     let r = &mut t.roles;
     r.panel = PIXEL_PANEL;
     r.raised = PIXEL_PANEL;
-    r.letterbox = rgb(0x2b1a10);
-    r.scrim = rgb(0x24140b);
-    r.lanes = rgb(0xe0c08a);
-    r.field = shade(28);
-    r.border = rgb(0x9a6a3e);
-    r.border_subtle = rgb(0xd2ae76);
-    r.clip_border = rgb(0x4a2a17);
-    r.clip_hover = rgb(0x2b1409);
-    r.gridline = rgb(0xd0ac72);
-    r.tick_minor = rgb(0xb08650);
-    r.tick_major = rgb(0x7a5230);
-    r.text = rgb(0x33190c);
-    r.text_secondary = rgb(0x55341d);
-    r.text_hint = rgb(0x6b4527);
-    r.text_disabled = rgb(0x835f3b);
-    r.accent = brick;
-    r.accent_hover = rgb(0xb8431f);
-    r.on_accent = rgb(0xfff6dc);
-    r.on_fill = rgb(0xfff6dc);
-    r.focus = rgb(0xc8461e);
-    r.glow = rgb(0xf0a93c);
-    r.selection = brick;
-    r.playhead = rgb(0xb8371c);
-    r.clip_video = rgb(0x4a7fa6);
-    r.clip_image = rgb(0x3b9a90);
-    r.clip_audio = rgb(0x5f9640);
-    r.clip_text = rgb(0xb84f78);
-    r.clip_zoom = rgb(0x8560ab);
-    r.clip_blur = rgb(0x566cb8);
-    r.clip_shake = rgb(0xcc6f2a);
-    r.clip_shape = rgb(0x8f9e34);
-    r.clip_transition = rgb(0xc6962a);
-    r.marker = rgb(0xb8501c);
-    r.danger = rgb(0x9c2420);
+    r.letterbox = OUTLINE;
+    r.scrim = rgb(0x120b07);
+    r.lanes = MOSS_SHADE;
+    // Opaque: a marker's name covers the ticks under it.
+    r.ruler = PIXEL_DENSE;
+    r.field = shade(120);
+    r.border = MOSS_LIGHT;
+    r.border_subtle = rgb(0x3d5439);
+    r.clip_border = OUTLINE;
+    r.clip_hover = CREAM;
+    r.gridline = MOSS;
+    r.tick_minor = MOSS_LIGHT;
+    r.tick_major = rgb(0x7f9468);
+    r.text = CREAM;
+    r.text_secondary = rgb(0xe2d5ab);
+    r.text_hint = rgb(0xc8c39a);
+    r.text_disabled = PIXEL_DISABLED;
+    r.accent = AMBER;
+    r.accent_hover = rgb(0xffd074);
+    r.on_accent = OUTLINE;
+    r.on_fill = CREAM;
+    r.focus = AMBER;
+    r.glow = AMBER;
+    r.selection = AMBER;
+    r.playhead = AMBER;
+    r.clip_video = rgb(0x5f97a8);
+    r.clip_image = rgb(0x55a08c);
+    r.clip_audio = rgb(0x7fae45);
+    r.clip_text = rgb(0xc96f80);
+    r.clip_zoom = rgb(0xa284b8);
+    r.clip_blur = rgb(0x7188b8);
+    r.clip_shake = rgb(0xd08038);
+    r.clip_shape = rgb(0xa8a83c);
+    r.clip_transition = rgb(0xd9b04a);
+    r.marker = rgb(0xffd074);
+    r.danger = rgb(0xf58f6c);
     r.destructive = r.danger;
-    r.warning = rgb(0x7f4a06);
-    r.success = rgb(0x3b6420);
+    r.warning = rgb(0xf7c35c);
+    r.success = rgb(0xa9d15f);
     r.proxy_ready = r.success;
     r.proxy_building = r.warning;
-    r.info = rgb(0x2f5f86);
-    r.highlight = brick;
-    r.shadow = rgb(0x24140b);
-    t.clip_fill_mix = 0.45;
+    r.info = SKY;
+    r.highlight = AMBER;
+    r.shadow = rgb(0x120b07);
+    t.clip_fill_mix = 0.55;
     t.selection_alpha = 0.22;
-    finish_light(&mut t, rgb(0xffcf6b), [0x3f6e2c, 0x477a32], 0x9c2a22, 0.62);
+    finish(&mut t, AMBER, [0xa8421c, 0xb44a20], 0x9c3423, 0.62);
     t.accent_fill = PIXEL_LIT;
     t.accent_pressed = PIXEL_LIT;
     t

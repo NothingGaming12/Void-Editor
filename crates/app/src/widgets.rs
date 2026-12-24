@@ -311,7 +311,9 @@ fn icon_text(
 ) -> Response {
     let r = &theme.roles;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(font), r.text);
-    let w = pad[0] + style::ICON + pad[1] + galley.size().x + pad[2];
+    // The pixel look's small icons are ten cells wide.
+    let side = if crate::looks::is_pixel() { 10.0 * crate::looks::pixel::CELL } else { style::ICON };
+    let w = pad[0] + side + pad[1] + galley.size().x + pad[2];
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ui.spacing().interact_size.y), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
@@ -320,10 +322,16 @@ fn icon_text(
         let fill = crate::theme::mix(crate::theme::mix(r.widget, r.widget_hover, i.hover), r.widget_active, i.press);
         p.rect_filled(rect, style::RADIUS, fill);
         let icon_at = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + pad[0], rect.center().y - style::ICON / 2.0),
-            Vec2::splat(style::ICON),
+            egui::pos2(rect.left() + pad[0], rect.center().y - side / 2.0),
+            Vec2::splat(side),
         );
-        icons::paint(p, icon_at, icon, crate::theme::mix(r.text_secondary, r.text, i.hover));
+        icons::paint_sized(
+            p,
+            icon_at.center(),
+            style::ICON,
+            icon,
+            crate::theme::mix(r.text_secondary, r.text, i.hover),
+        );
         p.galley(egui::pos2(icon_at.right() + pad[1], rect.center().y - galley.size().y / 2.0), galley, r.text);
     }
     resp.on_hover_ui(|ui| {
@@ -603,7 +611,9 @@ fn segmented_impl<'t, T: PartialEq + Copy>(
             let left = track.left() + spring(ui.ctx(), id, target - track.left(), Spring::SNAPPY);
             let w = spring(ui.ctx(), id.with("w"), w, Spring::SNAPPY);
             let chip = egui::Rect::from_min_size(egui::pos2(left, track.top() + inset), Vec2::new(w, h - 2.0 * inset));
-            p.rect_filled(chip, inner, r.widget_hover);
+            // Chosen things are leaf green in the pixel look.
+            let on = if crate::looks::is_pixel() { crate::looks::palette::PIXEL_LIT } else { r.widget_hover };
+            p.rect_filled(chip, inner, on);
         }
         let enabled = ui.is_enabled();
         for (((rect, resp), galley), &(option, _)) in segments.iter().zip(galleys).zip(options) {
@@ -985,6 +995,8 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
         } else {
             (f.fill, f.stroke)
         };
+        // A slot to tick, where buttons are wooden keys.
+        let fill = if crate::looks::is_pixel() { ui.visuals().extreme_bg_color } else { fill };
         let p = ui.painter();
         p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, fill, edge, StrokeKind::Inside);
         let tick = crate::design::motion::spring(
@@ -1000,7 +1012,8 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
             // rasterized per pixel size, so a growing tick would rasterize
             // one icon per frame of the animation.
             let ink = cs.check_stroke.color.gamma_multiply(tick);
-            icons::paint_sized(p, center, size.round(), Icon::Check, ink);
+            let size = if crate::looks::is_pixel() { style::ICON } else { size.round() };
+            icons::paint_sized(p, center, size, Icon::Check, ink);
         }
         if let Some(g) = galley {
             let pos = egui::pos2(rect.min.x + icon_w + gap, rect.center().y - g.size().y / 2.0);

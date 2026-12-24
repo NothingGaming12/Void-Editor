@@ -169,7 +169,7 @@ pub(super) fn finish(painter: &egui::Painter, rect: Rect, radius: CornerRadius, 
         LookId::FrutigerAero if rect.width() >= 10.0 => {
             crate::looks::aero::clip_light(painter, rect, look.hover, look.selected, look.halo);
         }
-        LookId::CozyPixel => crate::looks::pixel::clip_edge(painter, rect, radius, look.border, look.selected),
+        LookId::CozyPixel => crate::looks::pixel::clip_edge(painter, rect, look.border, look.selected),
         _ => {
             painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
         }

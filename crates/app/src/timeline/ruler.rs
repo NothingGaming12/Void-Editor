@@ -7,7 +7,9 @@ use crate::design::tokens::dur;
 
 /// Height of the band at the bottom of the ruler that holds the markers
 /// (time labels sit above it).
-const MARKER_BAND: f32 = 12.0;
+fn marker_band() -> f32 {
+    if crate::looks::is_pixel() { 9.0 * crate::looks::pixel::CELL } else { 12.0 }
+}
 /// Width of a marker's flag.
 const FLAG_W: f32 = 7.0;
 /// How close (px) the pointer must be to the playhead's x on the ruler to light its head.
@@ -46,6 +48,7 @@ impl TimelineView {
         let end = ((self.scroll + (ruler.width() / self.px_per_sec) as f64) / minor).ceil() as i64;
         let per_major = (major / minor).round() as i64;
         let font = crate::style::mono(crate::style::TEXT_MICRO);
+        let top = if crate::looks::is_pixel() { 0.0 } else { 2.0 };
         for i in start..=end {
             let secs = i as f64 * minor;
             let x = ruler.left() + ((secs - self.scroll) * self.px_per_sec as f64) as f32;
@@ -55,11 +58,11 @@ impl TimelineView {
             let is_major = i % per_major == 0;
             // Major ticks run up to the labels; minor ticks are short marks
             // in the marker band, so the labels stay on a clean row.
-            let (h, color) = if is_major { (MARKER_BAND, r.tick_major) } else { (4.0, r.tick_minor) };
+            let (h, color) = if is_major { (marker_band(), r.tick_major) } else { (4.0, r.tick_minor) };
             vline(painter, x, ruler.bottom() - h, ruler.bottom(), 1.0, color);
             if is_major {
                 painter.text(
-                    Pos2::new(x + 4.0, ruler.top() + 2.0),
+                    Pos2::new(x + 4.0, ruler.top() + top),
                     Align2::LEFT_TOP,
                     ruler_label(secs, major < 1.0, fps),
                     font.clone(),
@@ -91,7 +94,7 @@ impl TimelineView {
             let lit = if hovered == Some(i) { fade } else { 0.0 };
             let color = crate::theme::mix(r.marker, r.text, lit);
             let c = crate::pixels::stroke_center(x, 1.0, ppp);
-            let top = ruler.bottom() - MARKER_BAND;
+            let top = ruler.bottom() - marker_band();
             // A flag: a square top with a point on the line.
             let flag = vec![
                 Pos2::new(c - 0.5 / ppp, top),
@@ -141,7 +144,7 @@ impl TimelineView {
         // Scrubbing holds the head lit.
         let scrubbing = matches!(self.drag, Drag::Scrub);
         self.motion.playhead.set((head || scrubbing) as u8 as f32, now, dur::MOVE);
-        let marker = on_ruler.filter(|p| p.y >= ruler.bottom() - MARKER_BAND - 2.0).and_then(|p| {
+        let marker = on_ruler.filter(|p| p.y >= ruler.bottom() - marker_band() - 2.0).and_then(|p| {
             cx.base.markers.iter().position(|m| {
                 let x = self.x(cx.area.lanes, m.time);
                 p.x >= x - 2.0 && p.x <= x + FLAG_W + 2.0

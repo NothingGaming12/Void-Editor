@@ -1,4 +1,8 @@
-//! Cozy Pixel: a warm, chunky game menu on one pixel grid.
+//! Cozy Pixel: the menus of a game set in a forest cabin, on one pixel grid.
+//!
+//! Mossy boards in layered wooden frames, bars of solid planks, buttons like
+//! wooden keys that go down when pressed, leaf green for what is chosen and
+//! one warm accent (`palette::cabin` has every colour).
 //!
 //! **No mixels.** One art pixel ([`CELL`] points) is always a whole number of
 //! physical pixels: [`scale_for`] picks it from the display's scale and the
@@ -18,10 +22,12 @@ pub mod font;
 pub mod icons;
 
 use super::material::{self, Ids, Kind};
+use super::palette::cabin;
 use super::{Metrics, Part, palette};
 use draw::{Cells, Grid, Sheet};
 use egui::layers::ShapeIdx;
 use egui::{Color32, ColorImage, LayerId, Mesh, Pos2, Rect, Shape, TextureHandle, TextureId, TextureOptions, Vec2};
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// Points per art pixel.
@@ -32,29 +38,29 @@ pub const MENU_R: u8 = 7;
 pub const WINDOW_R: u8 = 8;
 pub const CLIP_R: u8 = 3;
 
-const IDS: Ids = Ids { panel: palette::PIXEL_PANEL, dense: palette::PIXEL_DENSE, panel_r: PANEL_R, menu_r: MENU_R };
+const IDS: Ids = Ids {
+    panel: palette::PIXEL_PANEL,
+    dense: palette::PIXEL_DENSE,
+    bar: palette::PIXEL_BAR,
+    panel_r: PANEL_R,
+    menu_r: MENU_R,
+};
 
-const fn hex(v: u32) -> Color32 {
-    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
-}
-
-/// Outlines, and the wood of the frames: light, body, dark.
-pub const OUTLINE: Color32 = hex(0x4a2a17);
-const WOOD: [Color32; 3] = [hex(0xe0a35c), hex(0xb8733a), hex(0x8a4f27)];
-const NAIL: Color32 = hex(0xf6cf6b);
+use cabin::OUTLINE;
 
 pub fn style(style: &mut egui::Style, compact: bool) {
     material::style(style, &Metrics::COZY_PIXEL, compact, MENU_R, WINDOW_R);
     let c = |n: f32| n * CELL;
     let s = &mut style.spacing;
     if !compact {
-        s.item_spacing = Vec2::new(c(4.0), c(3.0));
-        s.button_padding = Vec2::new(c(5.0), c(2.0));
+        s.item_spacing = Vec2::new(c(5.0), c(4.0));
+        s.button_padding = Vec2::new(c(6.0), c(2.0));
     }
     // Clear of the wooden frame.
     s.window_margin = egui::Margin::same(16);
-    s.menu_margin = egui::Margin::same(10);
-    s.icon_width = c(10.0);
+    s.menu_margin = egui::Margin::same(8);
+    s.icon_width = c(12.0);
+    s.icon_spacing = c(4.0);
     s.slider_rail_height = c(4.0);
     s.scroll.bar_width = c(4.0);
     s.scroll.bar_inner_margin = c(2.0);
@@ -62,13 +68,20 @@ pub fn style(style: &mut egui::Style, compact: bool) {
     v.selection.bg_fill = palette::PIXEL_LIT;
     // Ink on it (`looks::lit_ink`); also the edge of a focused field.
     v.selection.stroke.color = v.strong_text_color();
-    v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.6 };
+    v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.75 };
     v.text_options.subpixel_binning = false;
 }
 
 pub fn frame(part: Part, flat: egui::Frame) -> egui::Frame {
     let m = Metrics::COZY_PIXEL;
-    material::frame(part, flat, &IDS, m.gap, m.pad)
+    let mut f = material::frame(part, flat, &IDS, m.gap, m.pad);
+    match part {
+        Part::Top | Part::Tools | Part::Status => f.fill = IDS.bar,
+        // Clear of the frame, which is six cells thick.
+        Part::Timeline => f.inner_margin = egui::Margin::same(11),
+        _ => {}
+    }
+    f
 }
 
 /// Physical pixels per art pixel at a display and interface scale of
@@ -90,12 +103,34 @@ struct Pass {
     grid: Grid,
     /// The preview picture: never touched.
     keep: Option<TextureId>,
+    icons: Option<TextureId>,
+    /// The last control painted: as laid out, as drawn, and whether it is down.
+    last: Cell<Option<(Rect, Cells, bool)>>,
 }
 
 impl Pass {
+    fn new(ctx: &egui::Context, keep: Option<TextureId>) -> Self {
+        Self { grid: grid(ctx), keep, icons: icons::texture_id(ctx), last: Cell::new(None) }
+    }
+
+    /// Where the grid puts `at`, the corner of a letter or an icon. On a
+    /// control it is rounded from the control's own corner, so every button
+    /// holds its label at the same height, and goes down with it.
+    fn place(&self, at: Pos2) -> Pos2 {
+        let g = self.grid;
+        if let Some((laid, drawn, down)) = self.last.get()
+            && laid.expand(1.0).contains(at)
+        {
+            let x = drawn.x0 + g.line(at.x - laid.left());
+            let y = drawn.y0 + g.line(at.y - laid.top()) + down as i32;
+            return Pos2::new(x as f32 * g.cell, y as f32 * g.cell);
+        }
+        Pos2::new(g.snap(at.x), g.snap(at.y))
+    }
+
     fn entry(&self, s: &mut egui::epaint::ClippedShape, window: Rect) {
         let panel = matches!(&s.shape, Shape::Rect(r)
-            if matches!(material::classify(r, &IDS), Some((Kind::Panel | Kind::Dense, _))));
+            if matches!(material::classify(r, &IDS), Some((Kind::Panel | Kind::Dense | Kind::Bar, _))));
         s.clip_rect = if panel {
             window
         } else if s.clip_rect.is_finite() {
@@ -123,7 +158,10 @@ impl Pass {
             Shape::Text(t) => return self.text(t),
             Shape::Mesh(m) => return self.mesh(m),
             Shape::Rect(r) => {
-                if r.brush.is_some() {
+                if let Some(b) = &r.brush {
+                    if Some(b.fill_texture_id) == self.icons {
+                        r.rect = Rect::from_min_size(self.place(r.rect.min), r.rect.size());
+                    }
                     return;
                 }
                 // Scrolled out of view, or a soft shadow (panels bring a hard one).
@@ -133,10 +171,9 @@ impl Pass {
                 let mut s = Sheet::new(g, 1.0);
                 if c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 && c.radius >= 5.0 {
                     // A radio button (sliders have square handles): a stepped disc.
-                    let [body, light, _] = honey(material::strength(c.fill.a()));
                     s.disc(c.center, c.radius, OUTLINE);
-                    s.disc(c.center, c.radius - g.cell, light);
-                    s.disc(c.center, c.radius - 2.0 * g.cell, body);
+                    s.disc(c.center, c.radius - g.cell, cabin::WOOD_LIGHT);
+                    s.disc(c.center, c.radius - 2.0 * g.cell, cabin::MOSS_SHADE);
                 } else {
                     if c.stroke.width > 0.0 && c.stroke.color.a() > 0 {
                         s.disc(c.center, c.radius, c.stroke.color);
@@ -199,21 +236,39 @@ impl Pass {
         if let Some((kind, opacity)) = material::classify(r, &IDS) {
             let mut s = Sheet::new(g, opacity);
             let c = g.sized(r.rect);
+            let mut down = false;
             match kind {
-                Kind::Panel => panel(&mut s, g.edges(r.rect), IDS.panel, false),
-                Kind::Dense => panel(&mut s, g.edges(r.rect), IDS.dense, false),
-                Kind::Floating => panel(&mut s, g.edges(r.rect), IDS.panel, true),
-                Kind::Control { lit } => self.control(&mut s, c, lit),
+                Kind::Panel => framed(&mut s, g.edges(r.rect), IDS.panel, false),
+                Kind::Dense => framed(&mut s, g.edges(r.rect), IDS.dense, false),
+                Kind::Floating => framed(&mut s, g.edges(r.rect), IDS.panel, true),
+                Kind::Bar => plank(&mut s, g.edges(r.rect)),
+                Kind::Control { lit } => {
+                    down = lit > (1.0 + material::hover()) / 2.0;
+                    let over = if down { 0.0 } else { (lit / material::hover()).min(1.0) };
+                    let face = crate::theme::mix(cabin::KEY, cabin::KEY_HOVER, over);
+                    let light = crate::theme::mix(cabin::WOOD_LIGHT, cabin::AMBER, over);
+                    key(&mut s, c, OUTLINE, [light, face, cabin::WOOD_SHADE], down);
+                }
                 Kind::Well { depth, edge } => {
-                    let floor = crate::theme::mix(hex(0xfff7df), hex(0xd9b985), (depth * 1.3).min(1.0));
-                    s.button(c, edge.unwrap_or(hex(0x8a5a33)), floor, hex(0xd2ab74), floor);
+                    let floor = crate::theme::mix(IDS.panel, cabin::MOSS_SHADE, (depth * 2.2).min(1.0));
+                    well(&mut s, c, floor, edge == Some(cabin::AMBER));
                 }
                 Kind::Tint { colour, amount } => {
-                    let body = crate::theme::mix(IDS.panel, colour, (amount * 1.1).min(1.0));
-                    let light = crate::theme::mix(body, Color32::WHITE, 0.35);
-                    let dark = crate::theme::mix(body, OUTLINE, 0.38);
-                    s.button(c, OUTLINE, body, light, dark);
+                    let solid = palette::PIXEL_LIT.to_srgba_unmultiplied();
+                    let chosen = [(colour.r(), solid[0]), (colour.g(), solid[1]), (colour.b(), solid[2])]
+                        .iter()
+                        .all(|(a, b)| a.abs_diff(*b) < 8);
+                    if chosen {
+                        key(&mut s, c, cabin::AMBER, [cabin::LEAF_DEEP, cabin::LEAF_KEY, cabin::MOSS_DEEP], false);
+                    } else {
+                        let body = crate::theme::mix(IDS.panel, colour, (amount * 1.1).min(1.0));
+                        let light = crate::theme::mix(body, cabin::CREAM, 0.38);
+                        key(&mut s, c, OUTLINE, [light, body, crate::theme::mix(body, OUTLINE, 0.5)], false);
+                    }
                 }
+            }
+            if !matches!(kind, Kind::Panel | Kind::Dense | Kind::Floating | Kind::Bar) {
+                self.last.set(Some((r.rect, c, down)));
             }
             return s.shape();
         }
@@ -237,25 +292,24 @@ impl Pass {
         s.shape()
     }
 
-    /// A raised, honey-coloured control; pressed, its light and dark edges swap.
-    fn control(&self, s: &mut Sheet, c: Cells, lit: f32) {
-        let [body, light, dark] = honey(lit);
-        let pressed = lit > (1.0 + material::hover()) / 2.0;
-        let (light, dark) = if pressed { (dark, light) } else { (light, dark) };
-        s.button(c, OUTLINE, body, light, dark);
-    }
-
     /// Letters are whole art pixels already; put each row's on the grid.
     fn text(&self, t: &mut egui::epaint::TextShape) {
         if t.angle != 0.0 {
             return;
         }
         let g = self.grid;
-        // How far a row must move for its first letter to sit on the grid.
+        let large = t.galley.job.sections.first().is_some_and(|s| s.format.font_id.size >= font::LARGE);
+        let capitals = if large { 9.0 } else { 7.0 };
+        // How far a row must move: its first letter to the grid, and its
+        // capitals to the middle of its height, whatever its size (the row
+        // is as tall as the ordinary fonts want it, and widgets centre that).
         let off = |row: &egui::epaint::text::PlacedRow| {
+            let letter = row.glyphs.iter().find(|l| !l.uv_rect.is_nothing())?;
             let v = row.visuals.mesh.vertices.get(row.visuals.glyph_vertex_range.start)?;
-            let at = t.pos + row.pos.to_vec2() + v.pos.to_vec2();
-            Some(Vec2::new(g.snap(at.x) - at.x, g.snap(at.y) - at.y))
+            let top = t.pos.y + row.pos.y;
+            let at = Pos2::new(t.pos.x + row.pos.x + v.pos.x, top + v.pos.y - letter.uv_rect.offset.y);
+            let middle = top + row.size.y / 2.0;
+            Some(self.place(Pos2::new(at.x, middle + (capitals - 1.0) / 2.0 * g.cell)) - at)
         };
         let Some(first) = t.galley.rows.iter().find_map(off) else { return };
         let plain = |r: &egui::epaint::text::PlacedRow| {
@@ -266,6 +320,26 @@ impl Pass {
             return;
         }
         let offsets: Vec<Vec2> = t.galley.rows.iter().map(|r| off(r).unwrap_or(first)).collect();
+        // Lines of a paragraph evenly apart: a whole number of cells, not 9, then 10, then 9.
+        let n = t.galley.rows.len();
+        let pitch = if n > 1 {
+            let h = t.galley.rows[n - 1].pos.y - t.galley.rows[0].pos.y;
+            (h / (n - 1) as f32 / g.cell).round() * g.cell
+        } else {
+            0.0
+        };
+        let even = n > 2 && t.galley.rows.windows(2).all(|r| (r[1].pos.y - r[0].pos.y - pitch).abs() < 0.6 * g.cell);
+        let offsets: Vec<Vec2> = offsets
+            .iter()
+            .enumerate()
+            .map(|(i, by)| {
+                if !even {
+                    return *by;
+                }
+                let up = t.galley.rows[i].pos.y - t.galley.rows[0].pos.y;
+                Vec2::new(by.x, first.y + pitch * i as f32 - up)
+            })
+            .collect();
         // The whole on the grid as well: egui rounds it on its own when it draws.
         let origin = Pos2::new(g.snap(t.pos.x), g.snap(t.pos.y));
         let moved = t.pos - origin;
@@ -312,10 +386,21 @@ impl Pass {
     }
 }
 
-/// The edge of a clip or block: an outline, doubled in the accent once selected.
-pub fn clip_edge(painter: &egui::Painter, rect: Rect, radius: egui::CornerRadius, colour: Color32, selected: f32) {
-    let width = if selected > 0.5 { 2.0 * CELL } else { CELL };
-    painter.rect_stroke(rect, radius, egui::Stroke::new(width, colour), egui::StrokeKind::Inside);
+/// The edge of a clip or block: an outline and a light and a dark rim inside
+/// it, like every raised thing; doubled in the accent once selected.
+pub fn clip_edge(painter: &egui::Painter, rect: Rect, colour: Color32, selected: f32) {
+    let c = grid(painter.ctx()).cell;
+    let ring = |r: Rect, width: f32, colour| {
+        painter.rect_stroke(r, CLIP_R, egui::Stroke::new(width, colour), egui::StrokeKind::Inside);
+    };
+    if rect.width() > 6.0 * c {
+        let i = rect.shrink(c);
+        let shade = |r: Rect, colour| painter.rect_filled(r, 0.0, colour);
+        shade(Rect::from_min_max(Pos2::new(i.left(), i.bottom() - 2.0 * c), i.max), Color32::from_black_alpha(80));
+        shade(Rect::from_min_max(i.min, Pos2::new(i.left() + c, i.bottom() - 2.0 * c)), Color32::from_white_alpha(28));
+        shade(Rect::from_min_max(i.min, Pos2::new(i.right(), i.top() + c)), Color32::from_white_alpha(60));
+    }
+    ring(rect, if selected > 0.5 { 2.0 * c } else { c }, colour);
 }
 
 /// A colour button's face over egui's own, whose checkers follow no grid: the
@@ -351,7 +436,9 @@ pub fn picture_frame(painter: &egui::Painter, picture: Rect) {
         Pos2::new((picture.left() / c + 1e-3).floor() * c, (picture.top() / c + 1e-3).floor() * c),
         Pos2::new((picture.right() / c - 1e-3).ceil() * c, (picture.bottom() / c - 1e-3).ceil() * c),
     );
-    for (by, colour) in [(4.0, OUTLINE), (3.0, WOOD[0]), (2.0, WOOD[1]), (1.0, OUTLINE)] {
+    for (by, colour) in
+        [(5.0, OUTLINE), (4.0, cabin::WOOD_LIGHT), (3.0, cabin::WOOD), (2.0, cabin::WOOD_SHADE), (1.0, OUTLINE)]
+    {
         painter.rect_filled(picture.expand(by * c), 0.0, colour);
     }
 }
@@ -379,18 +466,6 @@ fn solid(c: &egui::epaint::ColorMode) -> Color32 {
     }
 }
 
-/// Body, light and dark edge of a control, by how lit it is.
-fn honey(lit: f32) -> [Color32; 3] {
-    let hover = material::hover();
-    let (rest, over, down) = (hex(0xeec27c), hex(0xfad999), hex(0xd89f56));
-    let body = if lit <= hover {
-        crate::theme::mix(rest, over, lit / hover)
-    } else {
-        crate::theme::mix(over, down, (lit - hover) / (1.0 - hover))
-    };
-    [body, crate::theme::mix(body, hex(0xfff6d8), 0.62), crate::theme::mix(body, OUTLINE, 0.34)]
-}
-
 /// The outline of an unfilled circle.
 fn ring(s: &mut Sheet, c: &egui::epaint::CircleShape) {
     let n = ((c.radius * 3.0) as usize).clamp(12, 200);
@@ -403,29 +478,131 @@ fn ring(s: &mut Sheet, c: &egui::epaint::CircleShape) {
     }
 }
 
-/// A wooden frame with nails in its corners round `inside`; `floats` adds a hard shadow.
-fn panel(s: &mut Sheet, c: Cells, inside: Color32, floats: bool) {
-    let shade = Color32::from_black_alpha(if floats { 96 } else { 70 });
-    let drop = if floats { 3 } else { 1 };
+/// A button: a face with a lit top edge, standing on a dark lip. `down`, it
+/// has sunk by the lip and only its outline is left above. `[light, face, dark]`.
+fn key(s: &mut Sheet, c: Cells, outline: Color32, [light, face, dark]: [Color32; 3], down: bool) {
+    let c = if down { Cells { y0: c.y0 + 1, ..c } } else { c };
+    s.ring(c, 1, true, outline);
+    let i = c.shrink(1);
+    s.cells(i, face);
+    if i.h() < 5 || i.w() < 5 {
+        return;
+    }
+    if down {
+        // In its hole: shade falls on it from above.
+        s.fill(i.x0, i.y0, i.x1, i.y0 + 1, dark);
+        s.fill(i.x0, i.y0 + 1, i.x0 + 1, i.y1, dark);
+    } else {
+        let lip = if i.h() >= 10 { 2 } else { 1 };
+        s.fill(i.x0, i.y0, i.x1, i.y0 + 1, light);
+        s.fill(i.x0, i.y0 + 1, i.x0 + 1, i.y1 - lip, crate::theme::mix(face, light, 0.4));
+        s.fill(i.x0, i.y1 - lip, i.x1, i.y1, dark);
+    }
+    if i.h() >= 10 {
+        // Corners rounded by a second step.
+        for (x, y) in [(i.x0, i.y0), (i.x1 - 1, i.y0), (i.x0, i.y1 - 1), (i.x1 - 1, i.y1 - 1)] {
+            s.fill(x, y, x + 1, y + 1, outline);
+        }
+    }
+}
+
+/// A slot sunk into the board: shaded above, lit along its lower edge.
+fn well(s: &mut Sheet, c: Cells, floor: Color32, focused: bool) {
+    s.ring(c, 1, true, if focused { cabin::AMBER } else { OUTLINE });
+    let i = c.shrink(1);
+    s.cells(i, floor);
+    if i.h() >= 5 && i.w() >= 5 {
+        s.fill(i.x0, i.y0, i.x1, i.y0 + 1, crate::theme::mix(floor, OUTLINE, 0.6));
+        if !focused {
+            s.fill(c.x0 + 1, c.y1 - 1, c.x1 - 1, c.y1, cabin::MOSS_LIGHT);
+        }
+    }
+}
+
+/// A hard shadow `drop` cells down and right of `c`.
+fn shadow(s: &mut Sheet, c: Cells, drop: i32) {
+    let shade = Color32::from_black_alpha(110);
     s.fill(c.x0 + drop, c.y1, c.x1, c.y1 + drop, shade);
     s.fill(c.x1, c.y0 + drop, c.x1 + drop, c.y1 + drop, shade);
+}
+
+/// Short dashes of grain along a row of wood from `x0` to `x1`.
+fn grain(s: &mut Sheet, x0: i32, x1: i32, y: i32, seed: i32, colour: Color32) {
+    let mut x = x0 + 5 + (seed * 17).rem_euclid(23);
+    while x < x1 - 4 {
+        let long = 5 + (x * 7 + seed * 5).rem_euclid(9);
+        s.fill(x, y, (x + long).min(x1 - 3), y + 1, colour);
+        x += long + 19 + (x * 3 + seed).rem_euclid(17);
+    }
+}
+
+/// A solid plank: the bars.
+fn plank(s: &mut Sheet, c: Cells) {
+    shadow(s, c, 1);
+    s.ring(c, 1, true, OUTLINE);
+    let i = c.shrink(1);
+    s.cells(i, IDS.bar);
+    let dark = crate::theme::mix(IDS.bar, cabin::WOOD_SHADE, 0.55);
+    for (n, y) in (i.y0 + 4..i.y1 - 4).step_by(5).enumerate() {
+        grain(s, i.x0, i.x1, y, n as i32 * 3 + 1, dark);
+    }
+    s.fill(i.x0, i.y0, i.x1, i.y0 + 1, cabin::WOOD_LIGHT);
+    s.fill(i.x0, i.y0 + 1, i.x0 + 1, i.y1 - 2, cabin::WOOD);
+    s.fill(i.x0, i.y1 - 2, i.x1, i.y1, cabin::WOOD_SHADE);
+    corners(s, i);
+}
+
+/// The second step of an outline's rounded corners, inside it.
+fn corners(s: &mut Sheet, i: Cells) {
+    for (x, y) in [(i.x0, i.y0), (i.x1 - 1, i.y0), (i.x0, i.y1 - 1), (i.x1 - 1, i.y1 - 1)] {
+        s.fill(x, y, x + 1, y + 1, OUTLINE);
+    }
+}
+
+/// A mossy board in a wooden frame, six cells thick: outline, lit edge, two
+/// of wood, shaded edge, outline. Brass plates hold its corners. One that
+/// `floats` (menus, dialogs) throws a longer shadow and has a slimmer frame.
+fn framed(s: &mut Sheet, c: Cells, inside: Color32, floats: bool) {
+    let small = floats && (c.w() < 90 || c.h() < 60);
+    shadow(s, c, if floats { 3 } else { 1 });
     s.ring(c, 1, true, OUTLINE);
     let w = c.shrink(1);
-    s.ring(w, 2, false, WOOD[1]);
-    s.fill(w.x0, w.y0, w.x1, w.y0 + 1, WOOD[0]);
-    s.fill(w.x0, w.y0 + 1, w.x0 + 1, w.y1 - 1, WOOD[0]);
-    s.fill(w.x0, w.y1 - 1, w.x1, w.y1, WOOD[2]);
-    s.fill(w.x1 - 1, w.y0 + 1, w.x1, w.y1 - 1, WOOD[2]);
-    let i = c.shrink(3);
+    let wide = if small { 2 } else { 4 };
+    s.ring(w, wide, false, cabin::WOOD);
+    if !small {
+        let dark = crate::theme::mix(cabin::WOOD, cabin::WOOD_SHADE, 0.45);
+        grain(s, w.x0 + 6, w.x1 - 6, w.y0 + 2, 2, dark);
+        grain(s, w.x0 + 6, w.x1 - 6, w.y1 - 3, 5, dark);
+    }
+    s.fill(w.x0, w.y0, w.x1, w.y0 + 1, cabin::WOOD_LIGHT);
+    s.fill(w.x0, w.y0 + 1, w.x0 + 1, w.y1 - 1, cabin::WOOD_LIGHT);
+    s.fill(w.x0, w.y1 - 1, w.x1, w.y1, cabin::WOOD_SHADE);
+    s.fill(w.x1 - 1, w.y0 + 1, w.x1, w.y1 - 1, cabin::WOOD_SHADE);
+    // The edge towards the board is lit the other way round.
+    let e = w.shrink(wide - 1);
+    s.fill(e.x0, e.y0, e.x1, e.y0 + 1, cabin::WOOD_SHADE);
+    s.fill(e.x0, e.y0, e.x0 + 1, e.y1, cabin::WOOD_SHADE);
+    if !small {
+        s.fill(e.x0 + 1, e.y1 - 1, e.x1, e.y1, cabin::WOOD_LIGHT);
+        s.fill(e.x1 - 1, e.y0 + 1, e.x1, e.y1 - 1, cabin::WOOD_LIGHT);
+    }
+    let i = w.shrink(wide);
     s.ring(i, 1, false, OUTLINE);
     let i = i.shrink(1);
     s.cells(i, inside);
-    // Shade under the frame's top edge.
-    s.fill(i.x0, i.y0, i.x1, i.y0 + 1, crate::theme::mix(inside, WOOD[1], 0.35));
-    if c.w() > 24 && c.h() > 16 {
-        for (x, y) in [(c.x0 + 1, c.y0 + 1), (c.x1 - 4, c.y0 + 1), (c.x0 + 1, c.y1 - 4), (c.x1 - 4, c.y1 - 4)] {
-            s.fill(x, y, x + 3, y + 3, WOOD[2]);
-            s.fill(x, y, x + 2, y + 2, NAIL);
+    s.fill(i.x0, i.y0, i.x1, i.y0 + 1, crate::theme::mix(inside, OUTLINE, 0.4));
+    corners(s, w);
+    if !small && c.w() > 40 && c.h() > 30 {
+        const PLATE: i32 = 7;
+        for (x, y) in [(c.x0, c.y0), (c.x1 - PLATE, c.y0), (c.x0, c.y1 - PLATE), (c.x1 - PLATE, c.y1 - PLATE)] {
+            let p = Cells { x0: x, y0: y, x1: x + PLATE, y1: y + PLATE };
+            s.ring(p, 1, true, OUTLINE);
+            let p = p.shrink(1);
+            s.cells(p, cabin::AMBER_DEEP);
+            s.fill(p.x0, p.y0, p.x1, p.y0 + 1, cabin::AMBER);
+            s.fill(p.x0, p.y1 - 1, p.x1, p.y1, cabin::WOOD);
+            // The nail.
+            s.fill(p.x0 + 2, p.y0 + 2, p.x0 + 3, p.y0 + 3, OUTLINE);
         }
     }
 }
@@ -434,7 +611,7 @@ fn panel(s: &mut Sheet, c: Cells, inside: Color32, floats: bool) {
 fn boards() -> ColorImage {
     const W: usize = 64;
     const H: usize = 48;
-    let (dark, base, light) = (hex(0x3a2418), hex(0x55371f), hex(0x5f3f25));
+    let (dark, base, light) = (cabin::WALL_SEAM, cabin::WALL, cabin::WALL_LIGHT);
     let mut img = ColorImage::filled([W, H], base);
     for y in 0..H {
         let (board, row) = (y / 12, y % 12);
@@ -446,7 +623,7 @@ fn boards() -> ColorImage {
                 (11, _) | (_, 0) => dark,
                 (0, _) => light,
                 (_, 2 | 62) if row == 3 || row == 8 => dark,
-                _ if grain || (row % 3 == 1 && (along / 9 + board * 5 + row).is_multiple_of(5)) => hex(0x4c301b),
+                _ if grain || (row % 3 == 1 && (along / 9 + board * 5 + row).is_multiple_of(5)) => cabin::WALL_GRAIN,
                 _ => base,
             };
         }
@@ -520,13 +697,14 @@ impl State {
     /// End of the frame: everything onto the grid. `keep` = the preview's texture.
     pub fn finish(&mut self, ctx: &egui::Context, keep: Option<TextureId>) {
         let window = ctx.content_rect();
-        let pass = Pass { grid: grid(ctx), keep };
+        let pass = Pass::new(ctx, keep);
         let mut layers: Vec<LayerId> =
             ctx.memory(|m| m.layer_ids().filter(|l| *l != LayerId::background()).collect::<Vec<_>>());
         layers.push(LayerId::background());
         ctx.graphics_mut(|g| {
             for layer in layers {
                 let Some(list) = g.get_mut(layer) else { continue };
+                pass.last.set(None);
                 for i in 0..list.next_idx().0 {
                     list.mutate_shape(ShapeIdx(i), |s| pass.entry(s, window));
                 }
@@ -578,7 +756,13 @@ mod tests {
                         let _ = crate::widgets::primary_button(ui, &theme, "Export");
                         ui.checkbox(&mut on, "Snap");
                         ui.radio_value(&mut on, true, "Whole track");
-                        icons::paint(ui.painter(), Pos2::new(311.7, 20.3), crate::icons::Icon::ALL[0], Color32::RED);
+                        icons::paint(
+                            ui.painter(),
+                            Pos2::new(311.7, 20.3),
+                            16.0,
+                            crate::icons::Icon::ALL[0],
+                            Color32::RED,
+                        );
                     });
                     ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
                     ui.text_edit_singleline(&mut text);
@@ -641,14 +825,18 @@ mod tests {
     fn inks_read_on_every_surface() {
         let t = palette::cozy_pixel();
         let r = &t.roles;
-        for (name, bg) in [("panel", IDS.panel), ("dense", IDS.dense), ("lanes", r.lanes), ("control", hex(0xeec27c))] {
+        for (name, bg) in
+            [("panel", IDS.panel), ("dense", IDS.dense), ("lanes", r.lanes), ("bar", IDS.bar), ("key", cabin::KEY)]
+        {
             for (ink_name, ink) in [("text", r.text), ("secondary", r.text_secondary)] {
                 assert!(contrast(ink, bg) >= 4.5, "{ink_name} on {name}: {:.2}", contrast(ink, bg));
             }
         }
         assert!(contrast(r.text_hint, IDS.panel) >= 4.5, "{:.2}", contrast(r.text_hint, IDS.panel));
         assert!(contrast(r.accent, IDS.panel) >= 4.5, "{:.2}", contrast(r.accent, IDS.panel));
-        for fill in [t.primary(), t.primary_hover(), t.danger_fill()] {
+        assert!(contrast(r.text, cabin::KEY_HOVER) >= 4.5, "{:.2}", contrast(r.text, cabin::KEY_HOVER));
+        assert!(contrast(r.text_hint, IDS.bar) >= 4.5, "{:.2}", contrast(r.text_hint, IDS.bar));
+        for fill in [t.primary(), t.primary_hover(), t.danger_fill(), cabin::LEAF_KEY] {
             let [r8, g8, b8, _] = fill.to_srgba_unmultiplied();
             let c = contrast(r.on_fill, Color32::from_rgb(r8, g8, b8));
             assert!(c >= 4.5, "{fill:?}: {c:.2}");

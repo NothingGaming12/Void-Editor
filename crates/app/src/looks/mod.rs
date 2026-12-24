@@ -18,7 +18,7 @@
 pub mod aero;
 pub mod glass;
 mod material;
-mod palette;
+pub mod palette;
 pub mod pixel;
 
 use crate::theme::Theme;
@@ -152,15 +152,16 @@ impl Metrics {
     };
     /// Whole art pixels (`pixel::CELL`) wherever a control's size shows.
     const COZY_PIXEL: Self = Self {
-        control_h: 14.0 * pixel::CELL,
-        icon_button: 14.0 * pixel::CELL,
+        control_h: 16.0 * pixel::CELL,
+        icon_button: 20.0 * pixel::CELL,
         title_bar_h: 24.0 * pixel::CELL,
         menu_bar_h: 24.0 * pixel::CELL,
-        tool_bar_h: 24.0 * pixel::CELL,
+        tool_bar_h: 26.0 * pixel::CELL,
         status_bar_h: 16.0 * pixel::CELL,
         gap: 5.0 * pixel::CELL,
-        pad: 8.0 * pixel::CELL,
-        text: 1.0,
+        pad: 10.0 * pixel::CELL,
+        // Only the height of a line: the letters are bitmaps of one size.
+        text: 1.2,
     };
 }
 
@@ -219,12 +220,12 @@ fn may_be_surface(r: &egui::epaint::RectShape) -> bool {
 
 /// Whether the look is dark ink on light panels.
 pub fn is_light() -> bool {
-    matches!(current(), LookId::FrutigerAero | LookId::CozyPixel)
+    current() == LookId::FrutigerAero
 }
 
 /// Ink on a lit control or selected row, where the design system uses `accent`.
 pub fn lit_ink(r: &crate::theme::Roles, accent: egui::Color32) -> egui::Color32 {
-    // The accent is a brick red and what is lit an orange: too close.
+    // Amber letters on leaf green flicker; its edge is amber instead.
     if is_pixel() { r.text } else { accent }
 }
 
@@ -253,7 +254,7 @@ pub fn own_names() -> (&'static str, &'static str) {
         LookId::Default => ("", ""),
         LookId::LiquidGlass => ("Liquid Glass colours", "Ice"),
         LookId::FrutigerAero => ("Frutiger Aero colours", "Sky blue"),
-        LookId::CozyPixel => ("Cozy Pixel colours", "Brick"),
+        LookId::CozyPixel => ("Cozy Pixel colours", "Lantern"),
     }
 }
 

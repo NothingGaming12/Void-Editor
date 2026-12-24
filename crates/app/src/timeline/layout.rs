@@ -74,7 +74,7 @@ impl TimelineView {
         if let Some(d) = self.fit_request.take() {
             self.fit(d);
         }
-        let ruler = Rect::from_min_max(Pos2::new(lanes_x, full.top()), Pos2::new(full.right(), full.top() + RULER_H));
+        let ruler = Rect::from_min_max(Pos2::new(lanes_x, full.top()), Pos2::new(full.right(), full.top() + ruler_h()));
         let body = Rect::from_min_max(Pos2::new(full.left(), ruler.bottom()), full.max);
         let lanes = Rect::from_min_max(Pos2::new(lanes_x, body.top()), body.max);
         Areas { ruler, body, lanes }
@@ -142,7 +142,7 @@ impl TimelineView {
     /// `track` (`None` = the zoom lane) of a timeline drawn in `full`.
     pub(crate) fn shot_point(&self, project: &Project, full: Rect, track: Option<TrackId>, t: Time) -> Option<Pos2> {
         let lanes_x = full.left() + HEADER_W;
-        let body = Rect::from_min_max(Pos2::new(full.left(), full.top() + RULER_H), full.max);
+        let body = Rect::from_min_max(Pos2::new(full.left(), full.top() + ruler_h()), full.max);
         let lanes = Rect::from_min_max(Pos2::new(lanes_x, body.top()), body.max);
         let (rows, _) = self.rows(project, body);
         let row = rows.iter().find(|r| r.track == track && !r.blur && !r.shake)?;
