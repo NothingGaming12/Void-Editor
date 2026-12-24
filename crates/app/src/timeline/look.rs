@@ -37,6 +37,10 @@ pub(super) struct Paint {
     pub(super) border_w: f32,
     /// The kind's own colour (curves, waveforms), dimmed with the clip.
     pub(super) ink: Color32,
+    /// The states it was mixed for, and the colour of a selected clip's halo.
+    pub(super) hover: f32,
+    pub(super) selected: f32,
+    pub(super) halo: Color32,
 }
 
 /// The paint of a clip or block of `kind`: `hover` and `selected` are 0..1
@@ -69,13 +73,21 @@ pub(super) fn paint(theme: &Theme, kind: ClipKind, hover: f32, selected: f32, di
     // dark on the pale body of a light theme.
     let line = if theme.light { r.text } else { label };
     let border_w = 1.0 + (theme.selection_width - 1.0) * selected;
-    Paint { body, band, stripe, label, line, border, border_w, ink }
+    Paint { body, band, stripe, label, line, border, border_w, ink, hover, selected, halo: r.selection }
 }
 
 /// The top of a clip or block: the kind's stripe and the label band under
 /// it, `band_h` tall in all, as one mesh (one shape).
 pub(super) fn header(painter: &egui::Painter, rect: Rect, band_h: f32, look: &Paint) {
     let ppp = painter.pixels_per_point();
+    if crate::looks::is_glass() {
+        // One band with the clip's round top corners; `finish` lights its edge.
+        let bottom = crate::pixels::round((rect.top() + band_h).min(rect.bottom()), ppp);
+        let r = radius().nw.min((rect.width() / 2.0) as u8);
+        let round = CornerRadius { nw: r, ne: r, sw: 0, se: 0 };
+        painter.rect_filled(rect.with_max_y(bottom), round, look.band);
+        return;
+    }
     let s = stripe(rect, ppp);
     let bottom = crate::pixels::round((rect.top() + band_h).min(rect.bottom()), ppp);
     let mut mesh = egui::Mesh::default();
@@ -146,8 +158,21 @@ pub(super) fn label_galley(
     painter.layout_job(job)
 }
 
+/// The edge of a clip or block, drawn last: an outline in the state's colour,
+/// or in the glass look light on its rim and a halo while selected.
+pub(super) fn finish(painter: &egui::Painter, rect: Rect, radius: CornerRadius, look: &Paint) {
+    if crate::looks::is_glass() && rect.width() >= 10.0 {
+        crate::looks::glass::clip_light(painter, rect, look.hover, look.selected, look.halo);
+    } else {
+        painter.rect_stroke(rect, radius, Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+    }
+}
+
 /// The corner radius of clips and blocks.
 pub(super) fn radius() -> CornerRadius {
+    if crate::looks::is_glass() {
+        return CornerRadius::same(crate::looks::glass::CLIP_R);
+    }
     crate::design::tokens::radius::corners(crate::design::tokens::radius::XS)
 }
 

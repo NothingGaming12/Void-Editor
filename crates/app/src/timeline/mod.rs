@@ -139,6 +139,8 @@ pub struct TimelineView {
     was_dragging: bool,
     /// What is under the pointer this frame.
     hovered: Hovered,
+    /// Where the lanes were last drawn (a look leaves what is in them as painted).
+    pub(crate) lanes_rect: Rect,
     /// Tests: what each frame of a gesture produced.
     #[cfg(test)]
     trace: Vec<LiveTrace>,
@@ -180,6 +182,7 @@ impl Default for TimelineView {
             zoom_motion: None,
             was_dragging: false,
             hovered: Default::default(),
+            lanes_rect: Rect::NOTHING,
             #[cfg(test)]
             trace: vec![],
             #[cfg(test)]
@@ -254,7 +257,10 @@ impl TimelineView {
         // Claim the space so the (resizable) panel keeps its size.
         ui.allocate_rect(full, Sense::hover());
         let painter = ui.painter_at(full);
-        painter.rect_filled(full, 0.0, theme.roles.panel);
+        let glass = crate::looks::is_glass();
+        if !glass {
+            painter.rect_filled(full, 0.0, theme.roles.panel);
+        }
         self.motion.begin(ui.ctx());
         let now = self.motion.now();
         if let Some(mut z) = self.zoom_motion {
@@ -272,6 +278,7 @@ impl TimelineView {
             self.motion.mark_busy();
         }
         let area = self.areas(full);
+        self.lanes_rect = area.lanes;
 
         // ---- Navigation input ---------------------------------------------------
         let input = Input::read(ui, full);

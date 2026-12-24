@@ -187,8 +187,13 @@ const CLIP_DEEP_SAT: f32 = 0.42;
 /// still reads at `ratio` (like [`Theme::primary`] for the accent). With dark
 /// `text` it is the darkest light shade instead.
 fn clip_band(kind: Color32, text: Color32, ratio: f32) -> Color32 {
+    clip_band_of(kind, text, ratio, CLIP_DEEP_SAT)
+}
+
+/// [`clip_band`] with its own saturation cap (a look's palette).
+pub(crate) fn clip_band_of(kind: Color32, text: Color32, ratio: f32, saturation: f32) -> Color32 {
     let (h, s, _) = hsl(kind);
-    let s = s.min(CLIP_DEEP_SAT);
+    let s = s.min(saturation);
     if is_dark_ink(text) {
         return lighten_until(h, s, 0.6, text, ratio);
     }
@@ -272,6 +277,11 @@ impl Theme {
         self.accent_fill = mix(r.panel, r.accent, self.accent_fill_mix);
         self.accent_pressed = mix(r.accent, r.scrim, 0.18);
         self.derive_overlay();
+    }
+
+    /// Use `bands` (in the order of [`ClipKind::ALL`]) instead of the derived label bands.
+    pub(crate) fn set_clip_bands(&mut self, bands: [Color32; ClipKind::ALL.len()]) {
+        self.clip_bands = bands;
     }
 
     /// The light flag and [`Theme::overlay`].
@@ -534,7 +544,13 @@ fn with_accent(user: Option<&str>, name: &str) -> Option<String> {
 }
 
 /// `a` → `b` by `t` (0 = a, 1 = b), in gamma space (what designers expect).
+///
+/// Alpha is dropped (themes are opaque), except in a look whose colours are
+/// light in glass: there translucent colours stay translucent.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    if (a.a() < 255 || b.a() < 255) && crate::looks::is_glass() {
+        return a.lerp_to_gamma(b, t);
+    }
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }

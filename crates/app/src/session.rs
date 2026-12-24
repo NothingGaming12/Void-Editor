@@ -1124,7 +1124,7 @@ fn recent_row(ui: &mut egui::Ui, theme: &crate::theme::Theme, path: &std::path::
     row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, exists, &name));
     let close = egui::Rect::from_center_size(
         egui::pos2(rect.right() - h / 2.0, rect.center().y),
-        egui::Vec2::splat(crate::style::ICON_BUTTON),
+        egui::Vec2::splat(crate::style::icon_button()),
     );
     let forget = ui.interact(close, row.id.with("forget"), egui::Sense::click());
     forget.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Remove from list"));

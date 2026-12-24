@@ -109,9 +109,13 @@ impl EditorApp {
         crate::report::set_gpu(&gpu_info);
         // Remove partial files and temp audio from exports killed last time.
         void_engine::export::cleanup_stale();
+        // The look of the interface, before its fonts and colours are set up.
+        let looks = crate::looks::Looks::new(rs);
+        crate::looks::set_current(looks.resolve(settings.interface_look()).0);
         // A chosen theme that is gone or damaged falls back to the default, with a notice.
         let chosen = crate::themes::store::choose(&settings);
-        let (theme, theme_problem) = (std::sync::Arc::new(chosen.theme), chosen.problem);
+        let theme = crate::looks::current().theme().unwrap_or(chosen.theme);
+        let (theme, theme_problem) = (std::sync::Arc::new(theme), chosen.problem);
         crate::style::install_fonts(&cc.egui_ctx);
         crate::style::apply_look(&cc.egui_ctx, &theme, settings.look());
         if (settings.ui_scale - 1.0).abs() > f32::EPSILON {
@@ -207,6 +211,7 @@ impl EditorApp {
             snapping: settings.snapping,
             fit_pending: false,
             chrome: crate::titlebar::Chrome::new(settings.title_bar(), settings.window),
+            looks,
         };
         let launch = crate::state::Launch {
             bench: bench.map(|(k, o)| Bench::new(k, o)),
@@ -252,6 +257,7 @@ impl EditorApp {
             preview: crate::state::Preview {
                 renderer: Compositor::new(),
                 texture: None,
+                composited: false,
                 drawn: Default::default(),
                 grade_bypass: false,
                 show_stats: false,
@@ -484,6 +490,7 @@ impl eframe::App for EditorApp {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
         // The window's state, the Title bar setting and an edge resize.
+        self.follow_look(&ctx, frame);
         let remember = self.remembers_window();
         self.view.chrome.begin_frame(&ctx, self.settings.title_bar(), remember);
         // A window dragged by its title row moves before any window is laid out.
@@ -633,6 +640,7 @@ impl eframe::App for EditorApp {
             ctx.request_repaint();
         }
         self.redraw_preview(frame);
+        self.begin_look(&ctx, frame);
         if let Some(at) = self.tools.pick_request.take() {
             self.pick_key_colour(frame, at);
             ctx.request_repaint();
@@ -645,6 +653,12 @@ impl eframe::App for EditorApp {
         }
 
         // Bars and the timeline span the window; the side panels flank the preview.
+        // A look may float them instead (`looks::frame`; neutral in the default look).
+        use crate::looks::{self, Part};
+        let glass = looks::is_glass();
+        let sizes = looks::metrics();
+        // Each look remembers its own panel sizes, so switching leaves the other's alone.
+        let id = |plain: &'static str, floating: &'static str| if glass { floating } else { plain };
         let bar = |fill| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(crate::style::S8 as i8, 0));
         let panel_fill = self.theme.roles.panel;
         // The custom title bar holds the menus and ends in the window
@@ -652,22 +666,29 @@ impl eframe::App for EditorApp {
         // the plain menu bar under the system's title bar.
         let (top_h, top_frame) = if self.view.chrome.custom() {
             let m = egui::Margin { left: crate::style::S8 as i8, right: 0, top: 0, bottom: 0 };
-            (crate::titlebar::HEIGHT, egui::Frame::NONE.fill(panel_fill).inner_margin(m))
+            (sizes.title_bar_h, egui::Frame::NONE.fill(panel_fill).inner_margin(m))
         } else {
-            (crate::style::TOP_BAR_H, bar(panel_fill))
+            (sizes.menu_bar_h, bar(panel_fill))
         };
-        let top = egui::Panel::top("menu").exact_size(top_h).frame(top_frame).show(ui, |ui| panels::menu_bar(self, ui));
+        let top = egui::Panel::top("menu")
+            .exact_size(looks::outer_height(Part::Top, top_h))
+            .frame(looks::frame(Part::Top, top_frame))
+            .show_separator_line(!glass)
+            .show(ui, |ui| panels::menu_bar(self, ui));
         // Floating windows stay below the bar and its menus (#95).
         crate::widgets::set_top_bar_bottom(&ctx, top.response.rect.bottom());
         egui::Panel::bottom("status")
-            .exact_size(crate::style::STATUS_BAR_H)
-            .frame(bar(panel_fill))
+            .exact_size(looks::outer_height(Part::Status, sizes.status_bar_h))
+            .frame(looks::frame(Part::Status, bar(panel_fill)))
+            .show_separator_line(!glass)
             .show(ui, |ui| panels::status_bar(self, ui));
-        let mut timeline_panel = egui::Panel::bottom("timeline").resizable(true).default_size(300.0).min_size(140.0);
+        let mut timeline_panel =
+            egui::Panel::bottom(id("timeline", "timeline-glass")).resizable(true).default_size(300.0).min_size(140.0);
         if let Some(h) = self.launch.timeline_height {
             timeline_panel = timeline_panel.exact_size(h);
         }
-        let timeline_panel = timeline_panel.frame(egui::Frame::NONE).show(ui, |ui| {
+        let timeline_panel = timeline_panel.frame(looks::frame(Part::Timeline, egui::Frame::NONE));
+        let timeline_panel = timeline_panel.show_separator_line(!glass).show(ui, |ui| {
             let project = self.player.project().clone();
             self.view.timeline.transition_length = self.transition_length();
             self.view.timeline.fade_length = self.fade_length();
@@ -744,24 +765,38 @@ impl eframe::App for EditorApp {
         self.background_checks(&ctx);
         self.windows.show_cheat_sheet = open;
         egui::Panel::bottom("transport")
-            .exact_size(crate::style::TOOL_BAR_H)
-            .frame(bar(panel_fill))
+            .exact_size(looks::outer_height(Part::Tools, sizes.tool_bar_h))
+            .frame(looks::frame(Part::Tools, bar(panel_fill)))
+            .show_separator_line(!glass)
             .show(ui, |ui| panels::tool_bar(self, ui));
         let side = egui::Frame::NONE.fill(panel_fill).inner_margin(egui::Margin::same(crate::style::S8 as i8));
-        let media = egui::Panel::left("media")
+        let media = egui::Panel::left(id("media", "media-glass"))
             .resizable(true)
-            .default_size(240.0)
-            .frame(side)
+            .default_size(240.0 + 2.0 * sizes.gap)
+            .frame(looks::frame(Part::Left, side))
+            .show_separator_line(!glass)
             .show(ui, |ui| panels::media_list(self, ui));
-        let mut properties =
-            egui::Panel::right("properties").resizable(true).default_size(250.0).min_size(crate::style::PROPS_MIN_W);
+        let mut properties = egui::Panel::right(id("properties", "properties-glass"))
+            .resizable(true)
+            .default_size(250.0)
+            .min_size(crate::style::PROPS_MIN_W);
+        if glass {
+            // Room for the gap, the roomier padding and the larger text.
+            properties = properties.default_size(292.0).min_size(crate::style::PROPS_MIN_W + 40.0);
+        }
         if let Some(w) = self.launch.props_width {
             // As if dragged to `w`: content that can't shrink still widens it.
             properties = properties.default_size(w);
         }
-        let properties = properties.frame(side).show(ui, |ui| panels::properties(self, ui));
+        let properties = properties
+            .frame(looks::frame(Part::Right, side))
+            .show_separator_line(!glass)
+            .show(ui, |ui| panels::properties(self, ui));
         let preview = egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(self.theme.roles.letterbox))
+            .frame(looks::frame(
+                Part::Centre(self.shows_start_screen()),
+                egui::Frame::NONE.fill(self.theme.roles.letterbox),
+            ))
             .show(ui, |ui| self.preview(ui));
         // Where the welcome tour points (a rectangle each, one frame old at most).
         self.windows.onboarding.rects.media = Some(media.response.rect);
@@ -772,6 +807,7 @@ impl eframe::App for EditorApp {
         crate::widgets::file_drop_highlight(&ctx, &self.theme);
         crate::widgets::pop_in_layers(&ctx);
         self.view.chrome.end_frame(&ctx, &self.theme);
+        self.finish_look(&ctx, frame, preview.response.rect);
 
         let continuous = self.player.is_playing() || self.launch.bench.is_some();
         self.preview.ui_frames.end_frame(frame_start, continuous);
@@ -788,6 +824,54 @@ fn bench_queue() -> bool {
 }
 
 impl EditorApp {
+    /// Follow the Look chosen in Preferences (`--look` wins): fonts, sizes,
+    /// colours and material change together, before this frame is laid out.
+    fn follow_look(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(rs) = frame.wgpu_render_state() else { return };
+        let Some((look, why)) = self.view.looks.follow(self.settings.interface_look(), rs) else { return };
+        if why.is_some() {
+            self.status = why;
+        }
+        if look != crate::looks::current() {
+            crate::looks::set_current(look);
+            crate::style::install_fonts(ctx);
+            self.reload_theme(ctx);
+        }
+    }
+
+    /// What the look draws behind the interface (nothing in the default look).
+    fn begin_look(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let changed = std::mem::take(&mut self.preview.composited);
+        if !crate::looks::is_glass() {
+            return;
+        }
+        let Some(rs) = frame.wgpu_render_state() else { return };
+        let shown = self.preview.texture.is_some() && self.player.has_picture() && !self.shows_start_screen();
+        let scene = crate::looks::glass::Scene {
+            picture: self.preview.renderer.output_view().filter(|_| shown),
+            changed,
+            playing: self.player.is_playing(),
+            still: crate::design::effects(ctx).reduce_motion,
+            at_once: self.launch.screenshot.is_some(),
+        };
+        self.view.looks.glass.begin(ctx, rs, scene);
+    }
+
+    /// Turn the painted interface into the look's material.
+    fn finish_look(&mut self, ctx: &egui::Context, frame: &eframe::Frame, preview: egui::Rect) {
+        if !crate::looks::is_glass() {
+            return;
+        }
+        let Some(rs) = frame.wgpu_render_state() else { return };
+        let preview = if self.shows_start_screen() { egui::Rect::NOTHING } else { preview };
+        self.view.looks.glass.finish(ctx, rs, &[preview, self.view.timeline.lanes_rect]);
+    }
+
+    /// The preview's place shows the start screen (no project, no media).
+    pub(crate) fn shows_start_screen(&self) -> bool {
+        self.project.sources.is_empty() && self.session.path.is_none() && self.launch.bench.is_none()
+    }
+
     /// Whether this run remembers the window's size for the next start
     /// (bench and screenshot runs leave it alone).
     pub(crate) fn remembers_window(&self) -> bool {

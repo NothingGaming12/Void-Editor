@@ -47,6 +47,14 @@ pub const PROPS_MIN_W: f32 = 220.0;
 pub const SWATCH_W: f32 = 24.0;
 pub const PROP_FIELD_W: f32 = 58.0;
 
+/// [`CONTROL_H`] and [`ICON_BUTTON`] in the look in force (`crate::looks`).
+pub fn control_h() -> f32 {
+    crate::looks::metrics().control_h
+}
+pub fn icon_button() -> f32 {
+    crate::looks::metrics().icon_button
+}
+
 /// Type scale (px; mirrors `design::tokens::text`).
 pub const TEXT_MICRO: f32 = tokens::text::MICRO;
 pub const TEXT_SMALL: f32 = tokens::text::SMALL;
@@ -114,6 +122,7 @@ pub fn fonts() -> egui::FontDefinitions {
     let mut add = |name: &str, bytes: &'static [u8]| {
         let mut data = egui::FontData::from_static(bytes);
         data.tweak.hinting_target = HINTING;
+        data.tweak.scale = crate::looks::metrics().text;
         fonts.font_data.insert(name.to_owned(), Arc::new(data));
     };
     add("Inter", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
@@ -127,7 +136,7 @@ pub fn fonts() -> egui::FontDefinitions {
     fonts
 }
 
-/// Install the fonts (once, at start-up).
+/// Install the fonts (at start-up, and when the look changes).
 pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
 }
@@ -256,6 +265,7 @@ pub fn apply_look(ctx: &egui::Context, theme: &Theme, look: Look) {
     v.striped = false;
     v.indent_has_left_vline = false;
     v.collapsing_header_frame = false;
+    crate::looks::current().style(&mut style, look.compact);
     ctx.set_global_style(style);
     ctx.data_mut(|d| d.insert_temp(applied_id(), look));
 }

@@ -26,12 +26,15 @@ pub struct Shot {
     /// `menu-file` (the File menu open), `media-menu` / `track-menu` (the context menu of the first
     /// media item / the last track header), `export-focus` (the Export dialog after three Tabs:
     /// keyboard focus rings), `hover-toolbar` (the pointer over a tool bar button).
+    /// `look-on` / `look-off` (the look switched while running, as in Preferences).
     /// Timeline targets (a tall timeline fitted to the project, the playhead at 33 s; made for
     /// `void-bench timeline` projects): `tl-main`, `tl-select` (clips, a block and a transition
     /// selected), `tl-hover` (the pointer over a clip), `tl-marker` (over a marker), `tl-drag` (a
     /// clip being moved), `tl-box` (a selection box being drawn), `tl-drop` (a media item dragged
     /// over the lanes), `tl-zoomin` (zoomed in on 26 s at 160 px/s).
     pub ui: String,
+    /// `--screenshot-at SECONDS`: with the playhead there.
+    pub at: Option<f64>,
     /// `--screenshot-size WxH`: wait (up to about 10 s) until the window has
     /// this physical size before settling, so shots of one size compare (the
     /// window manager sizes the window; see docs/design/restyle-2/README.md).
@@ -48,6 +51,7 @@ impl Shot {
         Self {
             path,
             ui: ui.unwrap_or_else(|| "main".into()),
+            at: None,
             size,
             frame: 0,
             waited: 0,
@@ -90,6 +94,11 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         let size = ctx.content_rect().size() * ctx.pixels_per_point();
         let matches = (size.x.round() as u32, size.y.round() as u32) == (w, h);
         if !matches && shot.waited < 1200 {
+            if shot.waited == 0 {
+                // Tiling window managers size the window themselves; elsewhere ask for it.
+                let points = egui::vec2(w as f32, h as f32) / ctx.pixels_per_point();
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(points));
+            }
             shot.waited += 1;
             ctx.request_repaint();
             return;
@@ -128,6 +137,9 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     if frame == 3 {
         if props_width.is_some() {
             app.launch.props_width = props_width;
+        }
+        if let Some(at) = shot.at {
+            app.player.seek(void_core::Time::from_seconds(at));
         }
         if ui.starts_with("tl-") {
             app.launch.timeline_height = Some((ctx.content_rect().height() * 0.62).round());
@@ -416,6 +428,10 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             _ => {}
         }
     }
+    if frame == SETTLE_FRAMES / 2 && (ui == "look-on" || ui == "look-off") {
+        let look = if ui == "look-on" { crate::looks::LookId::LiquidGlass } else { crate::looks::LookId::Default };
+        app.settings.look = look.key().into();
+    }
     if frame == SETTLE_FRAMES / 2 && ui == "export-back" {
         app.export.dialog.simple = true;
     }
@@ -504,6 +520,7 @@ pub fn input(app: &EditorApp, raw: &mut egui::RawInput) {
     let rects = &app.windows.onboarding.rects;
     let point = match shot.ui.as_str() {
         // File, after the app's logo in the custom title bar.
+        "menu-file" if crate::looks::is_glass() => Some((egui::pos2(75.0, 29.0), egui::PointerButton::Primary)),
         "menu-file" => {
             Some((egui::pos2(if app.view.chrome.custom() { 60.0 } else { 20.0 }, 14.0), egui::PointerButton::Primary))
         }

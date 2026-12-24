@@ -88,6 +88,7 @@ impl EditorApp {
             || unkeyed != self.preview.drawn.unkeyed
             || self.preview.grade_bypass != self.preview.drawn.bypass
         {
+            self.preview.composited = true;
             self.preview.drawn.zoom = zoom;
             self.preview.drawn.shake = shake;
             self.preview.drawn.unkeyed = unkeyed;
@@ -115,7 +116,7 @@ impl EditorApp {
 impl EditorApp {
     pub(crate) fn preview(&mut self, ui: &mut egui::Ui) {
         use crate::design::{motion, tokens};
-        let start = self.project.sources.is_empty() && self.session.path.is_none() && self.launch.bench.is_none();
+        let start = self.shows_start_screen();
         // The start screen and the editor's picture cross-fade: the start
         // screen fades in when a project closes; when one opens, the
         // picture appears through a fading veil.
@@ -139,7 +140,7 @@ impl EditorApp {
         if self.launch.bench.is_none() {
             crate::preview_handles::show(self, ui, canvas);
         }
-        if shown > 0.0 {
+        if shown > 0.0 && !crate::looks::is_glass() {
             ui.painter().rect_filled(ui.max_rect(), 0.0, self.theme.roles.letterbox.gamma_multiply(shown));
         }
     }
@@ -154,6 +155,16 @@ impl EditorApp {
         let rect = Rect::from_center_size(area.center(), Vec2::new(w, h) * scale);
         match self.preview.texture.filter(|_| self.player.has_picture()) {
             Some(id) => {
+                if crate::looks::is_glass() {
+                    // The picture floats too: a soft shadow round it, nothing on it.
+                    let shadow = egui::Shadow {
+                        offset: [0, 6],
+                        blur: 28,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(130),
+                    };
+                    painter.add(shadow.as_shape(rect, 0.0));
+                }
                 painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), crate::theme::NO_TINT);
             }
             None => {

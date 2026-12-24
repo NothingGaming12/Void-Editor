@@ -52,7 +52,14 @@ fn media_thumb(ui: &mut egui::Ui, theme: &crate::theme::Theme, jobs: &crate::sta
             let at = if v.kind == void_core::VideoKind::Video { Time(s.duration.0 / 16) } else { Time::ZERO };
             if let Some(tex) = jobs.thumbs.nearest(s.id, at) {
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
-                ui.painter().image(tex, rect, uv, crate::theme::NO_TINT);
+                // Rounder in the glass look (`with_texture` draws the same picture in a rounded box).
+                let r = if crate::looks::is_glass() { 7.0 } else { 0.0 };
+                if r > 0.0 {
+                    let tile = egui::epaint::RectShape::filled(rect, r, crate::theme::NO_TINT);
+                    ui.painter().add(tile.with_texture(tex, uv));
+                } else {
+                    ui.painter().image(tex, rect, uv, crate::theme::NO_TINT);
+                }
             }
         }
         None => crate::icons::paint(ui.painter(), rect.shrink(8.0), crate::icons::Icon::Audio, r.clip_audio),
@@ -692,8 +699,9 @@ fn properties_body(app: &mut EditorApp, ui: &mut egui::Ui) {
             crate::ducking_ui::properties(app, ui);
             crate::markers_ui::properties(app, ui);
             crate::widgets::section_with(ui, &theme, "Defaults", "", |ui| {
-                if ui
-                    .small_button("All settings…")
+                let all = "All settings…";
+                let button = if crate::looks::is_glass() { ui.button(all) } else { ui.small_button(all) };
+                if button
                     .on_hover_text(tip(
                         &app.keymap,
                         "Every setting, in the Preferences window",
@@ -829,6 +837,11 @@ pub fn menu_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
             ui.visuals_mut().override_text_color = Some(crate::theme::mix(r.text_hint, r.text, focus));
         }
         egui::MenuBar::new().ui(ui, |ui| {
+            if crate::looks::is_glass() {
+                // Room for the hover capsule round each title.
+                ui.spacing_mut().button_padding.x = 8.0;
+                ui.spacing_mut().item_spacing.x = 1.0;
+            }
             ui.menu_button("File", |ui| {
                 entries(
                     ui,
@@ -1182,7 +1195,7 @@ fn clock(ui: &mut egui::Ui, theme: &crate::theme::Theme, time: &str) {
     // Every digit of the mono face has the same advance: size the well for a 2-digit hour.
     let digit = ui.fonts_mut(|f| f.glyph_width(&crate::style::mono(crate::style::TEXT_TITLE), '0'));
     let width = (digit * "00:00:00.000".len() as f32).max(galley.size().x) + 2.0 * crate::style::S8;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, crate::style::CONTROL_H), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, crate::style::control_h()), Sense::hover());
     let p = ui.painter();
     p.rect(rect, crate::style::RADIUS, r.field, egui::Stroke::new(1.0, r.border_subtle), egui::StrokeKind::Inside);
     let at = egui::pos2(rect.left() + crate::style::S8, rect.center().y - galley.size().y / 2.0);

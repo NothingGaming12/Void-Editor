@@ -69,7 +69,7 @@ impl TimelineView {
             let name = if edge == Edge::Start { "Fade in" } else { "Fade out" };
             Self::box_label(painter, lanes, rect, rect.top() + 2.0, name.into(), &look, 30.0);
         }
-        painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        look::finish(painter, rect, look::radius(), &look);
     }
 
     /// A transition: a box across its cut with the blend drawn as a diagonal
@@ -109,7 +109,7 @@ impl TimelineView {
             let label = if kind == TrackKind::Audio { "Crossfade" } else { t.transition.kind.label() };
             Self::box_label(painter, lanes, rect, rect.top() + 2.0, label.into(), &look, 30.0);
         }
-        painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        look::finish(painter, rect, look::radius(), &look);
         self.block_edge(painter, rect, id, theme);
     }
 
@@ -184,7 +184,7 @@ impl TimelineView {
         let after = Rect::from_min_max(Pos2::new(rect.left() + ramp_in, rect.top()), rect.max);
         let y = rect.top() + 6.0 + (rect.height() - 6.0 - crate::style::TEXT_MICRO * 1.3) / 2.0;
         Self::box_label(painter, lanes, after, y, label, &look, 22.0);
-        painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        look::finish(painter, rect, look::radius(), &look);
         self.block_edge(painter, rect, z.id, theme);
     }
 
@@ -220,7 +220,7 @@ impl TimelineView {
             let y = rect.center().y + 1.0 - crate::style::TEXT_MICRO * 0.65;
             Self::box_label(painter, lanes, rect, y, format!("Shake {:.0}%", z.amount * 100.0), &look, 30.0);
         }
-        painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        look::finish(painter, rect, look::radius(), &look);
         self.block_edge(painter, rect, z.id, theme);
     }
 
@@ -245,7 +245,7 @@ impl TimelineView {
         };
         let label = if b.regions.len() > 1 { format!("{kind} x{}", b.regions.len()) } else { kind.to_string() };
         Self::box_label(painter, lanes, rect, rect.top() + 3.0, label, &look, 28.0);
-        painter.rect_stroke(rect, look::radius(), Stroke::new(look.border_w, look.border), StrokeKind::Inside);
+        look::finish(painter, rect, look::radius(), &look);
         self.block_edge(painter, rect, b.id, theme);
     }
 }
