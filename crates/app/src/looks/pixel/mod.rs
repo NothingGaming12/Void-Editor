@@ -522,6 +522,95 @@ mod tests {
         assert_eq!(scale_for(0.5), 2);
     }
 
+    /// The rule itself, on real widgets at every display scale: nothing that
+    /// reaches the screen has an edge between two art pixels.
+    #[test]
+    fn no_mixels() {
+        super::super::set_current(super::super::LookId::CozyPixel);
+        let theme = palette::cozy_pixel();
+        for native in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            let mut state = State { on: true, plain_zoom: 1.0, boards: None };
+            ctx.set_glyph_rasterizers(vec![font::rasterizer()]);
+            ctx.tessellation_options_mut(|o| o.feathering = false);
+            crate::style::install_fonts(&ctx);
+            ctx.all_styles_mut(|s| super::style(s, false));
+            let (mut value, mut on, mut text) = (0.3, true, String::from("a name"));
+            let mut shapes = vec![];
+            // The zoom reaches egui a frame later.
+            for _ in 0..3 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(733.0, 611.0))),
+                    ..Default::default()
+                };
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(native);
+                let mut out = ctx.run_ui(input, |ui| {
+                    state.begin(&ctx);
+                    ui.add_space(7.3);
+                    ui.horizontal(|ui| {
+                        ui.add_space(3.37);
+                        let _ = crate::widgets::button(ui, "Import…");
+                        let _ = crate::widgets::primary_button(ui, &theme, "Export");
+                        ui.checkbox(&mut on, "Snap");
+                        ui.radio_value(&mut on, true, "Whole track");
+                        icons::paint(ui.painter(), Pos2::new(311.7, 20.3), crate::icons::Icon::ALL[0], Color32::RED);
+                    });
+                    ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
+                    ui.text_edit_singleline(&mut text);
+                    ui.separator();
+                    ui.set_max_width(150.0);
+                    ui.label("Several lines of text, wrapped wherever the panel happens to end, é — ü.");
+                    ui.heading("A heading");
+                    let p = ui.painter();
+                    let at = |x: f32, y: f32| Pos2::new(200.0 + x, 100.0 + y);
+                    let line = egui::Stroke::new(1.3, Color32::RED);
+                    p.line_segment([at(0.0, 0.0), at(61.0, 23.0)], line);
+                    p.circle_stroke(at(30.0, 60.0), 11.0, line);
+                    p.add(Shape::convex_polygon(
+                        vec![at(0.0, 90.0), at(70.0, 97.0), at(9.0, 140.0)],
+                        Color32::RED,
+                        line,
+                    ));
+                    p.rect(
+                        Rect::from_min_size(at(90.3, 0.7), Vec2::new(40.1, 33.3)),
+                        3.0,
+                        Color32::BLUE,
+                        line,
+                        egui::StrokeKind::Inside,
+                    );
+                    let mut wedge = Mesh::default();
+                    for v in [at(100.0, 60.0), at(140.0, 60.0), at(100.0, 95.0)] {
+                        wedge.colored_vertex(v, Color32::GREEN);
+                    }
+                    wedge.add_triangle(0, 1, 2);
+                    p.add(Shape::mesh(wedge));
+                    state.finish(&ctx, None);
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let ppp = ctx.pixels_per_point();
+            let cell = scale_for(native) as f32;
+            assert!((ppp * CELL - cell).abs() < 1e-3, "an art pixel is {} px at {native}", ppp * CELL);
+            let on_grid = |v: f32| (v * ppp / cell - (v * ppp / cell).round()).abs() < 0.02;
+            let mut seen = 0;
+            for p in ctx.tessellate(shapes, ppp) {
+                for c in [p.clip_rect.min, p.clip_rect.max] {
+                    let edge =
+                        [733.0, 611.0].iter().any(|e| (c.x * ppp - e).abs() < 1.5 || (c.y * ppp - e).abs() < 1.5);
+                    assert!(edge || (on_grid(c.x) && on_grid(c.y)), "clip {c:?} at {native}");
+                }
+                let egui::epaint::Primitive::Mesh(m) = p.primitive else { continue };
+                for v in &m.vertices {
+                    seen += 1;
+                    assert!(on_grid(v.pos.x) && on_grid(v.pos.y), "{:?} (uv {:?}) at {native}", v.pos * ppp, v.uv);
+                }
+            }
+            assert!(seen > 500, "{seen}");
+        }
+        super::super::set_current(super::super::LookId::Default);
+    }
+
     #[test]
     fn inks_read_on_every_surface() {
         let t = palette::cozy_pixel();

@@ -4,7 +4,9 @@
 //! Both are outline files whose outlines follow a pixel grid; each glyph is
 //! read back onto that grid once and handed to egui as whole art pixels
 //! ([`rasterizer`]). A character neither has is taken from the interface's
-//! ordinary fonts and reduced to the same grid, so no glyph is ever smooth.
+//! ordinary fonts and reduced to the same grid. Only scripts none of them has
+//! (a Chinese file name) are left to egui and the fonts of the system: being
+//! able to read the name matters more than the grid.
 
 use egui::epaint::text::{FontPriority, GlyphBitmap, GlyphRasterizer, GlyphRasterizerRequest, RasterizedGlyph};
 use egui::{Color32, ColorImage, FontFamily, Vec2};
@@ -210,7 +212,7 @@ pub fn rasterizer() -> GlyphRasterizer {
         // Points: the size asked for, in physical pixels, over the look's scale.
         let points = q.font_size_px / (k as f32 / super::CELL);
         let g = glyph(q.cluster.chars().next()?, q.family, points)?;
-        let (w, h) = ((g.w * k).max(1), (g.h * k).max(1));
+        let (w, h) = ((g.w * k).max(k), (g.h * k).max(k));
         let ink = |i: usize| {
             let (x, y) = (i % w / k, i / w / k);
             g.bits.get(y * g.w + x).is_some_and(|b| *b && x < g.w)

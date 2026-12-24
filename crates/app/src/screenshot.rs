@@ -428,6 +428,16 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
             _ => {}
         }
     }
+    // look-round-on, look-round-sky, look-round-pixel: there and back again.
+    if frame == SETTLE_FRAMES / 4 && ui.starts_with("look-round-") {
+        app.settings.look = match ui.as_str() {
+            "look-round-sky" => crate::looks::LookId::GlossySky,
+            "look-round-pixel" => crate::looks::LookId::CozyPixel,
+            _ => crate::looks::LookId::LiquidGlass,
+        }
+        .key()
+        .into();
+    }
     if frame == SETTLE_FRAMES / 2 && ui.starts_with("look-") {
         // look-on, look-sky, look-pixel, look-off: switch while running.
         app.settings.look = match ui.as_str() {

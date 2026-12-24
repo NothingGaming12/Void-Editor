@@ -324,7 +324,12 @@ impl Looks {
         }
     }
 
-    /// Once per frame, before anything is laid out: whether the choice in
+    /// No look was asked for yet (the first frame).
+    pub fn is_new(&self) -> bool {
+        self.followed.is_none()
+    }
+
+    /// Between two frames (and before the first): whether the choice in
     /// Preferences changed since the last frame, and if so the look to draw
     /// now and why it is not the chosen one. A compare while nothing changed.
     pub fn follow(

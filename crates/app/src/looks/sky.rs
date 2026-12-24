@@ -21,7 +21,7 @@ pub const CLIP_R: u8 = 5;
 
 const IDS: Ids = Ids { panel: palette::SKY_PANEL, dense: palette::SKY_DENSE, panel_r: PANEL_R, menu_r: MENU_R };
 /// Share of a deep button lightened by its highlight: more would wash out its white label.
-pub const DEEP_GLOSS: f32 = 0.16;
+pub const DEEP_GLOSS: f32 = 0.09;
 
 pub fn style(style: &mut egui::Style, compact: bool) {
     material::style(style, &Metrics::GLOSSY_SKY, compact, MENU_R, WINDOW_R);
@@ -58,7 +58,7 @@ fn px(mut g: Gloss, k: f32) -> Gloss {
 /// The panels of the main window: white gel, a band of light along the top.
 fn panel(size: Vec2) -> Gloss {
     // The start screen is mostly empty: let the sky through.
-    let clear = if size.x > 520.0 && size.y > 320.0 { 0.22 } else { 0.0 };
+    let clear = if size.x > 520.0 && size.y > 320.0 { 0.06 } else { 0.0 };
     let height = size.y;
     Gloss {
         radius: PANEL_R as f32,

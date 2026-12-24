@@ -490,7 +490,10 @@ impl eframe::App for EditorApp {
         let ctx = ui.ctx().clone();
         let frame_start = Instant::now();
         // The window's state, the Title bar setting and an edge resize.
-        self.follow_look(&ctx, frame);
+        if self.view.looks.is_new() {
+            self.follow_look(&ctx, frame);
+            ui.reset_style();
+        }
         let remember = self.remembers_window();
         self.view.chrome.begin_frame(&ctx, self.settings.title_bar(), remember);
         // A window dragged by its title row moves before any window is laid out.
@@ -806,6 +809,7 @@ impl eframe::App for EditorApp {
         crate::widgets::pop_in_layers(&ctx);
         self.view.chrome.end_frame(&ctx, &self.theme);
         self.finish_look(&ctx, frame, preview.response.rect);
+        self.follow_look(&ctx, frame);
 
         let continuous = self.player.is_playing() || self.launch.bench.is_some();
         self.preview.ui_frames.end_frame(frame_start, continuous);
@@ -823,7 +827,9 @@ fn bench_queue() -> bool {
 
 impl EditorApp {
     /// Follow the Look chosen in Preferences (`--look` wins): fonts, sizes,
-    /// colours and material change together, before this frame is laid out.
+    /// colours and material change together, between two frames: sizes, fonts
+    /// and zoom reach egui with the next one, and a frame laid out half in
+    /// each look would leave its panels at a width of neither.
     fn follow_look(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(rs) = frame.wgpu_render_state() else { return };
         let Some((look, why)) = self.view.looks.follow(self.settings.interface_look(), ctx, rs) else { return };
@@ -834,6 +840,7 @@ impl EditorApp {
             crate::looks::set_current(look);
             crate::style::install_fonts(ctx);
             self.reload_theme(ctx);
+            ctx.request_repaint();
         }
     }
 

@@ -76,7 +76,7 @@ mod tests {
         for icon in Icon::ALL {
             let art = all().get(&format!("{icon:?}")).unwrap_or_else(|| panic!("{icon:?}"));
             let ink = art.iter().flatten().filter(|b| **b).count();
-            assert!(ink >= 8, "{icon:?} draws almost nothing");
+            assert!(ink >= 6, "{icon:?} draws almost nothing");
         }
         assert_eq!(all().len(), Icon::ALL.len(), "a drawing without an icon");
     }

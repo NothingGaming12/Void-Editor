@@ -205,7 +205,7 @@ pub fn glossy_sky() -> Theme {
     r.shadow = rgb(0x06304f);
     t.clip_fill_mix = 0.42;
     t.selection_alpha = 0.18;
-    finish_light(&mut t, rgb(0x7fdcff), [0x236c12, 0x297a16], 0xa81f2c, 0.80);
+    finish_light(&mut t, rgb(0x7fdcff), [0x216b11, 0x257214], 0xa81f2c, 0.80);
     t.accent_fill = SKY_LIT;
     t.accent_pressed = SKY_LIT;
     t
