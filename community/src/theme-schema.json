@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "max_bytes": 65536,
+  "text": {
+    "name": 48,
+    "author": 80,
+    "description": 280
+  },
+  "groups": {
+    "background": [
+      "window",
+      "panel",
+      "popup",
+      "input",
+      "shadow",
+      "scrim"
+    ],
+    "text": [
+      "normal",
+      "secondary",
+      "dim",
+      "disabled",
+      "on_accent",
+      "on_destructive"
+    ],
+    "accent": [
+      "accent",
+      "hover",
+      "active",
+      "selection",
+      "focus",
+      "glow",
+      "button",
+      "button_hover"
+    ],
+    "border": [
+      "normal",
+      "subtle"
+    ],
+    "timeline": [
+      "background",
+      "ruler",
+      "header",
+      "track",
+      "tick_minor",
+      "tick_major",
+      "grid",
+      "playhead",
+      "selection",
+      "clip_border",
+      "clip_hover",
+      "marker"
+    ],
+    "clip": [
+      "video",
+      "audio",
+      "image",
+      "text",
+      "shape",
+      "zoom",
+      "blur",
+      "shake",
+      "transition"
+    ],
+    "status": [
+      "success",
+      "warning",
+      "error",
+      "info",
+      "proxy_ready",
+      "proxy_building"
+    ],
+    "widget": [
+      "idle",
+      "hover",
+      "active",
+      "destructive"
+    ]
+  },
+  "style": {
+    "clip_fill_mix": [
+      0.0,
+      1.0
+    ],
+    "selection_alpha": [
+      0.0,
+      1.0
+    ],
+    "accent_fill_mix": [
+      0.0,
+      1.0
+    ],
+    "focus_width": [
+      1.0,
+      4.0
+    ],
+    "selection_width": [
+      1.0,
+      4.0
+    ]
+  },
+  "preview_base": {
+    "dark": {
+      "background.window": "#120e1c",
+      "background.panel": "#181224",
+      "background.popup": "#1e172d",
+      "background.input": "#120e1c",
+      "text.normal": "#e4ddf7",
+      "text.secondary": "#bfb5d9",
+      "text.dim": "#aa9fc8",
+      "text.on_accent": "#120e1c",
+      "accent.accent": "#c186f9",
+      "border.normal": "#403558",
+      "border.subtle": "#2e2542",
+      "timeline.track": "#1e172d",
+      "timeline.marker": "#f5e0e8",
+      "clip.video": "#98befb",
+      "clip.audio": "#afe9df",
+      "clip.text": "#fbbe98",
+      "clip.shape": "#cef1cb",
+      "clip.zoom": "#f5c2e7",
+      "widget.idle": "#2e2542"
+    },
+    "light": {
+      "background.window": "#dcdae3",
+      "background.panel": "#f3f2f7",
+      "background.popup": "#fbfaff",
+      "background.input": "#ffffff",
+      "text.normal": "#221c30",
+      "text.secondary": "#453d58",
+      "text.dim": "#5a516e",
+      "text.on_accent": "#ffffff",
+      "accent.accent": "#7a35c4",
+      "border.normal": "#b3acc4",
+      "border.subtle": "#d2cddd",
+      "timeline.track": "#e7e5ee",
+      "timeline.marker": "#a3185f",
+      "clip.video": "#2f6fc4",
+      "clip.audio": "#0e7f74",
+      "clip.text": "#b45a12",
+      "clip.shape": "#3d8128",
+      "clip.zoom": "#b8368f",
+      "widget.idle": "#e2dfea"
+    }
+  }
+}
