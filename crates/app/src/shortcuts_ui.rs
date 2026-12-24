@@ -557,7 +557,7 @@ fn cap(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool, sense: Sense)
         let fill = if resp.hovered() && sense.senses_click() { r.widget_hover } else { r.widget };
         let edge = if active { r.accent } else { r.border };
         p.rect_filled(rect, crate::style::RADIUS_SMALL, fill);
-        // A wooden key brings its own edge.
+        // The pixel look's key brings its own edge.
         if !pixel || active {
             p.rect_stroke(rect, crate::style::RADIUS_SMALL, Stroke::new(1.0, edge), StrokeKind::Inside);
         }

@@ -43,6 +43,7 @@ Common shortcuts. **Press F1 (or `?`) in the app for the full list**, searchable
 | N | Toggle snapping |
 | Shift+S | Audio while scrubbing on/off |
 | = / - / \ | Zoom in / out / fit timeline |
+| Alt+= / Alt+- / Alt+0 | Taller / shorter / normal tracks (also Alt + wheel, and the slider left of the ruler) |
 | Ctrl+S / Ctrl+Shift+S | Save / save as |
 | Ctrl+O / Ctrl+N | Open / new project |
 | Ctrl+I | Import |
