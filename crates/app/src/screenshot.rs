@@ -106,7 +106,7 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 started.elapsed().as_secs_f32() < 0.5
             }
         }
-        6 => app.panels.sounds.scanning(),
+        6 => app.panels.sounds.scanning() || app.panels.online.waiting(),
         _ => false,
     };
     if busy && started.elapsed().as_secs_f32() < MEDIA_WAIT_SECS {
@@ -303,6 +303,10 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 app.run(crate::keymap::Action::RemoveSilence, ctx);
             }
             "sounds" => app.show_sounds_for_screenshot(),
+            "online" => app.show_online_for_screenshot(crate::online::net::Kind::Sound, false),
+            "online-used" => app.show_online_for_screenshot(crate::online::net::Kind::Sound, true),
+            "online-themes" => app.show_online_for_screenshot(crate::online::net::Kind::Theme, false),
+            "online-themes-used" => app.show_online_for_screenshot(crate::online::net::Kind::Theme, true),
             // Of the open project; two are taken for it, and `-restored` goes back to the first.
             "versions" | "versions-restored" => {
                 if let Some(p) = app.session.path.clone() {

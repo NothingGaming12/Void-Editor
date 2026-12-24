@@ -45,7 +45,9 @@ In the theme editor:
 
 A theme file holds a name, a few texts, colours and numbers. It can't contain programs, links that open, or paths to other files. Files over 64 KB, files that aren't themes and files made for a newer version of the format are refused with a message that says why.
 
-Void Editor never downloads or uploads themes. To write a theme by hand, see the [theme file format](../themes.md).
+Themes other people shared are in the media panel's **Online** tab, under **Themes**: **Add** puts one with your themes, **Use** switches to it. To share your own, export it and upload the file on the community website. The editor itself never uploads anything.
+
+To write a theme by hand, see the [theme file format](../themes.md).
 
 ## Where themes are kept
 

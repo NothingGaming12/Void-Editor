@@ -432,6 +432,7 @@ pub const ITEMS: &[Item] = &[
     block(row(S::Storage, "cache_thumbs", "Thumbnails", "", "cache memory clear filmstrip")),
     block(row(S::Storage, "cache_queue", "Export queue", "", "cache disk space clear render queue snapshots")),
     block(row(S::Storage, "cache_sounds", "Sound library index", "", "cache disk space clear sfx sounds index")),
+    block(row(S::Storage, "cache_online", "Online sounds", "", "cache disk space clear community online preview")),
     // Appearance
     block(row(
         S::Appearance,
@@ -479,6 +480,13 @@ pub const ITEMS: &[Item] = &[
         "Check for updates",
         "Once a day, one request to GitHub for the latest release. Off: Void Editor makes no automatic network request at all",
         "update updates new version release github network internet privacy automatic",
+    ),
+    row(
+        S::Privacy,
+        "community_server",
+        "Online tab",
+        "The site the media panel's Online tab shows. It is asked only while you use that tab, and gets your search and which file you want, nothing about you or your projects",
+        "community online server address website sounds themes network internet privacy",
     ),
     row(
         S::Privacy,
@@ -611,6 +619,7 @@ plain_fields!(
     effects_quality,
     reduce_animations,
     update_check,
+    community_server,
     crash_ask,
     discord_presence,
     stats_enabled,
@@ -752,6 +761,7 @@ fn cache_path(jobs: &crate::state::Background, key: &str) -> Option<PathBuf> {
         "cache_peaks" => cache().join("peaks"),
         "cache_queue" => void_engine::queue::default_dir(),
         "cache_sounds" => cache().join("sounds"),
+        "cache_online" => cache().join("online"),
         _ => return None,
     })
 }
@@ -1707,6 +1717,26 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             toggle(app, ui, &ctx, s.reduce_animations, "Reduce animations", |s, v| s.reduce_animations = v)
         }
         "update_check" => toggle(app, ui, &ctx, s.update_check, "Check once a day", |s, v| s.update_check = v),
+        "community_server" => {
+            // Taken over when the field is left, once it is an address.
+            let id = egui::Id::unique("community-server");
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| s.community_server.clone());
+            let field = crate::widgets::field(ui, egui::TextEdit::singleline(&mut text).desired_width(340.0));
+            let address = crate::online::net::server(&text);
+            if field.lost_focus() {
+                if let Some(a) = address {
+                    change(app, &ctx, |s| s.community_server = a);
+                    ui.data_mut(|d| d.remove::<String>(id));
+                } else {
+                    ui.data_mut(|d| d.insert_temp(id, text));
+                }
+            } else if field.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, text));
+            } else if address.is_none() {
+                let why = RichText::new("Not used: it must look like https://example.com").color(theme.roles.warning);
+                ui.label(why.size(crate::style::TEXT_SMALL));
+            }
+        }
         "crash_ask" => toggle(app, ui, &ctx, s.crash_ask, "Ask at the next start", |s, v| s.crash_ask = v),
         "stats_enabled" => {
             toggle(app, ui, &ctx, s.stats_enabled, "Track statistics on this computer", |s, v| s.stats_enabled = v)
@@ -2005,7 +2035,7 @@ fn models(captions: &mut crate::captions_ui::CaptionsDialog, ui: &mut egui::Ui, 
     crate::widgets::hint(
         ui,
         theme,
-        "Downloading a model is the only time the program uses the network; transcription runs offline.",
+        "Downloading a model is the only time captions use the network; transcription runs offline.",
     );
     if let Some(e) = &captions.error {
         ui.label(RichText::new(e).size(crate::style::TEXT_SMALL).color(r.danger));
@@ -2055,6 +2085,7 @@ fn cache_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item,
         "cache_queue" => {
             (String::new(), "Snapshots of queued exports; Clear removes finished, failed and cancelled jobs")
         }
+        "cache_online" => (String::new(), "Sounds you listened to in the Online tab, up to 100 MB"),
         "cache_sounds" => (String::new(), "Index of the Sounds tab folder; rebuilt at the next scan"),
         _ => (String::new(), ""),
     };
@@ -2213,8 +2244,19 @@ fn privacy(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     crate::widgets::section(ui, theme, "Themes (files on this computer)");
     text(
         ui,
-        "Your themes are files in the settings folder. The editor never downloads or uploads themes: you import and \
-         export them yourself. A theme holds only colours, a few numbers and texts, and nothing in it is opened or run.",
+        "Your themes are files in the settings folder. One comes from elsewhere only when you import it or add it in \
+         the Online tab, and the editor never uploads any. A theme holds only colours, a few numbers and texts, and nothing in it is opened or run.",
+    );
+    crate::widgets::section(ui, theme, "The Online tab (only while you use it)");
+    text(
+        ui,
+        &format!(
+            "The media panel's Online tab lists sounds and themes people shared on {}. The site is contacted when you \
+             open that tab, search, listen or add something, and never otherwise. It gets your search, which file you \
+             want and the program version, and sees your IP address like any website. No account, no id, nothing \
+             about your computer or projects, and nothing is uploaded. Files are checked before they are used.",
+            crate::online::net::host(&app.settings.community_server)
+        ),
     );
     crate::widgets::section(ui, theme, "The update check (the one automatic request)");
     text(
@@ -2532,6 +2574,7 @@ mod tests {
         s.effects_quality = "low".into();
         s.reduce_animations = true;
         s.update_check = false;
+        s.community_server = "https://example.com".into();
         s.crash_ask = false;
         s.discord_presence = false;
         s.stats_enabled = false;

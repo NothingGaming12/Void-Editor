@@ -26,6 +26,8 @@ pub enum MediaTab {
     #[default]
     Media,
     Sounds,
+    /// What others shared ([`crate::online`]).
+    Online,
 }
 
 /// Which sounds the tab lists.
@@ -42,7 +44,7 @@ pub enum Place {
 pub const MAX_OWN_BYTES: u64 = 10_000_000;
 
 /// `<local data>/sounds/mine`.
-fn own_folder() -> Option<PathBuf> {
+pub(crate) fn own_folder() -> Option<PathBuf> {
     Some(void_media::paths::local_data()?.join("sounds").join("mine"))
 }
 
@@ -137,6 +139,18 @@ impl SoundsState {
         self.revision = Some(snap.revision);
         self.total = snap.total;
         self.done = snap.done;
+    }
+
+    /// The file being previewed, or loading for it.
+    pub fn previewing(&self) -> Option<&Path> {
+        self.previewing.as_deref()
+    }
+
+    /// A file was added to My sounds elsewhere: list it when next shown.
+    pub fn own_changed(&mut self) {
+        if self.place == Some(Place::Mine) {
+            self.show_place(Place::Mine, None);
+        }
     }
 
     /// Stop any preview that is sounding or loading.
@@ -273,13 +287,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                 .desired_width(ui.available_width()),
         );
     });
-    ui.horizontal(|ui| {
-        crate::widgets::hint(ui, &theme, "Preview volume");
-        let v = crate::widgets::slider(ui, &r, &mut app.settings.sound_preview_volume, 0..=100, " %", false);
-        if v.drag_stopped() || (v.changed() && !v.dragged()) {
-            app.settings.save();
-        }
-    });
+    preview_volume(app, ui, &theme);
     let status = if app.panels.sounds.done {
         format!("{} sounds", app.panels.sounds.entries.len())
     } else {
@@ -457,9 +465,28 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The slider for how loud previews are.
+pub(crate) fn preview_volume(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
+    ui.horizontal(|ui| {
+        crate::widgets::hint(ui, theme, "Preview volume");
+        let volume = &mut app.settings.sound_preview_volume;
+        let v = crate::widgets::slider(ui, &theme.roles, volume, 0..=100, " %", false);
+        if v.drag_stopped() || (v.changed() && !v.dragged()) {
+            app.settings.save();
+        }
+    });
+}
+
 /// What a list without sounds shows instead: what to do and the button for
 /// it. Returns whether the button was clicked.
-fn invitation(ui: &mut egui::Ui, theme: &Theme, title: &str, text: &str, button: &str, enabled: bool) -> bool {
+pub(crate) fn invitation(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &str,
+    text: &str,
+    button: &str,
+    enabled: bool,
+) -> bool {
     ui.add_space(crate::style::S12);
     ui.vertical_centered(|ui| {
         ui.label(RichText::new(title).font(crate::style::semibold(crate::style::TEXT_BODY)).color(theme.roles.text));
@@ -557,7 +584,7 @@ fn add_one(dir: &Path, file: &Path) -> Result<(), String> {
 }
 
 /// `file` as `<stem>[-N].<ext>` in `dir`; an identical file already there is used as it is.
-fn copy_named(file: &Path, dir: &Path, stem: &str, ext: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn copy_named(file: &Path, dir: &Path, stem: &str, ext: &str) -> std::io::Result<PathBuf> {
     let bytes = std::fs::read(file)?;
     let there = dir.join(format!("{stem}.{ext}"));
     if std::fs::read(&there).is_ok_and(|b| b == bytes) {
@@ -588,7 +615,7 @@ pub fn project_copy(path: &Path, media: &Path) -> std::io::Result<Option<PathBuf
 }
 
 /// Click on an entry: stop it if it is the one sounding, else start it.
-fn toggle_preview(app: &mut EditorApp, path: PathBuf, ctx: &egui::Context) {
+pub(crate) fn toggle_preview(app: &mut EditorApp, path: PathBuf, ctx: &egui::Context) {
     if app.panels.sounds.previewing.as_deref() == Some(path.as_path()) {
         app.panels.sounds.stop_preview(&app.player);
         return;
@@ -616,7 +643,7 @@ fn toggle_preview(app: &mut EditorApp, path: PathBuf, ctx: &egui::Context) {
 
 /// Start the decoded preview when it arrives; forget it when it ends or
 /// playback starts.
-fn poll_preview(app: &mut EditorApp) {
+pub(crate) fn poll_preview(app: &mut EditorApp) {
     if let Some(rx) = app.panels.sounds.loading.take() {
         match rx.try_recv() {
             Ok(Ok(mut samples)) => {

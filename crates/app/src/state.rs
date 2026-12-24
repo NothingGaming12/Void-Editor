@@ -187,6 +187,8 @@ pub struct Panels {
     pub meter: crate::panels::MeterState,
     /// The media panel's Sounds tab (library scan, search, preview).
     pub sounds: crate::sounds_ui::SoundsState,
+    /// The Online tab of the media panel.
+    pub online: crate::online::OnlineState,
     /// Media item selected in the media list (Delete removes it).
     pub media_selected: Option<SourceId>,
 }

@@ -91,7 +91,7 @@ export function browse(view, { kind, text, sort, page: n, items, more }) {
   const what = kind === "sound" ? "sounds" : "themes";
   const intro =
     kind === "sound"
-      ? "Free sound effects for your videos. Listen here, or find them in the editor under Sounds, Online."
+      ? "Free sound effects for your videos. Listen here, or find them in the editor's Online tab."
       : "Colour themes for the editor. Install one from the editor, or download the file and add it in Preferences, Appearance.";
   return page(
     view,

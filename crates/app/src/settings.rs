@@ -90,6 +90,8 @@ pub struct Settings {
     /// Ask GitHub once a day whether a newer release exists (the only
     /// automatic network request; Preferences > Privacy).
     pub update_check: bool,
+    /// Where the Online tab looks (`https://host`); asked only while it is shown.
+    pub community_server: String,
     /// Unix time of the last completed check (0 = never).
     pub update_last_check: u64,
     /// Tag and page of the newest release the last check found (empty = none).
@@ -218,6 +220,7 @@ impl Default for Settings {
             keymap_choice_stored: false,
             onboarding_done: false,
             update_check: true,
+            community_server: crate::online::net::DEFAULT_SERVER.into(),
             update_last_check: 0,
             update_latest: String::new(),
             update_latest_url: String::new(),
@@ -316,6 +319,7 @@ impl Settings {
         if !void_core::Rational::new(self.project_fps, 1).is_sane_fps() {
             self.project_fps = d.project_fps;
         }
+        self.community_server = crate::online::net::server(&self.community_server).unwrap_or(d.community_server);
         self.export = std::mem::take(&mut self.export).sanitized();
         self.ramp = self.ramp.clamped();
         if crate::design::Quality::parse(&self.effects_quality).is_none() {

@@ -22,7 +22,7 @@
 
 pub mod install;
 pub mod restart;
-mod sha256;
+pub(crate) mod sha256;
 mod source;
 
 use std::process::Stdio;
