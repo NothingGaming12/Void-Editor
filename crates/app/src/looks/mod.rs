@@ -71,10 +71,18 @@ impl LookId {
     /// The look's own colours; `None` = the theme chosen in Preferences.
     pub fn theme(self) -> Option<Theme> {
         match self {
-            Self::Default => None,
+            Self::Default | Self::CozyPixel => None,
             Self::LiquidGlass => Some(palette::liquid_glass()),
             Self::FrutigerAero => Some(palette::frutiger_aero()),
-            Self::CozyPixel => Some(palette::cozy_pixel()),
+        }
+    }
+
+    /// `chosen`, the theme from Preferences, as this look paints with it: its
+    /// own colours, or the same ones in its material.
+    pub fn dress(self, chosen: Theme) -> Theme {
+        match self {
+            Self::CozyPixel => pixel::skin::dress(chosen),
+            _ => self.theme().unwrap_or(chosen),
         }
     }
 
@@ -152,14 +160,14 @@ impl Metrics {
     };
     /// Whole art pixels (`pixel::CELL`) wherever a control's size shows.
     const COZY_PIXEL: Self = Self {
-        control_h: 16.0 * pixel::CELL,
-        icon_button: 20.0 * pixel::CELL,
-        title_bar_h: 24.0 * pixel::CELL,
-        menu_bar_h: 24.0 * pixel::CELL,
-        tool_bar_h: 26.0 * pixel::CELL,
-        status_bar_h: 16.0 * pixel::CELL,
-        gap: 5.0 * pixel::CELL,
-        pad: 10.0 * pixel::CELL,
+        control_h: 15.0 * pixel::CELL,
+        icon_button: 16.0 * pixel::CELL,
+        title_bar_h: 20.0 * pixel::CELL,
+        menu_bar_h: 20.0 * pixel::CELL,
+        tool_bar_h: 22.0 * pixel::CELL,
+        status_bar_h: 14.0 * pixel::CELL,
+        gap: 3.0 * pixel::CELL,
+        pad: 9.0 * pixel::CELL,
         // Only the height of a line: the letters are bitmaps of one size.
         text: 1.2,
     };
@@ -220,13 +228,11 @@ fn may_be_surface(r: &egui::epaint::RectShape) -> bool {
 
 /// Whether the look is dark ink on light panels.
 pub fn is_light() -> bool {
-    current() == LookId::FrutigerAero
-}
-
-/// Ink on a lit control or selected row, where the design system uses `accent`.
-pub fn lit_ink(r: &crate::theme::Roles, accent: egui::Color32) -> egui::Color32 {
-    // Amber letters on leaf green flicker; its edge is amber instead.
-    if is_pixel() { r.text } else { accent }
+    match current() {
+        LookId::FrutigerAero => true,
+        LookId::CozyPixel => pixel::skin::skin().light,
+        _ => false,
+    }
 }
 
 /// Corner radius of the pictures in the media list (0 = square).
@@ -251,10 +257,9 @@ pub fn clip_radius() -> Option<u8> {
 /// What stands in the disabled Theme and Accent controls.
 pub fn own_names() -> (&'static str, &'static str) {
     match current() {
-        LookId::Default => ("", ""),
+        LookId::Default | LookId::CozyPixel => ("", ""),
         LookId::LiquidGlass => ("Liquid Glass colours", "Ice"),
         LookId::FrutigerAero => ("Frutiger Aero colours", "Sky blue"),
-        LookId::CozyPixel => ("Cozy Pixel colours", "Lantern"),
     }
 }
 

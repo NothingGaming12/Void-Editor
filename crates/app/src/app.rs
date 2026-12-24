@@ -117,7 +117,7 @@ impl EditorApp {
         crate::looks::set_current(looks.resolve(settings.interface_look()).0);
         // A chosen theme that is gone or damaged falls back to the default, with a notice.
         let chosen = crate::themes::store::choose(&settings);
-        let theme = crate::looks::current().theme().unwrap_or(chosen.theme);
+        let theme = crate::looks::current().dress(chosen.theme);
         let (theme, theme_problem) = (std::sync::Arc::new(theme), chosen.problem);
         crate::style::install_fonts(&cc.egui_ctx);
         crate::style::apply_look(&cc.egui_ctx, &theme, settings.look());

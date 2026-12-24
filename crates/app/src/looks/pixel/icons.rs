@@ -1,97 +1,83 @@
-//! The look's icons: small coloured drawings (`assets/pixel/icons.txt`), one
-//! letter per art pixel, each with its own outline.
+//! The look's icons: small drawings (`assets/pixel/icons.txt`), one letter
+//! per art pixel, each drawn twice, 8 x 8 and 10 x 10.
 //!
-//! There are two drawings, never a rescaled one: up to 16 x 16 for bars, and
-//! up to 10 x 10 (`Name.s`) for lists, fields and small buttons. Only a large
-//! empty space shows the big one at twice its size.
+//! An icon takes the drawing nearest to the size it has on screen in the
+//! default look, and is never rescaled. Only a large empty space shows the
+//! bigger one at a whole multiple.
+//!
+//! The body of an icon takes the ink it is asked for, like any icon; its
+//! coloured parts take the theme's colours ([`super::skin::Skin::tones`]).
 
-use super::palette::cabin;
 use crate::icons::Icon;
 use egui::{Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// Width and height of the two drawings, art pixels.
-pub const LARGE: usize = 16;
-pub const SMALL: usize = 10;
+pub const SMALL: usize = 8;
+pub const LARGE: usize = 10;
+const SIZES: [usize; 2] = [SMALL, LARGE];
 
-type Art = Vec<Vec<Color32>>;
+/// The letters of the file: the body, then the tones in the order of `Skin::tones`.
+const LETTERS: &[u8; 6] = b"#agrby";
 
-/// The colour of a letter in the file.
-fn colour(letter: u8) -> Color32 {
-    match letter {
-        b'k' => cabin::OUTLINE,
-        b'w' => cabin::CREAM,
-        b'v' => cabin::CREAM_SHADE,
-        b'y' => cabin::AMBER,
-        b'Y' => cabin::AMBER_DEEP,
-        b'r' => cabin::EMBER,
-        b'R' => cabin::EMBER_DEEP,
-        b'g' => cabin::LEAF,
-        b'G' => cabin::LEAF_DEEP,
-        b'b' => cabin::SKY,
-        b'B' => cabin::SKY_DEEP,
-        b'n' => cabin::WOOD_LIGHT,
-        b'N' => cabin::WOOD,
-        b's' => cabin::STEEL,
-        b'S' => cabin::STEEL_DEEP,
-        _ => Color32::TRANSPARENT,
-    }
+/// Rows of letters.
+type Art = Vec<&'static [u8]>;
+
+thread_local!(static PLAIN_PPP: Cell<f32> = const { Cell::new(1.0) });
+
+/// Physical pixels per point in the default look, on this display.
+pub(super) fn set_plain_ppp(ppp: f32) {
+    PLAIN_PPP.set(ppp);
 }
 
-/// Every drawing by its name in [`Icon`], `.s` for the small one, outlined.
-fn all() -> &'static HashMap<String, Art> {
-    static ALL: OnceLock<HashMap<String, Art>> = OnceLock::new();
-    ALL.get_or_init(|| parse(include_str!("../../../assets/pixel/icons.txt")))
+/// Every drawing by name and size.
+fn all() -> &'static HashMap<(String, usize), Art> {
+    static ALL: OnceLock<HashMap<(String, usize), Art>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let blocks = include_str!("../../../assets/pixel/icons.txt").split("\n\n").skip(1);
+        blocks
+            .filter_map(|b| {
+                let (head, rows) = b.split_once('\n')?;
+                let (name, size) = head.split_once(' ')?;
+                Some(((name.to_owned(), size.parse().ok()?), rows.lines().map(str::as_bytes).collect()))
+            })
+            .collect()
+    })
 }
 
-fn parse(text: &str) -> HashMap<String, Art> {
-    let mut out = HashMap::new();
-    for block in text.split("\n\n").skip(1) {
-        let mut lines = block.lines();
-        let Some(name) = lines.next().and_then(|l| l.split(' ').next()) else { continue };
-        let rows: Vec<&[u8]> = lines.map(str::as_bytes).collect();
-        let side = if name.ends_with(".s") { SMALL } else { LARGE };
-        // Centred: most leave a cell on each side for the outline.
-        let margin = (side - rows.len().min(side)) / 2;
-        let at = |x: usize, y: usize| {
-            let c = rows.get(y.wrapping_sub(margin)).and_then(|r| r.get(x.wrapping_sub(margin)));
-            c.copied().unwrap_or(b'.')
+fn drawing(icon: Icon, side: usize) -> Option<&'static Art> {
+    all().get(&(format!("{icon:?}"), side))
+}
+
+/// For each icon and size, which letters it uses (a bit each).
+fn used(column: usize, size: usize) -> u8 {
+    static USED: OnceLock<Vec<[u8; 2]>> = OnceLock::new();
+    USED.get_or_init(|| {
+        let of = |icon: &Icon, side: usize| {
+            let letters = drawing(*icon, side).into_iter().flat_map(|a| a.iter().flat_map(|r| r.iter()));
+            letters.fold(0, |bits, c| bits | LETTERS.iter().position(|l| l == c).map_or(0, |i| 1 << i))
         };
-        let inked = |x: usize, y: usize| !matches!(at(x, y), b'.' | b'k');
-        let outlined = |x: usize, y: usize| {
-            at(x, y) == b'.'
-                && (inked(x.wrapping_sub(1), y) || inked(x + 1, y) || inked(x, y.wrapping_sub(1)) || inked(x, y + 1))
-        };
-        let cell = |x, y| if outlined(x, y) { cabin::OUTLINE } else { colour(at(x, y)) };
-        out.insert(name.to_owned(), (0..side).map(|y| (0..side).map(|x| cell(x, y)).collect()).collect());
-    }
-    out
+        Icon::ALL.iter().map(|i| SIZES.map(|s| of(i, s))).collect()
+    })[column][size]
 }
 
-/// What a disabled icon looks like: its shape, hardly its colours.
-fn dim(c: Color32) -> Color32 {
-    if c.a() == 0 {
-        return c;
-    }
-    let grey = ((c.r() as u32 * 3 + c.g() as u32 * 6 + c.b() as u32) / 10) as u8;
-    crate::theme::mix(Color32::from_rgb(grey, grey, (grey as f32 * 0.8) as u8), cabin::MOSS_LIGHT, 0.55)
-}
-
-/// One column per icon; from the top the large drawings, the small ones, and both dimmed.
+/// One column per icon; one row per size and letter, in white.
 fn texture(ctx: &egui::Context) -> TextureHandle {
     let id = egui::Id::unique("void-pixel-icons");
     if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return t;
     }
-    let mut image = ColorImage::filled([LARGE * Icon::ALL.len(), 4 * LARGE], Color32::TRANSPARENT);
+    let mut image = ColorImage::filled([LARGE * Icon::ALL.len(), 2 * LETTERS.len() * LARGE], Color32::TRANSPARENT);
     for (i, icon) in Icon::ALL.iter().enumerate() {
-        for (row, name) in [format!("{icon:?}"), format!("{icon:?}.s")].iter().enumerate() {
-            let Some(art) = all().get(name) else { continue };
+        for (s, side) in SIZES.into_iter().enumerate() {
+            let Some(art) = drawing(*icon, side) else { continue };
             for (y, line) in art.iter().enumerate() {
                 for (x, c) in line.iter().enumerate() {
-                    image[(i * LARGE + x, row * LARGE + y)] = *c;
-                    image[(i * LARGE + x, (row + 2) * LARGE + y)] = dim(*c);
+                    if let Some(l) = LETTERS.iter().position(|l| l == c) {
+                        image[(i * LARGE + x, (s * LETTERS.len() + l) * LARGE + y)] = crate::theme::NO_TINT;
+                    }
                 }
             }
         }
@@ -106,57 +92,91 @@ pub fn texture_id(ctx: &egui::Context) -> Option<egui::TextureId> {
     ctx.data(|d| d.get_temp::<TextureHandle>(egui::Id::unique("void-pixel-icons"))).map(|t| t.id())
 }
 
-/// Draw `icon` centred on `center`, in the drawing that suits `size` points.
-/// It keeps its own colours: `ink` only says how strong it is, and whether
-/// it is disabled. The end of the frame puts it on the grid (`Pass::entry`).
+/// Which drawing, and at how many times its size, stands for an icon that is
+/// `wide` art pixels wide in the default look.
+fn pick(wide: f32) -> (usize, f32) {
+    match wide {
+        w if w < 8.9 => (0, 1.0),
+        w => (1, (w / LARGE as f32 + 0.25).floor().max(1.0)),
+    }
+}
+
+/// Draw `icon` centred on `center`, as large as an icon of `size` points is
+/// in the default look. In a plain ink its coloured parts show; an ink with
+/// a meaning of its own (the accent, danger, disabled) colours all of it.
+/// The end of the frame puts it on the grid (`Pass::entry`).
 pub fn paint(painter: &Painter, center: Pos2, size: f32, icon: Icon, ink: Color32) {
-    let cell = super::grid(painter.ctx()).cell;
-    let small = size <= crate::design::tokens::icon::SM && all().contains_key(&format!("{icon:?}.s"));
-    let side = if small { SMALL } else { LARGE };
-    let times = if size >= 2.0 * LARGE as f32 * cell { 2.0 } else { 1.0 };
-    let rect = Rect::from_center_size(center, Vec2::splat(side as f32 * cell * times));
+    let ctx = painter.ctx();
+    let cell = super::grid(ctx).cell;
+    let (s, times) = pick(size * PLAIN_PPP.get() / (cell * ctx.pixels_per_point()));
+    let side = SIZES[s] as f32;
+    let rect = Rect::from_center_size(center, Vec2::splat(side * cell * times));
     if !painter.clip_rect().intersects(rect) || ink.a() == 0 {
         return;
     }
     let column = Icon::ALL.iter().position(|o| *o == icon).unwrap_or(0);
-    let solid = ink.to_opaque();
-    let off = super::palette::PIXEL_DISABLED;
-    let disabled =
-        [(solid.r(), off.r()), (solid.g(), off.g()), (solid.b(), off.b())].iter().all(|(a, b)| a.abs_diff(*b) < 6);
-    let row = small as usize + 2 * disabled as usize;
-    let n = Vec2::new((LARGE * Icon::ALL.len()) as f32, 4.0 * LARGE as f32);
-    let min = Vec2::new((column * LARGE) as f32, (row * LARGE) as f32);
-    let uv = Rect::from_min_max((min / n).to_pos2(), ((min + Vec2::splat(side as f32)) / n).to_pos2());
-    let tint = Color32::from_white_alpha(ink.a());
-    painter.image(texture(painter.ctx()).id(), rect, uv, tint);
+    let k = super::skin::skin();
+    let toned = is_plain(ink, &k);
+    let texture = texture(ctx).id();
+    let n = Vec2::new((LARGE * Icon::ALL.len()) as f32, (2 * LETTERS.len() * LARGE) as f32);
+    let bits = used(column, s);
+    for l in (0..LETTERS.len()).filter(|l| bits & (1 << l) != 0) {
+        let min = Vec2::new((column * LARGE) as f32, ((s * LETTERS.len() + l) * LARGE) as f32);
+        let uv = Rect::from_min_max((min / n).to_pos2(), ((min + Vec2::splat(side)) / n).to_pos2());
+        let colour = match l {
+            0 => ink,
+            _ if !toned => ink,
+            l => k.tones[l - 1].gamma_multiply(ink.a() as f32 / 255.0),
+        };
+        painter.image(texture, rect, uv, colour);
+    }
+}
+
+/// Whether `ink` is the text's colour or a dimmer shade of it, not a colour that says something.
+fn is_plain(ink: Color32, k: &super::skin::Skin) -> bool {
+    let [r, g, b, _] = ink.to_srgba_unmultiplied();
+    let near = |c: Color32, d: u8| r.abs_diff(c.r()) <= d && g.abs_diff(c.g()) <= d && b.abs_diff(c.b()) <= d;
+    !near(k.disabled, 5) && k.plain_inks.iter().any(|c| near(*c, 6)) || {
+        // Half way between two of them (fading in under the pointer).
+        let [a, c] = [k.plain_inks[0], k.plain_inks[1]];
+        let between = |v: u8, x: u8, y: u8| v >= x.min(y).saturating_sub(4) && v <= x.max(y).saturating_add(4);
+        between(r, a.r(), c.r()) && between(g, a.g(), c.g()) && between(b, a.b(), c.b())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Every icon is drawn at both sizes, whole and in the file's letters only.
     #[test]
-    fn every_icon_has_a_drawing() {
+    fn every_icon_has_both_drawings() {
         for icon in Icon::ALL {
-            let art = all().get(&format!("{icon:?}")).unwrap_or_else(|| panic!("{icon:?}"));
-            let ink = art.iter().flatten().filter(|c| c.a() > 0).count();
-            assert!(ink >= 30, "{icon:?} draws almost nothing");
+            for side in SIZES {
+                let name = format!("{icon:?}");
+                let art = drawing(*icon, side).unwrap_or_else(|| panic!("{name} {side}"));
+                assert!(art.len() == side && art.iter().all(|r| r.len() == side), "{name} {side}");
+                let ink = art.iter().flat_map(|r| r.iter()).filter(|c| **c != b'.').count();
+                assert!(ink >= 6, "{name} {side} draws almost nothing");
+                assert!(art.iter().flat_map(|r| r.iter()).all(|c| *c == b'.' || LETTERS.contains(c)), "{name} {side}");
+            }
         }
-        for name in all().keys() {
-            let plain = name.trim_end_matches(".s");
-            assert!(Icon::ALL.iter().any(|i| format!("{i:?}") == plain), "{name} is no icon");
-        }
+        assert_eq!(all().len(), 2 * Icon::ALL.len(), "a drawing without an icon");
     }
 
-    /// The file is well formed, in the look's own few colours.
+    /// As large on screen as the default look's icons, to a cell; never a fraction of a drawing.
     #[test]
-    fn drawings_are_square_and_use_the_palette() {
-        for block in include_str!("../../../assets/pixel/icons.txt").split("\n\n").skip(1) {
-            let (head, rows) = block.split_once('\n').unwrap();
-            let rows: Vec<&str> = rows.lines().collect();
-            assert!(rows.iter().all(|r| r.len() == rows.len()), "{head}");
-            assert!(rows.len() <= if head.contains(".s ") { SMALL } else { LARGE }, "{head}");
-            assert!(rows.iter().flat_map(|r| r.bytes()).all(|c| c == b'.' || colour(c).a() == 255), "{head}");
+    fn icons_are_as_large_as_the_default_looks() {
+        use crate::design::tokens::icon::{LG, MD, SM};
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let cell = super::super::scale_for(scale) as f32;
+            for size in [SM, MD, LG] {
+                let want = size * scale;
+                let (s, times) = pick(want / cell);
+                let px = SIZES[s] as f32 * times * cell;
+                assert!((px - want).abs() <= 1.5 * cell, "{size} pt at {scale}: {px} px, not {want}");
+                assert_eq!(times, 1.0);
+            }
         }
     }
 }

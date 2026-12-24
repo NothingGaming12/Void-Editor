@@ -86,10 +86,6 @@ impl EditorApp {
     /// draft stays the look.
     pub fn reload_theme(&mut self, ctx: &egui::Context) {
         self.windows.themes.reload();
-        // A look with its own colours paints with those; the theme waits for the default look.
-        if let Some(theme) = crate::looks::current().theme() {
-            return self.set_theme(ctx, theme);
-        }
         let theme = match self.windows.themes.draft_theme() {
             Some(t) => t,
             None => {
@@ -101,9 +97,9 @@ impl EditorApp {
         self.set_theme(ctx, theme);
     }
 
-    /// Paint the interface with `theme` from now on.
+    /// Paint the interface with `theme` from now on, the way the look in force wears it.
     pub fn set_theme(&mut self, ctx: &egui::Context, theme: Theme) {
-        self.theme = std::sync::Arc::new(theme);
+        self.theme = std::sync::Arc::new(crate::looks::current().dress(theme));
         crate::style::apply_look(ctx, &self.theme, self.settings.look());
     }
 }

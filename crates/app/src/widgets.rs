@@ -278,7 +278,7 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: im
         let ink = if ui.is_enabled() {
             let off = crate::theme::mix(r.text_secondary, r.text, i.hover);
             let on = crate::theme::mix(r.accent, r.accent_hover, i.hover);
-            crate::theme::mix(off, crate::looks::lit_ink(r, on), lit)
+            crate::theme::mix(off, on, lit)
         } else {
             r.text_disabled
         };
@@ -311,8 +311,8 @@ fn icon_text(
 ) -> Response {
     let r = &theme.roles;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(font), r.text);
-    // The pixel look's small icons are ten cells wide.
-    let side = if crate::looks::is_pixel() { 10.0 * crate::looks::pixel::CELL } else { style::ICON };
+    // The pixel look's icons are a whole number of cells wide.
+    let side = if crate::looks::is_pixel() { 9.0 * crate::looks::pixel::CELL } else { style::ICON };
     let w = pad[0] + side + pad[1] + galley.size().x + pad[2];
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ui.spacing().interact_size.y), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
@@ -611,8 +611,8 @@ fn segmented_impl<'t, T: PartialEq + Copy>(
             let left = track.left() + spring(ui.ctx(), id, target - track.left(), Spring::SNAPPY);
             let w = spring(ui.ctx(), id.with("w"), w, Spring::SNAPPY);
             let chip = egui::Rect::from_min_size(egui::pos2(left, track.top() + inset), Vec2::new(w, h - 2.0 * inset));
-            // Chosen things are leaf green in the pixel look.
-            let on = if crate::looks::is_pixel() { crate::looks::palette::PIXEL_LIT } else { r.widget_hover };
+            // Chosen things are all alike in the pixel look.
+            let on = if crate::looks::is_pixel() { theme.accent_fill() } else { r.widget_hover };
             p.rect_filled(chip, inner, on);
         }
         let enabled = ui.is_enabled();
@@ -995,7 +995,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
         } else {
             (f.fill, f.stroke)
         };
-        // A slot to tick, where buttons are wooden keys.
+        // A slot to tick, where buttons are keys.
         let fill = if crate::looks::is_pixel() { ui.visuals().extreme_bg_color } else { fill };
         let p = ui.painter();
         p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, fill, edge, StrokeKind::Inside);

@@ -115,13 +115,19 @@ pub fn placement(art: [u32; 2], slot: Rect, ppp: f32) -> (Rect, u32) {
     (Rect::from_min_size(min.to_pos2() / ppp, size / ppp), k)
 }
 
+/// The artwork at half its size (the 16 px icon, drawn for that size in the
+/// logo's own colours): what the pixel look shows where its larger pixels
+/// leave no room for the whole one.
+const HALF_PNG: &[u8] = include_bytes!("../../../assets/logo/png/void-editor-16.png");
+
 /// The cropped artwork's texture, made once per context (nearest filtering).
-fn texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let id = egui::Id::unique("void-logo-texture");
+fn texture(ctx: &egui::Context, half: bool) -> Option<TextureHandle> {
+    let id = egui::Id::unique(("void-logo-texture", half));
     if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return Some(t);
     }
-    let art = decode(LOGO_PNG).map_err(|e| log::warn!("logo: {e}")).ok()?.cropped();
+    let png = if half { HALF_PNG } else { LOGO_PNG };
+    let art = decode(png).map_err(|e| log::warn!("logo: {e}")).ok()?.cropped();
     let image = egui::ColorImage::from_rgba_unmultiplied([art.width as usize, art.height as usize], &art.rgba);
     let t = ctx.load_texture("void-logo", image, TextureOptions::NEAREST);
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
@@ -131,11 +137,12 @@ fn texture(ctx: &egui::Context) -> Option<TextureHandle> {
 /// Paints the logo centred in `slot` (see `placement`); `opacity` fades it
 /// as a whole (the colours themselves are never mixed with anything).
 pub fn paint(ui: &Ui, slot: Rect, opacity: f32) {
-    let Some(t) = texture(ui.ctx()) else { return };
+    let pixel = crate::looks::is_pixel();
+    let grid = crate::looks::pixel::grid(ui.ctx());
+    let Some(t) = texture(ui.ctx(), pixel && slot.width() < 30.0 * grid.cell) else { return };
     let [w, h] = t.size();
-    let rect = if crate::looks::is_pixel() {
+    let rect = if pixel {
         // One texel of the logo is a whole number of the look's own pixels.
-        let grid = crate::looks::pixel::grid(ui.ctx());
         let art = Vec2::new(w as f32, h as f32) * grid.cell;
         let k = ((slot.width() / art.x).min(slot.height() / art.y) + 1e-3).floor().max(1.0);
         let min = slot.center() - art * k / 2.0;
@@ -149,9 +156,6 @@ pub fn paint(ui: &Ui, slot: Rect, opacity: f32) {
 
 /// Allocates a slot of `size` points and paints the logo in it.
 pub fn show(ui: &mut Ui, size: Vec2, opacity: f32) -> Response {
-    // The pixel look never shows it smaller than its own pixels: 30 x 19 of them.
-    let size =
-        if crate::looks::is_pixel() { size.max(Vec2::new(30.0, 19.0) * crate::looks::pixel::CELL) } else { size };
     let (slot, resp) = ui.allocate_exact_size(size, Sense::hover());
     paint(ui, slot, opacity);
     resp

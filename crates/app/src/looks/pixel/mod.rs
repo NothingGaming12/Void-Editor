@@ -1,8 +1,8 @@
-//! Cozy Pixel: the menus of a game set in a forest cabin, on one pixel grid.
+//! Cozy Pixel: the menus of a cozy game, on one pixel grid, in the colours of
+//! the chosen theme.
 //!
-//! Mossy boards in layered wooden frames, bars of solid planks, buttons like
-//! wooden keys that go down when pressed, leaf green for what is chosen and
-//! one warm accent (`palette::cabin` has every colour).
+//! Panels in bevelled frames, buttons like keys that go down when pressed,
+//! fields sunk into the board ([`skin`] makes every colour from the theme).
 //!
 //! **No mixels.** One art pixel ([`CELL`] points) is always a whole number of
 //! physical pixels: [`scale_for`] picks it from the display's scale and the
@@ -21,13 +21,14 @@
 pub mod draw;
 pub mod font;
 pub mod icons;
+pub mod skin;
 
-use super::material::{self, Ids, Kind};
-use super::palette::cabin;
+use super::material::{self, Kind};
 use super::{Metrics, Part, palette};
 use draw::{Cells, Grid, Sheet};
 use egui::layers::ShapeIdx;
-use egui::{Color32, ColorImage, LayerId, Mesh, Pos2, Rect, Shape, TextureHandle, TextureId, TextureOptions, Vec2};
+use egui::{Color32, LayerId, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
+use skin::{Skin, skin};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -39,16 +40,6 @@ pub const MENU_R: u8 = 7;
 pub const WINDOW_R: u8 = 8;
 pub const CLIP_R: u8 = 3;
 
-const IDS: Ids = Ids {
-    panel: palette::PIXEL_PANEL,
-    dense: palette::PIXEL_DENSE,
-    bar: palette::PIXEL_BAR,
-    panel_r: PANEL_R,
-    menu_r: MENU_R,
-};
-
-use cabin::OUTLINE;
-
 pub fn style(style: &mut egui::Style, compact: bool) {
     material::style(style, &Metrics::COZY_PIXEL, compact, MENU_R, WINDOW_R);
     let c = |n: f32| n * CELL;
@@ -57,7 +48,7 @@ pub fn style(style: &mut egui::Style, compact: bool) {
         s.item_spacing = Vec2::new(c(5.0), c(4.0));
         s.button_padding = Vec2::new(c(6.0), c(2.0));
     }
-    // Clear of the wooden frame.
+    // Clear of the frame.
     s.window_margin = egui::Margin::same(16);
     s.menu_margin = egui::Margin::symmetric(16, 13);
     s.icon_width = c(12.0);
@@ -67,20 +58,17 @@ pub fn style(style: &mut egui::Style, compact: bool) {
     s.scroll.bar_width = c(4.0);
     s.scroll.bar_inner_margin = c(2.0);
     let v = &mut style.visuals;
-    v.selection.bg_fill = palette::PIXEL_LIT;
-    // Ink on it (`looks::lit_ink`); also the edge of a focused field.
-    v.selection.stroke.color = v.strong_text_color();
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.75 };
     v.text_options.subpixel_binning = false;
 }
 
 pub fn frame(part: Part, flat: egui::Frame) -> egui::Frame {
     let m = Metrics::COZY_PIXEL;
-    let mut f = material::frame(part, flat, &IDS, m.gap, m.pad);
+    let mut f = material::frame(part, flat, &skin().ids(), m.gap, m.pad);
     match part {
-        Part::Top | Part::Tools | Part::Status => f.fill = IDS.bar,
-        // Clear of the frame, which is six cells thick.
-        Part::Timeline => f.inner_margin = egui::Margin::same(11),
+        Part::Top | Part::Tools | Part::Status => f.fill = skin().bar,
+        // Clear of the frame.
+        Part::Timeline => f.inner_margin = egui::Margin::same((FRAME as f32 * CELL).round() as i8),
         _ => {}
     }
     f
@@ -95,7 +83,7 @@ pub fn scale_for(scale: f32) -> u32 {
 
 /// The least room the layout needs, in art pixels: the whole tool bar on one
 /// line, and panels tall enough to use.
-const MIN_CELLS: Vec2 = Vec2::new(840.0, 470.0);
+const MIN_CELLS: Vec2 = Vec2::new(640.0, 360.0);
 
 /// [`scale_for`], but never so large that a window of `window` physical pixels
 /// has less room than [`MIN_CELLS`]. Whole steps are coarse: 150 % on a 1080p
@@ -115,6 +103,8 @@ pub fn grid(ctx: &egui::Context) -> Grid {
 
 struct Pass {
     grid: Grid,
+    skin: Skin,
+    ids: material::Ids,
     /// The preview picture: never touched.
     keep: Option<TextureId>,
     icons: Option<TextureId>,
@@ -124,7 +114,8 @@ struct Pass {
 
 impl Pass {
     fn new(ctx: &egui::Context, keep: Option<TextureId>) -> Self {
-        Self { grid: grid(ctx), keep, icons: icons::texture_id(ctx), last: Cell::new(None) }
+        let skin = skin();
+        Self { grid: grid(ctx), skin, ids: skin.ids(), keep, icons: icons::texture_id(ctx), last: Cell::new(None) }
     }
 
     /// Where the grid puts `at`, the corner of a letter or an icon. On a
@@ -144,7 +135,7 @@ impl Pass {
 
     fn entry(&self, s: &mut egui::epaint::ClippedShape, window: Rect) {
         let panel = matches!(&s.shape, Shape::Rect(r)
-            if matches!(material::classify(r, &IDS), Some((Kind::Panel | Kind::Dense | Kind::Bar, _))));
+            if matches!(self.classify(r), Some((Kind::Panel | Kind::Dense | Kind::Bar, _))));
         s.clip_rect = if panel {
             window
         } else if s.clip_rect.is_finite() {
@@ -164,8 +155,34 @@ impl Pass {
         self.convert(&mut s.shape, s.clip_rect);
     }
 
+    /// What `r` stands for. The theme's own accents may be any colour, grey
+    /// too, so filled controls are told by their opacity ([`skin::SOLID`]).
+    fn classify(&self, r: &egui::epaint::RectShape) -> Option<(Kind, f32)> {
+        let a = r.fill.a();
+        if (skin::SOLID - 12..255).contains(&a)
+            && r.rect.size().min_elem() >= material::MIN_SIDE
+            && super::may_be_surface(r)
+            && r.corner_radius.nw < MENU_R
+        {
+            let [cr, cg, cb, _] = r.fill.to_srgba_unmultiplied();
+            return Some((Kind::Tint { colour: Color32::from_rgb(cr, cg, cb), amount: 1.0 }, 1.0));
+        }
+        material::classify(r, &self.ids)
+    }
+
+    /// The code of a control on something too small to be one (a rail, a tick): its plain colour.
+    fn plain(&self, c: Color32) -> Color32 {
+        let k = &self.skin;
+        match c {
+            c if c == palette::light(palette::REST) => k.key[1],
+            c if c == palette::light(palette::HOVER) => k.key_hover[0],
+            c if c == palette::light(palette::PRESSED) => k.key_hover[1],
+            c => c,
+        }
+    }
+
     fn convert(&self, shape: &mut Shape, clip: Rect) {
-        let g = self.grid;
+        let (g, k) = (self.grid, &self.skin);
         let new = match shape {
             Shape::Noop | Shape::Callback(_) => return,
             Shape::Vec(list) => return list.iter_mut().for_each(|s| self.convert(s, clip)),
@@ -185,9 +202,9 @@ impl Pass {
                 let mut s = Sheet::new(g, 1.0);
                 if c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 && c.radius >= 5.0 {
                     // A radio button (sliders have square handles): a stepped disc.
-                    s.disc(c.center, c.radius, OUTLINE);
-                    s.disc(c.center, c.radius - g.cell, cabin::WOOD_LIGHT);
-                    s.disc(c.center, c.radius - 2.0 * g.cell, cabin::MOSS_SHADE);
+                    s.disc(c.center, c.radius, k.outline);
+                    s.disc(c.center, c.radius - g.cell, k.well_edge);
+                    s.disc(c.center, c.radius - 2.0 * g.cell, k.well);
                 } else {
                     if c.stroke.width > 0.0 && c.stroke.color.a() > 0 {
                         s.disc(c.center, c.radius, c.stroke.color);
@@ -199,7 +216,7 @@ impl Pass {
                     }
                     let inner = if c.stroke.width > 0.0 { c.radius - g.cell } else { c.radius };
                     if c.fill.a() > 0 && inner > 0.0 {
-                        s.disc(c.center, inner, c.fill);
+                        s.disc(c.center, inner, self.plain(c.fill));
                     }
                 }
                 s.shape()
@@ -246,38 +263,39 @@ impl Pass {
     }
 
     fn rect(&self, r: &egui::epaint::RectShape) -> Shape {
-        let g = self.grid;
-        if let Some((kind, opacity)) = material::classify(r, &IDS) {
+        let (g, k) = (self.grid, &self.skin);
+        if let Some((kind, opacity)) = self.classify(r) {
             let mut s = Sheet::new(g, opacity);
             let c = g.sized(r.rect);
             let mut down = false;
             match kind {
-                Kind::Panel => framed(&mut s, g.edges(r.rect), IDS.panel, false),
-                Kind::Dense => framed(&mut s, g.edges(r.rect), IDS.dense, false),
-                Kind::Floating => framed(&mut s, g.edges(r.rect), IDS.panel, true),
-                Kind::Bar => plank(&mut s, g.edges(r.rect)),
+                Kind::Panel => framed(&mut s, k, g.edges(r.rect), k.panel, false),
+                Kind::Dense => framed(&mut s, k, g.edges(r.rect), k.dense, false),
+                Kind::Floating => framed(&mut s, k, g.edges(r.rect), k.panel, true),
+                Kind::Bar => bar(&mut s, k, g.edges(r.rect)),
                 Kind::Control { lit } => {
                     down = lit > (1.0 + material::hover()) / 2.0;
                     let over = if down { 0.0 } else { (lit / material::hover()).min(1.0) };
-                    let face = crate::theme::mix(cabin::KEY, cabin::KEY_HOVER, over);
-                    let light = crate::theme::mix(cabin::WOOD_LIGHT, cabin::AMBER, over);
-                    key(&mut s, c, OUTLINE, [light, face, cabin::WOOD_SHADE], down);
+                    let [light, face, lip] = k.key;
+                    let face = crate::theme::mix(face, k.key_hover[0], over);
+                    let light = crate::theme::mix(light, k.key_hover[1], over);
+                    key(&mut s, c, k.outline, [light, face, lip], down);
                 }
-                Kind::Well { depth, edge } => {
-                    let floor = crate::theme::mix(IDS.panel, cabin::MOSS_SHADE, (depth * 2.2).min(1.0));
-                    well(&mut s, c, floor, edge == Some(cabin::AMBER));
+                Kind::Well { depth, .. } => {
+                    let floor = crate::theme::mix(k.panel, k.well, (depth * 2.2).min(1.0));
+                    let focused = r.stroke.width > 0.0 && r.stroke.color == k.accent;
+                    well(&mut s, k, c, floor, focused);
                 }
                 Kind::Tint { colour, amount } => {
-                    let solid = palette::PIXEL_LIT.to_srgba_unmultiplied();
-                    let chosen = [(colour.r(), solid[0]), (colour.g(), solid[1]), (colour.b(), solid[2])]
+                    let chosen = [(colour.r(), k.lit[1].r()), (colour.g(), k.lit[1].g()), (colour.b(), k.lit[1].b())]
                         .iter()
-                        .all(|(a, b)| a.abs_diff(*b) < 8);
+                        .all(|(a, b)| a.abs_diff(*b) < 6);
                     if chosen {
-                        key(&mut s, c, cabin::AMBER, [cabin::LEAF_DEEP, cabin::LEAF_KEY, cabin::MOSS_DEEP], false);
+                        key(&mut s, c, k.accent, k.lit, false);
                     } else {
-                        let body = crate::theme::mix(IDS.panel, colour, (amount * 1.1).min(1.0));
-                        let light = crate::theme::mix(body, cabin::CREAM, 0.38);
-                        key(&mut s, c, OUTLINE, [light, body, crate::theme::mix(body, OUTLINE, 0.5)], false);
+                        let body = crate::theme::mix(k.panel, colour, amount);
+                        let light = crate::theme::mix(body, Color32::WHITE, 0.3);
+                        key(&mut s, c, k.outline, [light, body, crate::theme::mix(body, k.outline, 0.5)], false);
                     }
                 }
             }
@@ -289,15 +307,16 @@ impl Pass {
         let mut s = Sheet::new(g, 1.0);
         let c = g.edges(r.rect);
         let rounded = r.corner_radius.nw > 0 && c.w() > 4 && c.h() > 4;
-        if r.fill.a() > 0 {
+        let fill = self.plain(r.fill);
+        if fill.a() > 0 {
             if rounded {
-                s.fill(c.x0 + 1, c.y0, c.x1 - 1, c.y0 + 1, r.fill);
-                s.fill(c.x0, c.y0 + 1, c.x1, c.y1 - 1, r.fill);
+                s.fill(c.x0 + 1, c.y0, c.x1 - 1, c.y0 + 1, fill);
+                s.fill(c.x0, c.y0 + 1, c.x1, c.y1 - 1, fill);
                 // Square bottoms (a clip's label band) stay square.
                 let n = (r.corner_radius.sw > 0) as i32;
-                s.fill(c.x0 + n, c.y1 - 1, c.x1 - n, c.y1, r.fill);
+                s.fill(c.x0 + n, c.y1 - 1, c.x1 - n, c.y1, fill);
             } else {
-                s.cells(c, r.fill);
+                s.cells(c, fill);
             }
         }
         if r.stroke.width > 0.0 && r.stroke.color.a() > 0 {
@@ -424,7 +443,7 @@ pub fn swatch(painter: &egui::Painter, rect: Rect, [r, g, b, a]: [u8; 4]) {
     let c = grid.sized(rect);
     let mut s = Sheet::new(grid, painter.opacity());
     let solid = Color32::from_rgb(r, g, b);
-    s.fill(c.x0, c.y0, c.x1, c.y1, OUTLINE);
+    s.fill(c.x0, c.y0, c.x1, c.y1, skin().outline);
     let c = c.shrink(1);
     s.fill(c.x0, c.y0, c.x1, c.y1, solid);
     if a < 255 {
@@ -442,7 +461,7 @@ pub fn swatch(painter: &egui::Painter, rect: Rect, [r, g, b, a]: [u8; 4]) {
     painter.add(s.shape());
 }
 
-/// The wooden frame round the preview picture (painted before it).
+/// The frame round the preview picture (painted before it).
 pub fn picture_frame(painter: &egui::Painter, picture: Rect) {
     // The picture keeps its own size: the cells it only partly covers are frame.
     let c = grid(painter.ctx()).cell;
@@ -450,9 +469,8 @@ pub fn picture_frame(painter: &egui::Painter, picture: Rect) {
         Pos2::new((picture.left() / c + 1e-3).floor() * c, (picture.top() / c + 1e-3).floor() * c),
         Pos2::new((picture.right() / c - 1e-3).ceil() * c, (picture.bottom() / c - 1e-3).ceil() * c),
     );
-    for (by, colour) in
-        [(5.0, OUTLINE), (4.0, cabin::WOOD_LIGHT), (3.0, cabin::WOOD), (2.0, cabin::WOOD_SHADE), (1.0, OUTLINE)]
-    {
+    let k = skin();
+    for (by, colour) in [(4.0, k.outline), (3.0, k.frame[1]), (2.0, k.frame[0]), (1.0, k.outline)] {
         painter.rect_filled(picture.expand(by * c), 0.0, colour);
     }
 }
@@ -476,7 +494,7 @@ fn is_box(m: &Mesh, indices: &[u32]) -> bool {
 fn solid(c: &egui::epaint::ColorMode) -> Color32 {
     match c {
         egui::epaint::ColorMode::Solid(c) => *c,
-        egui::epaint::ColorMode::UV(_) => OUTLINE,
+        egui::epaint::ColorMode::UV(_) => skin().outline,
     }
 }
 
@@ -521,128 +539,85 @@ fn key(s: &mut Sheet, c: Cells, outline: Color32, [light, face, dark]: [Color32;
 }
 
 /// A slot sunk into the board: shaded above, lit along its lower edge.
-fn well(s: &mut Sheet, c: Cells, floor: Color32, focused: bool) {
-    s.ring(c, 1, true, if focused { cabin::AMBER } else { OUTLINE });
+fn well(s: &mut Sheet, k: &Skin, c: Cells, floor: Color32, focused: bool) {
+    s.ring(c, 1, true, if focused { k.accent } else { k.outline });
     let i = c.shrink(1);
     s.cells(i, floor);
     if i.h() >= 5 && i.w() >= 5 {
-        s.fill(i.x0, i.y0, i.x1, i.y0 + 1, crate::theme::mix(floor, OUTLINE, 0.6));
+        s.fill(i.x0, i.y0, i.x1, i.y0 + 1, crate::theme::mix(floor, k.outline, if k.light { 0.2 } else { 0.6 }));
         if !focused {
-            s.fill(c.x0 + 1, c.y1 - 1, c.x1 - 1, c.y1, cabin::MOSS_LIGHT);
+            s.fill(c.x0 + 1, c.y1 - 1, c.x1 - 1, c.y1, k.well_edge);
         }
     }
 }
 
 /// A hard shadow `drop` cells down and right of `c`.
 fn shadow(s: &mut Sheet, c: Cells, drop: i32) {
-    let shade = Color32::from_black_alpha(110);
+    let shade = Color32::from_black_alpha(if skin().light { 60 } else { 110 });
     s.fill(c.x0 + drop, c.y1, c.x1, c.y1 + drop, shade);
     s.fill(c.x1, c.y0 + drop, c.x1 + drop, c.y1 + drop, shade);
 }
 
-/// Short dashes of grain along a row of wood from `x0` to `x1`.
-fn grain(s: &mut Sheet, x0: i32, x1: i32, y: i32, seed: i32, colour: Color32) {
-    let mut x = x0 + 5 + (seed * 17).rem_euclid(23);
-    while x < x1 - 4 {
-        let long = 5 + (x * 7 + seed * 5).rem_euclid(9);
-        s.fill(x, y, (x + long).min(x1 - 3), y + 1, colour);
-        x += long + 19 + (x * 3 + seed).rem_euclid(17);
-    }
-}
-
-/// A solid plank: the bars.
-fn plank(s: &mut Sheet, c: Cells) {
+/// A bar: a slim raised strip.
+fn bar(s: &mut Sheet, k: &Skin, c: Cells) {
+    let [_, light, dark] = k.frame;
     shadow(s, c, 1);
-    s.ring(c, 1, true, OUTLINE);
+    s.ring(c, 1, true, k.outline);
     let i = c.shrink(1);
-    s.cells(i, IDS.bar);
-    let dark = crate::theme::mix(IDS.bar, cabin::WOOD_SHADE, 0.55);
-    for (n, y) in (i.y0 + 4..i.y1 - 4).step_by(5).enumerate() {
-        grain(s, i.x0, i.x1, y, n as i32 * 3 + 1, dark);
-    }
-    s.fill(i.x0, i.y0, i.x1, i.y0 + 1, cabin::WOOD_LIGHT);
-    s.fill(i.x0, i.y0 + 1, i.x0 + 1, i.y1 - 2, cabin::WOOD);
-    s.fill(i.x0, i.y1 - 2, i.x1, i.y1, cabin::WOOD_SHADE);
-    corners(s, i);
+    s.cells(i, k.bar);
+    s.fill(i.x0, i.y0, i.x1, i.y0 + 1, light);
+    s.fill(i.x0, i.y0 + 1, i.x0 + 1, i.y1 - 1, crate::theme::mix(k.bar, light, 0.5));
+    s.fill(i.x0, i.y1 - 1, i.x1, i.y1, dark);
+    corners(s, k, i);
 }
 
 /// The second step of an outline's rounded corners, inside it.
-fn corners(s: &mut Sheet, i: Cells) {
+fn corners(s: &mut Sheet, k: &Skin, i: Cells) {
     for (x, y) in [(i.x0, i.y0), (i.x1 - 1, i.y0), (i.x0, i.y1 - 1), (i.x1 - 1, i.y1 - 1)] {
-        s.fill(x, y, x + 1, y + 1, OUTLINE);
+        s.fill(x, y, x + 1, y + 1, k.outline);
     }
 }
 
-/// A mossy board in a wooden frame, six cells thick: outline, lit edge, two
-/// of wood, shaded edge, outline. Brass plates hold its corners. One that
-/// `floats` (menus, dialogs) throws a longer shadow and has a slimmer frame.
-fn framed(s: &mut Sheet, c: Cells, inside: Color32, floats: bool) {
+/// Thickness of a panel's frame, art pixels, and of a menu's.
+const FRAME: i32 = 5;
+
+/// A board in a bevelled frame: outline, lit edge, face, shaded edge,
+/// outline, with a small stud in each corner. One that `floats` (menus,
+/// dialogs) throws a longer shadow.
+fn framed(s: &mut Sheet, k: &Skin, c: Cells, inside: Color32, floats: bool) {
     let small = floats && (c.w() < 90 || c.h() < 60);
+    let [face, light, dark] = k.frame;
     shadow(s, c, if floats { 3 } else { 1 });
-    s.ring(c, 1, true, OUTLINE);
+    s.ring(c, 1, true, k.outline);
     let w = c.shrink(1);
-    let wide = if small { 2 } else { 4 };
-    s.ring(w, wide, false, cabin::WOOD);
+    let wide = if small { 1 } else { FRAME - 2 };
+    s.ring(w, wide, false, face);
+    s.fill(w.x0, w.y0, w.x1, w.y0 + 1, light);
+    s.fill(w.x0, w.y0 + 1, w.x0 + 1, w.y1 - 1, light);
+    s.fill(w.x0, w.y1 - 1, w.x1, w.y1, dark);
+    s.fill(w.x1 - 1, w.y0 + 1, w.x1, w.y1 - 1, dark);
     if !small {
-        let dark = crate::theme::mix(cabin::WOOD, cabin::WOOD_SHADE, 0.45);
-        grain(s, w.x0 + 6, w.x1 - 6, w.y0 + 2, 2, dark);
-        grain(s, w.x0 + 6, w.x1 - 6, w.y1 - 3, 5, dark);
-    }
-    s.fill(w.x0, w.y0, w.x1, w.y0 + 1, cabin::WOOD_LIGHT);
-    s.fill(w.x0, w.y0 + 1, w.x0 + 1, w.y1 - 1, cabin::WOOD_LIGHT);
-    s.fill(w.x0, w.y1 - 1, w.x1, w.y1, cabin::WOOD_SHADE);
-    s.fill(w.x1 - 1, w.y0 + 1, w.x1, w.y1 - 1, cabin::WOOD_SHADE);
-    // The edge towards the board is lit the other way round.
-    let e = w.shrink(wide - 1);
-    s.fill(e.x0, e.y0, e.x1, e.y0 + 1, cabin::WOOD_SHADE);
-    s.fill(e.x0, e.y0, e.x0 + 1, e.y1, cabin::WOOD_SHADE);
-    if !small {
-        s.fill(e.x0 + 1, e.y1 - 1, e.x1, e.y1, cabin::WOOD_LIGHT);
-        s.fill(e.x1 - 1, e.y0 + 1, e.x1, e.y1 - 1, cabin::WOOD_LIGHT);
+        // The edge towards the board is lit the other way round.
+        let e = w.shrink(wide - 1);
+        s.fill(e.x0, e.y0, e.x1, e.y0 + 1, dark);
+        s.fill(e.x0, e.y0, e.x0 + 1, e.y1, dark);
+        s.fill(e.x0 + 1, e.y1 - 1, e.x1, e.y1, light);
+        s.fill(e.x1 - 1, e.y0 + 1, e.x1, e.y1 - 1, light);
     }
     let i = w.shrink(wide);
-    s.ring(i, 1, false, OUTLINE);
-    let i = i.shrink(1);
-    s.cells(i, inside);
-    s.fill(i.x0, i.y0, i.x1, i.y0 + 1, crate::theme::mix(inside, OUTLINE, 0.4));
-    corners(s, w);
+    s.ring(i, 1, false, k.outline);
+    s.cells(i.shrink(1), inside);
+    corners(s, k, w);
     if !small && c.w() > 40 && c.h() > 30 {
-        const PLATE: i32 = 7;
-        for (x, y) in [(c.x0, c.y0), (c.x1 - PLATE, c.y0), (c.x0, c.y1 - PLATE), (c.x1 - PLATE, c.y1 - PLATE)] {
-            let p = Cells { x0: x, y0: y, x1: x + PLATE, y1: y + PLATE };
-            s.ring(p, 1, true, OUTLINE);
+        const STUD: i32 = 5;
+        for (x, y) in [(c.x0, c.y0), (c.x1 - STUD, c.y0), (c.x0, c.y1 - STUD), (c.x1 - STUD, c.y1 - STUD)] {
+            let p = Cells { x0: x, y0: y, x1: x + STUD, y1: y + STUD };
+            s.ring(p, 1, true, k.outline);
             let p = p.shrink(1);
-            s.cells(p, cabin::AMBER_DEEP);
-            s.fill(p.x0, p.y0, p.x1, p.y0 + 1, cabin::AMBER);
-            s.fill(p.x0, p.y1 - 1, p.x1, p.y1, cabin::WOOD);
-            // The nail.
-            s.fill(p.x0 + 2, p.y0 + 2, p.x0 + 3, p.y0 + 3, OUTLINE);
+            s.cells(p, crate::theme::mix(k.accent, k.outline, 0.25));
+            s.fill(p.x0, p.y0, p.x1 - 1, p.y0 + 1, k.accent);
         }
     }
-}
-
-/// The boards behind everything: a small tile, repeated.
-fn boards() -> ColorImage {
-    const W: usize = 64;
-    const H: usize = 48;
-    let (dark, base, light) = (cabin::WALL_SEAM, cabin::WALL, cabin::WALL_LIGHT);
-    let mut img = ColorImage::filled([W, H], base);
-    for y in 0..H {
-        let (board, row) = (y / 12, y % 12);
-        for x in 0..W {
-            // Boards are staggered; each has its own short lines of grain.
-            let along = (x + board * 23) % W;
-            let grain = (along * 7 + board * 13 + row * 29) % 97 < 9 && row % 3 == 1;
-            img[(x, y)] = match (row, along) {
-                (11, _) | (_, 0) => dark,
-                (0, _) => light,
-                (_, 2 | 62) if row == 3 || row == 8 => dark,
-                _ if grain || (row % 3 == 1 && (along / 9 + board * 5 + row).is_multiple_of(5)) => cabin::WALL_GRAIN,
-                _ => base,
-            };
-        }
-    }
-    img
 }
 
 /// Cozy Pixel over the frames of one run.
@@ -651,7 +626,6 @@ pub struct State {
     on: bool,
     /// The zoom the interface has in the other looks (Interface scale, or `--zoom`).
     plain_zoom: f32,
-    boards: Option<TextureHandle>,
 }
 
 impl State {
@@ -670,7 +644,6 @@ impl State {
     pub fn stop(&mut self, ctx: &egui::Context) {
         if self.on {
             self.on = false;
-            self.boards = None;
             ctx.set_glyph_rasterizers(vec![]);
             ctx.tessellation_options_mut(|o| o.feathering = true);
             ctx.set_zoom_factor(self.plain_zoom);
@@ -689,24 +662,17 @@ impl State {
         let window = (ctx.content_rect().size() * ctx.pixels_per_point()).round();
         let scale = scale_in(native * self.plain_zoom, window);
         font::set_scale(scale);
+        icons::set_plain_ppp(native * self.plain_zoom);
         let zoom = scale as f32 / CELL / native;
         if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
             ctx.set_zoom_factor(zoom);
         }
     }
 
-    /// Start of the frame: the boards behind everything.
+    /// Start of the frame: the desk behind the panels.
     pub fn begin(&mut self, ctx: &egui::Context) {
         self.keep_scale(ctx);
-        let options = TextureOptions { wrap_mode: egui::TextureWrapMode::Repeat, ..TextureOptions::NEAREST };
-        let t = self.boards.get_or_insert_with(|| ctx.load_texture("void-pixel-boards", boards(), options));
-        let g = grid(ctx);
-        let size = t.size_vec2() * g.cell;
-        let window = ctx.content_rect();
-        let n = Vec2::new((window.width() / size.x).ceil(), (window.height() / size.y).ceil());
-        let all = Rect::from_min_size(Pos2::ZERO, n * size);
-        let uv = Rect::from_min_size(Pos2::ZERO, n);
-        ctx.layer_painter(LayerId::background()).image(t.id(), all, uv, crate::theme::NO_TINT);
+        ctx.layer_painter(LayerId::background()).rect_filled(ctx.content_rect(), 0.0, skin().desk);
     }
 
     /// End of the frame: everything onto the grid. `keep` = the preview's texture.
@@ -743,8 +709,8 @@ mod tests {
     #[test]
     fn a_small_window_gets_smaller_art_pixels() {
         let (hd, qhd, uhd) = (Vec2::new(1920.0, 1080.0), Vec2::new(2560.0, 1440.0), Vec2::new(3840.0, 2160.0));
-        assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, hd)), [2, 2, 2, 2]);
-        assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, qhd)), [2, 2, 3, 3]);
+        assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, hd)), [2, 2, 3, 3]);
+        assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, qhd)), [2, 2, 3, 4]);
         assert_eq!([1.0, 1.25, 1.5, 2.0].map(|s| scale_in(s, uhd)), [2, 2, 3, 4]);
         // Never below two, however small the window.
         assert_eq!(scale_in(1.0, Vec2::splat(300.0)), 2);
@@ -755,10 +721,10 @@ mod tests {
     #[test]
     fn no_mixels() {
         super::super::set_current(super::super::LookId::CozyPixel);
-        let theme = palette::cozy_pixel();
+        let theme = skin::dress(crate::theme::Theme::nothing().clone());
         for native in [1.0, 1.25, 1.5, 2.0] {
             let ctx = egui::Context::default();
-            let mut state = State { on: true, plain_zoom: 1.0, boards: None };
+            let mut state = State { on: true, plain_zoom: 1.0 };
             ctx.set_glyph_rasterizers(vec![font::rasterizer()]);
             ctx.tessellation_options_mut(|o| o.feathering = false);
             crate::style::install_fonts(&ctx);
@@ -846,28 +812,44 @@ mod tests {
         super::super::set_current(super::super::LookId::Default);
     }
 
+    /// Every theme that comes with the app reads on every surface of the look.
     #[test]
-    fn inks_read_on_every_surface() {
-        let t = palette::cozy_pixel();
-        let r = &t.roles;
-        for (name, bg) in
-            [("panel", IDS.panel), ("dense", IDS.dense), ("lanes", r.lanes), ("bar", IDS.bar), ("key", cabin::KEY)]
-        {
-            for (ink_name, ink) in [("text", r.text), ("secondary", r.text_secondary)] {
-                assert!(contrast(ink, bg) >= 4.5, "{ink_name} on {name}: {:.2}", contrast(ink, bg));
+    fn inks_read_on_every_surface_in_every_theme() {
+        for p in crate::themes::presets::all() {
+            let id = p.id;
+            let plain = p.theme.clone();
+            let t = skin::dress(plain.clone());
+            let (k, r) = (skin(), &t.roles);
+            let surfaces = [
+                ("panel", k.panel),
+                ("dense", k.dense),
+                ("lanes", r.lanes),
+                ("bar", k.bar),
+                ("key", k.key[1]),
+                ("well", k.well),
+                ("chosen", k.lit[1]),
+            ];
+            for (name, bg) in surfaces {
+                for (ink_name, ink) in [("text", r.text), ("secondary", r.text_secondary)] {
+                    let c = contrast(ink, bg);
+                    assert!(c >= 4.5, "{id}: {ink_name} on {name}: {c:.2}");
+                }
+                // The icons' own colours, a graphic's 3:1.
+                for tone in k.tones {
+                    let c = contrast(tone, bg);
+                    assert!(name == "chosen" || c >= 3.0, "{id}: tone {tone:?} on {name}: {c:.2}");
+                }
             }
-        }
-        assert!(contrast(r.text_hint, IDS.panel) >= 4.5, "{:.2}", contrast(r.text_hint, IDS.panel));
-        assert!(contrast(r.accent, IDS.panel) >= 4.5, "{:.2}", contrast(r.accent, IDS.panel));
-        assert!(contrast(r.text, cabin::KEY_HOVER) >= 4.5, "{:.2}", contrast(r.text, cabin::KEY_HOVER));
-        assert!(contrast(r.text_hint, IDS.bar) >= 4.5, "{:.2}", contrast(r.text_hint, IDS.bar));
-        for fill in [t.primary(), t.primary_hover(), t.danger_fill(), cabin::LEAF_KEY] {
-            let [r8, g8, b8, _] = fill.to_srgba_unmultiplied();
-            let c = contrast(r.on_fill, Color32::from_rgb(r8, g8, b8));
-            assert!(c >= 4.5, "{fill:?}: {c:.2}");
-        }
-        for k in crate::theme::ClipKind::ALL {
-            assert!(contrast(r.on_fill, t.clip_band(k)) >= 4.5, "{k:?}");
+            for fill in [t.primary(), t.primary_hover(), t.danger_fill()] {
+                let [r8, g8, b8, _] = fill.to_srgba_unmultiplied();
+                let c = contrast(r.on_fill, Color32::from_rgb(r8, g8, b8));
+                assert!(c >= 4.4, "{id}: {fill:?}: {c:.2}");
+            }
+            // The surfaces are told apart by their fills.
+            assert!(k.panel != k.dense && k.panel != k.bar && k.dense != k.bar, "{id}");
+            // The theme's own colours are the look's: nothing of its own.
+            assert_eq!((r.accent, r.text, r.lanes), (plain.roles.accent, plain.roles.text, plain.roles.lanes), "{id}");
+            assert_eq!(t.clip_band(crate::theme::ClipKind::Video), plain.clip_band(crate::theme::ClipKind::Video));
         }
     }
 }

@@ -50,7 +50,6 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | Asset | License | Where |
 |---|---|---|
 | [Phosphor Icons](https://phosphoricons.com) | MIT | [`crates/app/assets/icons/`](crates/app/assets/icons/LICENSE) |
-| [pixelart-icons](https://github.com/tstamborski/pixelart-icons) by tstamborski (6 icons of the Cozy Pixel look, recoloured; the others were drawn for Void Editor) | CC0 1.0 | [`crates/app/assets/pixel/icons.txt`](crates/app/assets/pixel/README.md) |
 | `custom-*.svg` icons | CC0 1.0 (drawn for Void Editor) | same folder |
 | Void Editor logo | Part of this project | `assets/logo/` |
 | [Catppuccin Mocha](https://github.com/catppuccin/catppuccin) colour palette (basis of the default theme, and the Catppuccin Mocha theme), Copyright (c) 2021 Catppuccin | MIT | `crates/app/assets/theme.toml`, `crates/app/assets/themes/catppuccin.toml` |

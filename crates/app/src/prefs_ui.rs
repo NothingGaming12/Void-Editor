@@ -1041,13 +1041,13 @@ fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     // The pixel look's rows are roomy as they are.
     let row_h = crate::style::control_h() + if crate::looks::is_pixel() { 0.0 } else { 2.0 };
     if crate::looks::is_pixel() {
-        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.spacing_mut().item_spacing.y = 2.0 * crate::looks::pixel::CELL;
     }
     let mut current_at = None;
     for (section, hits) in app.windows.prefs.visible_sections() {
         let current = !searching && app.windows.prefs.section == section;
         let ink = if current {
-            crate::looks::lit_ink(r, r.accent)
+            r.accent
         } else if searching && hits == 0 {
             r.text_disabled
         } else {
@@ -1788,7 +1788,7 @@ fn toggle(
 fn block_item(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, item: &Item) {
     match item.key {
         // A look with its own colours: themes and accents wait, and say so.
-        "theme" | "accent" if crate::looks::is_own() => {
+        "theme" | "accent" if crate::looks::current().theme().is_some() => {
             let label_w = label_col(ui);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(false, |ui| {

@@ -1111,48 +1111,8 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         tools_end = ui.min_rect().right();
     });
 
-    // Middle: transport and the clock. The clock sits at a fixed place so its
-    // digits don't shift the buttons.
-    let wide = bar.width() >= 980.0;
-    let middle_w = if wide { 400.0 } else { 250.0 };
-    let mut middle = egui::Rect::from_center_size(bar.center(), egui::vec2(middle_w, bar.height()));
-    let mut crowded = false;
-    if crate::looks::is_own() {
-        // A look's larger buttons can need the middle to give way.
-        let push = (tools_end + crate::style::S8 - middle.left()).max(0.0);
-        middle = middle.translate(egui::vec2(push, 0.0));
-        crowded = push > 0.0;
-    }
-    group(ui, middle, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
-        let playing = app.player.is_playing();
-        let buttons = [
-            (Icon::PrevEdit, "Previous edit point", Action::PrevEdit),
-            (Icon::StepBack, "Previous frame", Action::StepBack),
-            (if playing { Icon::Pause } else { Icon::Play }, if playing { "Pause" } else { "Play" }, Action::PlayPause),
-            (Icon::StepForward, "Next frame", Action::StepForward),
-            (Icon::NextEdit, "Next edit point", Action::NextEdit),
-        ];
-        for (icon, text, action) in buttons {
-            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
-                run = Some(action);
-            }
-        }
-        ui.add_space(crate::style::S6);
-        let fps = app.player.frame_rate();
-        let pos = app.player.position();
-        clock(ui, &theme, &pos.to_string());
-        if wide {
-            ui.add_space(crate::style::S2);
-            let small = crate::style::mono(crate::style::TEXT_SMALL);
-            ui.label(RichText::new(format!("/ {}", app.player.duration())).font(small.clone()).color(r.text_hint));
-            if !crowded {
-                ui.add_space(crate::style::S4);
-                ui.label(RichText::new(format!("frame {}", pos.to_frame(fps))).font(small).color(r.text_hint));
-            }
-        }
-    });
-
     // Right: toggles and the master meter.
+    let mut toggles_start = bar.right();
     group(ui, bar, egui::Layout::right_to_left(egui::Align::Center), &mut |ui| {
         let levels = app.player.levels();
         app.panels.meter.update(levels, ui.input(|i| i.stable_dt));
@@ -1187,6 +1147,53 @@ pub fn tool_bar(app: &mut EditorApp, ui: &mut egui::Ui) {
         gap(ui);
         if icon_button(ui, &theme, Icon::Fit, || tip(&app.keymap, "Fit the timeline", Action::ZoomFit)).clicked() {
             run = Some(Action::ZoomFit);
+        }
+        toggles_start = ui.min_rect().left();
+    });
+
+    // Middle: transport and the clock. The clock sits at a fixed place so its
+    // digits don't shift the buttons.
+    let wide = bar.width() >= 980.0;
+    let middle_w = if wide { 400.0 } else { 250.0 };
+    let mut middle = egui::Rect::from_center_size(bar.center(), egui::vec2(middle_w, bar.height()));
+    if crate::looks::is_own() {
+        // A look's larger buttons can need the middle to give way.
+        let push = (tools_end + crate::style::S8 - middle.left()).max(0.0);
+        middle = middle.translate(egui::vec2(push, 0.0));
+    }
+    group(ui, middle, egui::Layout::left_to_right(egui::Align::Center), &mut |ui| {
+        let playing = app.player.is_playing();
+        let buttons = [
+            (Icon::PrevEdit, "Previous edit point", Action::PrevEdit),
+            (Icon::StepBack, "Previous frame", Action::StepBack),
+            (if playing { Icon::Pause } else { Icon::Play }, if playing { "Pause" } else { "Play" }, Action::PlayPause),
+            (Icon::StepForward, "Next frame", Action::StepForward),
+            (Icon::NextEdit, "Next edit point", Action::NextEdit),
+        ];
+        for (icon, text, action) in buttons {
+            if icon_button(ui, &theme, icon, || tip(&app.keymap, text, action)).clicked() {
+                run = Some(action);
+            }
+        }
+        ui.add_space(crate::style::S6);
+        let fps = app.player.frame_rate();
+        let pos = app.player.position();
+        clock(ui, &theme, &pos.to_string());
+        // The length and the frame number, as far as there is room before the toggles.
+        if wide {
+            let small = crate::style::mono(crate::style::TEXT_SMALL);
+            let notes = [
+                (crate::style::S2, format!("/ {}", app.player.duration())),
+                (crate::style::S4, format!("frame {}", pos.to_frame(fps))),
+            ];
+            for (space, text) in notes {
+                let galley = ui.painter().layout_no_wrap(text, small.clone(), r.text_hint);
+                if ui.cursor().left() + space + galley.size().x + crate::style::S8 > toggles_start {
+                    break;
+                }
+                ui.add_space(space);
+                ui.label(galley);
+            }
         }
     });
     if let Some(action) = run {
