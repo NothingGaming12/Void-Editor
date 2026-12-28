@@ -2,6 +2,12 @@
 
 Notable changes to Void Editor.
 
+## 1.2.1 (2026-12-24)
+
+A small fix for choppy playback of some OBS recordings. Nothing else has changed, and your projects work as before.
+
+- **Smooth playback of OBS recordings.** Some 120 fps MP4 recordings, usually from OBS, dropped most of their frames in a 60 fps project, and the F3 overlay often said "software decode" on a PC whose graphics card decodes them easily. The editor misread these files and went back to an earlier point in the video for every picture. They now play smoothly on the graphics card, and export faster. You don't have to record, import or change anything again.
+
 ## 1.2.0 (2026-12-23)
 
 One-click updates, version history, project templates, music ducking, your own sound effects and custom words for captions.
