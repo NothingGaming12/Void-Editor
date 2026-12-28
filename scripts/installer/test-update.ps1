@@ -30,6 +30,8 @@ function Check([string]$what, [bool]$ok) {
 }
 
 # Answers Inno Setup's message box (Cancel, or OK when there is no Cancel) and returns its text.
+# With a dark theme Inno Setup draws the box itself (TTaskDialogForm), otherwise it is Windows' own
+# (#32770, as on the CI runner). "BOX" stands for both in what Windows() returns.
 Add-Type -Namespace VoidTest -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l);
 [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, P p, IntPtr l);
@@ -38,7 +40,7 @@ Add-Type -Namespace VoidTest -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
-const string Box = "TTaskDialogForm";
+[DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
 delegate bool P(IntPtr h, IntPtr l);
 static string Get(IntPtr h, bool cls) { var s = new System.Text.StringBuilder(4096); if (cls) GetClassNameW(h, s, 4096); else GetWindowTextW(h, s, 4096); return s.ToString(); }
 /// The visible windows of a process: "class|title|texts of its children".
@@ -47,7 +49,9 @@ public static string[] Windows(uint[] pids, bool closeBoxes) {
     EnumWindows((h, l) => {
         uint p; GetWindowThreadProcessId(h, out p);
         if (Array.IndexOf(pids, p) < 0 || !IsWindowVisible(h)) return true;
-        var t = Get(h, true) + "|" + Get(h, false);
+        var cls = Get(h, true);
+        bool own = cls == "TTaskDialogForm", box = own || cls == "#32770";
+        var t = (box ? "BOX" : cls) + "|" + Get(h, false);
         IntPtr ok = IntPtr.Zero, cancel = IntPtr.Zero;
         EnumChildWindows(h, (c, m) => {
             var s = Get(c, false); t += "|" + s;
@@ -55,8 +59,12 @@ public static string[] Windows(uint[] pids, bool closeBoxes) {
             return true;
         }, IntPtr.Zero);
         all.Add(t);
-        if (closeBoxes && Get(h, true) == Box && (cancel != IntPtr.Zero || ok != IntPtr.Zero))
-            PostMessageW(cancel != IntPtr.Zero ? cancel : ok, 0xF5 /* BM_CLICK */, IntPtr.Zero, IntPtr.Zero);
+        var button = cancel != IntPtr.Zero ? cancel : ok;
+        if (closeBoxes && box && button != IntPtr.Zero) {
+            if (own) PostMessageW(button, 0xF5 /* BM_CLICK */, IntPtr.Zero, IntPtr.Zero);
+            // BM_CLICK can be ignored by a dialog that isn't the active window.
+            else PostMessageW(h, 0x111 /* WM_COMMAND */, (IntPtr)GetDlgCtrlID(button), button);
+        }
         return true;
     }, IntPtr.Zero);
     return all.ToArray();
@@ -131,7 +139,7 @@ function Invoke-Update([string]$version, [scriptblock]$During = {}, [string[]]$M
     while (-not $p.HasExited -and (Get-Date) -lt $until) {
         $pids = @(Get-Process -ErrorAction SilentlyContinue | Where-Object ProcessName -Like "setup-$version*" | ForEach-Object { [uint32]$_.Id })
         # A box is answered the second time it is seen: its text is there by then.
-        if ($pids) { $seen += [VoidTest.Win]::Windows($pids, [bool]($seen -match '^TTaskDialogForm')) }
+        if ($pids) { $seen += [VoidTest.Win]::Windows($pids, [bool]($seen -match '^BOX')) }
         if (-not $did -and (Test-Path $log) -and (Select-String -Path $log -Pattern 'Test pause' -Quiet)) { $did = $true; & $During }
         Start-Sleep -Milliseconds 50
     }
@@ -158,7 +166,7 @@ try {
     $r = Invoke-Update '2.0.0'
     $lock.Dispose(); $lock = $null
     Check "a file held by another program: refused (exit $($r.Code)), every old file is there" ($r.Code -ne 0 -and (Get-Files) -eq $one -and (Get-Version) -eq '1.0.0')
-    Check '  the user is told, with the download address' (($r.Windows -join "`n") -match '(?s)TTaskDialogForm.*could not be updated.*avtest\.dll is in use.*releases/latest')
+    Check '  the user is told, with the download address' (($r.Windows -join "`n") -match '(?s)BOX.*could not be updated.*avtest\.dll is in use.*releases/latest')
     Check '  the log says why, where the editor looks' ($r.Log -match 'Update failed: avtest\.dll is in use')
     Check '  the old version is started, once' ((Get-Starts) -join ';' -eq '1.0.0 dll=True updating=False')
 
@@ -167,7 +175,7 @@ try {
     $r = Invoke-Update '2.0.0' { $script:old = Start-Editor } @('/REPORT=1')
     $lock.Dispose(); $lock = $null
     Check "the installer stops halfway, with the old editor open (exit $($r.Code)): every old file is back" ($r.Code -ne 0 -and (Get-Files) -eq $one -and (Get-Version) -eq '1.0.0')
-    Check '  /REPORT=1: left to the editor' (-not ($r.Windows -match 'TTaskDialogForm') -and $r.Log -match 'Update failed: ')
+    Check '  /REPORT=1: left to the editor' (-not ($r.Windows -cmatch '^BOX') -and $r.Log -match 'Update failed: ')
     Check '  no second editor' (@(Get-Starts).Count -eq 1)
     $old.Kill(); $old.WaitForExit()
 
@@ -185,13 +193,13 @@ try {
     # An editor that knows about updates says so and gets out of the way.
     $r = Invoke-Update '3.0.0' { $script:old = Start-Editor 'wait' }
     Check "opened again, but it only waits (exit $($r.Code)): 3.0.0 is installed and started" ($r.Code -eq 0 -and (Get-Files) -eq (Get-Stage '3.0.0') -and (Get-Starts) -join ';' -eq '2.0.0 dll=True updating=True;3.0.0 dll=True updating=False')
-    Check '  no message' (-not ($r.Windows -match 'TTaskDialogForm'))
+    Check '  no message' (-not ($r.Windows -cmatch '^BOX'))
 
     # --- The usual case --------------------------------------------------------
     $r = Invoke-Update '4.0.0'
     Check "update to 4.0.0 (exit $($r.Code)): its files and no others" ($r.Code -eq 0 -and (Get-Files) -eq (Get-Stage '4.0.0') -and (Get-Version) -eq '4.0.0')
     Check '  the new version is started, once, and doesn''t wait' ((Get-Starts) -join ';' -eq '4.0.0 dll=True updating=False')
-    Check '  no message' (-not ($r.Windows -match 'TTaskDialogForm'))
+    Check '  no message' (-not ($r.Windows -cmatch '^BOX'))
 
     $r = Invoke-Update '2.0.0'
     Check "an older version is refused (exit $($r.Code)) and 4.0.0 started" ($r.Code -ne 0 -and (Get-Files) -eq (Get-Stage '4.0.0') -and (Get-Starts) -join ';' -eq '4.0.0 dll=True updating=False')
