@@ -368,7 +368,8 @@ fn startup_in(folder: &Path, image: Option<&Path>, running: &str) -> Step {
             r.from,
             reason.as_deref().unwrap_or("The installer didn't finish.")
         );
-        note(folder, &format!("{why} Installer log: {:?}", r.log));
+        let log = r.log.as_deref().map(|l| format!(" Installer log: {}", l.display())).unwrap_or_default();
+        note(folder, &format!("{why}{log}"));
         let message = Some(format!("The update to {} was not installed", r.to));
         return Step::Go(Startup {
             reopen: r.reopen,
