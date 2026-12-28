@@ -105,6 +105,10 @@ jobs:
       - name: Test (default features, Vulkan)
         run: cargo test --locked
 
+      # "Update now" with the real installer script and a stand-in editor.
+      - name: Test the installer's update
+        run: .\scripts\installer\test-update.ps1
+
       # Only app, bench and captions have default features (Vulkan whisper);
       # every other crate builds and tests the same in both forms, so running
       # the whole workspace again would repeat ~10 min of identical engine

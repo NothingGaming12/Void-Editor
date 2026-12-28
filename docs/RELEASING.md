@@ -127,6 +127,8 @@ What installed copies do: 1.0.0 and other stable versions only hear of stable re
 
 From 1.2.0 on, the AppImage and the Windows installer copies also offer **Update now**. It downloads the release's `void-editor-<version>-x86_64.AppImage` or `-windows-x64-setup.exe` and `SHA256SUMS` by those exact names, so never rename release files. Copies of 1.1.0 and older have no such button: their users update by hand once (say so in the 1.2.0 notes). Test the first real one-click update with the release after 1.2.0.
 
+**The update from 1.2.0 and 1.2.1 on Windows** is started by their old updater, but done by the *new* release's installer, so any release with the current `void-editor.iss` updates them safely. Their users need the installer by hand only if an earlier try left them without DLLs (say so in the notes of the first such release, see [Updating](guide/updating.md)). Before publishing, run `scripts\installer\test-update.ps1`, and once click **Update now** in the previous release and open the editor again while it updates: the new version must be installed all the same.
+
 ### 6. AUR (blocked while AUR registration is closed)
 
 AUR account registration is closed at the time of writing, so this waits; nothing else depends on it. When it opens, on Arch or Artix (needs the published tag, because the package downloads its source from it):

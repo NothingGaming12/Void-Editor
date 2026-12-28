@@ -1,6 +1,6 @@
 # Status
 
-Void Editor is at **1.2.0** (2026-12-23), after 1.1.0 (2026-12-22), 1.0.2 and 1.0.1 (both 2026-12-18) and the first stable release, 1.0.0 (2026-12-16). Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) page ([Linux](install-linux.md), [Windows](install-windows.md)); you can also [build from source](building.md).
+Void Editor is at **1.2.1** (2026-12-24), after 1.2.0 (2026-12-23), 1.1.0 (2026-12-22), 1.0.2 and 1.0.1 (both 2026-12-18) and the first stable release, 1.0.0 (2026-12-16). Everything below is in `main` and works on Linux and Windows unless a line says otherwise. Downloads (Windows installer, Windows portable zip, Linux AppImage) are on the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) page ([Linux](install-linux.md), [Windows](install-windows.md)); you can also [build from source](building.md).
 
 ## Done
 
