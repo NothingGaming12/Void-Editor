@@ -81,6 +81,12 @@ impl UpdatePopup {
         true
     }
 
+    /// Open for `release` now; it counts as shown.
+    pub fn open_now(&mut self, release: Release) {
+        self.shown = Some(release.tag.clone());
+        self.open = Some(release);
+    }
+
     /// The tag shown this run, if any.
     pub fn shown(&self) -> Option<&str> {
         self.shown.as_deref()

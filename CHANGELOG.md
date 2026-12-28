@@ -2,6 +2,20 @@
 
 Notable changes to Void Editor.
 
+## Unreleased
+
+**On Windows with 1.2.0 or 1.2.1:** if Void Editor doesn't start any more, reports a missing DLL or keeps offering the same update, close it, download the installer from the release page and run it once. Otherwise **Update now** works. Your projects and settings stay.
+
+- **Updating on Windows can no longer undo itself.** After **Update now** the editor closed and nothing was to be seen for some seconds. Opening it again in that time stopped the update, left files missing and brought the same update offer back. Now a small window shows that the update is running, opening the editor meanwhile does no harm, and a failed update always puts your version back whole.
+- **A failed update says so**, with the reason, a link to download the new version by hand, and a log (`update.log`).
+- **AppImage:** opening the new version several times in its first seconds no longer brings the old one back.
+
+## 1.2.1 (2026-12-24)
+
+A small fix for choppy playback of some OBS recordings. Nothing else has changed, and your projects work as before.
+
+- **Smooth playback of OBS recordings.** Some 120 fps MP4 recordings, usually from OBS, dropped most of their frames in a 60 fps project, and the F3 overlay often said "software decode" on a PC whose graphics card decodes them easily. The editor misread these files and went back to an earlier point in the video for every picture. They now play smoothly on the graphics card, and export faster. You don't have to record, import or change anything again.
+
 ## 1.2.0 (2026-12-23)
 
 One-click updates, version history, project templates, music ducking, your own sound effects and custom words for captions.

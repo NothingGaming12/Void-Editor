@@ -78,6 +78,8 @@ Run with a renamed test build (its own AppId, name, folder and data folders) and
 - **Encoder probe:** no `ffmpeg.exe` left after closing or killing the editor during the probe, also with an AV1 probe made to hang.
 - **Fixed here:** template names Windows reserves (`CON`, `NUL.old`) are refused, since older Windows can't write such a file; the update pop-up is wide enough for its four buttons.
 - **Fixed here, scrubbing:** the "no seek for a step under five frames" rule of section C also applied to proxies, where every frame is a keyframe and a seek skips the frames between. A forward scrub decoded each frame it passed: p95 133 ms behind the playhead against 100 ms on main, in every run. `VideoDecoder::can_decode_forward_to` now goes forward there only for the very next frame.
+- **Fixed in 1.2.1:** the test for "every frame is a keyframe" (`only_keyframes_at`) looked for the next keyframe half a frame on. OBS writes MP4 with one tick per frame (1/120 s at 120 fps), where half a frame rounds back to the same keyframe, so long-GOP files passed for all-intra and each two-frame step on a 60 fps timeline went back to the start of its GOP. The neighbours are now looked up one tick away.
+- **Missed here:** nobody opened the editor again while the installer worked. See "The update that undid itself" below.
 - **Known, not from this batch:** when two generated captions are on screen together, `unstack` moves the upper one, but its selection box stays at the unmoved place. Names in Chinese, Japanese or emoji show as boxes in the interface (its fonts lack them); the files work.
 
 | Windows, D3D11VA, 120 Hz window, synthetic 1080p60 80 Mbit/s with B-frames | main c6385f8 | this branch |
@@ -89,3 +91,23 @@ Run with a renamed test build (its own AppId, name, folder and data folders) and
 | UI frames over 20 ms | 0 | 0 |
 
 A single audio underrun turned up now and then in both (1 in 11 two-layer runs of main, 1 in 9 of this branch after the fix). An AMD AMF H.264 export with ducking and captions agrees with the preview window: flat colours within 3 of 255, 27 to 29 dB PSNR over the whole picture (two different scalers); the music is 10 to 12 dB lower under the voice.
+
+## The update that undid itself (Windows, 1.2.0 to 1.2.1, found 2026-12-28)
+**Report:** 1.2.0 offers 1.2.1, "Update now" downloads it, the editor vanishes, and the next start is 1.2.0 again, offering the update. A per-user installer copy in the default folder; no crash, no dump, nothing in the event log. The editor's `updates\setup.log` had it all:
+
+| Time | What happened |
+|---|---|
+| 16:47:15.7 | the 1.2.1 installer starts, `/VERYSILENT`: nothing on screen |
+| 16:47:16.4 | the editor has closed; `[InstallDelete]` removes every DLL, unpacking begins |
+| 16:47:18.4 | `SHA256SUMS` and `pending.toml` disappear from `updates`: only a *starting* editor does that. The user had opened it again |
+| 16:47:21.6 | every file is in place except `void-editor.exe`, which is running: "in use (5)", four retries |
+| 16:47:26.9 | abort. Inno Setup's rollback deletes the DLLs it had installed. `DeinitializeSetup` would have copied the backup over it, but returned early *because the editor was running* |
+
+- **Why the editor started at all without its DLLs:** the owner's `PATH` has an FFmpeg and a vcpkg folder with the same ones. On other PCs the second start stops in Windows' "DLL was not found" message, which holds `void-editor.exe` just as well, and afterwards the installation is without DLLs for good. Both were reproduced with renamed builds of the two tags.
+- **Why the tests passed:** the installer test and the hand test let the update run in peace. The one failure tried (a locked file) was tried with the editor closed, so the backup did come back.
+- **The installer now** unpacks to `{tmp}` while the old version is whole, *moves* the old files to `{app}\.previous` (a running program can be renamed, not replaced) and copies the new ones in: well under a second instead of six, and a running editor can't stop it. On any failure the old files are moved back, running editor or not. It shows a small window although the run is silent, and never fails without a message (1.2.0 and 1.2.1 say next to nothing themselves). This also holds for an update by hand and through winget.
+- **Not terminated:** an editor opened during the update is left alone, since it may have unsaved work by then; the installer asks to close it and open the new version, rather than adding a second window.
+- **The editor now** closes only after the installer has shown that it runs (a named mutex); before, an installer stopped by an antivirus program left nothing at all. Opened while files are replaced, it says so and ends. The pop-up says for 5 s that the editor will close and come back. A failed update opens the pop-up once with the reason, the release page and the log. `update.log` is appended to, and each installer run has its own log: the first try's was overwritten by the second.
+- **AppImage:** not the same flaw. The file is swapped with one rename before the editor closes, so a second start gets a whole file, old or new. Found next to it: opening the new version three times within its first 5 seconds counted as "it keeps dying" and put the old version back. A start next to one that still runs no longer counts.
+- **1.2.0 and 1.2.1 users:** the installer that runs is the new release's, so the next release repairs the path for them (checked with a build of the 1.2.0 tag). The published 1.2.1 files stay as they are: replacing them would break the winget, Scoop and AUR checksums.
+- **Regression test:** `scripts/installer/test-update.ps1` (in CI): the real `void-editor.iss` with a stand-in editor under its own AppId; the editor opened again during the update, a locked file, a failure after the swap with the editor open, a refused downgrade, and the usual case.

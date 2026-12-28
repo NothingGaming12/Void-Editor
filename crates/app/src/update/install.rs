@@ -168,14 +168,20 @@ fn in_scoop(exe: &Path) -> bool {
         })
 }
 
-/// Where the installer's entry in the registry says it installed to
-/// (`AppGuid` in scripts/installer/void-editor.iss).
+/// `AppGuid` in scripts/installer/void-editor.iss.
+macro_rules! app_guid {
+    () => {
+        "CAFEB311-6B70-4ACA-BA6C-92A0FC4E9B10"
+    };
+}
+pub(super) use app_guid;
+
+/// Where the installer's entry in the registry says it installed to.
 #[cfg(windows)]
 fn installed_folder() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
-    const KEY: &str =
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{CAFEB311-6B70-4ACA-BA6C-92A0FC4E9B10}_is1";
+    const KEY: &str = concat!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{", app_guid!(), "}_is1");
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (key, name) = (wide(KEY), wide("InstallLocation"));
     let mut buf = [0u16; 1024];
@@ -284,12 +290,19 @@ impl Stage {
 #[derive(Default)]
 pub struct Installer {
     stage: Arc<Mutex<Stage>>,
+    /// When the UI first saw [`Stage::Ready`].
+    ready_since: Option<Instant>,
     cancel: Arc<AtomicBool>,
 }
 
 impl Installer {
     pub fn stage(&self) -> Stage {
         self.stage.lock().clone()
+    }
+
+    /// How long the update has been ready ([`Stage::Ready`]), from the first call.
+    pub fn ready_for(&mut self, now: Instant) -> Duration {
+        now.duration_since(*self.ready_since.get_or_insert(now))
     }
 
     /// Start updating to `tag`. Ignored while a job runs.
@@ -315,7 +328,17 @@ impl Installer {
                     *stage.lock() = s;
                     ctx.request_repaint();
                 };
-                let result = prepare(&*source, &kind, &tag, &running, &downloads_folder(), &report, &cancel);
+                let folder = downloads_folder();
+                super::journal::note(&folder, &format!("update from {running} to {tag} ({kind:?})"));
+                let result = prepare(&*source, &kind, &tag, &running, &folder, &report, &cancel);
+                super::journal::note(
+                    &folder,
+                    &match &result {
+                        Ok(_) => "downloaded and checked".to_string(),
+                        Err(GetError::Cancelled) => "cancelled".into(),
+                        Err(GetError::Failed(e)) => format!("failed, nothing was changed: {e}"),
+                    },
+                );
                 report(match result {
                     Ok(_) if cancel.load(Ordering::SeqCst) => Stage::Idle,
                     Ok(p) => Stage::Ready(Arc::new(Mutex::new(Some(p)))),
@@ -356,7 +379,7 @@ fn source() -> Arc<dyn Source> {
 }
 
 /// `<local data>/updates`: the download folders and the restart record.
-pub(super) fn downloads_folder() -> PathBuf {
+pub fn downloads_folder() -> PathBuf {
     void_media::paths::local_data().unwrap_or_else(|| std::env::temp_dir().join("void-editor")).join("updates")
 }
 
