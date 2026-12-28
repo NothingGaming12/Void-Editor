@@ -2,13 +2,15 @@
 
 Notable changes to Void Editor.
 
-## Unreleased
+## 1.2.2 (2026-12-28)
 
-**On Windows with 1.2.0 or 1.2.1:** if Void Editor doesn't start any more, reports a missing DLL or keeps offering the same update, close it, download the installer from the release page and run it once. Otherwise **Update now** works. Your projects and settings stay.
+A fix for updating on Windows. Nothing else in the editor has changed, and your projects work as before.
 
-- **Updating on Windows can no longer undo itself.** After **Update now** the editor closed and nothing was to be seen for some seconds. Opening it again in that time stopped the update, left files missing and brought the same update offer back. Now a small window shows that the update is running, opening the editor meanwhile does no harm, and a failed update always puts your version back whole.
-- **A failed update says so**, with the reason, a link to download the new version by hand, and a log (`update.log`).
-- **AppImage:** opening the new version several times in its first seconds no longer brings the old one back.
+**If Void Editor reports a missing DLL or won't start after an update:** close it, download the `setup.exe` from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) and run it once by hand. Your projects and settings are kept. Everyone else on 1.2.0 or 1.2.1 can use **Update now**.
+
+- **Updating on Windows no longer breaks if you open the editor again while it updates.** That used to stop the update, leave files missing and offer the same update again. Now a small window shows that the update is running, and opening the editor meanwhile does no harm.
+- **A failed update puts your version back and tells you why**, with a link to download the new version by hand.
+- **Linux AppImage:** opening a new version several times in its first seconds no longer brings the old one back.
 
 ## 1.2.1 (2026-12-24)
 
