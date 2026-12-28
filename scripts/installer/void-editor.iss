@@ -144,7 +144,7 @@ Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
-; After "Update now", DeinitializeSetup starts the editor.
+; After "Update now", CurStepChanged starts the editor.
 
 [Code]
 const
@@ -435,18 +435,6 @@ begin
   end;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep <> ssPostInstall then
-    Exit;
-  UpdateDone := True;
-  { Not all of it when the old editor still runs: the next install does it. }
-  if (Previous <> '') and not DelTree(Previous, True, True, True) then
-    Log('The old files are still in use: ' + Previous);
-  if not IsUpdate then
-    ReleaseUpdateMutex;
-end;
-
 { An update that failed must never be silent: the editor is closed. }
 procedure TellFailure(const What: String);
 var
@@ -460,49 +448,79 @@ begin
     ShellExec('open', '{#AppUrl}/releases/latest', '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
+procedure StartEditor(const Dir, Problem: String);
+var
+  Code: Integer;
+begin
+  if Exec(Dir + '\{#AppExe}', '', Dir, SW_SHOWNORMAL, ewNoWait, Code) then
+    Exit;
+  Failure := SysErrorMessage(Code);
+  Log('The editor did not start: ' + Failure);
+  TellFailure(Problem);
+end;
+
+{ The new version is in place. Not left to DeinitializeSetup: after a
+  successful install Setup is ending by then, and a message box closes by
+  itself at once. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Tries: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  UpdateDone := True;
+  { Let go before the editor starts, or it would think it has to wait. An
+    editor that only says "is being updated" ends now: give it a moment. }
+  ReleaseUpdateMutex;
+  Tries := 0;
+  while (Previous <> '') and EditorIsRunning(Previous) and (Tries < 12) do begin
+    Sleep(250);
+    Tries := Tries + 1;
+  end;
+  { Not all of it when the old editor still runs: the next install does it. }
+  if (Previous <> '') and not DelTree(Previous, True, True, True) then
+    Log('The old files are still in use: ' + Previous);
+  if not IsUpdate then
+    Exit;
+  Progress.Hide;
+  if (Previous <> '') and EditorIsRunning(Previous) then begin
+    { Its unsaved work is the user's: leave it, and don't add a second window. }
+    Log('Updated; the old version is still open.');
+    MsgBox('{#AppName} was updated to {#AppVersion}, but the old version is still open.' + #13#10#13#10 +
+      'Save your project and close it, then open {#AppName} again.', mbInformation, MB_OK);
+  end else begin
+    Log('Updated: starting the new version.');
+    StartEditor(ExpandConstant('{app}'), '{#AppName} was updated to {#AppVersion}, but did not start.');
+  end;
+end;
+
+{ An install that failed: the old version back, and after "Update now" running. }
 procedure DeinitializeSetup;
 var
   Dir: String;
-  Code: Integer;
-  OldRuns: Boolean;
 begin
-  if not UpdateDone and (Previous <> '') then
+  if UpdateDone then
+    Exit;
+  if Previous <> '' then
     PutBack(ExpandConstant('{app}'));
-  { Let go before the editor starts, or it would think it has to wait. }
   ReleaseUpdateMutex;
   if not IsUpdate then
     Exit;
   if Progress <> nil then
     Progress.Hide;
+  if Failure = '' then
+    Failure := 'The installer stopped before it was done.';
+  { The editor looks for this line (crates/app/src/update/journal.rs). }
+  Log('Update failed: ' + Failure);
+  if ExpandConstant('{param:REPORT|0}') <> '1' then
+    TellFailure('{#AppName} could not be updated to {#AppVersion}, your version was kept.');
   if not RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Dir) then
     Exit;
   Dir := RemoveBackslashUnlessRoot(Dir);
-  if UpdateDone then begin
-    OldRuns := (Previous <> '') and EditorIsRunning(Previous);
-    if OldRuns then begin
-      { Its unsaved work is the user's: leave it, and don't add a second window. }
-      Log('Updated; the old version is still open.');
-      MsgBox('{#AppName} was updated to {#AppVersion}, but the old version is still open.' + #13#10#13#10 +
-        'Save your project and close it, then open {#AppName} again.', mbInformation, MB_OK);
-      Exit;
-    end;
-    Log('Updated: starting the new version.');
-  end else begin
-    if Failure = '' then
-      Failure := 'The installer stopped before it was done.';
-    { The editor looks for this line (restart.rs). }
-    Log('Update failed: ' + Failure);
-    if ExpandConstant('{param:REPORT|0}') <> '1' then
-      TellFailure('{#AppName} could not be updated to {#AppVersion}, your version was kept.');
-    if EditorIsRunning(Dir) then
-      Exit;
-    Log('Starting the old version.');
-  end;
-  if not Exec(Dir + '\{#AppExe}', '', Dir, SW_SHOWNORMAL, ewNoWait, Code) then begin
-    Log('The editor did not start: ' + SysErrorMessage(Code));
-    Failure := SysErrorMessage(Code);
-    TellFailure('{#AppName} did not start after the update.');
-  end;
+  if EditorIsRunning(Dir) then
+    Exit;
+  Log('Starting the old version.');
+  StartEditor(Dir, '{#AppName} did not start after the failed update.');
 end;
 
 { ---- Checks used by the sections above ---------------------------------- }

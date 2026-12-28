@@ -14,6 +14,9 @@
 # after, shows that nothing is left behind. Everything else is under -WorkDir,
 # which is deleted at the end (the logs stay in <WorkDir>-logs).
 #
+# test-update.ps1 tests "Update now" further (failures, the editor opened again
+# meanwhile); it needs no build and may run next to an installed Void Editor.
+#
 # Run it from an ordinary terminal. From inside a packaged (MSIX) program,
 # Windows gives HKCU and AppData writes a private copy.
 
@@ -246,7 +249,7 @@ end;
     Check 'update now: the editor was started again' ($null -ne (& $running))
     & $stop
     # A refused one (older): the installed version stays and is started again.
-    $code = Run-Setup (Join-Path $WorkDir 'newer.exe') 'update-now-refused' @('/UPDATE=1')
+    $code = Run-Setup (Join-Path $WorkDir 'newer.exe') 'update-now-refused' @('/UPDATE=1', '/REPORT=1')
     Start-Sleep 5
     Check "update now, refused (exit $code): still $newest, started again" ($code -ne 0 -and (Get-Version) -eq $newest -and $null -ne (& $running))
     & $stop

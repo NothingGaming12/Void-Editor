@@ -111,7 +111,11 @@ fn apply_in(folder: &Path, prepared: Prepared, reopen: Option<PathBuf>, running:
         How::AppImage { target, .. } => record.appimage = Some(target.clone()),
         How::Installer { .. } => record.log = Some(log.clone()),
     }
-    note(folder, &format!("installing {} over {running}: {:?}", record.to, prepared.how));
+    let what = match &prepared.how {
+        How::AppImage { target, .. } => target,
+        How::Installer { setup, .. } => setup,
+    };
+    note(folder, &format!("installing {} over {running} ({})", record.to, what.display()));
     record.write(folder).map_err(|e| format!("Couldn't prepare the restart: {e}. Nothing was changed."))?;
     let done = match &prepared.how {
         How::AppImage { staged, target } => {
@@ -160,7 +164,9 @@ fn installer_runs() -> bool {
 
 /// Call first in `main`: an installed editor opened while the installer
 /// replaces its files says so and ends. (The installer copes with it running,
-/// but it would be the old version, and in the way of the new one.)
+/// but it would be the old version, and in the way of the new one.) The
+/// message goes by itself when the update is done: the installer waits a
+/// moment for that and starts the new version.
 pub fn stop_while_updating() {
     if !installer_runs() || !matches!(install::kind(), Kind::Installer(_)) {
         return;
@@ -169,6 +175,12 @@ pub fn stop_while_updating() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_SETFOREGROUND, MessageBoxW};
+        let _ = void_media::guard::spawn("update-wait", "waiting for the update", || {
+            while installer_runs() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::process::exit(0);
+        });
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
         let text = wide(
             "Void Editor is being updated. This takes a few seconds.\n\nAfter \"Update now\" it opens by itself. If you \

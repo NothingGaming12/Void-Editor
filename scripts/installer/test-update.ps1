@@ -70,6 +70,7 @@ public static string[] Windows(uint[] pids, bool closeBoxes) {
 use std::io::Write;
 extern "system" {
     fn LoadLibraryW(name: *const u16) -> isize;
+    fn CloseHandle(handle: isize) -> i32;
     fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> isize;
 }
 fn main() {
@@ -77,11 +78,21 @@ fn main() {
     let exe = std::env::current_exe().unwrap();
     let dir = exe.parent().unwrap();
     let dll = unsafe { LoadLibraryW(wide(dir.join("avtest.dll").to_str().unwrap()).as_ptr()) } != 0;
-    let updating = unsafe { OpenMutexW(0x0010_0000, 0, wide(&std::env::var("VOID_TEST_MUTEX").unwrap()).as_ptr()) } != 0;
+    let updating = unsafe {
+        let h = OpenMutexW(0x0010_0000, 0, wide(&std::env::var("VOID_TEST_MUTEX").unwrap()).as_ptr());
+        h != 0 && CloseHandle(h) != 0
+    };
     let version = std::fs::read_to_string(dir.join("version.txt")).unwrap_or_default();
     let mut f = std::fs::OpenOptions::new().append(true).create(true).open(std::env::var("VOID_TEST_STARTS").unwrap()).unwrap();
     writeln!(f, "{} dll={dll} updating={updating}", version.trim()).unwrap();
     drop(f);
+    // As the real one: says that an update runs, and ends with it.
+    while std::env::args().nth(1).as_deref() == Some("wait") && unsafe {
+        let h = OpenMutexW(0x0010_0000, 0, wide(&std::env::var("VOID_TEST_MUTEX").unwrap()).as_ptr());
+        h != 0 && CloseHandle(h) != 0
+    } {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let stay = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     std::thread::sleep(std::time::Duration::from_secs(stay));
 }
@@ -106,7 +117,7 @@ function Get-Files { (Get-ChildItem $app -Recurse -File -Force | Where-Object Na
 function Get-Stage([string]$version) { $s = Join-Path $WorkDir "stage-$version"; (Get-ChildItem $s -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName.Substring($s.Length)) $((Get-FileHash $_).Hash)" }) -join "`n" }
 function Get-Version { (Get-ItemProperty -LiteralPath $key).DisplayVersion }
 function Get-Starts { if (Test-Path $starts) { @(Get-Content $starts) } else { @() } }
-function Start-Editor { Start-Process $exe -ArgumentList '60' -WindowStyle Hidden -PassThru }
+function Start-Editor([string]$How = '60') { Start-Process $exe -ArgumentList $How -WindowStyle Hidden -PassThru }
 
 # What the editor runs. $During is called once the installer is past waiting
 # for the editor to close (it then stays there for a second: /TESTPAUSE).
@@ -136,6 +147,7 @@ try {
     New-Setup '1.0.0' @('avold-1.dll')
     New-Setup '2.0.0' @('avnew-2.dll')
     New-Setup '3.0.0' @('avnew-3.dll')
+    New-Setup '4.0.0' @('avnew-4.dll')
     $p = Start-Process (Join-Path $WorkDir 'setup-1.0.0.exe') -PassThru -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$app`""
     Check 'install 1.0.0' ($p.ExitCode -eq 0 -and (Get-Files) -eq (Get-Stage '1.0.0') -and (Get-Version) -eq '1.0.0')
     'mine' | Set-Content (Join-Path $app 'my notes.txt')
@@ -170,14 +182,19 @@ try {
     Check '  it could see that an update runs' ((Get-Starts) -join ';' -eq '1.0.0 dll=True updating=True')
     $old.Kill(); $old.WaitForExit()
 
+    # An editor that knows about updates says so and gets out of the way.
+    $r = Invoke-Update '3.0.0' { $script:old = Start-Editor 'wait' }
+    Check "opened again, but it only waits (exit $($r.Code)): 3.0.0 is installed and started" ($r.Code -eq 0 -and (Get-Files) -eq (Get-Stage '3.0.0') -and (Get-Starts) -join ';' -eq '2.0.0 dll=True updating=True;3.0.0 dll=True updating=False')
+    Check '  no message' (-not ($r.Windows -match 'TTaskDialogForm'))
+
     # --- The usual case --------------------------------------------------------
-    $r = Invoke-Update '3.0.0'
-    Check "update to 3.0.0 (exit $($r.Code)): its files and no others" ($r.Code -eq 0 -and (Get-Files) -eq (Get-Stage '3.0.0') -and (Get-Version) -eq '3.0.0')
-    Check '  the new version is started, once, and doesn''t wait' ((Get-Starts) -join ';' -eq '3.0.0 dll=True updating=False')
+    $r = Invoke-Update '4.0.0'
+    Check "update to 4.0.0 (exit $($r.Code)): its files and no others" ($r.Code -eq 0 -and (Get-Files) -eq (Get-Stage '4.0.0') -and (Get-Version) -eq '4.0.0')
+    Check '  the new version is started, once, and doesn''t wait' ((Get-Starts) -join ';' -eq '4.0.0 dll=True updating=False')
     Check '  no message' (-not ($r.Windows -match 'TTaskDialogForm'))
 
     $r = Invoke-Update '2.0.0'
-    Check "an older version is refused (exit $($r.Code)) and 3.0.0 started" ($r.Code -ne 0 -and (Get-Files) -eq (Get-Stage '3.0.0') -and (Get-Starts) -join ';' -eq '3.0.0 dll=True updating=False')
+    Check "an older version is refused (exit $($r.Code)) and 4.0.0 started" ($r.Code -ne 0 -and (Get-Files) -eq (Get-Stage '4.0.0') -and (Get-Starts) -join ';' -eq '4.0.0 dll=True updating=False')
 
     $p = Start-Process (Join-Path $app 'unins000.exe') -PassThru -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
     for ($i = 0; $i -lt 20 -and (Test-Path $app); $i++) { Start-Sleep -Milliseconds 250 }
