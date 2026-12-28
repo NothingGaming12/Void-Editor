@@ -42,6 +42,17 @@ pub fn restart(app: &mut EditorApp, ctx: &egui::Context) {
     }
 }
 
+/// How long the pop-up says what will happen before the editor closes by itself.
+const RESTART_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The last update was not installed: open the pop-up with the reason, the
+/// release page and the log. It opens for this version only once per start.
+pub fn show_failure(app: &mut EditorApp, failed: crate::update::restart::Failed) {
+    let url = format!("{}/tag/{}", crate::update::RELEASES_URL, failed.tag);
+    app.windows.notices.update.open_now(crate::update::Release { tag: failed.tag, url });
+    app.jobs.installer.fail(failed.why);
+}
+
 /// Every frame: restart once the update is ready and nothing is in the way.
 pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
     // Debug builds: click "Update now" for a test that has no hands.
@@ -64,10 +75,11 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
         }
     }
     if matches!(app.jobs.installer.stage(), Stage::Ready(_)) && !app.session.quit_confirmed {
-        if restart_blocker(app).is_none() && !app.session.dirty() && crate::notices::editor_idle(app, ctx) {
+        let waited = app.jobs.installer.ready_for(std::time::Instant::now()) >= RESTART_AFTER;
+        if waited && restart_blocker(app).is_none() && !app.session.dirty() && crate::notices::editor_idle(app, ctx) {
             restart(app, ctx);
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 }
@@ -104,7 +116,7 @@ pub fn popup(app: &mut EditorApp, ctx: &egui::Context) {
     let dirty = app.session.dirty();
     let mut open = true;
     let mut choice = None;
-    let (mut start, mut cancel, mut restart_now, mut copy) = (false, false, false, None);
+    let (mut start, mut cancel, mut restart_now, mut show_log, mut copy) = (false, false, false, false, None);
     let small = |t: String, c| egui::Label::new(RichText::new(t).size(crate::style::TEXT_SMALL).color(c)).wrap();
     let area = crate::widgets::dialog_area(ctx);
     // Wide enough for the four buttons in one row.
@@ -164,12 +176,15 @@ pub fn popup(app: &mut EditorApp, ctx: &egui::Context) {
                     let text = match blocker {
                         Some(b) => format!("The update is ready. {b}"),
                         None if dirty => "The update is ready. Save your project to restart into it.".into(),
-                        None => "The update is ready. The editor restarts and opens your project again.".into(),
+                        None => "The update is ready. The editor closes now, and opens again by itself with your \
+                                 project when the update is done. You don't have to start it."
+                            .into(),
                     };
                     ui.add(small(text, r.text_secondary));
                 }
                 Stage::Failed(e) => {
                     ui.add(small(e.clone(), r.warning));
+                    show_log = crate::widgets::button(ui, "Show the log").clicked();
                 }
             }
             crate::widgets::dialog_footer(ui, &theme, |ui| {
@@ -211,6 +226,9 @@ pub fn popup(app: &mut EditorApp, ctx: &egui::Context) {
     if let Some(c) = copy {
         crate::opener::copy_text(ctx, c);
         app.status = Some("Command copied".into());
+    }
+    if show_log {
+        app.opener.show_file(&crate::update::journal::path(&install::downloads_folder()));
     }
     if start {
         app.jobs.installer.start(&release.tag, ctx);

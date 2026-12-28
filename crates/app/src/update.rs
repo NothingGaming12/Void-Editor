@@ -21,6 +21,7 @@
 //! fake client.
 
 pub mod install;
+pub mod journal;
 pub mod restart;
 mod sha256;
 mod source;

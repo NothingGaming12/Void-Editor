@@ -11,9 +11,17 @@
 //!   times: the next start puts the old AppImage back and runs it. (A new
 //!   version that can't run at all was already refused by `install`'s trial.)
 //! - **The old version runs again** (the installer failed or was blocked, or
-//!   the AppImage was put back): it says so.
+//!   the AppImage was put back): it says so, with a link to update by hand.
+//!
+//! On Windows the editor closes only once the installer has shown that it runs
+//! ([`UPDATE_MUTEX`]), and an editor opened while files are being replaced
+//! says so and ends ([`stop_while_updating`]).
+//!
+//! Every step goes to `updates/update.log` ([`note`]); each run of the
+//! installer keeps a log of its own next to it.
 
 use super::install::{self, How, Kind, Prepared};
+use super::journal::note;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,7 +43,12 @@ struct Record {
     /// The project to open again.
     reopen: Option<PathBuf>,
     starts: u32,
+    /// The start counted last (`own_token`): while it still runs, another
+    /// start is a second window, not a sign that the first one died.
+    last_start: String,
     rolled_back: bool,
+    /// The installer's log (Windows).
+    log: Option<PathBuf>,
 }
 
 fn record_path(folder: &Path) -> PathBuf {
@@ -65,10 +78,20 @@ pub struct Startup {
     pub reopen: Option<PathBuf>,
     /// Shown in the status bar.
     pub message: Option<String>,
+    /// The update that was not installed: shown in the update pop-up.
+    pub failed: Option<Failed>,
     /// A version that didn't work here: don't offer it by pop-up again.
     pub skip: Option<String>,
     /// Call [`confirm`] once the window has been up for [`CONFIRM_AFTER`].
     pub confirm: bool,
+}
+
+/// An update that was attempted and not installed.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Failed {
+    pub tag: String,
+    /// In words for the user.
+    pub why: String,
 }
 
 /// The program to start once this one has closed ([`relaunch`]).
@@ -83,20 +106,25 @@ pub fn apply(prepared: Prepared, reopen: Option<PathBuf>) -> Result<(), String> 
 fn apply_in(folder: &Path, prepared: Prepared, reopen: Option<PathBuf>, running: &str) -> Result<(), String> {
     let to = prepared.tag.trim_start_matches(['v', 'V']).to_string();
     let mut record = Record { from: running.into(), to, reopen, ..Default::default() };
-    if let How::AppImage { target, .. } = &prepared.how {
-        record.appimage = Some(target.clone());
+    let log = super::journal::setup_log(folder, running, &record.to);
+    match &prepared.how {
+        How::AppImage { target, .. } => record.appimage = Some(target.clone()),
+        How::Installer { .. } => record.log = Some(log.clone()),
     }
+    note(folder, &format!("installing {} over {running}: {:?}", record.to, prepared.how));
     record.write(folder).map_err(|e| format!("Couldn't prepare the restart: {e}. Nothing was changed."))?;
     let done = match &prepared.how {
         How::AppImage { staged, target } => {
             install::swap(&staged.0, target).map(|_| *NEXT.lock() = Some(target.clone()))
         }
-        How::Installer { setup, .. } => run_setup(setup, &folder.join("setup.log")),
+        How::Installer { setup, .. } => run_setup(setup, &log),
     };
-    if done.is_err() {
+    if let Err(e) = &done {
+        note(folder, &format!("failed, nothing was changed: {e}"));
         Record::remove(folder);
         return done;
     }
+    note(folder, "handed over; this editor closes");
     if matches!(prepared.how, How::Installer { .. }) {
         // The setup program is running from the download folder; a later start removes it.
         std::mem::forget(prepared);
@@ -104,17 +132,97 @@ fn apply_in(folder: &Path, prepared: Prepared, reopen: Option<PathBuf>, running:
     Ok(())
 }
 
-/// Start the installer. It waits for the editor to close, installs over the
-/// old version without questions and starts the editor again, the old one if
-/// it failed (`/UPDATE=1`, scripts/installer/void-editor.iss). It is not tied
-/// to the editor's life, and needs no administrator rights.
+/// What the installer holds while it runs for "Update now" or replaces files:
+/// `UpdateMutex` in scripts/installer/void-editor.iss.
+#[cfg_attr(not(windows), allow(dead_code))]
+const UPDATE_MUTEX: &str = concat!("VoidEditorUpdate-", install::app_guid!());
+/// How long the installer may take to show that it runs (an antivirus program
+/// may read all of it first).
+const SETUP_SHOWS_UP: Duration = Duration::from_secs(20);
+
+/// An installer is updating this program right now.
+#[cfg(windows)]
+fn installer_runs() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name: Vec<u16> = UPDATE_MUTEX.encode_utf16().chain([0]).collect();
+    // SAFETY: a NUL-terminated name; the handle, if any, is closed.
+    unsafe {
+        let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        !h.is_null() && CloseHandle(h) != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn installer_runs() -> bool {
+    false
+}
+
+/// Call first in `main`: an installed editor opened while the installer
+/// replaces its files says so and ends. (The installer copes with it running,
+/// but it would be the old version, and in the way of the new one.)
+pub fn stop_while_updating() {
+    if !installer_runs() || !matches!(install::kind(), Kind::Installer(_)) {
+        return;
+    }
+    note(&install::downloads_folder(), "opened during the update: not started");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_SETFOREGROUND, MessageBoxW};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let text = wide(
+            "Void Editor is being updated. This takes a few seconds.\n\nAfter \"Update now\" it opens by itself. If you \
+             started the installer yourself, open Void Editor again when it is done.",
+        );
+        // SAFETY: NUL-terminated strings, no owner window.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                wide("Void Editor").as_ptr(),
+                MB_ICONINFORMATION | MB_SETFOREGROUND,
+            )
+        };
+    }
+    std::process::exit(0);
+}
+
+/// Wait until the installer `runs`. The editor must not close before: if the
+/// installer was stopped at once, nobody would be left to say so.
+fn wait_for_setup(
+    child: &mut std::process::Child,
+    runs: impl Fn() -> bool,
+    limit: Duration,
+) -> Result<&'static str, String> {
+    let started = std::time::Instant::now();
+    loop {
+        if runs() {
+            return Ok("the installer runs");
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "The installer stopped at once ({status}). An antivirus program may have blocked it. Nothing was changed."
+            ));
+        }
+        if started.elapsed() > limit {
+            return Ok("the installer runs, but has not reported yet");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Start the installer. It shows a small window, gives the editor time to
+/// close, installs over the old version without questions and starts the
+/// editor again, the old one if it failed (`/UPDATE=1`,
+/// scripts/installer/void-editor.iss). It is not tied to the editor's life,
+/// and needs no administrator rights.
 fn run_setup(setup: &Path, log: &Path) -> Result<(), String> {
     let mut cmd = void_media::process::command(setup);
     cmd.args(setup_arguments(log));
     if let Some(d) = setup.parent() {
         cmd.current_dir(d);
     }
-    cmd.spawn().map(|_| ()).map_err(|e| {
+    let mut child = cmd.spawn().map_err(|e| {
         // ERROR_ELEVATION_REQUIRED, ERROR_CANCELLED, ERROR_ACCESS_DENIED / virus found.
         let why = match e.raw_os_error() {
             Some(740 | 1223) => "Windows asked for permission and it was not given".to_string(),
@@ -122,13 +230,23 @@ fn run_setup(setup: &Path, log: &Path) -> Result<(), String> {
             _ => e.to_string(),
         };
         format!("Couldn't start the installer: {why}. Nothing was changed.")
-    })
+    })?;
+    let how = wait_for_setup(&mut child, installer_runs, SETUP_SHOWS_UP)?;
+    log::info!("update: {how}");
+    Ok(())
 }
 
 fn setup_arguments(log: &Path) -> Vec<std::ffi::OsString> {
     let mut log_arg = std::ffi::OsString::from("/LOG=");
     log_arg.push(log);
-    vec!["/VERYSILENT".into(), "/SUPPRESSMSGBOXES".into(), "/NORESTART".into(), "/UPDATE=1".into(), log_arg]
+    vec![
+        "/VERYSILENT".into(),
+        "/SUPPRESSMSGBOXES".into(),
+        "/NORESTART".into(),
+        "/UPDATE=1".into(),
+        "/REPORT=1".into(),
+        log_arg,
+    ]
 }
 
 /// Call after the window closed: start the new AppImage, if one was put in
@@ -137,6 +255,7 @@ pub fn relaunch() {
     let Some(target) = NEXT.lock().take() else { return };
     if let Err(e) = start(&target) {
         log::error!("the updated editor didn't start: {e}");
+        note(&install::downloads_folder(), &format!("the new version didn't start: {e}; putting the old one back"));
         if put_back(&install::downloads_folder(), &target) {
             let _ = start(&target);
         }
@@ -172,6 +291,7 @@ fn put_back(folder: &Path, target: &Path) -> bool {
     let backup = install::backup_path(target);
     if let Err(e) = std::fs::rename(&backup, target) {
         log::error!("couldn't put {} back: {e}", backup.display());
+        note(folder, &format!("couldn't put {} back: {e}", backup.display()));
         return false;
     }
     if let Some(mut r) = Record::read(folder) {
@@ -221,31 +341,51 @@ fn startup_in(folder: &Path, image: Option<&Path>, running: &str) -> Step {
         if running != r.from {
             return Step::Go(Startup::default()); // replaced by hand since
         }
-        let message = if r.rolled_back {
-            format!("Version {} didn't start properly, so {} was put back.", r.to, r.from)
-        } else {
-            format!(
-                "The update to {} was not installed; you still have {}. Try again, or use the release page.",
-                r.to, r.from
-            )
-        };
-        let skip = r.rolled_back.then(|| format!("v{}", r.to));
-        return Step::Go(Startup { reopen: r.reopen, message: Some(message), skip, confirm: false });
+        let tag = format!("v{}", r.to);
+        if r.rolled_back {
+            let message = format!("Version {} didn't start properly, so {} was put back.", r.to, r.from);
+            note(folder, &message);
+            let (message, skip) = (Some(message), Some(tag));
+            return Step::Go(Startup { reopen: r.reopen, message, skip, ..Default::default() });
+        }
+        let reason = r.log.as_deref().and_then(super::journal::setup_failure);
+        let why = format!(
+            "The update to {} was not installed, you still have {}. {} You can try again, or download the installer \
+             from the release page and run it while the editor is closed.",
+            r.to,
+            r.from,
+            reason.as_deref().unwrap_or("The installer didn't finish.")
+        );
+        note(folder, &format!("{why} Installer log: {:?}", r.log));
+        let message = Some(format!("The update to {} was not installed", r.to));
+        return Step::Go(Startup {
+            reopen: r.reopen,
+            message,
+            failed: Some(Failed { tag, why }),
+            ..Default::default()
+        });
     }
+    // Opened twice in the first seconds: the first one is fine, so this start says nothing.
+    let alongside = !r.last_start.is_empty() && void_media::process::token_alive(&r.last_start);
     if let Some(target) = image
+        && !alongside
         && r.starts >= MAX_STARTS
         && put_back(folder, target)
     {
         return Step::Restart(target.to_path_buf());
     }
     let first = r.starts == 0;
-    r.starts += 1;
+    if !alongside {
+        r.starts += 1;
+        r.last_start = void_media::process::own_token();
+    }
     if let Err(e) = r.write(folder) {
         log::warn!("update record: {e}");
     }
+    note(folder, &format!("version {} started ({})", r.to, r.starts));
     let message = first.then(|| format!("Updated to version {}.", r.to));
     // Only the first time: a project the new version can't open must not be tried again.
-    Step::Go(Startup { reopen: r.reopen.filter(|_| first), message, skip: None, confirm: true })
+    Step::Go(Startup { reopen: r.reopen.filter(|_| first), message, confirm: true, ..Default::default() })
 }
 
 /// The new version works: forget the update and remove the old version.
@@ -254,8 +394,11 @@ pub fn confirm() {
 }
 
 fn confirm_in(folder: &Path) {
-    if let Some(target) = Record::read(folder).and_then(|r| r.appimage) {
-        let _ = std::fs::remove_file(install::backup_path(&target));
+    if let Some(r) = Record::read(folder) {
+        note(folder, &format!("version {} works", r.to));
+        if let Some(target) = r.appimage {
+            let _ = std::fs::remove_file(install::backup_path(&target));
+        }
     }
     Record::remove(folder);
     install::clean_stale(folder);
@@ -311,6 +454,7 @@ mod tests {
         for n in 0..MAX_STARTS {
             let Step::Go(s) = startup_in(&d, Some(&target), "1.2.0") else { panic!("start {n}") };
             assert_eq!(s.reopen.is_some(), n == 0, "the project is reopened once only");
+            ended(&d);
         }
         assert_eq!(startup_in(&d, Some(&target), "1.2.0"), Step::Restart(target.clone()));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old", "the old version is back");
@@ -321,13 +465,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The start counted last is gone (here every start is this process).
+    fn ended(dir: &Path) {
+        let mut r = Record::read(dir).unwrap();
+        r.last_start = "4294967294".into();
+        r.write(dir).unwrap();
+    }
+
+    #[test]
+    fn opening_it_several_times_at_once_is_not_dying() {
+        let d = scratch("twice");
+        let target = updated(&d);
+        for _ in 0..MAX_STARTS + 3 {
+            let Step::Go(s) = startup_in(&d, Some(&target), "1.2.0") else { panic!("rolled back a working version") };
+            assert!(s.confirm);
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_failed_installer_is_reported_by_the_old_version() {
         let d = scratch("failed");
-        let r = Record { from: "1.1.0".into(), to: "1.2.0".into(), ..Default::default() };
+        let log = d.join("setup-x.log");
+        std::fs::write(&log, "2026-12-28 16:47:26.864   Update failed: a.dll is in use by another program.\r\n")
+            .unwrap();
+        let r = Record { from: "1.1.0".into(), to: "1.2.0".into(), log: Some(log), ..Default::default() };
         r.write(&d).unwrap();
         let Step::Go(s) = startup_in(&d, None, "1.1.0") else { panic!() };
         assert!(s.message.unwrap().contains("not installed") && s.skip.is_none());
+        let failed = s.failed.expect("shown in the pop-up");
+        assert_eq!(failed.tag, "v1.2.0");
+        assert!(failed.why.contains("a.dll is in use by another program.") && failed.why.contains("release page"));
+        assert!(std::fs::read_to_string(super::super::journal::path(&d)).unwrap().contains("a.dll is in use"));
+        assert_eq!(startup_in(&d, None, "1.1.0"), Step::Go(Startup::default()), "said once, not in a loop");
         // And a record of another copy, or a damaged one, is left out of it.
         updated(&d);
         assert_eq!(startup_in(&d, None, "1.2.0"), Step::Go(Startup::default()));
@@ -340,6 +511,32 @@ mod tests {
     fn the_installer_runs_silently_in_update_mode() {
         let a = setup_arguments(Path::new("C:\\a b\\setup.log"));
         assert!(a.contains(&"/VERYSILENT".into()) && a.contains(&"/UPDATE=1".into()));
+        assert!(a.contains(&"/REPORT=1".into()), "or the installer tells the user as well");
         assert_eq!(a.last().unwrap(), "/LOG=C:\\a b\\setup.log");
+    }
+
+    /// The editor and the installer must mean the same mutex and log line.
+    #[test]
+    fn the_installer_script_agrees() {
+        let iss = include_str!("../../../../scripts/installer/void-editor.iss");
+        assert!(iss.contains(concat!("#define AppGuid \"", install::app_guid!(), "\"")));
+        assert!(iss.contains("#define UpdateMutex \"VoidEditorUpdate-\" + AppGuid"));
+        assert_eq!(UPDATE_MUTEX, concat!("VoidEditorUpdate-", install::app_guid!()));
+        assert!(iss.contains(&format!("Log('{}' + Failure)", super::super::journal::FAILED)));
+        assert!(iss.contains("{param:REPORT|0}") && iss.contains("{param:UPDATE|0}"));
+    }
+
+    /// The editor stays open when the installer is gone at once.
+    #[test]
+    fn an_installer_that_dies_is_noticed_before_the_editor_closes() {
+        let run = |code: &str| {
+            let mut c = if cfg!(windows) { Command::new("cmd") } else { Command::new("sh") };
+            c.args(if cfg!(windows) { ["/C", code] } else { ["-c", code] }).spawn().unwrap()
+        };
+        let e = wait_for_setup(&mut run("exit 5"), || false, Duration::from_secs(30)).unwrap_err();
+        assert!(e.contains("stopped at once") && e.contains("Nothing was changed"));
+        let mut child = run("exit 0");
+        assert!(wait_for_setup(&mut child, || true, Duration::ZERO).is_ok());
+        let _ = child.wait();
     }
 }
