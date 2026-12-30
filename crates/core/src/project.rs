@@ -616,6 +616,8 @@ impl Project {
         let i = self.tracks.iter().position(|t| t.id == id)?;
         let removed = self.tracks.remove(i).clips.len();
         self.renumber_tracks();
+        // A speed ramp only this track played goes with it.
+        self.fit_transitions();
         Some(removed)
     }
 
