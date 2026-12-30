@@ -1,6 +1,6 @@
 # Bug hunt after 1.2.2 (bug-hunt)
 
-What a night of testing with synthetic files found. The pull request has the ranked list and the known limits. Each fix has a test that fails without it.
+What a night of testing with synthetic files found. The pull request has the ranked list and the known limits. Fixes have tests beside them.
 
 ## Media
 - **Turned pictures** (`void_media::orientation`). Phones store a video lying down with a display matrix, and a photo with an EXIF orientation. Both were ignored, so they came in sideways. `Orientation` (swap, flip x, flip y) is read once per file and applied where a frame leaves the decoder, so preview, proxies, thumbnails, export and freeze frames agree. Quarter turns and mirrors only; other angles are left as stored. Frames of a turned video are turned on the CPU: decode max 12.8 ms instead of 6.4 ms on 1080p60 H.264, LATE 0. Projects saved before learn the upright size when they open (`media_link::upright_size`), and proxies of turned files get a key of their own.
