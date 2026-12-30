@@ -237,3 +237,12 @@ Two more looks on the structure above (`look = "frutiger-aero"` / `"cozy-pixel"`
 - **Menus**: `widgets::menu_button`, `submenu` and `context_menu` all go through `menu_items`. It measures the entries, and puts them in a scroll area only when they are taller than the room under the title (or in the window). Use these three, not egui's own.
 - **Tool bar**: the transport is centred, but never starts before the tools end.
 - **Screenshot tools**: `--screenshot-input "click:Edit;hover:@x,y;rclick:V1;scroll:-200;key:F3"` runs steps before the picture is taken.
+
+## Third review of the looks (after 1.2.2)
+Every panel, dialog, menu, tooltip and state in the four looks at 1280 x 720, 1920 x 1080 and 2560 x 1440 and 100 to 200 %, driven by real clicks, drags and keys (`--screenshot-input`, below), with frame sequences of the animations.
+
+- **Dialogs fit small windows** (`fitted`): in Cozy Pixel the captions, welcome and report windows were taller than a 720p window, their titles or buttons outside it. They scroll now.
+- **Liquid Glass radio buttons and switches** were dark wells on dark panels. A radio button has an edge (`palette::WELL_EDGE`). A switch's knob was taken for a radio button, since `material::is_radio` goes by a faint outline: knobs are outlined in the text's colour, as a slider's.
+- **Cozy Pixel**: a selected clip's name lost its top row of pixels at some scales (a rounding tie, `label_top`); radio dots are centred; tick boxes have a visible box.
+- The Sounds tab opened over the timeline for a frame; dragged media had no sheet behind its text.
+- **Harness**: `--screenshot-input "wait:x;click:File;shot:name;hold:A>B;release:;film:name,8;look:cozy-pixel"` drives the real window and reports cut and overlapping text.
