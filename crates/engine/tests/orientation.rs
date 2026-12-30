@@ -138,3 +138,54 @@ fn a_turned_photo_comes_in_upright() {
     let q = quarters(&void_engine::decode_still(&photo).unwrap());
     assert!(q[0] > 145 && q[1] < 55 && q[2] > 205 && q[3].abs_diff(100) < 15, "{q:?}");
 }
+
+/// A reversed clip of a file whose sound starts after its picture hears it at the right place.
+#[test]
+fn late_sound_reverses_in_sync() {
+    let dir = Dir(std::env::temp_dir().join(format!("void-late-reverse-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    // 6 s of picture, sound from 2 s on: a tone from 4 s to 5 s.
+    let file = dir.0.join("late.mkv");
+    let ok = ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=160x90:r=30:d=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='0.8*sin(2000*t)*between(t,4,5)':d=6:s=48000",
+            "-filter_complex",
+            "[1:a]aselect='gte(t,2)'[a]",
+            "-map",
+            "0:v",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "flac",
+        ],
+        &file,
+    );
+    if !ok {
+        eprintln!("SKIPPED: no ffmpeg");
+        return;
+    }
+    let mut p = Project::new(Rational::new(30, 1), 160, 90);
+    let id = p.add_source(void_engine::probe_source(&file).unwrap());
+    let clips = p.place_source(id, Time::ZERO);
+    assert!(p.set_reverse(&clips, true));
+    let ready = void_engine::reverse::render_all_in(&dir.0.join("cache"), &p, &|| false, &|_| {}).unwrap();
+    let sound = ready.iter().find(|r| r.path.extension().is_some_and(|e| e == "flac")).expect("reversed sound");
+    let mut dec = void_media::AudioDecoder::open(&sound.path, None, 48000, 1).unwrap();
+    let mut all = vec![];
+    while let Some(c) = dec.next_chunk().unwrap() {
+        all.extend(c.samples);
+    }
+    let first = all.iter().position(|s| s.abs() > 0.3).unwrap() as f64 / 48000.0;
+    // Source time 5 s is `hi - 5` from the start of the render.
+    let want = sound.need.hi.as_seconds() - 5.0;
+    assert!((first - want).abs() < 0.05, "the tone is at {first}, expected {want}");
+}

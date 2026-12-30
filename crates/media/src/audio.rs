@@ -76,6 +76,23 @@ fn stream_offset(input: &format::context::Input, stream: &ffmpeg_next::format::s
     }
 }
 
+/// For `ffmpeg` commands: where the clip's time 0 sits on the clock of the
+/// file (what `-ss` counts from), when sound and picture start so far apart
+/// that they keep their distance. `None` for ordinary files.
+pub fn late_start(path: &Path, stream: usize) -> Option<f64> {
+    crate::init();
+    let input = format::input(path).ok()?;
+    let s = input.stream(stream)?;
+    let offset = stream_offset(&input, &s);
+    if offset == 0.0 {
+        return None;
+    }
+    let sound = s.start_time() as f64 * crate::rational(s.time_base()).as_f64();
+    // SAFETY: a plain field of the open file, in microseconds.
+    let file = unsafe { (*input.as_ptr()).start_time } as f64 / sys::AV_TIME_BASE as f64;
+    Some((sound - offset - file).max(0.0))
+}
+
 impl AudioDecoder {
     /// Open audio stream `stream` (or the best one if `None`), resampling to
     /// `out_rate` Hz with `out_channels` channels.

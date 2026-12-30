@@ -4,7 +4,8 @@
 //!
 //! The sessions are repeatable: each is a seed. A failure names the seed, the
 //! step and the last edits; `VOID_EDIT_SEED=N` replays one session and
-//! `VOID_EDIT_SESSIONS=N` runs more of them.
+//! `VOID_EDIT_SESSIONS=N` runs more of them; `VOID_EDIT_SAVE=DIR` saves each
+//! session's last project there.
 
 use std::collections::HashSet;
 use void_core::file::{self, ProjectFile};
@@ -388,6 +389,9 @@ fn session(seed: u64, steps: usize) {
     }
     // Saved and opened again, it is the same project.
     let saved = text(&p);
+    if let Some(dir) = std::env::var_os("VOID_EDIT_SAVE") {
+        std::fs::write(std::path::Path::new(&dir).join(format!("{seed}.void")), &saved).unwrap();
+    }
     let (loaded, notes) = file::from_str_notes(&saved).map(|(f, notes)| (f.project, notes)).unwrap();
     assert!(notes.is_empty(), "seed {seed}: {notes:?}");
     assert_eq!(text(&loaded), saved, "seed {seed}: changed by saving and opening");
