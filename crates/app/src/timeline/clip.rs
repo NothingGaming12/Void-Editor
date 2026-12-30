@@ -336,7 +336,9 @@ impl TimelineView {
 /// Where a line of text `h` high starts in the label band, from the clip's top.
 fn label_top(h: f32) -> f32 {
     // In the pixel look between the outline with its lit edge and the band's last row.
-    if crate::looks::is_pixel() { 5.5 * crate::looks::pixel::CELL - h / 2.0 } else { (label_h() + 1.0 - h) / 2.0 }
+    // (A little under the middle: exactly there, the text could go to either row
+    // of cells by the display scale, and the upper one is under a selected outline.)
+    if crate::looks::is_pixel() { 5.75 * crate::looks::pixel::CELL - h / 2.0 } else { (label_h() + 1.0 - h) / 2.0 }
 }
 
 /// Where a clip label starts on a clip with fades: past the fade-in handle
