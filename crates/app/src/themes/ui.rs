@@ -724,7 +724,7 @@ fn head(ui: &mut egui::Ui, theme: &Theme, data: &mut ThemeData) {
     let line = |ui: &mut egui::Ui, label: &str, text: &mut String, max: usize| {
         ui.horizontal(|ui| {
             label_cell(ui, theme, label);
-            let edit = egui::TextEdit::singleline(text).char_limit(max).desired_width(ui.available_width());
+            let edit = crate::widgets::text_edit(text).char_limit(max).desired_width(ui.available_width());
             let id = ui.add(edit).id;
             ui.ctx().accesskit_node_builder(id, |n| n.set_label(label));
         });
@@ -826,7 +826,7 @@ fn hex_field(ui: &mut egui::Ui, label: &str, c: &mut [u8; 4]) -> bool {
     let typing = ui.memory(|m| m.has_focus(id));
     let kept = typing.then(|| ui.data(|d| d.get_temp::<String>(id))).flatten();
     let mut text = kept.unwrap_or_else(|| file::color_text(*c));
-    let edit = egui::TextEdit::singleline(&mut text)
+    let edit = crate::widgets::text_edit(&mut text)
         .id(id)
         .char_limit(9)
         .font(style::mono(style::TEXT_SMALL))

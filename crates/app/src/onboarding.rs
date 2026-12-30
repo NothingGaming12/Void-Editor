@@ -275,7 +275,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(&title).font(crate::style::semibold(crate::style::TEXT_TITLE)).color(r.text));
         }
         let small = |t: &str| egui::RichText::new(t.to_string()).size(crate::style::TEXT_SMALL).color(r.text_hint);
-        match step {
+        // The title and the buttons stay in the window; the rest may scroll.
+        let room = crate::widgets::dialog_area(ctx).height() - 130.0;
+        crate::widgets::fitted(ui, room, |ui| match step {
             Step::Keys => {
                 ui.label(small(
                     "A quick start in three short steps. First: which editor's keyboard shortcuts do you want? You \
@@ -328,7 +330,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 );
                 ui.label(small(crate::notices::DISCORD_TEXT));
             }
-        }
+        });
         crate::widgets::dialog_footer(ui, &theme, |ui| {
             let last = step == Step::Last;
             let go = crate::widgets::primary_button(ui, &theme, if last { "Done" } else { "Next" });

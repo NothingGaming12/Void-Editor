@@ -691,9 +691,14 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
 
     record_controls(app, ui);
     ui.add_space(6.0);
-    let resp = ui
-        .checkbox(&mut app.tools.zoom_edit_view, RichText::new("Edit focus on the unzoomed frame").color(r.text))
-        .on_hover_text("On: the preview shows the whole frame with the focus rectangle while paused. Off: it shows the zoomed result.");
+    let resp = crate::widgets::checkbox(
+        ui,
+        &mut app.tools.zoom_edit_view,
+        RichText::new("Edit focus on the unzoomed frame").color(r.text),
+    )
+    .on_hover_text(
+        "On: the preview shows the whole frame with the focus rectangle while paused. Off: it shows the zoomed result.",
+    );
     if resp.changed() {
         app.tools.zoom_drag = None;
     }

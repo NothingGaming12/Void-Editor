@@ -491,10 +491,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 }
             });
         }
-        egui::CollapsingHeader::new(RichText::new("Models").color(r.text_hint))
-            .default_open(false)
-            .icon(crate::widgets::collapsing_icon)
-            .show(ui, |ui| {
+        let models = egui::Id::unique("captions-models-open");
+        let mut models_open = ui.data(|d| d.get_temp(models)).unwrap_or(false);
+        if crate::widgets::disclosure(ui, &theme, "Models", "", &mut models_open).changed() {
+            ui.data_mut(|d| d.insert_temp(models, models_open));
+        }
+        if models_open {
+            ui.indent(models, |ui| {
                 for m in Model::ALL {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} ({})", m.label(), m.size_label()));
@@ -510,6 +513,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 }
                 ui.label(RichText::new(format!("Folder: {}", model::models_dir().display())).color(r.text_hint));
             });
+        }
 
         ui.add_space(6.0);
         ui.label(RichText::new("Style").color(r.text_hint));

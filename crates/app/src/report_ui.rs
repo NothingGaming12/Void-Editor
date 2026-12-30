@@ -166,7 +166,10 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             .wrap(),
         );
         ui.add_space(crate::style::S4);
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        // The buttons under the text stay in the window.
+        let room = crate::widgets::dialog_area(ctx).bottom() - ui.cursor().top() - 72.0;
+        let room = room.min(crate::widgets::dialog_area(ctx).height() - 250.0).clamp(80.0, 360.0);
+        egui::ScrollArea::vertical().min_scrolled_height(room).max_height(room).show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut text)
                     .font(crate::style::mono(crate::style::TEXT_SMALL))

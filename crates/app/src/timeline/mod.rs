@@ -60,7 +60,14 @@ fn header_w() -> f32 {
 const HEADER_PAD: f32 = 10.0;
 fn ruler_h() -> f32 {
     // Two rows of seven pixel letters.
-    if crate::looks::is_pixel() { 19.0 * crate::looks::pixel::CELL } else { 26.0 }
+    if crate::looks::is_pixel() {
+        19.0 * crate::looks::pixel::CELL
+    } else if crate::looks::is_own() {
+        // Its letters are a little larger.
+        30.0
+    } else {
+        26.0
+    }
 }
 /// `h` points of the default look, as tall on screen in the look in force
 /// (the pixel look zooms the interface, and rounds down to its own pixels).

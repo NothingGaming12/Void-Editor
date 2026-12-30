@@ -49,6 +49,8 @@ impl TimelineView {
         let per_major = (major / minor).round() as i64;
         let font = crate::style::mono(crate::style::TEXT_MICRO);
         let top = if crate::looks::is_pixel() { 0.0 } else { 2.0 };
+        // Clear of the playhead's head when it stands on the tick.
+        let label_x = if crate::looks::is_glass() { 11.0 } else { 8.0 };
         for i in start..=end {
             let secs = i as f64 * minor;
             let x = ruler.left() + ((secs - self.scroll) * self.px_per_sec as f64) as f32;
@@ -62,7 +64,7 @@ impl TimelineView {
             vline(painter, x, ruler.bottom() - h, ruler.bottom(), 1.0, color);
             if is_major {
                 painter.text(
-                    Pos2::new(x + 4.0, ruler.top() + top),
+                    Pos2::new(x + label_x, ruler.top() + top),
                     Align2::LEFT_TOP,
                     ruler_label(secs, major < 1.0, fps),
                     font.clone(),

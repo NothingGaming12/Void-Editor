@@ -54,6 +54,11 @@ pub fn skin() -> Skin {
 }
 
 impl Skin {
+    /// The edge of a tick box or a colour, clear of the board in every theme (3:1).
+    pub fn box_edge(&self) -> Color32 {
+        readable(self.key[0], self.plain_inks[0], &[self.panel, self.dense])
+    }
+
     pub fn ids(&self) -> Ids {
         Ids { panel: self.panel, dense: self.dense, bar: self.bar, panel_r: super::PANEL_R, menu_r: super::MENU_R }
     }

@@ -56,7 +56,7 @@ pub fn with_saved(custom: &[CaptionStyle], mut style: CaptionStyle) -> Vec<Capti
 
 /// Width and height of a gallery card.
 fn card_size() -> Vec2 {
-    if crate::looks::is_pixel() { Vec2::new(96.0, 54.4) } else { Vec2::new(96.0, 46.0) }
+    if crate::looks::is_pixel() { Vec2::new(121.6, 54.4) } else { Vec2::new(96.0, 48.0) }
 }
 
 /// A small sample of a style: "Hello there" in its font colours, outline,
@@ -114,7 +114,7 @@ pub fn gallery(
             let on = selected == Some(e.style.name.as_str());
             let bg = if resp.hovered() && usable { r.widget_hover } else { r.field };
             ui.painter().rect_filled(rect, 4.0, bg);
-            let name_h = if crate::looks::is_pixel() { 20.0 } else { 15.0 };
+            let name_h = if crate::looks::is_pixel() { 20.0 } else { 17.0 };
             // Dark backdrop for the sample, like a video frame.
             let sample = Rect::from_min_max(rect.min + Vec2::new(3.0, 3.0), rect.max - Vec2::new(3.0, name_h));
             ui.painter().rect_filled(sample, 3.0, theme.overlay.lanes);

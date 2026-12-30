@@ -443,6 +443,13 @@ pub fn field_min(ui: &mut Ui, widget: impl egui::Widget, min_width: f32) -> Resp
     resp
 }
 
+/// A one-line text field (use instead of `egui::TextEdit::singleline`): its
+/// text sits in the middle of the field, on the line of the labels and
+/// buttons beside it, where egui puts it at the top.
+pub fn text_edit(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
 /// The label of a property row, in a fixed column (clipped if it is too long).
 pub fn row_label(ui: &mut Ui, label: &str, color: Color32) {
     // The pixel look's letters are wider.
@@ -687,7 +694,12 @@ pub fn set_top_bar_bottom(ctx: &egui::Context, bottom: f32) {
 /// `Window::constrain_to` and size tall windows with it.
 pub fn dialog_area(ctx: &egui::Context) -> egui::Rect {
     let bottom = ctx.data(|d| d.get_temp::<f32>(top_bar_key())).unwrap_or(crate::titlebar::HEIGHT);
-    below_top_bar(ctx.content_rect(), bottom)
+    // Clear of the window's edges, where a look's frames have a shadow.
+    let mut area = below_top_bar(ctx.content_rect(), bottom);
+    let gap = crate::looks::metrics().gap.min(area.height() / 4.0);
+    area.min.x += gap;
+    area.max -= Vec2::splat(gap);
+    area
 }
 
 /// `screen` below a top bar that ends at `bar_bottom` (clamped to the
@@ -710,7 +722,7 @@ pub fn fit_window_size(want: egui::Vec2, area: egui::Rect) -> egui::Vec2 {
 /// The dim behind it is painted here, on its own layer under the dialog,
 /// instead of by egui inside the dialog's layer, so the dialog can pop in
 /// (fade and a slight scale, [`pop_in_layers`]) while the dim only fades.
-pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+pub fn modal(ctx: &egui::Context, id: egui::Id) -> Dialog {
     use crate::design::motion;
     let layer = egui::LayerId::new(egui::Order::Foreground, id);
     if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
@@ -723,7 +735,50 @@ pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
         0.0,
         dim,
     );
-    egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style())).backdrop_color(Color32::TRANSPARENT)
+    Dialog(egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style())).backdrop_color(Color32::TRANSPARENT))
+}
+
+/// A [`modal`] dialog, never taller than the window.
+pub struct Dialog(egui::Modal);
+
+impl Dialog {
+    pub fn show<T>(self, ctx: &egui::Context, add: impl FnOnce(&mut Ui) -> T) -> egui::ModalResponse<T> {
+        let around =
+            ctx.global_style().spacing.window_margin.sum().y + 2.0 * crate::looks::metrics().gap.max(style::S8);
+        let room = ctx.content_rect().height() - around;
+        self.0.show(ctx, |ui| fitted(ui, room, add))
+    }
+}
+
+/// The contents of a dialog, at most `room` tall: what fits is laid out as it
+/// is, what does not (a small window, a large interface scale) scrolls.
+pub fn fitted<R>(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.scope_id().with("void-fitted");
+    let last: Option<Vec2> = ui.data(|d| d.get_temp(id));
+    let room = room.max(4.0 * style::DIALOG_CONTROL_H);
+    let Some(size) = last.filter(|s| s.y > room) else {
+        let top = ui.cursor().top();
+        let r = add(ui);
+        let size = Vec2::new(ui.min_rect().width(), ui.min_rect().bottom() - top);
+        ui.data_mut(|d| d.insert_temp(id, size));
+        if size.y > room {
+            // Laid out in full once, to measure it.
+            ui.ctx().request_repaint();
+        }
+        return r;
+    };
+    let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin;
+    ui.set_width(size.x + bar);
+    let out = egui::ScrollArea::vertical()
+        .id_salt("void-fitted-scroll")
+        .max_height(room)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            ui.set_width(size.x);
+            add(ui)
+        });
+    ui.data_mut(|d| d.insert_temp(id, Vec2::new(size.x, out.content_size.y)));
+    out.inner
 }
 
 /// Pop-in for everything that floats (call once per frame, after the UI):
@@ -929,13 +984,6 @@ pub fn combo(id: impl std::hash::Hash + std::fmt::Debug) -> egui::ComboBox<'stat
 pub fn combo_icon(ui: &Ui, rect: egui::Rect, visuals: &egui::style::WidgetVisuals, _open: bool) {
     let size = crate::design::tokens::icon::SM;
     icons::paint_sized(ui.painter(), rect.center(), size, Icon::ChevronDown, visuals.fg_stroke.color);
-}
-
-/// The open / closed caret of a collapsing header (`egui::CollapsingHeader::icon`).
-pub fn collapsing_icon(ui: &mut Ui, openness: f32, response: &Response) {
-    let icon = if openness > 0.5 { Icon::ChevronDown } else { Icon::ChevronRight };
-    let color = ui.style().interact(response).fg_stroke.color;
-    icons::paint_sized(ui.painter(), response.rect.center(), crate::design::tokens::icon::SM, icon, color);
 }
 
 /// The entries of a menu, never taller than the window: a menu that fits is

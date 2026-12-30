@@ -359,15 +359,13 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
         });
     });
     let mut keep = clip.keep_pitch;
-    let resp = ui
-        .checkbox(&mut keep, RichText::new("Keep pitch").color(r.text))
+    let resp = crate::widgets::checkbox(ui, &mut keep, RichText::new("Keep pitch").color(r.text))
         .on_hover_text("On: time-stretch the audio (same pitch). Off: resample it (pitch follows the speed).");
     if resp.changed() {
         app.edit("Keep pitch", |p| p.set_keep_pitch(&ids, keep));
     }
     let mut rev = clip.reverse;
-    let resp = ui
-        .checkbox(&mut rev, RichText::new("Reverse").color(r.text))
+    let resp = crate::widgets::checkbox(ui, &mut rev, RichText::new("Reverse").color(r.text))
         .on_hover_text("Play the clip backwards, with its linked audio (Ctrl+R; hold Alt, or Ctrl+Alt+R, for this clip only). Long-GOP footage can't be decoded backwards in real time, so the used range is rendered once in the background.");
     if resp.changed() {
         // Alt: this clip only, not its linked audio / video.

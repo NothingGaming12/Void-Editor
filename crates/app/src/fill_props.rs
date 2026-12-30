@@ -20,8 +20,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let mut live = false;
     let mut on = clip.blur_fill.is_some();
     let mut fill = clip.blur_fill.unwrap_or_default();
-    let discrete = ui
-        .checkbox(&mut on, RichText::new("Fit with blurred background").color(r.text))
+    let discrete = crate::widgets::checkbox(ui, &mut on, RichText::new("Fit with blurred background").color(r.text))
         .on_hover_text(
             "Show the whole picture inside the frame over a blurred, enlarged copy of itself, \
              for example a 16:9 clip in a vertical project",

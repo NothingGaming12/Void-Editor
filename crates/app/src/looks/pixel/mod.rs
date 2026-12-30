@@ -489,6 +489,9 @@ pub fn swatch(painter: &egui::Painter, rect: Rect, [r, g, b, a]: [u8; 4]) {
     let mut s = Sheet::new(grid, painter.opacity());
     let solid = Color32::from_rgb(r, g, b);
     s.fill(c.x0, c.y0, c.x1, c.y1, skin().outline);
+    // Light inside the dark one: black shows on dark boards, white on light ones.
+    let c = c.shrink(1);
+    s.fill(c.x0, c.y0, c.x1, c.y1, skin().box_edge());
     let c = c.shrink(1);
     s.fill(c.x0, c.y0, c.x1, c.y1, solid);
     if a < 255 {
@@ -585,12 +588,15 @@ fn key(s: &mut Sheet, c: Cells, outline: Color32, [light, face, dark]: [Color32;
 
 /// A slot sunk into the board: shaded above, lit along its lower edge.
 fn well(s: &mut Sheet, k: &Skin, c: Cells, floor: Color32, focused: bool) {
-    s.ring(c, 1, true, if focused { k.accent } else { k.outline });
+    // A tick box has no text or value to give it away: its edge is light.
+    let box_ = c.w() <= 14 && c.h() <= 14;
+    let edge = if box_ { k.box_edge() } else { k.outline };
+    s.ring(c, 1, true, if focused { k.accent } else { edge });
     let i = c.shrink(1);
     s.cells(i, floor);
     if i.h() >= 5 && i.w() >= 5 {
         s.fill(i.x0, i.y0, i.x1, i.y0 + 1, crate::theme::mix(floor, k.outline, if k.light { 0.2 } else { 0.6 }));
-        if !focused {
+        if !focused && !box_ {
             s.fill(c.x0 + 1, c.y1 - 1, c.x1 - 1, c.y1, k.well_edge);
         }
     }

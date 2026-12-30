@@ -268,7 +268,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
             app.panels.sounds.favourites_only = !on;
         }
         ui.add(
-            egui::TextEdit::singleline(&mut app.panels.sounds.query)
+            crate::widgets::text_edit(&mut app.panels.sounds.query)
                 .hint_text("Search sounds")
                 .desired_width(ui.available_width()),
         );
@@ -460,15 +460,24 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
 /// What a list without sounds shows instead: what to do and the button for
 /// it. Returns whether the button was clicked.
 fn invitation(ui: &mut egui::Ui, theme: &Theme, title: &str, text: &str, button: &str, enabled: bool) -> bool {
-    ui.add_space(crate::style::S12);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(title).font(crate::style::semibold(crate::style::TEXT_BODY)).color(theme.roles.text));
-        ui.add_space(crate::style::S4);
-        ui.add(egui::Label::new(RichText::new(text).color(theme.roles.text_secondary)).wrap());
-        ui.add_space(crate::style::S8);
-        ui.add_enabled_ui(enabled, |ui| crate::widgets::primary_button(ui, theme, button).clicked()).inner
-    })
-    .inner
+    // Scrolls in a low panel, which would grow over its neighbours to fit it.
+    egui::ScrollArea::vertical()
+        .id_salt("sounds-invitation")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space(crate::style::S12);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(title).font(crate::style::semibold(crate::style::TEXT_BODY)).color(theme.roles.text),
+                );
+                ui.add_space(crate::style::S4);
+                ui.add(egui::Label::new(RichText::new(text).color(theme.roles.text_secondary)).wrap());
+                ui.add_space(crate::style::S8);
+                ui.add_enabled_ui(enabled, |ui| crate::widgets::primary_button(ui, theme, button).clicked()).inner
+            })
+            .inner
+        })
+        .inner
 }
 
 /// Ask for the files to copy into My sounds.

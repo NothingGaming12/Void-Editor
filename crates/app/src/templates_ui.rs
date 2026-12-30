@@ -104,7 +104,7 @@ fn list_window(app: &mut EditorApp, ctx: &egui::Context) {
         if let Some(name) = &mut t.rename {
             ui.add_space(crate::style::S6);
             ui.horizontal(|ui| {
-                let field = crate::widgets::field(ui, egui::TextEdit::singleline(name).desired_width(220.0));
+                let field = crate::widgets::field(ui, crate::widgets::text_edit(name).desired_width(220.0));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 done = crate::widgets::button(ui, "Rename").clicked() || enter;
             });
@@ -164,7 +164,7 @@ fn save_window(app: &mut EditorApp, ctx: &egui::Context) {
         crate::widgets::dialog_spacing(ui);
         ui.horizontal(|ui| {
             ui.label("Name");
-            let field = crate::widgets::field(ui, egui::TextEdit::singleline(&mut form.name).desired_width(260.0));
+            let field = crate::widgets::field(ui, crate::widgets::text_edit(&mut form.name).desired_width(260.0));
             if field.changed() {
                 (form.error, form.replace) = (None, None);
             }

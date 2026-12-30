@@ -40,8 +40,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let before = clip.chroma_key;
     let mut live = false;
     let mut discrete = false;
-    if ui
-        .checkbox(&mut on, RichText::new("Key out a colour").color(r.text))
+    if crate::widgets::checkbox(ui, &mut on, RichText::new("Key out a colour").color(r.text))
         .on_hover_text("Make one colour (a green screen) transparent so the layers below show through")
         .changed()
     {

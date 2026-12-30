@@ -234,7 +234,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 pub fn curve(ui: &mut egui::Ui, theme: &Theme, params: &RampParams, base: Speed, fps: void_core::Rational) {
     let r = &theme.roles;
     // Room for the upper label over its line.
-    let margin = if crate::looks::is_pixel() { 20.0 } else { 12.0 };
+    let margin = if crate::looks::is_pixel() {
+        20.0
+    } else if crate::looks::is_own() {
+        16.0
+    } else {
+        14.0
+    };
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.0 + 2.0 * (margin - 12.0)), egui::Sense::hover());
     let p = ui.painter_at(rect);

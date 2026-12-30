@@ -68,7 +68,7 @@ fn name_field(ui: &mut egui::Ui, name: &mut String, default_name: &str, width: f
     if name.trim().is_empty() && !ui.memory(|m| m.has_focus(id)) {
         *name = default_name.to_string();
     }
-    let edit = ui.add(egui::TextEdit::singleline(name).id(id).desired_width(width).hint_text(default_name));
+    let edit = ui.add(crate::widgets::text_edit(name).id(id).desired_width(width).hint_text(default_name));
     if edit.lost_focus() {
         *name = clean_name(name);
     }
@@ -792,7 +792,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         let browse = text_width(ui, "Browse…".into()) + 2.0 * ui.spacing().button_padding.x;
                         let w = field_width(ui, browse);
-                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(w));
+                        ui.add(crate::widgets::text_edit(&mut d.folder).desired_width(w));
                         if crate::widgets::button(ui, "Browse…").clicked() {
                             let current = PathBuf::from(d.folder.trim());
                             dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {

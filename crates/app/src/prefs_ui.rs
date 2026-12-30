@@ -1000,7 +1000,8 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             let ui = &mut ui;
             ui.allocate_ui_with_layout(Vec2::new(NAV_W, body_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(NAV_W);
-                nav(app, ui, &theme);
+                let list = egui::ScrollArea::vertical().id_salt("prefs-nav").auto_shrink([false, false]);
+                list.show(ui, |ui| nav(app, ui, &theme));
             });
             ui.separator();
             let body_w = ui.available_width().min(PREFS_SIZE.x - NAV_W - 2.0 * crate::style::S16);
@@ -1035,7 +1036,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 fn nav(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme) {
     let r = &theme.roles;
     let search =
-        egui::TextEdit::singleline(&mut app.windows.prefs.query).hint_text("Search settings").desired_width(NAV_W);
+        crate::widgets::text_edit(&mut app.windows.prefs.query).hint_text("Search settings").desired_width(NAV_W);
     let resp = crate::widgets::field(ui, search);
     if resp.changed() {
         app.windows.shortcuts.cancel();
@@ -1641,7 +1642,7 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
                 v = if a { "auto".into() } else { "en".into() };
             }
             if !a {
-                let edit = egui::TextEdit::singleline(&mut v).desired_width(60.0).hint_text("en");
+                let edit = crate::widgets::text_edit(&mut v).desired_width(60.0).hint_text("en");
                 crate::widgets::field(ui, edit).on_hover_text("A language code such as en, de, fr, es, ja");
             }
             let v = v.trim().to_lowercase();
@@ -1681,9 +1682,9 @@ fn control(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, key: &str) {
             ui.vertical(|ui| {
                 for (i, [heard, write]) in pairs.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        let edit = egui::TextEdit::singleline(heard).desired_width(110.0).hint_text("Heard");
+                        let edit = crate::widgets::text_edit(heard).desired_width(110.0).hint_text("Heard");
                         crate::widgets::field(ui, edit);
-                        let edit = egui::TextEdit::singleline(write).desired_width(110.0).hint_text("Write");
+                        let edit = crate::widgets::text_edit(write).desired_width(110.0).hint_text("Write");
                         crate::widgets::field(ui, edit);
                         if crate::widgets::icon_button(ui, theme, crate::icons::Icon::Trash, || "Remove".into())
                             .clicked()
