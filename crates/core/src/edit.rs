@@ -522,9 +522,13 @@ impl Project {
                     let apart = speed.timeline_span(old.source_span(apart));
                     c.start = if c.start < anchor { anchor - apart } else { anchor + apart };
                 }
-                let span = c.source_end() - c.source_in;
+                let (from, span) = (c.source_end(), c.source_end() - c.source_in);
                 c.speed = speed;
                 c.duration = speed.timeline_span(span).max(frame);
+                if c.reverse && c.source_end() > from {
+                    // One frame plays more of the file now: from the same end.
+                    c.source_in = (c.source_in + from - c.source_end()).max(Time::ZERO);
+                }
                 clamp_fades(c);
                 changed = true;
             }
@@ -1097,6 +1101,19 @@ mod tests {
         let (p, v) = project(1);
         let g = p.with_links(&[v[0]]);
         assert!(g.iter().any(|&id| p.clip(id).unwrap().1.stream == StreamRef::Audio(1)));
+    }
+
+    /// Sped up, a one-frame clip still lasts a frame and plays more of its
+    /// file: backwards, from where it did and not from past the end.
+    #[test]
+    fn one_reversed_frame_keeps_its_end_when_sped_up() {
+        let (mut p, v) = project(1);
+        p.trim(v[0], Edge::Start, secs(10.0) - p.one_frame(), false);
+        assert!(p.set_reverse(&[v[0]], true));
+        let end = p.clip(v[0]).unwrap().1.source_end();
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(2.0)));
+        let c = p.clip(v[0]).unwrap().1;
+        assert_eq!((c.duration, c.source_end()), (p.one_frame(), end));
     }
 
     #[test]

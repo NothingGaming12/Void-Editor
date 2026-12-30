@@ -96,7 +96,7 @@ fn edit(p: &mut Project, rng: &mut Rng) -> String {
     let inside = rng.time(from, to, fps);
     let delta = rng.time(0.0, 6.0, fps) - Time::from_seconds(if rng.chance(50) { 3.0 } else { 0.0 });
     let blocks: Vec<ClipId> = p.block_spans().map(|b| b.id).collect();
-    match rng.below(44) {
+    match rng.below(50) {
         0..=2 => format!("split {some:?} at {inside:?}: {:?}", p.split(&some, inside)),
         3 => format!("split all at {at:?}: {:?}", p.split_all_at(at)),
         4 => {
@@ -222,6 +222,34 @@ fn edit(p: &mut Project, rng: &mut Rng) -> String {
         42 if rng.chance(20) && p.tracks.len() > 1 => {
             let t = p.tracks[rng.below(p.tracks.len())].id;
             format!("remove track {t}: {:?}", p.remove_track(t))
+        }
+        43 => {
+            let s = p.sources[rng.below(p.sources.len())].id;
+            format!("place source {s} at {at:?}: {:?}", p.place_source_on(s, at, rng.below(3), rng.below(3)))
+        }
+        // Few enough that most sessions keep their media.
+        44 if rng.chance(12) && p.sources.len() > 3 => {
+            let s = p.sources.last().unwrap().id;
+            format!("remove source {s}: {:?}", p.remove_source(s))
+        }
+        45 => {
+            let step = Time::from_seconds(0.8);
+            let words = |i: i64| CaptionItem {
+                start: at + Time(step.0 * i),
+                duration: step,
+                text: format!("words {i}"),
+                words: vec![],
+            };
+            let items: Vec<_> = (0..4).map(words).collect();
+            format!("captions at {at:?}: {:?}", p.add_caption_set(&items, &TextStyle::default(), Transform::default()))
+        }
+        46 => {
+            let Some(set) = rng.pick(&p.caption_sets()) else { return "no captions".into() };
+            format!("remove captions {set}: {}", rng.chance(40) && p.remove_caption_set(set))
+        }
+        47 => {
+            let kind = if rng.chance(50) { TrackKind::Video } else { TrackKind::Audio };
+            format!("add track {kind:?}: {}", p.add_track(kind))
         }
         _ => {
             let fx = Vignette::default();
