@@ -214,6 +214,11 @@ fn select(app: &mut EditorApp, ctx: &egui::Context, id: String) {
     app.reload_theme(ctx);
 }
 
+/// Screenshots: make `id` the theme, as a click in Preferences does.
+pub fn choose_for_screenshot(app: &mut EditorApp, ctx: &egui::Context, id: String) {
+    select(app, ctx, id);
+}
+
 /// Open the custom theme `stem` in the theme editor. Preferences closes, so
 /// the interface being coloured is in view; it comes back afterwards.
 fn edit(app: &mut EditorApp, ctx: &egui::Context, stem: &str) {
