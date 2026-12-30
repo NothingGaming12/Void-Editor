@@ -103,14 +103,20 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     n if n > 0 => n,
                     _ => (duration.as_seconds() * frame_rate.as_f64()).round() as i64,
                 };
+                let orientation = match crate::Orientation::of_parameters(raw) {
+                    // Pictures carry it inside (EXIF): only decoding tells.
+                    o if o.is_upright() && frame_count <= 1 => picture_orientation(path),
+                    o => o,
+                };
+                let (width, height) = orientation.size(raw.width as u32, raw.height as u32);
                 let pixel_format = format::Pixel::from(unsafe {
                     std::mem::transmute::<i32, ffmpeg_next::ffi::AVPixelFormat>(raw.format)
                 });
                 streams.push(StreamInfo::Video(VideoStreamInfo {
                     index: stream.index(),
                     codec,
-                    width: raw.width as u32,
-                    height: raw.height as u32,
+                    width,
+                    height,
                     frame_rate,
                     time_base,
                     pixel_format: format!("{pixel_format:?}").to_lowercase(),
@@ -136,6 +142,15 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
         }
     }
     Ok(MediaInfo { duration, streams })
+}
+
+/// The orientation stored inside a picture; upright if it doesn't decode.
+fn picture_orientation(path: &Path) -> crate::Orientation {
+    let open = || crate::VideoDecoder::open(path, crate::HwAccel::Software);
+    match open().and_then(|mut d| Ok(d.next_frame()?.map(|_| d.shown_orientation()))) {
+        Ok(Some(o)) => o,
+        _ => crate::Orientation::default(),
+    }
 }
 
 /// A stream's start relative to the container's (`AV_TIME_BASE` units), in
