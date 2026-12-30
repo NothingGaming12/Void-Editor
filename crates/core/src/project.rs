@@ -557,6 +557,19 @@ impl Project {
         self.next_id = next;
     }
 
+    /// Every id handed out so far is below this.
+    pub fn ids_end(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Hand out only ids from `end` on: before an edit of a project that undo
+    /// brought back. Pictures, waveforms, proxies and open decoders are kept
+    /// by id, so media imported after an undo must not get the id of media
+    /// the undo removed.
+    pub fn skip_ids_below(&mut self, end: u64) {
+        self.next_id = self.next_id.max(end);
+    }
+
     pub(crate) fn peek_next_id(&self) -> u64 {
         self.next_id
     }

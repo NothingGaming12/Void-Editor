@@ -23,9 +23,17 @@ pub struct History {
     /// (audit bug 7: a gesture left open used to merge with the next one or
     /// restore a snapshot from before an undo).
     live: Option<(String, Project)>,
+    /// The end of the ids used by any state undo has left.
+    ids_end: u64,
 }
 
 impl History {
+    /// Call before an edit that may add something to `project`: undo brings
+    /// back exactly what was, but its next ids were given away since.
+    pub fn skip_used_ids(&self, project: &mut Project) {
+        project.skip_ids_below(self.ids_end);
+    }
+
     /// Record `before` as the state prior to the edit `label`. An open
     /// gesture is closed first, as its own step (it ended at `before`).
     pub fn push(&mut self, label: impl Into<String>, before: Project) {
@@ -87,6 +95,7 @@ impl History {
     pub fn undo(&mut self, current: &Project) -> Option<(String, Project)> {
         self.close_live(current);
         let (label, before) = self.undo.pop()?;
+        self.ids_end = self.ids_end.max(current.ids_end());
         self.redo.push((label.clone(), current.clone()));
         Some((label, before))
     }
@@ -185,6 +194,34 @@ mod tests {
         assert_eq!((h.steps(), h.position()), (vec!["one", "two", "three"], 2));
         h.undo(&p).unwrap();
         assert_eq!((h.steps(), h.position()), (vec!["one", "two", "three"], 1));
+    }
+
+    /// Thumbnails, waveforms, proxies and decoders are kept by source id.
+    #[test]
+    fn media_imported_after_an_undo_gets_an_id_of_its_own() {
+        let media = |name: &str| void_core::Source {
+            id: 0,
+            path: name.into(),
+            name: name.into(),
+            duration: void_core::Time::from_seconds(1.0),
+            video: None,
+            audio: vec![],
+            fingerprint: None,
+        };
+        let mut h = History::default();
+        let mut p = Project::default();
+        h.push("Import media", p.clone());
+        let first = p.add_source(media("a.mp4"));
+        let (_, mut p) = h.undo(&p).unwrap();
+        assert_eq!(p, Project::default(), "undo restores exactly");
+        h.push("Import media", p.clone());
+        h.skip_used_ids(&mut p);
+        let second = p.add_source(media("b.mp4"));
+        assert_ne!(first, second);
+        // Jumping back and forth keeps it that way.
+        let (_, mut p) = h.jump(0, &p).unwrap();
+        h.skip_used_ids(&mut p);
+        assert!(p.add_source(media("c.mp4")) > second);
     }
 
     #[test]
