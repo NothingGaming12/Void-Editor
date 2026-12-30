@@ -129,7 +129,12 @@ pub fn probe_source_noted(path: &Path) -> Result<(Source, Option<String>)> {
     // trimmed to any length.
     let mut duration = match video.as_ref().map(|v| v.kind) {
         Some(VideoKind::Still) => Time::from_seconds(DEFAULT_STILL_SECONDS),
-        _ => info.duration,
+        // A picture that starts late is the clip's start, so what the sound
+        // has before it is not part of the length.
+        _ => match info.video_streams().next().map(|v| Time::from_seconds(v.start_offset)) {
+            Some(late) if late > Time::from_seconds(0.1) && late < info.duration => info.duration - late,
+            _ => info.duration,
+        },
     };
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut note = None;

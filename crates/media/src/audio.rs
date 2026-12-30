@@ -30,6 +30,12 @@ pub struct AudioDecoder {
     /// Playback speed (source seconds per output second). Not 1: the
     /// resampler plays the source faster/slower, shifting its pitch.
     speed: Rational,
+    /// The sound starts this long after the picture (`None`: together, or before it).
+    late: Option<Time>,
+    /// Silence owed before the sound starts: samples per channel, and when they start.
+    silence: Option<(usize, Time)>,
+    /// The first sound, held back until [`Self::silence`] is handed out.
+    after_silence: Option<AudioChunk>,
 }
 
 unsafe impl Send for AudioDecoder {}
@@ -45,6 +51,30 @@ unsafe impl Send for AudioDecoder {}
 /// decoder quirk (a stream that starts late, a seek past the end): that chunk
 /// keeps its own time.
 const MAX_SEEK_GAP_SECONDS: f64 = 0.1;
+
+/// Sound and picture of one file that start further apart than this keep
+/// their distance (a cut or remuxed recording, a capture whose camera started
+/// late). Both used to be moved to the start of the clip, which put the whole
+/// file out of sync. Less is an encoder's priming or the first video frame's
+/// delay, and stays as it always was.
+const MIN_STREAM_OFFSET_SECONDS: f64 = 0.1;
+
+/// How much later than the picture the sound of `stream` starts, in seconds;
+/// 0 for a file without a picture or with an unknown start.
+fn stream_offset(input: &format::context::Input, stream: &ffmpeg_next::format::stream::Stream) -> f64 {
+    let start = |s: &ffmpeg_next::format::stream::Stream| {
+        let tb = crate::rational(s.time_base());
+        (s.start_time() != sys::AV_NOPTS_VALUE && tb.is_valid()).then(|| s.start_time() as f64 * tb.as_f64())
+    };
+    let video = input.streams().best(media::Type::Video).filter(|v| {
+        // SAFETY: a plain field of the open stream. Cover art has no time.
+        unsafe { (*v.as_ptr()).disposition & sys::AV_DISPOSITION_ATTACHED_PIC == 0 }
+    });
+    match (video.as_ref().and_then(start), start(stream)) {
+        (Some(v), Some(a)) if (a - v).abs() > MIN_STREAM_OFFSET_SECONDS => a - v,
+        _ => 0.0,
+    }
+}
 
 impl AudioDecoder {
     /// Open audio stream `stream` (or the best one if `None`), resampling to
@@ -65,6 +95,8 @@ impl AudioDecoder {
             sys::AV_NOPTS_VALUE => 0,
             t => t,
         };
+        let offset = Time::from_seconds(stream_offset(&input, &stream));
+        let start_pts = start_pts - offset.to_pts(time_base);
         let decoder = codec::context::Context::from_parameters(stream.parameters())?.decoder().audio()?;
         Ok(Self {
             input,
@@ -77,8 +109,13 @@ impl AudioDecoder {
             out_channels,
             frame: frame::Audio::empty(),
             sent_eof: false,
-            skip_until: None,
+            // Read from the start: sound from before the first picture is
+            // cut off, sound after it is preceded by silence.
+            skip_until: (offset != Time::ZERO).then_some(Time::ZERO),
             speed: Rational::new(1, 1),
+            late: (offset > Time::ZERO).then_some(offset),
+            silence: None,
+            after_silence: None,
         })
     }
 
@@ -109,8 +146,11 @@ impl AudioDecoder {
     /// Seek so the next chunk starts at `time` (sample-accurate). A first
     /// frame that starts just after `time` is preceded by silence up to it
     /// (at most 0.1 s; see `MAX_SEEK_GAP_SECONDS`).
+    ///
+    /// Where the sound starts later than the picture, silence fills the time
+    /// until then.
     pub fn seek(&mut self, time: Time) -> Result<()> {
-        let ts = time.to_pts(self.time_base) + self.start_pts;
+        let ts = self.late.map_or(time, |l| l.max(time)).to_pts(self.time_base) + self.start_pts;
         let ret = unsafe {
             sys::av_seek_frame(self.input.as_mut_ptr(), self.stream_index as i32, ts, sys::AVSEEK_FLAG_BACKWARD)
         };
@@ -122,15 +162,33 @@ impl AudioDecoder {
         self.resampler = None;
         self.sent_eof = false;
         self.skip_until = Some(time);
+        self.silence = None;
+        self.after_silence = None;
         Ok(())
     }
 
     /// Decode the next chunk. `Ok(None)` at end of stream.
     pub fn next_chunk(&mut self) -> Result<Option<AudioChunk>> {
+        if let Some((left, at)) = self.silence.take() {
+            // A second at a time: the sound can start hours into a file.
+            let n = left.min(self.out_rate.max(1) as usize);
+            if left > n {
+                let step = Time::from_seconds(n as f64 / self.out_rate as f64 * self.speed.as_f64());
+                self.silence = Some((left - n, at + step));
+            }
+            return Ok(Some(AudioChunk { time: at, samples: vec![0.0; n * self.out_channels as usize] }));
+        }
+        if let Some(chunk) = self.after_silence.take() {
+            return Ok(Some(chunk));
+        }
         loop {
             match self.decoder.receive_frame(&mut self.frame) {
                 Ok(()) => {
                     if let Some(chunk) = self.convert()? {
+                        if self.silence.is_some() {
+                            self.after_silence = Some(chunk);
+                            return self.next_chunk();
+                        }
                         return Ok(Some(chunk));
                     }
                     continue;
@@ -214,6 +272,8 @@ impl AudioDecoder {
                 if gap <= (MAX_SEEK_GAP_SECONDS * self.out_rate as f64) as usize {
                     samples.splice(0..0, std::iter::repeat_n(0.0, gap * ch));
                     time = target;
+                } else if self.late.is_some_and(|l| target < l) {
+                    self.silence = Some((gap, target));
                 }
             }
             self.skip_until = None;
