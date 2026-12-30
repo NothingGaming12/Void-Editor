@@ -40,6 +40,13 @@ impl Grid {
         self.line(v) as f32 * self.cell
     }
 
+    /// The square of cells of a dot: its left, top and size.
+    pub fn round(&self, center: Pos2, radius: f32) -> (i32, i32, i32) {
+        let d = ((radius / self.cell * 2.0).round() as i32).max(1);
+        let half = d as f32 * self.cell / 2.0;
+        (self.line(center.x - half), self.line(center.y - half), d)
+    }
+
     /// The cells between the nearest grid lines: touching rectangles still touch. At least one cell.
     pub fn edges(&self, r: Rect) -> Cells {
         let axis = |lo: f32, hi: f32| {
@@ -189,12 +196,11 @@ impl Sheet {
 
     /// A round dot of the cells within `radius` points of `center`.
     pub fn disc(&mut self, center: Pos2, radius: f32, c: Color32) {
-        let r = radius / self.grid.cell;
-        let d = ((r * 2.0).round() as i32).max(1);
-        let (x0, y0) = (
-            self.grid.line(center.x - d as f32 * self.grid.cell / 2.0),
-            self.grid.line(center.y - d as f32 * self.grid.cell / 2.0),
-        );
+        self.disc_in(self.grid.round(center, radius), c);
+    }
+
+    /// The dot that fills the square of cells at `x0`, `y0`, `d` wide.
+    pub fn disc_in(&mut self, (x0, y0, d): (i32, i32, i32), c: Color32) {
         for y in 0..d {
             let dy = y as f32 + 0.5 - d as f32 / 2.0;
             let half = ((d * d) as f32 / 4.0 + 0.3 - dy * dy).max(0.0).sqrt();

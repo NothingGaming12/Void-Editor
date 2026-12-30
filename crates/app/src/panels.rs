@@ -93,7 +93,14 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
         ui.multiply_opacity(fade);
     }
     if app.panels.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
-        crate::sounds_ui::show(app, ui);
+        // A panel too low for the controls and a few rows scrolls as a whole;
+        // it would grow over the tool bar otherwise.
+        const ROOM: f32 = 220.0;
+        if ui.available_height() < ROOM {
+            egui::ScrollArea::vertical().id_salt("sounds-tab").show(ui, |ui| crate::sounds_ui::show(app, ui));
+        } else {
+            crate::sounds_ui::show(app, ui);
+        }
         return;
     }
     if app.project.sources.is_empty() {
@@ -114,6 +121,8 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         // Imported media fades in; a removed item's gap closes smoothly.
         let list = egui::Id::unique("media-list");
+        // The highlight of the first row stands out over the row by this much.
+        ui.add_space(crate::style::S2);
         let continuing = crate::design::motion::list_begin(ui.ctx(), list);
         let origin = ui.cursor().top();
         for s in &app.project.sources {
@@ -124,6 +133,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                     let trash_w = 22.0;
                     let resp = ui
                         .dnd_drag_source(id, s.id, |ui| {
+                            let ghost = crate::widgets::DragGhost::begin(ui, id);
                             ui.set_width(ui.available_width() - trash_w - ui.spacing().item_spacing.x);
                             ui.horizontal(|ui| {
                                 media_thumb(ui, &app.theme, &app.jobs, s);
@@ -156,6 +166,7 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
                                     }
                                 });
                             });
+                            ghost.end(ui);
                         })
                         .response;
                     // The remove button shows while the row is hovered or selected (it is

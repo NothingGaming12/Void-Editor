@@ -750,6 +750,24 @@ impl Dialog {
     }
 }
 
+/// What is dragged out of a list (`Ui::dnd_drag_source`) on a sheet of its
+/// own, so that it reads over whatever it is dragged across: `begin` before
+/// the contents, `end` after them. Paints nothing while the item is at rest.
+pub struct DragGhost(Option<egui::layers::ShapeIdx>);
+
+impl DragGhost {
+    pub fn begin(ui: &Ui, id: egui::Id) -> Self {
+        Self(ui.ctx().is_being_dragged(id).then(|| ui.painter().add(egui::Shape::Noop)))
+    }
+
+    pub fn end(self, ui: &Ui) {
+        let Some(at) = self.0 else { return };
+        let f = egui::Frame::popup(ui.style());
+        let rect = ui.min_rect().expand2(Vec2::new(style::S8, style::S6));
+        ui.painter().set(at, egui::epaint::RectShape::new(rect, f.corner_radius, f.fill, f.stroke, StrokeKind::Inside));
+    }
+}
+
 /// The contents of a dialog, at most `room` tall: what fits is laid out as it
 /// is, what does not (a small window, a large interface scale) scrolls.
 pub fn fitted<R>(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui) -> R) -> R {

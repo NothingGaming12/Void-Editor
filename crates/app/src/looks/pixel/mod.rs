@@ -120,6 +120,8 @@ struct Pass {
     /// The last two controls painted, newest first (a chosen segment and the
     /// row it is in): as laid out, as drawn, and whether it is down.
     last: Cell<[Option<(Rect, Cells, bool)>; 2]>,
+    /// The last radio button painted: its middle and its square of cells (its dot comes next).
+    radio: Cell<Option<(Pos2, (i32, i32, i32))>>,
     /// Lines of text on controls: the middle as laid out and what moved it (y).
     held: RefCell<Vec<(f32, f32)>>,
     /// Lines of text on nothing: the shape, the middle as laid out, what moved it.
@@ -136,6 +138,7 @@ impl Pass {
             keep,
             icons: icons::texture_id(ctx),
             last: Cell::new([None; 2]),
+            radio: Cell::new(None),
             held: RefCell::default(),
             free: RefCell::default(),
         }
@@ -228,9 +231,16 @@ impl Pass {
                 let mut s = Sheet::new(g, 1.0);
                 if c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 && c.radius >= 5.0 {
                     // A radio button (sliders have square handles): a stepped disc.
-                    s.disc(c.center, c.radius, k.outline);
-                    s.disc(c.center, c.radius - g.cell, k.well_edge);
-                    s.disc(c.center, c.radius - 2.0 * g.cell, k.well);
+                    let (x, y, d) = g.round(c.center, c.radius);
+                    s.disc_in((x, y, d), k.outline);
+                    s.disc_in((x + 1, y + 1, d - 2), k.box_edge());
+                    s.disc_in((x + 2, y + 2, d - 4), k.well);
+                    self.radio.set(Some((c.center, (x, y, d))));
+                } else if let Some((_, (x, y, d))) = self.radio.get().filter(|r| r.0 == c.center && c.radius < 5.0) {
+                    // Its dot, in the very middle: as odd or as even as the button.
+                    let dot = g.round(c.center, c.radius).2.max(2);
+                    let dot = dot + (d - dot).rem_euclid(2);
+                    s.disc_in((x + (d - dot) / 2, y + (d - dot) / 2, dot), self.plain(c.fill));
                 } else {
                     if c.stroke.width > 0.0 && c.stroke.color.a() > 0 {
                         s.disc(c.center, c.radius, c.stroke.color);

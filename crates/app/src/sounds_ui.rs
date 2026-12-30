@@ -233,6 +233,12 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
         }
         return;
     }
+    if place == Place::Mine && !app.panels.sounds.done && app.panels.sounds.entries.is_empty() {
+        // About to be read (a few files): controls that vanish a frame later
+        // would flash, and push the panel wider for good.
+        ui.ctx().request_repaint();
+        return;
+    }
     // Folder line.
     let shown = app.panels.sounds.library.as_ref().map(|l| l.folder().to_path_buf()).unwrap_or_default();
     match place {
@@ -275,6 +281,9 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     });
     ui.horizontal(|ui| {
         crate::widgets::hint(ui, &theme, "Preview volume");
+        // As long as the panel is wide, never wider.
+        let gaps = 3.0 * ui.spacing().item_spacing.x;
+        ui.spacing_mut().slider_width = (ui.available_width() - 80.0 - gaps).clamp(16.0, 100.0);
         let v = crate::widgets::slider(ui, &r, &mut app.settings.sound_preview_volume, 0..=100, " %", false);
         if v.drag_stopped() || (v.changed() && !v.dragged()) {
             app.settings.save();
@@ -314,7 +323,10 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     let mut click: Option<PathBuf> = None;
     let mut add: Option<PathBuf> = None;
     let mut remove: Option<PathBuf> = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_H, list.len(), |ui, range| {
+    // (The tab itself scrolls in a panel too low for its controls.)
+    let list_h = if ui.available_height().is_finite() { ui.available_height() } else { 5.0 * ROW_H };
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h);
+    area.show_rows(ui, ROW_H, list.len(), |ui, range| {
         for row in &list[range] {
             match row {
                 Row::Header(folder) => {
@@ -354,6 +366,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                         ui.set_height(ROW_H);
                         let drag = ui
                             .dnd_drag_source(id, SoundDrag(e.path.clone()), |ui| {
+                                let ghost = crate::widgets::DragGhost::begin(ui, id);
                                 ui.set_width(ui.available_width() - slot_w - ui.spacing().item_spacing.x);
                                 ui.horizontal(|ui| {
                                     wave(ui, &theme, &e.wave, playing);
@@ -368,6 +381,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                                         );
                                     });
                                 });
+                                ghost.end(ui);
                             })
                             .response;
                         if show_add {
