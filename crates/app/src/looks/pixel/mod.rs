@@ -121,7 +121,7 @@ struct Pass {
     /// row it is in): as laid out, as drawn, and whether it is down.
     last: Cell<[Option<(Rect, Cells, bool)>; 2]>,
     /// The last radio button painted: its middle and its square of cells (its dot comes next).
-    radio: Cell<Option<(Pos2, (i32, i32, i32))>>,
+    radio: Cell<Option<(Pos2, Dot)>>,
     /// Lines of text on controls: the middle as laid out and what moved it (y).
     held: RefCell<Vec<(f32, f32)>>,
     /// Lines of text on nothing: the shape, the middle as laid out, what moved it.
@@ -555,6 +555,9 @@ fn solid(c: &egui::epaint::ColorMode) -> Color32 {
         egui::epaint::ColorMode::UV(_) => skin().outline,
     }
 }
+
+/// The square of cells a dot fills: left, top and size.
+type Dot = (i32, i32, i32);
 
 /// The outline of an unfilled circle.
 fn ring(s: &mut Sheet, c: &egui::epaint::CircleShape) {
