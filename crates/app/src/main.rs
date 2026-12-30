@@ -188,6 +188,11 @@ fn main() -> Result<()> {
         }
     }
 
+    // The installer is replacing this program's files: say so and end.
+    if bench.is_none() && screenshot.is_none() && icon_sheet.is_none() {
+        update::restart::stop_while_updating();
+    }
+
     if let Some(out) = icon_sheet {
         // Every icon at every UI size, enlarged, for judging crispness (no window).
         let settings = settings::Settings::load();
@@ -244,6 +249,9 @@ fn main() -> Result<()> {
                 }
                 if updated.message.is_some() {
                     app.status = updated.message;
+                }
+                if let Some(failed) = updated.failed {
+                    update_ui::show_failure(&mut app, failed);
                 }
                 if let Some(tag) = updated.skip {
                     app.settings.update_skipped = tag;

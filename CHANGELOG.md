@@ -2,6 +2,22 @@
 
 Notable changes to Void Editor.
 
+## 1.2.2 (2026-12-28)
+
+A fix for updating on Windows. Nothing else in the editor has changed, and your projects work as before.
+
+**If Void Editor reports a missing DLL or won't start after an update:** close it, download the `setup.exe` from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) and run it once by hand. Your projects and settings are kept. Everyone else on 1.2.0 or 1.2.1 can use **Update now**.
+
+- **Updating on Windows no longer breaks if you open the editor again while it updates.** That used to stop the update, leave files missing and offer the same update again. Now a small window shows that the update is running, and opening the editor meanwhile does no harm.
+- **A failed update puts your version back and tells you why**, with a link to download the new version by hand.
+- **Linux AppImage:** opening a new version several times in its first seconds no longer brings the old one back.
+
+## 1.2.1 (2026-12-24)
+
+A small fix for choppy playback of some OBS recordings. Nothing else has changed, and your projects work as before.
+
+- **Smooth playback of OBS recordings.** Some 120 fps MP4 recordings, usually from OBS, dropped most of their frames in a 60 fps project, and the F3 overlay often said "software decode" on a PC whose graphics card decodes them easily. The editor misread these files and went back to an earlier point in the video for every picture. They now play smoothly on the graphics card, and export faster. You don't have to record, import or change anything again.
+
 ## 1.2.0 (2026-12-23)
 
 One-click updates, version history, project templates, music ducking, your own sound effects and custom words for captions.
