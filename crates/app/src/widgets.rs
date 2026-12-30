@@ -1182,7 +1182,11 @@ fn paint_switch(ui: &Ui, resp: &Response, left_center: egui::Pos2, on: bool) {
     let w = &v.widgets;
     let fill = w.inactive.bg_fill.lerp_to_gamma(w.active.bg_fill, (0.5 * lit + 0.5 * hover).min(1.0));
     let fill = if ui.is_enabled() { fill } else { fill.gamma_multiply(0.5) };
-    p.circle(egui::pos2(x, track.center().y), r, fill, Stroke::new(1.0, w.inactive.bg_stroke.color));
+    // An edge around the track, or an off switch is a dark spot on dark glass.
+    let edge = v.weak_text_color().gamma_multiply(0.7 * (1.0 - lit));
+    p.rect_stroke(track, style::RADIUS, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    // Outlined in the text's colour, as a slider's knob: a faint outline is a radio button's.
+    p.circle(egui::pos2(x, track.center().y), r, fill, Stroke::new(1.0, v.text_color()));
 }
 
 /// Height of [`window_title`] (title text, padding, rule), for windows with a fixed size.

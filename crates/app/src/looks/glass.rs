@@ -434,7 +434,11 @@ impl Pass<'_> {
             // A radio button (a knob's outline is the text colour): a round well.
             Shape::Circle(c) if super::material::is_radio(c) => {
                 let g = Glass { radius: c.radius, power: 2.0, rim: 0.6, ..well(0.42) };
-                *shape = self.glass(g, Rect::from_center_size(c.center, Vec2::splat(2.0 * c.radius)));
+                let round = self.glass(g, Rect::from_center_size(c.center, Vec2::splat(2.0 * c.radius)));
+                // The glass's own edge is too faint to find on a dark panel.
+                let faded = (c.stroke.color.a() as f32 / palette::EDGE as f32).min(1.0);
+                let edge = egui::Stroke::new(1.0, palette::WELL_EDGE.gamma_multiply(faded));
+                *shape = Shape::Vec(vec![round, Shape::circle_stroke(c.center, c.radius - 0.5, edge)]);
             }
             Shape::Circle(c) if c.radius >= 5.0 && c.fill.a() > 0 && c.fill.a() < 255 && c.stroke.width > 0.0 => {
                 // A slider's knob: a clear bead.

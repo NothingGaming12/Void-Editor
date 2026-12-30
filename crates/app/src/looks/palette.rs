@@ -22,6 +22,11 @@ pub const REST: u8 = 38;
 pub const HOVER: u8 = 72;
 pub const PRESSED: u8 = 104;
 
+/// Alpha of the faint edge of a control at rest.
+pub(super) const EDGE: u8 = 26;
+/// The edge of a well that is a control by itself (a radio button): 3:1 on dark glass.
+pub(super) const WELL_EDGE: Color32 = light(120);
+
 /// Fill of the floating panels, menus and windows: `glass` turns shapes with
 /// it into glass, so it is seen only if that ever fails.
 pub const PANEL: Color32 = rgb(0x171d2b);
@@ -54,7 +59,7 @@ pub fn liquid_glass() -> Theme {
     r.widget_hover = light(HOVER);
     r.widget_active = light(PRESSED);
     r.border = light(52);
-    r.border_subtle = light(26);
+    r.border_subtle = light(EDGE);
     r.clip_border = light(40);
     r.clip_hover = light(120);
     r.gridline = light(20);
