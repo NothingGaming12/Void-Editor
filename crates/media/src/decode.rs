@@ -653,22 +653,12 @@ impl VideoDecoder {
     /// from the GPU and converting unusual pixel formats (e.g. 10-bit) if needed.
     /// Turned upright if the file asks for it.
     pub fn take_frame(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
-        let frame = self.take_recorded(decoded)?;
-        Ok(self.shown_orientation().apply(frame))
-    }
-
-    /// The stream's orientation, or the picture's own (a JPEG's EXIF tag).
-    pub(crate) fn shown_orientation(&self) -> Orientation {
-        if self.orientation.is_upright() { Orientation::of_frame(&self.frame) } else { self.orientation }
-    }
-
-    /// [`Self::take_frame`], the way the picture was recorded.
-    fn take_recorded(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
         let time = decoded.time;
         let stream_tags = self.stream_color;
         self.download()?;
+        let turn = self.shown_orientation();
         let f = if is_hw_format(self.frame.format()) { &self.sw_frame } else { &self.frame };
-        if let Some(vf) = VideoFrame::from_ffmpeg(f, time, stream_tags) {
+        if let Some(vf) = VideoFrame::from_ffmpeg(f, time, stream_tags, turn) {
             return Ok(vf);
         }
         // D3D11VA's 10-bit frames: unpacked exactly to the planar layout the
@@ -704,12 +694,41 @@ impl VideoDecoder {
         scaler.run(src, &mut out)?;
         out.set_color_space(src.color_space());
         out.set_color_range(src.color_range());
-        VideoFrame::from_ffmpeg(&out, time, stream_tags).context("pixel format conversion failed")
+        VideoFrame::from_ffmpeg(&out, time, stream_tags, turn).context("pixel format conversion failed")
+    }
+
+    /// The stream's orientation, or the picture's own (a JPEG's EXIF tag).
+    pub(crate) fn shown_orientation(&self) -> Orientation {
+        if self.orientation.is_upright() { Orientation::of_frame(&self.frame) } else { self.orientation }
     }
 
     /// The most recently decoded frame (may be a GPU surface, see [`DecodedFrame::is_hw`]).
     pub fn frame(&self) -> &frame::Video {
         &self.frame
+    }
+
+    /// Clear `sw_frame` for the next download. A turned video keeps its memory:
+    /// mapping 12 MB anew for every 4K picture takes time that turning needs.
+    /// (Upright video has that time, and stays as it was tuned.)
+    fn ready_download(&mut self) {
+        // SAFETY: both frames are ours; a kept buffer is written only if nothing else refers to it.
+        unsafe {
+            let (to, from) = (self.sw_frame.as_mut_ptr(), self.frame.as_ptr());
+            let ctx = (*from).hw_frames_ctx;
+            let format =
+                if ctx.is_null() { None } else { Some((*(*ctx).data.cast::<sys::AVHWFramesContext>()).sw_format) };
+            let fits = !self.orientation.is_upright()
+                && !(*to).buf[0].is_null()
+                && ((*to).width, (*to).height) == ((*from).width, (*from).height)
+                && format.is_some_and(|f| (*to).format == f as i32)
+                && sys::av_frame_is_writable(to) > 0;
+            if fits {
+                // Properties are copied after the download; side data would pile up.
+                sys::av_frame_side_data_free(&mut (*to).side_data, &mut (*to).nb_side_data);
+            } else {
+                sys::av_frame_unref(to);
+            }
+        }
     }
 
     /// Copy the most recent frame to system memory (NV12 for 8-bit VAAPI and
@@ -721,7 +740,7 @@ impl VideoDecoder {
             return Ok(&self.frame);
         }
         unsafe {
-            sys::av_frame_unref(self.sw_frame.as_mut_ptr());
+            self.ready_download();
             let ret = sys::av_hwframe_transfer_data(self.sw_frame.as_mut_ptr(), self.frame.as_ptr(), 0);
             if ret < 0 {
                 let err = anyhow::anyhow!("GPU frame download failed: {}", ffmpeg_next::Error::from(ret));

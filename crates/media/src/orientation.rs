@@ -8,11 +8,9 @@
 //! leaves [`crate::VideoDecoder`] is upright, and [`crate::probe`] reports
 //! the upright size.
 
-use crate::frame::VideoFrame;
 use ffmpeg_sys_next as sys;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use void_core::PixelLayout;
 
 /// Quarter turns and mirrorings, as `ffmpeg` applies them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -84,29 +82,6 @@ impl Orientation {
         Self::from_matrix(&unsafe { data.cast::<[i32; 9]>().read_unaligned() })
     }
 
-    /// `f` the way it is shown.
-    pub(crate) fn apply(self, mut f: VideoFrame) -> VideoFrame {
-        if self.is_upright() {
-            return f;
-        }
-        let (w, h) = (f.width as usize, f.height as usize);
-        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let planes: &[(usize, usize, usize)] = match f.layout {
-            PixelLayout::Nv12 => &[(w, h, 1), (cw, ch, 2)],
-            PixelLayout::Yuv420p => &[(w, h, 1), (cw, ch, 1), (cw, ch, 1)],
-            PixelLayout::Rgba => &[(w, h, 4)],
-        };
-        for ((data, stride), &(w, h, size)) in f.planes.iter_mut().zip(planes) {
-            (*data, *stride) = match size {
-                1 => self.turn::<1>(data, *stride, w, h),
-                2 => self.turn::<2>(data, *stride, w, h),
-                _ => self.turn::<4>(data, *stride, w, h),
-            };
-        }
-        (f.width, f.height) = self.size(f.width, f.height);
-        f
-    }
-
     /// An RGBA picture the way it is shown: `(data, stride)`.
     pub(crate) fn turned_rgba(self, rgba: &[u8], stride: usize, w: u32, h: u32) -> (std::borrow::Cow<'_, [u8]>, usize) {
         if self.is_upright() {
@@ -117,28 +92,163 @@ impl Orientation {
     }
 
     /// One plane of `w`×`h` pixels of `N` bytes, turned: `(data, stride)`.
-    fn turn<const N: usize>(self, src: &[u8], stride: usize, w: usize, h: usize) -> (Vec<u8>, usize) {
-        /// Pixels are copied in squares of this size, which stay in the cache.
-        const BLOCK: usize = 32;
+    ///
+    /// A 4K60 video leaves 17 ms for a picture, most of it for decoding, so
+    /// the plane is turned in bands on a few threads, in squares of [`TILE`]
+    /// pixels that go through the processor's vector registers.
+    pub(crate) fn turn<const N: usize>(self, src: &[u8], stride: usize, w: usize, h: usize) -> (Vec<u8>, usize) {
+        /// Bytes that are worth a thread of their own.
+        const SHARE: usize = 1 << 20;
         let (ow, oh) = if self.swap { (h, w) } else { (w, h) };
         let out_stride = ow * N;
-        let mut out = vec![0u8; out_stride * oh];
-        for y0 in (0..oh).step_by(BLOCK) {
-            for x0 in (0..ow).step_by(BLOCK) {
-                for y in y0..(y0 + BLOCK).min(oh) {
-                    let row = &mut out[y * out_stride..][..out_stride];
-                    let v = if self.flip_y { oh - 1 - y } else { y };
-                    for x in x0..(x0 + BLOCK).min(ow) {
-                        let u = if self.flip_x { ow - 1 - x } else { x };
-                        let (p, q) = if self.swap { (v, u) } else { (u, v) };
-                        let at = q * stride + p * N;
-                        row[x * N..][..N].copy_from_slice(&src[at..at + N]);
+        let (mut out, new) = crate::frame::pooled(out_stride * oh);
+        if out.is_empty() {
+            return (out, out_stride);
+        }
+        assert!(stride >= w * N && src.len() >= stride * (h - 1) + w * N, "a plane smaller than its picture");
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = (out.len() / SHARE).clamp(1, (cores / 2).clamp(1, 6));
+        let rows = oh.div_ceil(threads).next_multiple_of(TILE);
+        let plane = Plane::<N> { src, stride, w, h, turn: self };
+        let fill = move |i: usize, band: &mut [u8]| {
+            if new {
+                // The system hands out new memory page by page at the first
+                // write, which takes several times longer in the turn's order.
+                band.fill(0);
+            }
+            plane.band(i * rows, band);
+        };
+        let mut bands = out.chunks_mut(rows * out_stride).enumerate();
+        let first = bands.next();
+        std::thread::scope(|scope| {
+            for (i, band) in bands {
+                scope.spawn(move || fill(i, band));
+            }
+            if let Some((_, band)) = first {
+                fill(0, band);
+            }
+        });
+        (out, out_stride)
+    }
+}
+
+/// Pixels along the side of the squares a quarter turn is done in.
+const TILE: usize = 16;
+
+/// A plane being turned: `w`×`h` pixels of `N` bytes, as recorded.
+#[derive(Clone, Copy)]
+struct Plane<'a, const N: usize> {
+    src: &'a [u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    turn: Orientation,
+}
+
+impl<const N: usize> Plane<'_, N> {
+    /// Fill `out`, the rows from `y0` on of the turned plane.
+    fn band(self, y0: usize, out: &mut [u8]) {
+        let Orientation { swap, flip_x, flip_y } = self.turn;
+        let (ow, oh) = if swap { (self.h, self.w) } else { (self.w, self.h) };
+        let row_len = ow * N;
+        let rows = out.len() / row_len;
+        if !swap {
+            for (i, row) in out.chunks_exact_mut(row_len).enumerate() {
+                let y = y0 + i;
+                let from = &self.src[(if flip_y { oh - 1 - y } else { y }) * self.stride..][..row_len];
+                if flip_x {
+                    for (to, from) in row.chunks_exact_mut(N).zip(from.chunks_exact(N).rev()) {
+                        to.copy_from_slice(from);
+                    }
+                } else {
+                    row.copy_from_slice(from);
+                }
+            }
+            return;
+        }
+        // Output (x, y) is recorded pixel (p, q): p from y, q from x.
+        let p_of = |y: usize| if flip_y { oh - 1 - y } else { y };
+        let q_of = |x: usize| if flip_x { ow - 1 - x } else { x };
+        for top in (0..rows).step_by(TILE) {
+            for left in (0..ow).step_by(TILE) {
+                if top + TILE <= rows && left + TILE <= ow {
+                    // The square's recorded pixels: columns `p..p + TILE` of the rows `q_of(..)`.
+                    let p = p_of(y0 + top).min(p_of(y0 + top + TILE - 1));
+                    let from: [&[u8]; TILE] =
+                        std::array::from_fn(|i| &self.src[q_of(left + i) * self.stride + p * N..][..TILE * N]);
+                    // Its column `p + j` becomes a row, the last one first if flipped.
+                    let row_of = |j: usize| (top + if flip_y { TILE - 1 - j } else { j }) * row_len + left * N;
+                    if transpose::<N>(&from, out, row_of) {
+                        continue;
+                    }
+                }
+                for y in top..(top + TILE).min(rows) {
+                    let p = p_of(y0 + y);
+                    for x in left..(left + TILE).min(ow) {
+                        let at = q_of(x) * self.stride + p * N;
+                        out[y * row_len + x * N..][..N].copy_from_slice(&self.src[at..at + N]);
                     }
                 }
             }
         }
-        (out, out_stride)
     }
+}
+
+/// Swap rows and columns of a square: pixel `j` of row `i` of `from` goes to
+/// pixel `i` of the row of `out` that starts at `row_of(j)`. False (nothing
+/// done) where there is no vector code for it.
+#[cfg(target_arch = "x86_64")]
+fn transpose<const N: usize>(from: &[&[u8]; TILE], out: &mut [u8], row_of: impl Fn(usize) -> usize) -> bool {
+    use std::arch::x86_64::*;
+    let load = |s: &[u8]| {
+        let s: &[u8; 16] = s[..16].try_into().unwrap();
+        // SAFETY: 16 readable bytes, any alignment; SSE2 is part of x86-64.
+        unsafe { _mm_loadu_si128(s.as_ptr().cast()) }
+    };
+    let mut store = |at: usize, v: __m128i| {
+        let d: &mut [u8; 16] = (&mut out[at..at + 16]).try_into().unwrap();
+        // SAFETY: 16 writable bytes, any alignment.
+        unsafe { _mm_storeu_si128(d.as_mut_ptr().cast(), v) }
+    };
+    match N {
+        1 => {
+            // Interleaving row i with row i + 8, four times over, is a transpose.
+            let mut r: [__m128i; 16] = std::array::from_fn(|i| load(from[i]));
+            for _ in 0..4 {
+                // SAFETY: SSE2 is part of x86-64.
+                r = std::array::from_fn(|i| unsafe {
+                    let (a, b) = (r[i / 2], r[i / 2 + 8]);
+                    if i % 2 == 0 { _mm_unpacklo_epi8(a, b) } else { _mm_unpackhi_epi8(a, b) }
+                });
+            }
+            for (j, v) in r.into_iter().enumerate() {
+                store(row_of(j), v);
+            }
+        }
+        2 => {
+            // Four squares of eight pixels, each the same way in three steps.
+            for (rows, cols) in [(0, 0), (0, 8), (8, 0), (8, 8)] {
+                let mut r: [__m128i; 8] = std::array::from_fn(|i| load(&from[rows + i][cols * 2..]));
+                for _ in 0..3 {
+                    // SAFETY: SSE2 is part of x86-64.
+                    r = std::array::from_fn(|i| unsafe {
+                        let (a, b) = (r[i / 2], r[i / 2 + 4]);
+                        if i % 2 == 0 { _mm_unpacklo_epi16(a, b) } else { _mm_unpackhi_epi16(a, b) }
+                    });
+                }
+                for (j, v) in r.into_iter().enumerate() {
+                    store(row_of(cols + j) + rows * 2, v);
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn transpose<const N: usize>(_: &[&[u8]; TILE], _: &mut [u8], _: impl Fn(usize) -> usize) -> bool {
+    false
 }
 
 /// The orientation the video of the file at `path` asks for; upright when it
@@ -191,5 +301,60 @@ mod tests {
         // An angle in between, and a matrix of zeros, leave the picture alone.
         assert_eq!(shown([46341, 46341, -46341, 46341]), (3, "abcdef".into()));
         assert_eq!(shown([0, 0, 0, 0]), (3, "abcdef".into()));
+    }
+
+    /// Every size, in every orientation, against the plain definition.
+    #[test]
+    fn large_and_odd_planes_turn_pixel_by_pixel() {
+        fn check<const N: usize>(w: usize, h: usize) {
+            let stride = w * N + 7;
+            let src: Vec<u8> =
+                (0..stride * h).map(|i| (i as u32).wrapping_mul(2_654_435_761).to_le_bytes()[3]).collect();
+            for bits in 0..8 {
+                let o = Orientation { swap: bits & 1 != 0, flip_x: bits & 2 != 0, flip_y: bits & 4 != 0 };
+                let (out, out_stride) = o.turn::<N>(&src, stride, w, h);
+                let (ow, oh) = if o.swap { (h, w) } else { (w, h) };
+                assert_eq!((out_stride, out.len()), (ow * N, ow * N * oh));
+                for y in 0..oh {
+                    for x in 0..ow {
+                        let (u, v) = (if o.flip_x { ow - 1 - x } else { x }, if o.flip_y { oh - 1 - y } else { y });
+                        let (p, q) = if o.swap { (v, u) } else { (u, v) };
+                        let (to, from) = (y * out_stride + x * N, q * stride + p * N);
+                        assert!(out[to..to + N] == src[from..from + N], "{w}x{h}x{N} {o:?} at {x},{y}");
+                    }
+                }
+            }
+        }
+        for (w, h) in [(1, 1), (16, 16), (17, 31), (15, 40), (64, 48), (333, 130)] {
+            check::<1>(w, h);
+            check::<2>(w, h);
+            check::<4>(w, h);
+        }
+        // Large enough for several threads.
+        check::<1>(2100, 1701);
+        check::<2>(1050, 1301);
+    }
+
+    /// `cargo test --release -p void-media turn_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn turn_speed_of_a_4k_picture() {
+        let (luma, chroma) = (vec![90u8; 3840 * 2160], vec![90u8; 3840 * 1080]);
+        let o = Orientation { swap: true, flip_x: true, flip_y: false };
+        for (kept, name) in [(true, "recycled"), (false, "new")] {
+            let mut ms: Vec<f64> = (0..60)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    let planes = [o.turn::<1>(&luma, 3840, 3840, 2160), o.turn::<2>(&chroma, 3840, 1920, 1080)];
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if kept {
+                        crate::frame::recycle(planes.into_iter().map(|(p, _)| p));
+                    }
+                    ms
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!("4K NV12, a quarter turn into {name} memory: median {:.2} ms, slowest {:.2} ms", ms[30], ms[59]);
+        }
     }
 }

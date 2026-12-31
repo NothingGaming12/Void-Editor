@@ -340,7 +340,7 @@ fn undo_and_redo_of_linked_clips_that_differ_in_length() {
                 let ids = e.ids();
                 match op {
                     // (Inside only one of them when they differ there.)
-                    0 => e.edit("Split", |p| !p.split(&ids, secs(22.25)).is_empty()),
+                    0 => e.edit("Split", |p| !p.split(&ids, secs(22.3)).is_empty()),
                     1 => e.edit("Reverse", |p| p.set_reverse(&[picture], true)),
                     _ => e.edit("Speed", |p| p.set_speed(&[picture], void_core::Speed::from_f64(2.0))),
                 }
