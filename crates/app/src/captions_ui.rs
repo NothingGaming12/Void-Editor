@@ -491,17 +491,20 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 }
             });
         }
-        egui::CollapsingHeader::new(RichText::new("Models").color(r.text_hint))
-            .default_open(false)
-            .icon(crate::widgets::collapsing_icon)
-            .show(ui, |ui| {
+        let models = egui::Id::unique("captions-models-open");
+        let mut models_open = ui.data(|d| d.get_temp(models)).unwrap_or(false);
+        if crate::widgets::disclosure(ui, &theme, "Models", "", &mut models_open).changed() {
+            ui.data_mut(|d| d.insert_temp(models, models_open));
+        }
+        if models_open {
+            ui.indent(models, |ui| {
                 for m in Model::ALL {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} ({})", m.label(), m.size_label()));
                         ui.label(RichText::new(m.note()).color(r.text_hint));
                         if d.is_installed(m) {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Delete").on_hover_text("Remove the file from disk").clicked() {
+                                if crate::widgets::small_button(ui, "Delete").on_hover_text("Remove the file from disk").clicked() {
                                     remove_model = Some(m);
                                 }
                             });
@@ -510,6 +513,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 }
                 ui.label(RichText::new(format!("Folder: {}", model::models_dir().display())).color(r.text_hint));
             });
+        }
 
         ui.add_space(6.0);
         ui.label(RichText::new("Style").color(r.text_hint));
@@ -553,7 +557,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 ui.label(
                     RichText::new(format!("This project has {sets} generated caption set(s).")).color(r.text_hint),
                 );
-                remove_all = ui.small_button("Remove them all").clicked();
+                remove_all = crate::widgets::small_button(ui, "Remove them all").clicked();
             });
         }
         crate::widgets::dialog_footer(ui, &theme, |ui| {

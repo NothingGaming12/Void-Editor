@@ -98,3 +98,18 @@ No keyframes and no new kind of time mapping: a ramp is **generated as consecuti
 - **Microsecond rounding:** the container stores its duration in whole microseconds, so 301 frames at 30 fps read 10.033333 s, a hair under frame 301's end, and `floor` dropped the last whole frame from the render without an error. `aligned` now allows 1 µs (`DURATION_ROUNDING`).
 - **No `REVERSE_VERSION` bump:** a range past the video's end never produced a render before (the count check failed and the partial was deleted), and every render that passed the check holds the same frames now. Render names (`lo`, `hi`) are unchanged.
 - **Tests:** engine `tests/reverse.rs` `audio_past_the_last_frame_holds_it_in_the_render` (odd frame counts at 120, 60, 30, 24 fps, two pieces at 120; fails on `main` with "301 frames, expected 302"), `reverse::tests::pieces_past_the_videos_end_hold_its_last_frame`, `a_held_piece_pads_after_reversing`, `a_duration_rounded_down_to_the_microsecond_keeps_the_last_frame`. On the copy of the reported file: 3009 frames, the first two identical (frame 3007 held), the source untouched.
+
+## Reverse and split of linked clips that differ in length (batch-1.3)
+The owner's decision: the edit applies to both, they stay linked and in sync, and their offset is kept.
+
+- **Reverse** (`Project::set_reverse`, `turn_round`) mirrors a group in time about its picture: a clip from `a` to `b` goes to `around - b .. around - a`, with `around` the picture's start + end. Whatever two clips played at one moment they still play at one moment, at any speed and with any slip between them, and the offset changes sides (a sound that led by 1 s now trails by 1 s). Keeping the sound on the *same* side would need footage the clip does not contain.
+  - A group is the linked clips that overlap, directly or through one another (`playing_along`); linked clips dragged apart turn in their own places. Ends that differ by up to 1 ms (rounding) do not move.
+  - If the clip before leaves no room, the group and what follows move later (`shift_after`, so blocks, markers and other tracks too); then what follows makes room for the new end. Both by whole frames. These gaps stay when reverse is switched off again; undo removes them.
+  - Refused, with a message, only when a foreign clip lies between two parts of one group on one track.
+  - `set_reverse_only` (Alt) still turns a clip in its own place.
+- **Split** gives the new link of the right half to linked clips that start at or after the cut too. Before, they stayed linked to the left half.
+- **Found on the way.** The random sessions now make J and L cuts (one linked clip trimmed alone), which showed three older faults:
+  - Speed changes and ripple trims took only linked clips that all share one moment; a third one overlapping just one of them was left behind. They use `playing_along` too now, and one clip out of sync no longer switches the scaling off for the rest.
+  - Ripples (`movers`) left a linked clip behind when it ended before the ripple point but plays along with one that moves. It is a fixed point over all linked clips now, worked out only when a linked clip crosses the point.
+  - Where such a clip has no room to move, a ripple trim or freeze frame changes nothing instead of leaving clips on top of each other.
+- Tests: `edit.rs` (nine offsets x three speeds x both directions, eleven cut points), `random_edits.rs` (reverse is no longer exempt from the sync check; the time linked clips overlap must not change in a split or a reverse; 40000 sessions, 6.4 million edits, pass in 45 s), `history_tests.rs` (undo and redo).

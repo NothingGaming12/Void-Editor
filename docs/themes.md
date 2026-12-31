@@ -1,6 +1,6 @@
 # Void Editor theme files
 
-This page describes the theme file format completely, for people who write themes by hand and for tools and sites that make or check them. To use themes in the editor, read [Themes and accent colour](guide/themes.md).
+This page describes the theme file format completely, for people who write themes by hand and for tools and sites that make or check them. To use themes in the editor, read [Themes, looks and accent colour](guide/themes.md).
 
 A theme file is a small [TOML](https://toml.io) text file that ends in `.toml`. It holds a name and colours, nothing else. A theme changes the colours of the editor's own interface only. It never changes the video preview, exported videos or project files.
 

@@ -11,6 +11,7 @@ mod speed;
 mod tools;
 mod view;
 
+pub(crate) use speed::NO_ROOM_TO_TURN;
 pub use speed::set_speed_with_ramps;
 
 use crate::app::EditorApp;
@@ -123,6 +124,9 @@ pub fn run(app: &mut EditorApp, action: Action, ctx: &egui::Context) {
         | A::ZoomIn
         | A::ZoomOut
         | A::ZoomFit
+        | A::TracksTaller
+        | A::TracksShorter
+        | A::TracksNormal
         | A::CheatSheet
         | A::Preferences
         | A::ToggleStats

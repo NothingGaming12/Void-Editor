@@ -6,7 +6,9 @@ use crate::versions::{self, Kind, Summary, Version};
 use egui::{Align2, Sense, Vec2};
 use std::path::{Path, PathBuf};
 
-const ROW_H: f32 = 40.0;
+fn row_h() -> f32 {
+    if crate::looks::is_pixel() { 48.0 } else { 40.0 }
+}
 
 /// The window's state.
 #[derive(Default)]
@@ -96,7 +98,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing.y = 1.0;
             for v in &state.list {
                 let selected = state.selected.as_ref() == Some(&v.path);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h()), Sense::click());
                 let (time, kind) = (time_text(v.unix, now), v.summary.as_ref().map_or("Damaged", |s| s.kind.label()));
                 let below = v.summary.as_ref().map_or_else(|| "This version can't be read".into(), summary_text);
                 resp.widget_info(|| {

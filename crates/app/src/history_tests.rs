@@ -201,6 +201,7 @@ fn step(e: &mut Editor, op: usize, r: &mut Lcg, fixture: &Project) {
     let x = r.next(100) as f32 / 100.0;
     e.selection.extend([id, other]);
     match op {
+        28 => e.edit("Reverse", |p| p.set_reverse(&[id], x < 0.5)),
         0 => e.edit("Move clip", |p| p.move_clips(&[id], secs(0.5), 0, 0)),
         1 => e.edit("Split", |p| !p.split(&[id], t).is_empty()),
         2 => e.edit("Trim", |p| p.trim(id, Edge::End, t, false) != Time::ZERO),
@@ -275,8 +276,8 @@ fn run(seed: u64, n: usize) -> u64 {
     let (mut r1, mut r2) = (Lcg(seed), Lcg(seed));
     let mut digest = void_core::file::Fnv64::new();
     for i in 0..n {
-        let op = r1.next(28);
-        assert_eq!(op, r2.next(28));
+        let op = r1.next(29);
+        assert_eq!(op, r2.next(29));
         step(&mut shared, op, &mut r1, &fixture);
         step(&mut reference, op, &mut r2, &fixture);
         let (a, b) = (text(&shared.project), text(&reference.project));
@@ -310,6 +311,52 @@ fn long_mixed_sequences_match_independent_copies() {
     for seed in [1, 2, 3, 0xdecade] {
         let digest = run(seed, 600);
         println!("seed {seed:#x}: digest {digest:016x}");
+    }
+}
+
+/// Linked clips whose sound starts and ends elsewhere than the picture:
+/// splitting and reversing them, then undo and redo, in every order of the
+/// two and for each side the sound can stick out.
+#[test]
+fn undo_and_redo_of_linked_clips_that_differ_in_length() {
+    for (starts, ends) in [(-1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (1.0, -1.0), (0.0, 1.0), (-1.0, 0.0)] {
+        for (i, order) in [[0, 1, 2], [1, 0, 2], [2, 1, 0], [1, 2, 0]].into_iter().enumerate() {
+            let mut p = Project::new(Rational::new(60, 1), 1920, 1080);
+            let s = p.add_source(source(0));
+            let ids = p.place_source_at(s, secs(20.0), 0);
+            let picture = ids[0];
+            // The picture plays 22 s to 24 s; its sounds stick out or fall short.
+            p.trim(picture, Edge::Start, secs(22.0), false);
+            p.trim(picture, Edge::End, secs(24.0), false);
+            for t in &mut p.tracks {
+                for c in t.clips.iter_mut().filter(|c| c.id != picture) {
+                    (c.start, c.source_in) = (c.start + secs(starts / 2.0), c.source_in + secs(starts / 2.0));
+                    c.duration += secs((ends - starts) / 2.0);
+                }
+            }
+            let mut e = Editor::new(p, false);
+            let mut states = vec![text(&e.project)];
+            for op in order {
+                let ids = e.ids();
+                match op {
+                    // (Inside only one of them when they differ there.)
+                    0 => e.edit("Split", |p| !p.split(&ids, secs(22.3)).is_empty()),
+                    1 => e.edit("Reverse", |p| p.set_reverse(&[picture], true)),
+                    _ => e.edit("Speed", |p| p.set_speed(&[picture], void_core::Speed::from_f64(2.0))),
+                }
+                states.push(text(&e.project));
+            }
+            let what = format!("sound {starts} {ends}, order {i}");
+            assert_eq!(e.history.steps().len(), 3, "{what}: each is one step");
+            for back in [2, 1, 0] {
+                e.undo();
+                assert!(text(&e.project) == states[back], "{what}: undo to {back}");
+            }
+            for (on, state) in states.iter().enumerate().skip(1) {
+                e.redo();
+                assert!(text(&e.project) == *state, "{what}: redo to {on}");
+            }
+        }
     }
 }
 

@@ -189,7 +189,12 @@ fn decode_check(path: &Path, seconds: f64) -> Result<()> {
     for at in [0.0, (seconds - span) / 2.0, seconds - span] {
         let mut cmd = void_media::process::command(void_media::tools::ffmpeg());
         cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{:.3}", at.max(0.0))]);
-        cmd.arg("-i").arg(path).args(["-t", &format!("{span:.3}"), "-an", "-f", "null", "-"]);
+        cmd.arg("-i").arg(path).args(["-t", &format!("{span:.3}"), "-an"]);
+        // The file's own clock for the null output. Counted in frames, the
+        // whole milliseconds of an MKV can round two frames to one number,
+        // depending on where the seek lands: an "error" in a good file, which
+        // threw the finished export away.
+        cmd.args(["-enc_time_base", "demux", "-f", "null", "-"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         let out = spawn_tied(&mut cmd).and_then(|c| c.wait_with_output()).context("running ffmpeg")?;
         let errors = String::from_utf8_lossy(&out.stderr);
@@ -230,6 +235,36 @@ mod tests {
         let left = partial.exists();
         let _ = std::fs::remove_dir_all(&d);
         (r, tried, left)
+    }
+
+    #[test]
+    fn a_good_mkv_passes_the_check_wherever_it_looks() {
+        let d = scratch("mkv-check");
+        for (rate, middles) in [(60, [5.025, 5.042]), (120, [5.004, 5.021])] {
+            let file = d.join(format!("{rate}.mkv"));
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("testsrc2=s=160x90:r={rate}:d=13"))
+                .args(["-c:v", "libx264", "-preset", "ultrafast"])
+                .arg(&file)
+                .status();
+            if !made.is_ok_and(|s| s.success()) {
+                eprintln!("SKIPPED: no ffmpeg");
+                return;
+            }
+            for middle in middles {
+                // The second look starts at `middle`.
+                decode_check(&file, middle * 2.0 + 2.0).unwrap();
+            }
+        }
+        // And still sees damage.
+        let file = d.join("60.mkv");
+        let mut bytes = std::fs::read(&file).unwrap();
+        let n = bytes.len();
+        bytes[n / 3..n / 3 * 2].iter_mut().step_by(97).for_each(|b| *b ^= 0x55);
+        std::fs::write(&file, bytes).unwrap();
+        assert!(decode_check(&file, 13.0).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The only test that looks at the notices of this module's retries.

@@ -23,7 +23,7 @@ Void Editor sends nothing about you anywhere. There is no analytics, no telemetr
 - Files are treated as untrusted: they must match the size and checksum the list gave, a sound must be an MP3 the editor can decode, and a theme goes through the same strict check as an imported one.
 - **Another address:** Preferences > Privacy > Online tab, or `community_server` in `settings.toml`. It must be `https://` (plain `http://` works only for `localhost`).
 
-**Themes are local files.** Your themes are kept in the `themes` folder of the settings folder. A theme from elsewhere arrives only when you import a file or add one in the Online tab. The editor never uploads or updates themes. A theme file can't contain programs, and nothing in it is opened or fetched. See [Themes and accent colour](themes.md).
+**Themes are local files.** Your themes are kept in the `themes` folder of the settings folder. A theme from elsewhere arrives only when you import a file or add one in the Online tab. The editor never uploads or updates themes. A theme file can't contain programs, and nothing in it is opened or fetched. See [Themes, looks and accent colour](themes.md).
 
 **Bug reports are built locally and never sent by the program.** Help > Report a bug shows the exact text (version, commit, OS and kernel, GPU and driver, detected hardware backends, the last log lines, and your own words) in an editable box. Edit or delete anything, then choose **Open GitHub issue** (a prefilled new-issue page in your browser; you submit it there; a long log is shortened to fit the link and the note says so) or **Copy report**. Your home folder and user name are replaced by `~` and `<user>` by default.
 

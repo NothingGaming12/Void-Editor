@@ -44,7 +44,7 @@ impl Input {
 }
 
 impl TimelineView {
-    /// Wheel, pinch and middle-drag navigation.
+    /// Wheel, pinch and middle-drag navigation; Alt+wheel sets the track height.
     pub(super) fn navigate(&mut self, input: &Input, area: Areas) {
         let Areas { ruler, lanes, .. } = area;
         let (resp, hover, modifiers) = (&input.resp, input.hover, input.modifiers);
@@ -55,7 +55,11 @@ impl TimelineView {
             self.zoom_motion = None;
         }
         if let Some(pos) = hover.filter(|p| lanes.union(ruler).contains(*p)) {
-            if modifiers.command && scroll_delta.y != 0.0 {
+            if modifiers.alt && !modifiers.command && scroll_delta != Vec2::ZERO {
+                // Alt turns the wheel sideways on some systems.
+                let by = scroll_delta.y + scroll_delta.x;
+                self.set_track_height(self.track_height * (by / 400.0).exp());
+            } else if modifiers.command && scroll_delta.y != 0.0 {
                 self.zoom_at(lanes, pos.x, (scroll_delta.y / 200.0).exp());
             } else if zoom_delta != 1.0 {
                 self.zoom_at(lanes, pos.x, zoom_delta);

@@ -3,8 +3,9 @@
 - **Timeline.**
   - Multiple video and audio tracks, with filmstrip thumbnails, zoom and pan, and snapping to clip edges and the playhead.
   - Each audio stream of a source file (e.g. OBS game and mic tracks) gets its own audio track, linked to the video.
+  - **Track height**: the slider left of the ruler makes all tracks lower or taller, from 40 to 200 % (click its icon for normal). It is remembered.
 - **Editing.**
-  - Split at the playhead, trim, and ripple trim (including Q/W to the playhead).
+  - Split at the playhead (linked sound that lies wholly on one side of the cut stays with the picture on that side), trim, and ripple trim (including Q/W to the playhead).
   - Delete and ripple delete, which keeps overlays in sync across tracks.
   - Drag clips between tracks, multi-select, and undo/redo.
 - **Speed.** Slow motion and speed-ups from 10% to 1000% per clip.
@@ -18,6 +19,7 @@
   - It is made of short pieces (about 50 ms each, whole frames) at eased constant speeds and plays as one clip: the picture and the audio carry on through the pieces with no seek, and keep-pitch audio changes speed without clicks. Later clips ripple, and adding a ramp is one undo step.
   - On the timeline the ramp is one clip with its speed curve drawn on it. A click selects all of it (picture and sound). **Shift+R** on it edits it; **Remove** in the properties (or the Clip menu) puts back one plain clip. The Speed field and **Ctrl+] / Ctrl+[** change the speed outside the ramp, and reversing turns the whole ramp round. Moving a piece away or trimming inside a ramp turns it into plain clips that keep their speeds.
 - **Reverse.** Play a clip backwards, with its linked audio: **Ctrl+R** (selected clips, else the clip under the playhead) or the **Reverse** checkbox in the properties panel. The linked audio turns with the picture, as one undo step; **Ctrl+Alt+R** (or Alt on the checkbox) reverses just that clip.
+  - When the sound starts or ends elsewhere than the picture (J and L cuts), both turn round together and stay in sync: sound that led its picture by a second then ends a second after it. The picture keeps its place; clips after it move later if the sound needs the room, and the clip itself moves later if the sound would run into the one before.
   - Long-GOP footage can't be decoded backwards in real time, so the part of the source the clip uses (plus the handles of its transitions) is rendered once in the background to an all-intra file with the frames reversed (the audio to a reversed FLAC), in `~/.cache/void-editor/reverse/`. The clip says "reversed · preparing" until it is ready; meanwhile it plays from its proxy and the sound is silent. After that it plays and scrubs like any clip, and the render survives restarts.
   - Trimming or splitting a reversed clip needs no new render. Trims move the source window the right way round (the end of a reversed clip is the *start* of its footage). Speed (with or without keep pitch), crop, transitions, fades and the rest all work.
   - Export uses the same render, so the file matches the preview frame for frame. Any render that is missing is made first ("Rendering reversed clips…"). The cache is limited to 40 GB (the least recently used renders go first); a 1080p60 render takes about 24 GB per hour of footage, 1080p120 40–80 GB.

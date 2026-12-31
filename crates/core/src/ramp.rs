@@ -530,7 +530,7 @@ impl Project {
         if new_end != old_end {
             self.shift_after(old_end, new_end - old_end, &merged_ids);
         }
-        if overlaps(self) {
+        if self.overlaps() {
             return Err(RampError::NoRoom);
         }
         Ok(lead)
@@ -623,7 +623,8 @@ impl Project {
             let mut pieces = vec![];
             for (i, &(d, speed)) in plan.iter().enumerate() {
                 let adv = speed.source_span(d);
-                let source_in = if m.reverse { s1 - played - adv } else { s0 + played };
+                // (The last piece's whole frames may reach a little past the start of the file.)
+                let source_in = if m.reverse { (s1 - played - adv).max(Time::ZERO) } else { s0 + played };
                 let mut p = Clip {
                     id: if i == 0 { m.id } else { self.next_id() },
                     start: at,
@@ -652,7 +653,7 @@ impl Project {
         if new_end != old_end {
             self.shift_after(old_end, new_end - old_end, &new_ids);
         }
-        if overlaps(self) {
+        if self.overlaps() {
             return Err(RampError::NoRoom);
         }
         self.ramps.push(ramp);
@@ -698,10 +699,6 @@ impl Project {
             }
         }
     }
-}
-
-fn overlaps(p: &Project) -> bool {
-    p.tracks.iter().any(|t| t.clips.windows(2).any(|w| w[1].start < w[0].end()))
 }
 
 fn round_frames(t: Time, fps: Rational) -> Time {

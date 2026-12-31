@@ -8,7 +8,8 @@
 //!                          the job is still running when the bench closes the window)
 //! `void-editor project.void` opens a project. `void-editor --version` prints the version.
 //!   [--proxy-res 540p|720p|1080p]` (`--proxy-res` overrides the setting for this run)
-//!   [--screenshot PATH.ppm [--screenshot-ui WHAT] [--screenshot-size WxH]] [--zoom F]  (see `screenshot`)
+//!   [--screenshot PATH.ppm [--screenshot-ui WHAT] [--screenshot-size WxH] [--screenshot-at SECS]] [--zoom F]  (see `screenshot`)
+//!   [--look default|liquid-glass]  (this run only, see `looks`)
 //! Files given on the command line are imported and appended to the timeline.
 
 // Windows release builds open no console window; `main` attaches to the
@@ -49,6 +50,7 @@ mod key_props;
 mod keymap;
 mod keymap_presets;
 mod logo;
+mod looks;
 mod markers_ui;
 mod new_project;
 mod notices;
@@ -133,6 +135,8 @@ fn main() -> Result<()> {
     let mut screenshot = None;
     let mut screenshot_ui = None;
     let mut screenshot_size = None;
+    let mut screenshot_at = None;
+    let mut screenshot_input = screenshot::Script::default();
     let mut zoom = None;
     let mut effects = state::EffectsOverride::default();
     let mut bench_ui = None;
@@ -168,8 +172,14 @@ fn main() -> Result<()> {
                     Some([w.parse().ok()?, h.parse().ok()?])
                 })
             }
+            "--screenshot-at" => screenshot_at = args.next().and_then(|s| s.parse::<f64>().ok()),
+            "--screenshot-input" => {
+                screenshot_input = args.next().map(|s| screenshot::Script::parse(&s)).unwrap_or_default()
+            }
             "--zoom" => zoom = args.next().and_then(|s| s.parse::<f32>().ok()),
             "--effects" => effects.quality = args.next().and_then(|s| design::Quality::parse(&s)),
+            // Read by `looks::Looks::new`: the first frame already needs it.
+            "--look" => drop(args.next()),
             "--reduce-motion" => effects.reduce_motion = Some(true),
             "--bench-ui" => bench_ui = args.next(),
             "--icon-sheet" => icon_sheet = args.next().map(PathBuf::from),
@@ -219,7 +229,13 @@ fn main() -> Result<()> {
     }
     // eframe's own backends on purpose, OpenGL included: without it, scrub UI
     // frames were 0.5-1.5 ms slower at p95 on Windows (W7, docs/windows-port.md).
-    let options = eframe::NativeOptions { renderer: eframe::Renderer::Wgpu, viewport, ..Default::default() };
+    // The system's fonts are looked up by `style::install_fonts` instead, when first needed.
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport,
+        system_font_fallback: false,
+        ..Default::default()
+    };
     eframe::run_native(
         "void-editor",
         options,
@@ -254,7 +270,12 @@ fn main() -> Result<()> {
                 app.launch.bench_autosave = bench_autosave;
                 app.launch.effects_override = effects;
                 app.launch.bench_ui = bench_ui;
-                app.launch.screenshot = screenshot.map(|p| screenshot::Shot::new(p, screenshot_ui, screenshot_size));
+                app.launch.screenshot = screenshot.map(|p| {
+                    let mut shot = screenshot::Shot::new(p, screenshot_ui, screenshot_size);
+                    shot.at = screenshot_at;
+                    shot.script = screenshot_input;
+                    shot
+                });
                 if app.launch.screenshot.is_some() {
                     // A throwaway run: no recovery offer, no autosaves, no prompts.
                     app.session.recovery.clear();

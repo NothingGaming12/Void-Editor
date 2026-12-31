@@ -254,6 +254,37 @@ pub fn token_alive(token: &str) -> bool {
     true
 }
 
+/// Whether the process `pid` that was running at `unix` (seconds since the
+/// epoch) still runs. A process that started later only got its number:
+/// after a restart Windows hands the same few thousand ids out again.
+pub fn process_alive_since(pid: u32, unix: u64) -> bool {
+    match started_at(pid) {
+        // Whole seconds on both sides, and Linux counts from a rounded boot time.
+        Some(started) => process_alive(pid) && started <= unix + 2,
+        // Windows: a process of this user can always be asked, so it is not ours.
+        None if cfg!(windows) => false,
+        None => process_alive(pid),
+    }
+}
+
+/// When process `pid` started, seconds since the epoch.
+fn started_at(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        // 100 ns steps since 1601.
+        win::start_time(pid).map(|t| (t / 10_000_000).saturating_sub(11_644_473_600))
+    }
+    #[cfg(not(windows))]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The name (2nd field) can hold spaces and brackets; the start is the 22nd, in 1/100 s since boot.
+        let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+        let boot = std::fs::read_to_string("/proc/stat").ok()?;
+        let boot: u64 = boot.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+        Some(boot + ticks / 100)
+    }
+}
+
 /// This process's memory in bytes: (resident now, peak resident). Linux:
 /// `VmRSS` / `VmHWM` of `/proc/self/status`; Windows: the working set and
 /// its peak. For benchmarks; `None` where it can't be read.
@@ -537,6 +568,16 @@ mod tests {
         assert!(inside != 0, "the child is in the job");
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_process_from_before() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let me = std::process::id();
+        assert!(process_alive_since(me, now));
+        // Written an hour before this process started: by another one with its number.
+        assert!(!process_alive_since(me, now - 3600));
+        assert!(!process_alive_since(0x7fff_fff0, now));
     }
 
     #[test]

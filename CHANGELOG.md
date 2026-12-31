@@ -2,13 +2,55 @@
 
 Notable changes to Void Editor.
 
-## Unreleased
+## 1.3.0 (2026-12-31)
 
-**On Windows with 1.2.0 or 1.2.1:** if Void Editor doesn't start any more, reports a missing DLL or keeps offering the same update, close it, download the installer from the release page and run it once. Otherwise **Update now** works. Your projects and settings stay.
+Three new looks for the editor, adjustable track height, smoother playback of screen recordings and phone videos, and many fixes that keep sound, picture and your work safe.
 
-- **Updating on Windows can no longer undo itself.** After **Update now** the editor closed and nothing was to be seen for some seconds. Opening it again in that time stopped the update, left files missing and brought the same update offer back. Now a small window shows that the update is running, opening the editor meanwhile does no harm, and a failed update always puts your version back whole.
-- **A failed update says so**, with the reason, a link to download the new version by hand, and a log (`update.log`).
-- **AppImage:** opening the new version several times in its first seconds no longer brings the old one back.
+**Before you update:**
+
+- **From 1.2.0 or newer, use Update now.** On 1.1.0 or older, download the new installer, zip or AppImage by hand once.
+- **Your projects open as before**, and 1.2.x can still open projects saved in 1.3.0: the project format has not changed.
+- **A few projects will look or sound different, because they were wrong before.** Phone videos and photos that came in sideways are now upright, and files whose sound starts later than their picture (or the other way round) are now in sync. If you worked around either by hand, check those clips before you export again.
+
+**New**
+
+- **Three new looks (experimental).** Preferences > Appearance > **Look** changes the design of the whole editor, not only its colours. The normal look stays the default. Your video and your exports are the same in every look. See [Themes](docs/guide/themes.md).
+  - **Liquid Glass:** floating glass panels over soft colours taken from your video. Not affiliated with or endorsed by Apple.
+  - **Frutiger Aero:** a bright summer sky with bubbles, white glassy panels and shiny buttons.
+  - **Cozy Pixel:** the menus of a cozy pixel-art game, with its own letters and icons, in the colours of your theme. It needs more room than the others and is cramped in a 1280 x 720 window.
+- **Track height.** Make the timeline's tracks lower or taller, from 40 to 200 %: with the slider left of the ruler, Alt + mouse wheel, or Alt+= and Alt+- (Alt+0 for normal). It is remembered. See [Editing](docs/guide/editing.md).
+- **Japanese, Chinese, Korean and emoji text.** File names, clip names and everything you type in the editor now show these characters, and Thai and Hebrew too, instead of empty boxes. They come from the fonts installed on your computer. Text on the video already worked.
+
+**Smoother playback**
+
+- **Recordings with an uneven frame rate.** Screen and phone recordings often store no picture while nothing moves. These files dropped most of their frames in playback; now they play smoothly and export faster.
+- **Phone videos are upright.** Videos and photos taken with a turned phone no longer come in sideways, and rotated 4K 60 fps video plays without dropping frames.
+
+**Editing**
+
+- **Reverse and split keep linked sound and picture in sync**, also when the sound starts or ends before or after the picture. When you reverse such a clip, both turn round together: sound that started a second before the picture then ends a second after it. Clips that follow move later if the sound needs the room.
+- **Speed changes and trims keep linked clips in sync** when their sound and picture don't start together, and ripple trims no longer leave clips on top of each other.
+- **The selection box of a caption sits on its text** when two captions are on screen at once. The upper one's box used to be below it.
+- **Removing a track** no longer leaves a transition behind that doesn't fit.
+- **Menus and dialogs fit small windows** and scroll when there isn't enough room.
+
+**Your work is safer**
+
+- **Undo no longer removes imported media by surprise.** Importing is now an undo step of its own.
+- **Media imported after an undo** no longer shows another file's thumbnail, waveform or picture.
+- **A failed autosave tells you**, for example when the disk is full, and is tried again every 15 seconds. Crash recovery keeps the old autosave until the new one is written, and finds a crashed session in cases it used to miss.
+- **Settings or shortcuts that can't be read are kept.** The editor used to replace them with the defaults. Now it saves a copy first (`settings.broken.toml` or `keymap.broken.toml`) and says so.
+- **Good MKV exports are no longer thrown away.** At some lengths the final check wrongly said the file was damaged.
+
+## 1.2.2 (2026-12-28)
+
+A fix for updating on Windows. Nothing else in the editor has changed, and your projects work as before.
+
+**If Void Editor reports a missing DLL or won't start after an update:** close it, download the `setup.exe` from the [latest release](https://github.com/NothingGaming12/Void-Editor/releases/latest) and run it once by hand. Your projects and settings are kept. Everyone else on 1.2.0 or 1.2.1 can use **Update now**.
+
+- **Updating on Windows no longer breaks if you open the editor again while it updates.** That used to stop the update, leave files missing and offer the same update again. Now a small window shows that the update is running, and opening the editor meanwhile does no harm.
+- **A failed update puts your version back and tells you why**, with a link to download the new version by hand.
+- **Linux AppImage:** opening a new version several times in its first seconds no longer brings the old one back.
 
 ## 1.2.1 (2026-12-24)
 

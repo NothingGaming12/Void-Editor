@@ -189,6 +189,10 @@ fn highlight(ctx: &egui::Context, theme: &crate::theme::Theme, hole: Rect, opaci
 
 /// Draw the flow (call every frame; cheap when closed).
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
+    // Work from a crashed first session comes first: the tour would cover the offer.
+    if !app.session.recovery.is_empty() {
+        return;
+    }
     if !app.windows.onboarding.open {
         return;
     }
@@ -236,6 +240,9 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
     };
     // One window for every step (its own id), so it opens once and then moves.
     let mut window = crate::widgets::dialog_window(ctx, &title, 440.0).id(card_id).order(egui::Order::Tooltip);
+    // egui's title bar is a box of its own, which the looks would draw as a second panel.
+    let own = crate::looks::is_own();
+    window = window.title_bar(!own);
     let size = egui::AreaState::load(ctx, card_id).and_then(|s| s.size);
     let target = match (step, rect, size) {
         (Step::Tour(a), Some(rect), Some(size)) => {
@@ -268,8 +275,13 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         if fade < 1.0 {
             ui.multiply_opacity(fade);
         }
+        if own {
+            ui.label(egui::RichText::new(&title).font(crate::style::semibold(crate::style::TEXT_TITLE)).color(r.text));
+        }
         let small = |t: &str| egui::RichText::new(t.to_string()).size(crate::style::TEXT_SMALL).color(r.text_hint);
-        match step {
+        // The title and the buttons stay in the window; the rest may scroll.
+        let room = crate::widgets::dialog_area(ctx).height() - 130.0;
+        crate::widgets::fitted(ui, room, |ui| match step {
             Step::Keys => {
                 ui.label(small(
                     "A quick start in three short steps. First: which editor's keyboard shortcuts do you want? You \
@@ -322,7 +334,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                 );
                 ui.label(small(crate::notices::DISCORD_TEXT));
             }
-        }
+        });
         crate::widgets::dialog_footer(ui, &theme, |ui| {
             let last = step == Step::Last;
             let go = crate::widgets::primary_button(ui, &theme, if last { "Done" } else { "Next" });

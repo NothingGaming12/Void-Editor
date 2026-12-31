@@ -395,7 +395,12 @@ pub fn playback_risk(codec: &str, bit_rate: u64, fps: f64) -> f64 {
 /// the hash covers the file's content fingerprint, resolution and format
 /// version. A moved or renamed source keeps its proxy (see [`adopt_cached`]).
 pub fn proxy_path(cache_dir: &Path, source: &Path, res: ProxyResolution) -> Result<PathBuf> {
-    let extra: [&[u8]; 2] = [&PROXY_VERSION.to_le_bytes(), &res.short_side().to_le_bytes()];
+    let (version, side) = (PROXY_VERSION.to_le_bytes(), res.short_side().to_le_bytes());
+    let mut extra: Vec<&[u8]> = vec![&version, &side];
+    if !void_media::orientation_of(source).is_upright() {
+        // Proxies of turned videos used to be squashed into the recorded size.
+        extra.push(b"upright");
+    }
     let (stem, hash) = cache_key(source, &extra)?;
     let suffix = format!("-{}-{hash:016x}.mp4", res.label());
     let legacy =
@@ -619,6 +624,9 @@ fn build(job: &Job, cache_dir: &Path, hold: &Hold, stop: &dyn Fn() -> bool, prog
     let partial = final_path.with_extension("partial.mp4");
     let info = void_media::probe(&job.path)?;
     let tags = info.video_streams().next().map(|v| v.color.clone()).unwrap_or_default();
+    // `ffmpeg` turns the picture itself, but only in system memory.
+    let turned = !void_media::orientation_of(&job.path).is_upright();
+    let hw_decode = || if turned { Backend::Software } else { hw::cli_decode_backend() };
 
     // Split long sources at a keyframe: hardware decodes the first part,
     // software the rest, in parallel. The hardware share is a per-codec prior
@@ -641,7 +649,7 @@ fn build(job: &Job, cache_dir: &Path, hold: &Hold, stop: &dyn Fn() -> bool, prog
                     Segment {
                         start: None,
                         len: Some(cut),
-                        decode: hw::cli_decode_backend(),
+                        decode: hw_decode(),
                         out: partial.with_extension("seg0.mp4"),
                     },
                     Segment {
@@ -655,7 +663,7 @@ fn build(job: &Job, cache_dir: &Path, hold: &Hold, stop: &dyn Fn() -> bool, prog
             None => vec![Segment { start: None, len: None, decode: Backend::Software, out: partial.clone() }],
         }
     } else {
-        let decode = if job.codec == "h264" { Backend::Software } else { hw::cli_decode_backend() };
+        let decode = if job.codec == "h264" { Backend::Software } else { hw_decode() };
         vec![Segment { start: None, len: None, decode, out: partial.clone() }]
     };
 
@@ -1027,6 +1035,40 @@ mod tests {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    #[test]
+    fn a_turned_videos_proxy_is_upright() {
+        let dir = std::env::temp_dir().join(format!("void-proxy-turned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (base, path) = (dir.join("base.mp4"), dir.join("turned.mp4"));
+        let ffmpeg = |args: &[&str], out: &Path| {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-v", "error", "-y"]).args(args).arg(out).status().is_ok_and(|s| s.success())
+        };
+        if !ffmpeg(&["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=0.5", "-c:v", "libx264"], &base) {
+            eprintln!("SKIPPED: no ffmpeg");
+            return;
+        }
+        assert!(ffmpeg(&["-display_rotation", "90", "-i", base.to_str().unwrap(), "-c", "copy"], &path));
+        let v = void_media::probe(&path).unwrap().video_streams().next().unwrap().clone();
+        let job = Job {
+            res: ProxyResolution::P540,
+            source: 1,
+            path: path.clone(),
+            duration: Time::from_seconds(0.5),
+            risk: 0.0,
+            codec: v.codec.clone(),
+            width: v.width,
+            height: v.height,
+        };
+        let out = build(&job, &dir, &Hold::default(), &|| false, &|_| {}).unwrap();
+        let p = void_media::probe(&out).unwrap().video_streams().next().unwrap().clone();
+        assert_eq!((p.width, p.height), (540, 960));
+        // Upright pixels, not a turn left for the player to do.
+        assert!(void_media::orientation_of(&out).is_upright());
+        assert_ne!(out, proxy_path(&dir, &base, ProxyResolution::P540).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

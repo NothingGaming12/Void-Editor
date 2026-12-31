@@ -396,7 +396,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let w = ui.available_width();
         let hint = if kind == Kind::Sound { "Search sounds, then Enter" } else { "Search themes, then Enter" };
-        let edit = egui::TextEdit::singleline(&mut state.query).hint_text(hint).char_limit(60).desired_width(w);
+        let edit = widgets::text_edit(&mut state.query).hint_text(hint).char_limit(60).desired_width(w);
         let field = ui.add(edit);
         // Only a finished search is sent, not every letter of it.
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -431,7 +431,15 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
 
     if state.entries.is_empty() {
         if let Some(why) = state.error.clone() {
-            if crate::sounds_ui::invitation(ui, &theme, "The community site can't be shown", &why, "Try again", true) {
+            // The invitation takes all the height it is given: leave the footer its line.
+            let high = ui.available_height();
+            let room = if high.is_finite() { (high - 24.0).max(ROW_H) } else { 5.0 * ROW_H };
+            let title = "The community site can't be shown";
+            let again = ui.scope(|ui| {
+                ui.set_max_height(room);
+                crate::sounds_ui::invitation(ui, &theme, title, &why, "Try again", true)
+            });
+            if again.inner {
                 state.fetch(&server, false, &ctx);
             }
         } else if !state.loading {
@@ -482,7 +490,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
 fn footer(app: &EditorApp, ui: &mut egui::Ui, theme: &Theme, server: &str) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Open website").on_hover_text("Share your own there").clicked() {
+            if widgets::small_button(ui, "Open website").on_hover_text("Share your own there").clicked() {
                 app.opener.open_url(server);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -572,7 +580,7 @@ fn two_lines(ui: &mut egui::Ui, theme: &Theme, name: &str, under: &str) {
 /// What the pointer over an entry tells, and its menu.
 fn about(resp: egui::Response, item: &Item, i: usize, todo: &mut Option<Do>) {
     let mut open = false;
-    resp.context_menu(|ui| {
+    widgets::context_menu(&resp, |ui| {
         if widgets::button(ui, "Open its page (to report it, for example)").clicked() {
             open = true;
             ui.close();
@@ -608,7 +616,7 @@ fn sound_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, i: usize) ->
                         if widgets::icon_button(ui, theme, Icon::Plus, || "Add at playhead".into()).clicked() {
                             todo = Some(Do::Place(path.clone()));
                         }
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::hover());
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::icon_button()), Sense::hover());
                         crate::icons::paint(ui.painter(), rect.shrink(4.0), Icon::Check, theme.roles.accent);
                         resp.on_hover_text("In My sounds");
                     }
@@ -658,7 +666,8 @@ fn theme_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, i: usize) ->
                 Some(Ok(t)) => {
                     for (n, c) in crate::themes::swatches(&t.1).into_iter().enumerate() {
                         let at = strip.left_top() + Vec2::new(9.0 * n as f32, 0.0);
-                        ui.painter().rect_filled(egui::Rect::from_min_size(at, Vec2::new(9.0, 22.0)), 0.0, c);
+                        let cell = egui::Rect::from_min_size(at, Vec2::new(9.0, 22.0));
+                        ui.painter().add(crate::looks::real_colour(cell, 0.0, c));
                     }
                 }
                 _ => {
@@ -673,7 +682,7 @@ fn theme_row(app: &mut EditorApp, ui: &mut egui::Ui, theme: &Theme, i: usize) ->
                         widgets::spinner(ui, theme);
                     }
                     (Some(Err(why)), _) => {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::hover());
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::icon_button()), Sense::hover());
                         crate::icons::paint(ui.painter(), rect.shrink(4.0), Icon::Warning, theme.roles.warning);
                         resp.on_hover_text(format!("This theme can't be used. {why}"));
                     }

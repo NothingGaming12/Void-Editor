@@ -154,13 +154,21 @@ pub(crate) fn color_button_with(
     if changed {
         *c = hsva.to_srgba_unmultiplied();
     }
+    if crate::looks::is_pixel() {
+        crate::looks::pixel::swatch(ui.painter(), button.rect, *c);
+    }
     ui.data_mut(|d| d.insert_temp(id, hsva));
     if changed { Change::Live } else { Change::None }
 }
 
 fn amount(ui: &mut egui::Ui, v: &mut f32, max: f32, suffix: &str, tip: &str) -> Change {
     let resp =
-        crate::widgets::field(ui, egui::DragValue::new(v).range(0.0..=max).speed(0.25).max_decimals(1).suffix(suffix));
+        // As wide as its column: a wider field would be cut off at the scroll bar.
+        crate::widgets::field_min(
+            ui,
+            egui::DragValue::new(v).range(0.0..=max).speed(0.25).max_decimals(1).suffix(suffix),
+            crate::style::PROP_FIELD_W,
+        );
     let ch = Change::of_drag(&resp);
     resp.on_hover_text(tip);
     ch
@@ -373,7 +381,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     change.merge(emphasis_rows(ui, &theme, &mut tc.emphasis));
     if !tc.anim_in.is_none() || !tc.anim_out.is_none() || !tc.emphasis.is_none() {
         row(ui, "", hint, |ui| {
-            if ui.small_button("Reset animation").on_hover_text("No In, Out or Emphasis").clicked() {
+            if crate::widgets::small_button(ui, "Reset animation").on_hover_text("No In, Out or Emphasis").clicked() {
                 (tc.anim_in, tc.anim_out, tc.emphasis) = (TextAnim::NONE, TextAnim::NONE, TextLoop::NONE);
                 change.merge(Change::Done);
             }
@@ -478,7 +486,7 @@ fn effect_row(
     a: Option<impl FnOnce(&mut egui::Ui) -> Change>,
     b: impl FnOnce(&mut egui::Ui) -> Change,
 ) -> Change {
-    use crate::style::{PROP_FIELD_W, SWATCH_W};
+    use crate::style::SWATCH_W;
     let h = ui.spacing().interact_size.y;
     let line = |ui: &mut egui::Ui| ui.allocate_exact_size(egui::vec2(effect_width(ui), h), egui::Sense::hover()).0;
     // A cell: a child Ui on exactly this rectangle (it takes no space in the
@@ -516,7 +524,6 @@ fn effect_row(
             let mut f = Some(f);
             change.merge(cell(ui, rect, enabled, &mut |ui| {
                 // Tighter than other fields, so "12.5 blur" fits the column.
-                ui.spacing_mut().interact_size.x = PROP_FIELD_W;
                 ui.spacing_mut().button_padding.x = crate::style::S4;
                 f.take().map_or(Change::None, |f| f(ui))
             }));

@@ -15,9 +15,13 @@ pub struct ViewState {
     pub snapping: bool,
     /// Fit the timeline to the project on the next frame (after first import).
     pub(crate) fit_pending: bool,
+    /// The track height was dragged or scrolled and is not saved yet.
+    pub(crate) track_height_unsaved: bool,
     /// The window's title bar: custom or system, the window's state, the
     /// edge resize in progress and the size remembered for the next start.
     pub chrome: crate::titlebar::Chrome,
+    /// The design the interface is drawn in (`crate::looks`).
+    pub looks: crate::looks::Looks,
 }
 
 /// The preview picture: the compositor, its egui texture, what it was last
@@ -25,6 +29,8 @@ pub struct ViewState {
 pub struct Preview {
     pub(crate) renderer: Compositor,
     pub(crate) texture: Option<egui::TextureId>,
+    /// It was composited again since the look last asked (`crate::looks`).
+    pub(crate) composited: bool,
     /// What the preview texture was last drawn with (redraw when it differs).
     pub(crate) drawn: Drawn,
     /// Preview only: show the picture without colour grades (before / after).
