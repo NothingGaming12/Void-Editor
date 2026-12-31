@@ -60,3 +60,14 @@ Phase 2 and 3 design plus the cut-heavy stutter fix. Moved verbatim out of CLAUD
 
 ## Release frame flash (design-restyle-1 bug batch, PR #63)
 - On the frame a drag ends, `gesture::release` used to *take* `live.preview` before returning the `TimelineAction::Edit`. That frame then drew `base` (the project before the edit), and the app applied the edit only after `show` returned, so the item flashed at its old place for one frame. It was pre-existing on main. The release now clones the preview, which is cheap because the big lists are shared copy-on-write, and the preview keeps being drawn until the edit is applied. Test: `gesture_tests/release.rs` drives clip move, trim, zoom/blur move and shake resize through release frame by frame, app-style (draw, then apply), and asserts that no frame draws the old position. It uses a test-only `drawn` trace in `TimelineView`.
+
+## Files with one tick per frame (looks-aero-pixel)
+- OBS writes some MP4s with a time base of 1/120, one tick per frame. `only_keyframes_at` (since #118) checks for all-intra files by looking half a frame past a keyframe; in that time base half a frame rounds to the keyframe itself, so every such file looked all-intra. Playback on a 60 fps timeline, and export, then went back to the start of the GOP for every picture.
+- Hardware decoding measured 36 ms a picture that way, over the budget, so the adaptive policy moved to software, which was as slow. The overlay's "software h264" was the result, not the cause. It was the same on `main` and in every look.
+- Fix: look at least one whole tick on. Tests in `crates/media/tests/frame_count.rs`. The owner's clip, 20 s, 1140 pictures due: 398 presented and LATE 33 before, 1140 and LATE 0 after, on D3D11VA.
+
+## Track height (looks-aero-pixel)
+- `Settings::track_height` (0.4 to 2, 1 = the old heights) scales the video and audio rows; the zoom, blur and shake lanes keep theirs. An audio row is never under 24 points.
+- Changed by the slider left of the ruler, Alt + wheel, Alt+= / Alt+- / Alt+0, the View menu and Preferences. Dragging saves once, when the pointer is released.
+- An audio header too low for two lines puts the name, mute, solo and volume on one.
+- In Cozy Pixel `same_height` turns the default look's points into whole art pixels of the same height on screen, rounded down, so its rows are never taller (tested at four scales).

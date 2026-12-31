@@ -379,7 +379,8 @@ pub fn focus_marker(app: &mut EditorApp, ui: &mut egui::Ui, canvas: Rect) {
         };
         let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), roles.text);
         let pos = rect.left_top() + Vec2::new(4.0, 4.0);
-        painter.rect_filled(Rect::from_min_size(pos, galley.size()).expand(3.0), 3.0, dim);
+        let chip = Rect::from_min_size(pos, galley.size()).expand(3.0);
+        painter.add(crate::looks::real_colour(chip, 3.0, dim));
         painter.galley(pos, galley, roles.text);
     }
     if app.tools.zoom_drag.is_none() {
@@ -690,9 +691,14 @@ pub fn properties(app: &mut EditorApp, ui: &mut egui::Ui, block: &ZoomBlock) {
 
     record_controls(app, ui);
     ui.add_space(6.0);
-    let resp = ui
-        .checkbox(&mut app.tools.zoom_edit_view, RichText::new("Edit focus on the unzoomed frame").color(r.text))
-        .on_hover_text("On: the preview shows the whole frame with the focus rectangle while paused. Off: it shows the zoomed result.");
+    let resp = crate::widgets::checkbox(
+        ui,
+        &mut app.tools.zoom_edit_view,
+        RichText::new("Edit focus on the unzoomed frame").color(r.text),
+    )
+    .on_hover_text(
+        "On: the preview shows the whole frame with the focus rectangle while paused. Off: it shows the zoomed result.",
+    );
     if resp.changed() {
         app.tools.zoom_drag = None;
     }

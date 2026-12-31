@@ -3,6 +3,7 @@
 - **Timeline.**
   - Multiple video and audio tracks, with filmstrip thumbnails, zoom and pan, and snapping to clip edges and the playhead.
   - Each audio stream of a source file (e.g. OBS game and mic tracks) gets its own audio track, linked to the video.
+  - **Track height**: the slider left of the ruler makes all tracks lower or taller, from 40 to 200 % (click its icon for normal). It is remembered.
 - **Editing.**
   - Split at the playhead, trim, and ripple trim (including Q/W to the playhead).
   - Delete and ripple delete, which keeps overlays in sync across tracks.

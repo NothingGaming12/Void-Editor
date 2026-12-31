@@ -11,7 +11,7 @@ use egui::{Align, Color32, Layout, Response, RichText, Role, Sense, Stroke, Stro
 /// Keyboard focus is drawn by [`focus_ring`], like every other control.
 /// Side padding of a filled button: roomier in dialog rows.
 fn button_pad(ui: &Ui) -> f32 {
-    if ui.spacing().interact_size.y > style::CONTROL_H { style::S12 } else { style::S8 + style::S2 }
+    if ui.spacing().interact_size.y > style::control_h() { style::S12 } else { style::S8 + style::S2 }
 }
 
 /// The width that fits every label in `labels` as a button in this row
@@ -46,6 +46,10 @@ fn filled_button(
         if !ui.is_enabled() {
             let a = ui.visuals().disabled_alpha;
             (bg, ink) = (bg.gamma_multiply(a), ink.gamma_multiply(a));
+            if crate::looks::is_light() {
+                // Light ink on a faded fill over a light panel can't be read.
+                ink = ui.visuals().weak_text_color();
+            }
         }
         let p = ui.painter();
         p.rect_filled(rect, style::RADIUS, bg);
@@ -59,6 +63,12 @@ fn filled_button(
 /// instead of switching. Use it in place of `ui.button`.
 pub fn button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
     add_button(ui, egui::Button::new(text))
+}
+
+/// egui's small button (as high as a line of text); in a look with chunkier
+/// buttons an ordinary one, whose label doesn't touch its edges.
+pub fn small_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    if crate::looks::is_own() { button(ui, text) } else { ui.small_button(text.into()) }
 }
 
 /// Add `button` with its fill and edge faded like [`button`] (for buttons
@@ -139,7 +149,9 @@ pub fn progress_bar(ui: &Ui, theme: &Theme, fraction: f32) -> egui::ProgressBar 
         ctx.data_mut(|d| d.insert_temp(target_id, f));
     }
     let shown = motion::ease(ctx, id, f, tokens::dur::MOVE, tokens::Easing::STANDARD);
-    egui::ProgressBar::new(shown).fill(theme.progress_fill())
+    let bar = egui::ProgressBar::new(shown).fill(theme.progress_fill());
+    // Round ends are no shape for the pixel grid.
+    if crate::looks::is_pixel() { bar.corner_radius(0) } else { bar }
 }
 
 /// A small busy indicator (14 px): an arc turning once a second on a faint
@@ -225,7 +237,7 @@ pub fn bar_icon_size(icon: Icon) -> f32 {
 /// (these sit in bars drawn every frame).
 pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::icon_button()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tooltip()));
     if ui.is_rect_visible(rect) {
         let i = crate::design::motion::interact(ui.ctx(), &resp);
@@ -245,7 +257,7 @@ pub fn icon_button(ui: &mut Ui, theme: &Theme, icon: Icon, tooltip: impl Fn() ->
 /// accent ink on the accent fill; hover fades the ink brighter.
 pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: impl Fn() -> String) -> Response {
     let r = &theme.roles;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::ICON_BUTTON), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(style::icon_button()), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, tooltip()));
     if ui.is_rect_visible(rect) {
         let i = crate::design::motion::interact(ui.ctx(), &resp);
@@ -279,12 +291,17 @@ pub fn icon_toggle(ui: &mut Ui, theme: &Theme, icon: Icon, on: bool, tooltip: im
 
 /// A button with an icon before its label (panel headers: "Import").
 pub fn icon_text_button(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: impl Fn() -> String) -> Response {
-    icon_text(ui, theme, icon, text, style::TEXT_BODY, [style::S6, style::S4, style::S8], tooltip)
+    icon_text(ui, theme, icon, text, style::TEXT_BODY, [style::S6, icon_gap(style::S4), style::S8], tooltip)
 }
 
 /// A compact [`icon_text_button`] for tight headers (the timeline's add-track buttons).
 pub fn icon_text_chip(ui: &mut Ui, theme: &Theme, icon: Icon, text: &str, tooltip: impl Fn() -> String) -> Response {
-    icon_text(ui, theme, icon, text, style::TEXT_SMALL, [style::S4, style::S2, style::S6], tooltip)
+    icon_text(ui, theme, icon, text, style::TEXT_SMALL, [style::S4, icon_gap(style::S2), style::S6], tooltip)
+}
+
+/// Between an icon and its label: at least two art pixels in the pixel look, whose icons fill their box.
+fn icon_gap(plain: f32) -> f32 {
+    if crate::looks::is_pixel() { 3.0 * crate::looks::pixel::CELL } else { plain }
 }
 
 /// An icon then a label on a widget fill; `pad` is [left, icon-to-text, right].
@@ -299,7 +316,9 @@ fn icon_text(
 ) -> Response {
     let r = &theme.roles;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(font), r.text);
-    let w = pad[0] + style::ICON + pad[1] + galley.size().x + pad[2];
+    // The pixel look's icons are a whole number of cells wide.
+    let side = if crate::looks::is_pixel() { 9.0 * crate::looks::pixel::CELL } else { style::ICON };
+    let w = pad[0] + side + pad[1] + galley.size().x + pad[2];
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ui.spacing().interact_size.y), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
@@ -308,10 +327,16 @@ fn icon_text(
         let fill = crate::theme::mix(crate::theme::mix(r.widget, r.widget_hover, i.hover), r.widget_active, i.press);
         p.rect_filled(rect, style::RADIUS, fill);
         let icon_at = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + pad[0], rect.center().y - style::ICON / 2.0),
-            Vec2::splat(style::ICON),
+            egui::pos2(rect.left() + pad[0], rect.center().y - side / 2.0),
+            Vec2::splat(side),
         );
-        icons::paint(p, icon_at, icon, crate::theme::mix(r.text_secondary, r.text, i.hover));
+        icons::paint_sized(
+            p,
+            icon_at.center(),
+            style::ICON,
+            icon,
+            crate::theme::mix(r.text_secondary, r.text, i.hover),
+        );
         p.galley(egui::pos2(icon_at.right() + pad[1], rect.center().y - galley.size().y / 2.0), galley, r.text);
     }
     resp.on_hover_ui(|ui| {
@@ -323,7 +348,7 @@ fn icon_text(
 /// button at the right), then a rule. Every panel's first row has the same
 /// height and the same rule under it, so the panels line up across the window.
 pub fn panel_header<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let row = Vec2::new(ui.available_width(), style::CONTROL_H);
+    let row = Vec2::new(ui.available_width(), style::control_h());
     let inner = ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), add).inner;
     ui.add_space(style::S6 - ui.spacing().item_spacing.y);
     rule(ui, theme);
@@ -354,7 +379,9 @@ fn section_rule(ui: &mut Ui, theme: &Theme) {
 }
 
 fn section_text(title: &str, theme: &Theme) -> RichText {
-    RichText::new(title).font(style::semibold(style::TEXT_BODY)).color(theme.roles.text)
+    // The pixel look has one weight: its headings stand out by colour.
+    let ink = if crate::looks::is_pixel() { theme.roles.accent } else { theme.roles.text };
+    RichText::new(title).font(style::semibold(style::TEXT_BODY)).color(ink)
 }
 
 /// Section header inside a panel: a hairline, then a semibold title.
@@ -368,7 +395,9 @@ pub fn section(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
 pub fn section_with<R>(ui: &mut Ui, theme: &Theme, title: &str, tip: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
     section_rule(ui, theme);
     // The title row is as high as the text, so the section reads the same with or without a control.
-    let h = ui.text_style_height(&egui::TextStyle::Body);
+    // A look's chunkier buttons need more room than that.
+    let own = crate::looks::is_own();
+    let h = if own { style::control_h() - 3.0 } else { ui.text_style_height(&egui::TextStyle::Body) };
     let row = Vec2::new(ui.available_width(), h);
     ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
         let title = ui.label(section_text(title, theme));
@@ -414,10 +443,19 @@ pub fn field_min(ui: &mut Ui, widget: impl egui::Widget, min_width: f32) -> Resp
     resp
 }
 
+/// A one-line text field (use instead of `egui::TextEdit::singleline`): its
+/// text sits in the middle of the field, on the line of the labels and
+/// buttons beside it, where egui puts it at the top.
+pub fn text_edit(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
 /// The label of a property row, in a fixed column (clipped if it is too long).
 pub fn row_label(ui: &mut Ui, label: &str, color: Color32) {
+    // The pixel look's letters are wider.
+    let column = if crate::looks::is_pixel() { style::LABEL_W * 1.25 } else { style::LABEL_W };
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(style::LABEL_W.min(ui.available_width() * 0.5), ui.spacing().interact_size.y),
+        Vec2::new(column.min(ui.available_width() * 0.5), ui.spacing().interact_size.y),
         Sense::hover(),
     );
     ui.painter().with_clip_rect(rect).text(
@@ -451,7 +489,8 @@ pub fn value_row(ui: &mut Ui, theme: &Theme, label: &str, value: impl Into<Strin
 
 /// Small hint text under a control.
 pub fn hint(ui: &mut Ui, theme: &Theme, text: impl Into<String>) -> Response {
-    ui.label(RichText::new(text).size(style::TEXT_MICRO).color(theme.roles.text_disabled))
+    let faint = if crate::looks::is_own() { theme.roles.text_hint } else { theme.roles.text_disabled };
+    ui.label(RichText::new(text).size(style::TEXT_MICRO).color(faint))
 }
 
 /// A status line: a coloured dot, then small text in the same colour.
@@ -461,6 +500,29 @@ pub fn status_dot(ui: &mut Ui, color: Color32, text: impl Into<String>) -> Respo
         let (rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 12.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 2.5, color);
         ui.add(egui::Label::new(RichText::new(text).size(style::TEXT_MICRO).color(color)).truncate())
+    })
+    .inner
+}
+
+/// The rail and knob of [`slider`] alone, `spacing.slider_width` wide.
+pub fn slider_rail<N: egui::emath::Numeric>(
+    ui: &mut Ui,
+    r: &crate::theme::Roles,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    logarithmic: bool,
+) -> Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = if crate::looks::is_own() { 18.0 } else { 14.0 };
+        let v = ui.visuals_mut();
+        // The rail and the resting knob share `inactive.bg_fill` in egui.
+        v.widgets.inactive.bg_fill = r.border;
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, r.text_secondary);
+        v.widgets.hovered.bg_fill = r.widget_active;
+        v.widgets.active.bg_fill = r.widget_active;
+        v.widgets.active.fg_stroke = Stroke::new(1.0, r.accent);
+        v.selection.bg_fill = crate::theme::mix(r.panel, r.accent, 0.55);
+        ui.add(egui::Slider::new(value, range).show_value(false).logarithmic(logarithmic))
     })
     .inner
 }
@@ -488,21 +550,7 @@ pub fn slider<N: egui::emath::Numeric>(
         }
         field_min(ui, drag, 80.0)
     };
-    let rail = |ui: &mut Ui, value: &mut N| {
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 14.0;
-            let v = ui.visuals_mut();
-            // The rail and the resting knob share `inactive.bg_fill` in egui.
-            v.widgets.inactive.bg_fill = r.border;
-            v.widgets.inactive.fg_stroke = Stroke::new(1.0, r.text_secondary);
-            v.widgets.hovered.bg_fill = r.widget_active;
-            v.widgets.active.bg_fill = r.widget_active;
-            v.widgets.active.fg_stroke = Stroke::new(1.0, r.accent);
-            v.selection.bg_fill = crate::theme::mix(r.panel, r.accent, 0.55);
-            ui.add(egui::Slider::new(value, range.clone()).show_value(false).logarithmic(logarithmic))
-        })
-        .inner
-    };
+    let rail = |ui: &mut Ui, value: &mut N| slider_rail(ui, r, value, range.clone(), logarithmic);
     ui.horizontal(|ui| {
         if rtl {
             let f = number(ui, value);
@@ -586,14 +634,18 @@ fn segmented_impl<'t, T: PartialEq + Copy>(
             let left = track.left() + spring(ui.ctx(), id, target - track.left(), Spring::SNAPPY);
             let w = spring(ui.ctx(), id.with("w"), w, Spring::SNAPPY);
             let chip = egui::Rect::from_min_size(egui::pos2(left, track.top() + inset), Vec2::new(w, h - 2.0 * inset));
-            p.rect_filled(chip, inner, r.widget_hover);
+            // Chosen things are all alike in the pixel look.
+            let on = if crate::looks::is_pixel() { theme.accent_fill() } else { r.widget_hover };
+            p.rect_filled(chip, inner, on);
         }
         let enabled = ui.is_enabled();
         for (((rect, resp), galley), &(option, _)) in segments.iter().zip(galleys).zip(options) {
             let on = *value == option;
             let i = crate::design::motion::interact(ui.ctx(), resp);
             if !on && i.hover > 0.0 {
-                p.rect_filled(*rect, inner, r.widget.gamma_multiply(i.hover));
+                // Quieter than the chosen chip, which in the glass look is a lens.
+                let share = if crate::looks::is_own() { 0.35 } else { 1.0 };
+                p.rect_filled(*rect, inner, r.widget.gamma_multiply(i.hover * share));
             }
             let ink = match (enabled, on) {
                 (false, _) => r.text_disabled,
@@ -642,7 +694,12 @@ pub fn set_top_bar_bottom(ctx: &egui::Context, bottom: f32) {
 /// `Window::constrain_to` and size tall windows with it.
 pub fn dialog_area(ctx: &egui::Context) -> egui::Rect {
     let bottom = ctx.data(|d| d.get_temp::<f32>(top_bar_key())).unwrap_or(crate::titlebar::HEIGHT);
-    below_top_bar(ctx.content_rect(), bottom)
+    // Clear of the window's edges, where a look's frames have a shadow.
+    let mut area = below_top_bar(ctx.content_rect(), bottom);
+    let gap = crate::looks::metrics().gap.min(area.height() / 4.0);
+    area.min.x += gap;
+    area.max -= Vec2::splat(gap);
+    area
 }
 
 /// `screen` below a top bar that ends at `bar_bottom` (clamped to the
@@ -665,7 +722,7 @@ pub fn fit_window_size(want: egui::Vec2, area: egui::Rect) -> egui::Vec2 {
 /// The dim behind it is painted here, on its own layer under the dialog,
 /// instead of by egui inside the dialog's layer, so the dialog can pop in
 /// (fade and a slight scale, [`pop_in_layers`]) while the dim only fades.
-pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
+pub fn modal(ctx: &egui::Context, id: egui::Id) -> Dialog {
     use crate::design::motion;
     let layer = egui::LayerId::new(egui::Order::Foreground, id);
     if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
@@ -678,7 +735,68 @@ pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
         0.0,
         dim,
     );
-    egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style())).backdrop_color(Color32::TRANSPARENT)
+    Dialog(egui::Modal::new(id).frame(egui::Frame::window(&ctx.global_style())).backdrop_color(Color32::TRANSPARENT))
+}
+
+/// A [`modal`] dialog, never taller than the window.
+pub struct Dialog(egui::Modal);
+
+impl Dialog {
+    pub fn show<T>(self, ctx: &egui::Context, add: impl FnOnce(&mut Ui) -> T) -> egui::ModalResponse<T> {
+        let around =
+            ctx.global_style().spacing.window_margin.sum().y + 2.0 * crate::looks::metrics().gap.max(style::S8);
+        let room = ctx.content_rect().height() - around;
+        self.0.show(ctx, |ui| fitted(ui, room, add))
+    }
+}
+
+/// What is dragged out of a list (`Ui::dnd_drag_source`) on a sheet of its
+/// own, so that it reads over whatever it is dragged across: `begin` before
+/// the contents, `end` after them. Paints nothing while the item is at rest.
+pub struct DragGhost(Option<egui::layers::ShapeIdx>);
+
+impl DragGhost {
+    pub fn begin(ui: &Ui, id: egui::Id) -> Self {
+        Self(ui.ctx().is_being_dragged(id).then(|| ui.painter().add(egui::Shape::Noop)))
+    }
+
+    pub fn end(self, ui: &Ui) {
+        let Some(at) = self.0 else { return };
+        let f = egui::Frame::popup(ui.style());
+        let rect = ui.min_rect().expand2(Vec2::new(style::S8, style::S6));
+        ui.painter().set(at, egui::epaint::RectShape::new(rect, f.corner_radius, f.fill, f.stroke, StrokeKind::Inside));
+    }
+}
+
+/// The contents of a dialog, at most `room` tall: what fits is laid out as it
+/// is, what does not (a small window, a large interface scale) scrolls.
+pub fn fitted<R>(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.scope_id().with("void-fitted");
+    let last: Option<Vec2> = ui.data(|d| d.get_temp(id));
+    let room = room.max(4.0 * style::DIALOG_CONTROL_H);
+    let Some(size) = last.filter(|s| s.y > room) else {
+        let top = ui.cursor().top();
+        let r = add(ui);
+        let size = Vec2::new(ui.min_rect().width(), ui.min_rect().bottom() - top);
+        ui.data_mut(|d| d.insert_temp(id, size));
+        if size.y > room {
+            // Laid out in full once, to measure it.
+            ui.ctx().request_repaint();
+        }
+        return r;
+    };
+    let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin;
+    ui.set_width(size.x + bar);
+    let out = egui::ScrollArea::vertical()
+        .id_salt("void-fitted-scroll")
+        .max_height(room)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            ui.set_width(size.x);
+            add(ui)
+        });
+    ui.data_mut(|d| d.insert_temp(id, Vec2::new(size.x, out.content_size.y)));
+    out.inner
 }
 
 /// Pop-in for everything that floats (call once per frame, after the UI):
@@ -717,7 +835,8 @@ pub fn pop_in_layers(ctx: &egui::Context) {
         if new {
             motion::start_pop(ctx, layer.id);
         }
-        let (scale, _) = motion::pop_in(ctx, layer.id);
+        // Scaling would leave the pixel look's grid.
+        let scale = if crate::looks::is_pixel() { 1.0 } else { motion::pop_in(ctx, layer.id).0 };
         let was_scaled = pops.scaled.contains(&layer);
         if scale < 1.0 {
             let whole_screen = rect.width() >= screen.width() * 0.9 && rect.height() >= screen.height() * 0.9;
@@ -753,7 +872,9 @@ pub fn dialog_title(ui: &mut Ui, theme: &Theme, title: &str) {
 pub fn dialog_spacing(ui: &mut Ui) {
     ui.spacing_mut().interact_size.y = style::DIALOG_CONTROL_H;
     ui.spacing_mut().item_spacing = Vec2::new(style::S8, style::S6);
-    ui.spacing_mut().button_padding = Vec2::new(style::S12, style::S4);
+    // The pixel look's buttons stay as high as its controls.
+    let y = if crate::looks::is_pixel() { crate::looks::pixel::CELL } else { style::S4 };
+    ui.spacing_mut().button_padding = Vec2::new(style::S12, y);
 }
 
 /// A disclosure row that opens and closes a section below it: a caret from
@@ -883,11 +1004,57 @@ pub fn combo_icon(ui: &Ui, rect: egui::Rect, visuals: &egui::style::WidgetVisual
     icons::paint_sized(ui.painter(), rect.center(), size, Icon::ChevronDown, visuals.fg_stroke.color);
 }
 
-/// The open / closed caret of a collapsing header (`egui::CollapsingHeader::icon`).
-pub fn collapsing_icon(ui: &mut Ui, openness: f32, response: &Response) {
-    let icon = if openness > 0.5 { Icon::ChevronDown } else { Icon::ChevronRight };
-    let color = ui.style().interact(response).fg_stroke.color;
-    icons::paint_sized(ui.painter(), response.rect.center(), crate::design::tokens::icon::SM, icon, color);
+/// The entries of a menu, never taller than the window: a menu that fits is
+/// left exactly as it is, a longer one scrolls. `room` is the height there is
+/// for it, its frame included.
+fn menu_items<R>(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if crate::looks::is_pixel() {
+        // Its rows are tall as they are; the key under the pointer needs clear sides.
+        let cell = crate::looks::pixel::CELL;
+        ui.spacing_mut().item_spacing.y = cell;
+        ui.spacing_mut().button_padding.x = 4.0 * cell;
+    }
+    let limit = room - ui.spacing().menu_margin.sum().y;
+    // Clear of the window's edge, but a few entries even in the smallest window.
+    let limit = (limit - style::S8).max(4.0 * ui.spacing().interact_size.y);
+    let id = ui.scope_id().with("void-menu-items");
+    let last: Option<Vec2> = ui.data(|d| d.get_temp(id));
+    let Some(size) = last.filter(|s| s.y > limit) else {
+        let r = add(ui);
+        let size = ui.min_rect().size();
+        ui.data_mut(|d| d.insert_temp(id, size));
+        if size.y > limit {
+            // Laid out in full once, to measure it.
+            ui.ctx().request_repaint();
+        }
+        return r;
+    };
+    let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin;
+    ui.set_width(size.x + bar);
+    let out = egui::ScrollArea::vertical()
+        .id_salt("void-menu-scroll")
+        .max_height(limit)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
+            ui.set_width(size.x);
+            add(ui)
+        });
+    ui.data_mut(|d| d.insert_temp(id, Vec2::new(size.x, out.content_size.y)));
+    out.inner
+}
+
+/// A menu of the menu bar (use instead of `ui.menu_button`).
+pub fn menu_button<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) {
+    // Under its title: with less room egui would open it beside, over the bar.
+    let bottom = ui.max_rect().center().y + ui.spacing().interact_size.y / 2.0;
+    let room = ui.ctx().content_rect().bottom() - bottom.max(ui.max_rect().bottom());
+    ui.menu_button(title, |ui| menu_items(ui, room, add));
+}
+
+/// The context menu of `resp` (use instead of `Response::context_menu`).
+pub fn context_menu(resp: &Response, add: impl FnOnce(&mut Ui)) {
+    let room = resp.ctx.content_rect().height();
+    resp.context_menu(|ui| menu_items(ui, room, add));
 }
 
 /// A submenu entry with the icon set's caret at the right (use instead of a nested `ui.menu_button`).
@@ -912,7 +1079,8 @@ pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) {
             },
         }
     });
-    SubMenuButton::from_button(egui::Button::new(label).right_text(caret)).ui(ui, add);
+    let room = ui.ctx().content_rect().height();
+    SubMenuButton::from_button(egui::Button::new(label).right_text(caret)).ui(ui, |ui| menu_items(ui, room, add));
 }
 
 /// A checkbox with the icon set's tick (use instead of `ui.checkbox`):
@@ -920,7 +1088,12 @@ pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) {
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetText>) -> Response {
     let text: egui::WidgetText = text.into();
     let spacing = ui.spacing();
-    let (icon_w, gap, interact_h) = (spacing.icon_width, spacing.icon_spacing, spacing.interact_size.y);
+    let (mut icon_w, gap, interact_h) = (spacing.icon_width, spacing.icon_spacing, spacing.interact_size.y);
+    // In the glass look a checkbox is a switch.
+    let switch = crate::looks::is_glass();
+    if switch {
+        icon_w = SWITCH.x;
+    }
     let has_text = !text.is_empty();
     let wrap_w = ui.available_width() - icon_w - gap;
     let galley = has_text.then(|| text.into_galley(ui, None, wrap_w, egui::TextStyle::Button));
@@ -935,6 +1108,14 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *checked, &label));
     if ui.is_rect_visible(rect) {
         let visuals = *ui.style().interact(&resp);
+        if switch {
+            paint_switch(ui, &resp, egui::pos2(rect.left(), rect.center().y), *checked);
+            if let Some(g) = galley {
+                let pos = egui::pos2(rect.min.x + icon_w + gap, rect.center().y - g.size().y / 2.0);
+                ui.painter().galley(pos, g, visuals.text_color());
+            }
+            return resp;
+        }
         // egui's own checkbox frame (radius, margin, tick colour); the fill and
         // edge fade between idle and hover, and the tick fades in and out.
         let cs: egui::widget_style::CheckboxStyle = ui.widget_style(resp.id, &egui::class::Classes::default());
@@ -952,6 +1133,8 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
         } else {
             (f.fill, f.stroke)
         };
+        // A slot to tick, where buttons are keys.
+        let fill = if crate::looks::is_pixel() { ui.visuals().extreme_bg_color } else { fill };
         let p = ui.painter();
         p.rect(frame.expand(f.inner_margin.left.into()), f.corner_radius, fill, edge, StrokeKind::Inside);
         let tick = crate::design::motion::spring(
@@ -967,7 +1150,8 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
             // rasterized per pixel size, so a growing tick would rasterize
             // one icon per frame of the animation.
             let ink = cs.check_stroke.color.gamma_multiply(tick);
-            icons::paint_sized(p, center, size.round(), Icon::Check, ink);
+            let size = if crate::looks::is_pixel() { style::ICON } else { size.round() };
+            icons::paint_sized(p, center, size, Icon::Check, ink);
         }
         if let Some(g) = galley {
             let pos = egui::pos2(rect.min.x + icon_w + gap, rect.center().y - g.size().y / 2.0);
@@ -975,6 +1159,34 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<egui::WidgetTex
         }
     }
     resp
+}
+
+/// Size of the glass look's switch.
+const SWITCH: Vec2 = Vec2::new(32.0, 18.0);
+
+/// The glass look's switch, from `left_center`: a well that fills with the
+/// accent while a clear bead slides across it.
+fn paint_switch(ui: &Ui, resp: &Response, left_center: egui::Pos2, on: bool) {
+    let snappy = crate::design::tokens::Spring::SNAPPY;
+    let t = crate::design::motion::spring(ui.ctx(), resp.id.with("motion-tick"), on as u8 as f32, snappy);
+    let hover = crate::design::motion::interact(ui.ctx(), resp).hover;
+    let track = egui::Rect::from_min_size(left_center - Vec2::new(0.0, SWITCH.y / 2.0), SWITCH);
+    let (v, p) = (ui.visuals(), ui.painter());
+    p.rect_filled(track, style::RADIUS, v.extreme_bg_color);
+    let lit = t.clamp(0.0, 1.0);
+    if lit > 0.02 {
+        p.rect_filled(track, style::RADIUS, v.selection.bg_fill.gamma_multiply(lit));
+    }
+    let r = SWITCH.y / 2.0 - 2.5;
+    let x = egui::lerp(track.left() + r + 2.5..=track.right() - r - 2.5, t);
+    let w = &v.widgets;
+    let fill = w.inactive.bg_fill.lerp_to_gamma(w.active.bg_fill, (0.5 * lit + 0.5 * hover).min(1.0));
+    let fill = if ui.is_enabled() { fill } else { fill.gamma_multiply(0.5) };
+    // An edge around the track, or an off switch is a dark spot on dark glass.
+    let edge = v.weak_text_color().gamma_multiply(0.7 * (1.0 - lit));
+    p.rect_stroke(track, style::RADIUS, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    // Outlined in the text's colour, as a slider's knob: a faint outline is a radio button's.
+    p.circle(egui::pos2(x, track.center().y), r, fill, Stroke::new(1.0, v.text_color()));
 }
 
 /// Height of [`window_title`] (title text, padding, rule), for windows with a fixed size.
@@ -1186,6 +1398,38 @@ mod tests {
         style::install_fonts(&ctx);
         style::apply(&ctx, &theme);
         (ctx, theme)
+    }
+
+    /// A menu longer than its room scrolls inside it, still reaches its last
+    /// entry, and one that fits is laid out as without the helper.
+    #[test]
+    fn long_menus_scroll_in_the_room_they_have() {
+        let run = |entries: usize, room: f32| {
+            let ctx = egui::Context::default();
+            let (mut height, mut plain, mut last) = (0.0, 0.0, false);
+            for frame in 0..6 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut list = |ui: &mut Ui| {
+                        for i in 0..entries {
+                            let r = ui.label(format!("entry {i}"));
+                            if i + 1 == entries && frame >= 3 {
+                                r.scroll_to_me(None);
+                                last = ui.is_rect_visible(r.rect);
+                            }
+                        }
+                    };
+                    height = ui.vertical(|ui| menu_items(ui, room, &mut list)).response.rect.height();
+                    plain = ui.vertical(&mut list).response.rect.height();
+                });
+                out.textures_delta.clear();
+            }
+            (height, plain, last)
+        };
+        let (height, plain, _) = run(5, 400.0);
+        assert_eq!(height, plain);
+        let (height, plain, last) = run(60, 400.0);
+        assert!(plain > 800.0 && height <= 400.0, "{height} of {plain}");
+        assert!(last, "the last entry can be scrolled to");
     }
 
     #[test]

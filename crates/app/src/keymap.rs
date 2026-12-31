@@ -119,6 +119,9 @@ actions! {
     ZoomOut,         "zoom_out",          "View",     "Zoom timeline out",                ["Minus"];
     ToggleQueue,     "toggle_queue",      "View",     "Render queue window",              [];
     ZoomFit,         "zoom_fit",          "View",     "Fit timeline",                     ["Backslash"];
+    TracksTaller,    "tracks_taller",     "View",     "Taller tracks",                    ["Alt+Equals", "Alt+Plus"];
+    TracksShorter,   "tracks_shorter",    "View",     "Shorter tracks",                   ["Alt+Minus"];
+    TracksNormal,    "tracks_normal",     "View",     "Normal track height",              ["Alt+0"];
     CheatSheet,      "cheat_sheet",       "View",     "Keyboard shortcuts",               ["F1", "Shift+Questionmark", "Questionmark"];
     ToggleStats,     "toggle_stats",      "View",     "Performance overlay",              ["F3"];
     ResetStats,      "reset_stats",       "View",     "Reset performance counters",       ["Shift+F3"];
@@ -156,6 +159,8 @@ impl Action {
                 | Action::PrevMarker
                 | Action::ZoomIn
                 | Action::ZoomOut
+                | Action::TracksTaller
+                | Action::TracksShorter
         )
     }
 }
@@ -182,6 +187,7 @@ pub const MOUSE: &[(&str, &str)] = &[
     ("Wheel", "Pan timeline"),
     ("Ctrl + wheel", "Zoom at cursor"),
     ("Shift + wheel", "Scroll tracks"),
+    ("Alt + wheel", "Track height"),
     ("Middle drag", "Pan"),
     ("Drag from media list", "Place on timeline"),
     ("Double-click media", "Append to timeline"),

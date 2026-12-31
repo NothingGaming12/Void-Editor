@@ -3522,11 +3522,13 @@ version = "1.2.2"
 dependencies = [
  "anyhow",
  "env_logger",
+ "pollster 1.0.1",
  "void-captions",
  "void-core",
  "void-engine",
  "void-media",
  "void-render",
+ "wgpu",
 ]
 
 [[package]]
@@ -3570,6 +3572,7 @@ dependencies = [
  "serde",
  "toml",
  "toml_edit",
+ "ttf-parser",
  "void-audio",
  "void-captions",
  "void-core",

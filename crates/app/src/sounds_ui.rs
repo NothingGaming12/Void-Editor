@@ -233,6 +233,12 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
         }
         return;
     }
+    if place == Place::Mine && !app.panels.sounds.done && app.panels.sounds.entries.is_empty() {
+        // About to be read (a few files): controls that vanish a frame later
+        // would flash, and push the panel wider for good.
+        ui.ctx().request_repaint();
+        return;
+    }
     // Folder line.
     let shown = app.panels.sounds.library.as_ref().map(|l| l.folder().to_path_buf()).unwrap_or_default();
     match place {
@@ -250,7 +256,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                 let name =
                     shown.file_name().map_or_else(|| shown.display().to_string(), |n| n.to_string_lossy().into());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Change folder").clicked() {
+                    if crate::widgets::small_button(ui, "Change folder").clicked() {
                         choose_folder(app);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -268,13 +274,16 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
             app.panels.sounds.favourites_only = !on;
         }
         ui.add(
-            egui::TextEdit::singleline(&mut app.panels.sounds.query)
+            crate::widgets::text_edit(&mut app.panels.sounds.query)
                 .hint_text("Search sounds")
                 .desired_width(ui.available_width()),
         );
     });
     ui.horizontal(|ui| {
         crate::widgets::hint(ui, &theme, "Preview volume");
+        // As long as the panel is wide, never wider.
+        let gaps = 3.0 * ui.spacing().item_spacing.x;
+        ui.spacing_mut().slider_width = (ui.available_width() - 80.0 - gaps).clamp(16.0, 100.0);
         let v = crate::widgets::slider(ui, &r, &mut app.settings.sound_preview_volume, 0..=100, " %", false);
         if v.drag_stopped() || (v.changed() && !v.dragged()) {
             app.settings.save();
@@ -314,7 +323,10 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
     let mut click: Option<PathBuf> = None;
     let mut add: Option<PathBuf> = None;
     let mut remove: Option<PathBuf> = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_H, list.len(), |ui, range| {
+    // (The tab itself scrolls in a panel too low for its controls.)
+    let list_h = if ui.available_height().is_finite() { ui.available_height() } else { 5.0 * ROW_H };
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h);
+    area.show_rows(ui, ROW_H, list.len(), |ui, range| {
         for row in &list[range] {
             match row {
                 Row::Header(folder) => {
@@ -347,13 +359,14 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                     let id = ui.make_persistent_id(("sound", &e.path));
                     let bg = ui.painter().add(egui::Shape::Noop);
                     let star_w = 22.0;
-                    let slot_w = star_w + crate::style::ICON_BUTTON + ui.spacing().item_spacing.x;
+                    let slot_w = star_w + crate::style::icon_button() + ui.spacing().item_spacing.x;
                     let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_H));
                     let show_add = add_visible(ui.rect_contains_pointer(row_rect), playing);
                     let inner = ui.horizontal(|ui| {
                         ui.set_height(ROW_H);
                         let drag = ui
                             .dnd_drag_source(id, SoundDrag(e.path.clone()), |ui| {
+                                let ghost = crate::widgets::DragGhost::begin(ui, id);
                                 ui.set_width(ui.available_width() - slot_w - ui.spacing().item_spacing.x);
                                 ui.horizontal(|ui| {
                                     wave(ui, &theme, &e.wave, playing);
@@ -368,6 +381,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                                         );
                                     });
                                 });
+                                ghost.end(ui);
                             })
                             .response;
                         if show_add {
@@ -380,7 +394,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                             }
                         } else {
                             // Keep the slot so the name doesn't shift on hover.
-                            ui.allocate_exact_size(egui::Vec2::splat(crate::style::ICON_BUTTON), Sense::hover());
+                            ui.allocate_exact_size(egui::Vec2::splat(crate::style::icon_button()), Sense::hover());
                         }
                         if star_button(ui, &theme, fav, if fav { "Remove favourite" } else { "Add favourite" })
                             .clicked()
@@ -403,7 +417,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
                         click = Some(e.path.clone());
                     }
                     if place == Place::Mine {
-                        resp.context_menu(|ui| {
+                        crate::widgets::context_menu(&resp, |ui| {
                             if crate::widgets::button(ui, "Remove from My sounds").clicked() {
                                 remove = Some(e.path.clone());
                                 ui.close();
@@ -460,15 +474,24 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui) {
 /// What a list without sounds shows instead: what to do and the button for
 /// it. Returns whether the button was clicked.
 fn invitation(ui: &mut egui::Ui, theme: &Theme, title: &str, text: &str, button: &str, enabled: bool) -> bool {
-    ui.add_space(crate::style::S12);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(title).font(crate::style::semibold(crate::style::TEXT_BODY)).color(theme.roles.text));
-        ui.add_space(crate::style::S4);
-        ui.add(egui::Label::new(RichText::new(text).color(theme.roles.text_secondary)).wrap());
-        ui.add_space(crate::style::S8);
-        ui.add_enabled_ui(enabled, |ui| crate::widgets::primary_button(ui, theme, button).clicked()).inner
-    })
-    .inner
+    // Scrolls in a low panel, which would grow over its neighbours to fit it.
+    egui::ScrollArea::vertical()
+        .id_salt("sounds-invitation")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space(crate::style::S12);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(title).font(crate::style::semibold(crate::style::TEXT_BODY)).color(theme.roles.text),
+                );
+                ui.add_space(crate::style::S4);
+                ui.add(egui::Label::new(RichText::new(text).color(theme.roles.text_secondary)).wrap());
+                ui.add_space(crate::style::S8);
+                ui.add_enabled_ui(enabled, |ui| crate::widgets::primary_button(ui, theme, button).clicked()).inner
+            })
+            .inner
+        })
+        .inner
 }
 
 /// Ask for the files to copy into My sounds.

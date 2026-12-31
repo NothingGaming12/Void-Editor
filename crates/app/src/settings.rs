@@ -162,6 +162,8 @@ pub struct Settings {
     /// Accent colour over the theme's: a palette name (`mauve`, `blue`, …) or
     /// `#rrggbb`; empty = the theme's own.
     pub accent: String,
+    /// Height of the timeline's tracks, times the default (0.4 to 2).
+    pub track_height: f32,
     /// Interface scale (egui zoom factor).
     pub ui_scale: f32,
     /// Text size relative to the default type scale.
@@ -177,6 +179,8 @@ pub struct Settings {
     /// window buttons) or "system" (the window manager's decorations, with
     /// the menu bar beneath; best on tiling window managers). Applies live.
     pub title_bar: String,
+    /// The design of the interface (`crate::looks`): `default` or `liquid-glass`.
+    pub look: String,
     /// The window's size, position and maximised state at the last exit.
     pub window: crate::titlebar::WindowMemory,
 
@@ -249,12 +253,14 @@ impl Default for Settings {
             caption_models_folder: None,
             theme: crate::themes::presets::DEFAULT.into(),
             accent: String::new(),
+            track_height: 1.0,
             ui_scale: 1.0,
             font_scale: 1.0,
             compact: false,
             effects_quality: crate::design::Quality::default().key().into(),
             reduce_animations: false,
             title_bar: crate::titlebar::Mode::default().key().into(),
+            look: crate::looks::LookId::default().key().into(),
             window: Default::default(),
             extra: Default::default(),
         }
@@ -309,6 +315,12 @@ impl Settings {
         self.silence_padding_seconds = f64_in(self.silence_padding_seconds, 0.0, 60.0, d.silence_padding_seconds);
         self.freeze_seconds = f64_in(self.freeze_seconds, 0.1, 600.0, d.freeze_seconds);
         self.fade_seconds = f64_in(self.fade_seconds, 0.0, 60.0, d.fade_seconds);
+        let heights = crate::timeline::TRACK_HEIGHTS;
+        self.track_height = if self.track_height.is_finite() {
+            self.track_height.clamp(*heights.start(), *heights.end())
+        } else {
+            d.track_height
+        };
         self.ui_scale = if self.ui_scale.is_finite() { self.ui_scale.clamp(0.5, 3.0) } else { d.ui_scale };
         self.font_scale = if self.font_scale.is_finite() { self.font_scale.clamp(0.75, 1.5) } else { d.font_scale };
         self.project_width = void_core::sane_dim(self.project_width, d.project_width);
@@ -323,6 +335,9 @@ impl Settings {
         }
         if crate::titlebar::Mode::parse(&self.title_bar).is_none() {
             self.title_bar = d.title_bar;
+        }
+        if crate::looks::LookId::parse(&self.look).is_none() {
+            self.look = d.look;
         }
         self.window = self.window.sanitized();
         self
@@ -339,6 +354,11 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
         }
         void_core::file::write_atomic(path, self.to_toml().as_bytes())
+    }
+
+    /// The chosen look of the interface (`crate::looks`).
+    pub fn interface_look(&self) -> crate::looks::LookId {
+        crate::looks::LookId::parse(&self.look).unwrap_or_default()
     }
 
     /// Text scale and compact spacing (Preferences > Appearance).

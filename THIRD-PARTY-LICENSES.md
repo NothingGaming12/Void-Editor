@@ -41,6 +41,7 @@ The Windows FFmpeg is built by [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) a
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) Regular | SIL OFL 1.1 | Bundled: [`crates/app/assets/fonts/`](crates/app/assets/fonts/JetBrainsMono-LICENSE.txt) |
 | Ubuntu Light | Ubuntu Font Licence 1.0 | Compiled in by `epaint_default_fonts` (egui) |
 | Hack | MIT and Bitstream Vera license | Compiled in by `epaint_default_fonts` |
+| [Galmuri](https://github.com/quiple/galmuri) 2.40.3, Galmuri7 and Galmuri9 (Cozy Pixel look), Copyright (c) 2019-2025 Lee Minseo | SIL OFL 1.1 | Bundled as bitmaps: [`crates/app/assets/pixel/`](crates/app/assets/pixel/Galmuri-LICENSE.txt) |
 | Noto Emoji | SIL OFL 1.1 | Compiled in by `epaint_default_fonts` |
 | emoji-icon-font, egui icons | MIT | Compiled in by `epaint_default_fonts` |
 
@@ -64,6 +65,16 @@ The palettes above are MIT-licensed by the copyright holders named in the table.
 > The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 >
 > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Shaders
+
+| Code | License | Where |
+|---|---|---|
+| Parts of the glass shader adapted from [rust-glass](https://github.com/MasterKPG/rust-glass) 0.4.0 (squircle distance, bevel lens, dispersion, bicubic blur sampling), Copyright (c) 2026 Mohammad Amara | MIT (offered as MIT OR Apache-2.0) | `crates/render/src/glass.wgsl`, [licence text](crates/render/src/glass-LICENSE-rust-glass.txt) |
+
+The Frutiger Aero look (`crates/render/src/gloss.wgsl`) and the drawing code of Cozy Pixel are Void Editor's own: computed shapes, no artwork.
+
+The Liquid Glass look is Void Editor's own design and code (with the shader parts above). Not affiliated with or endorsed by Apple.
 
 ## Models
 

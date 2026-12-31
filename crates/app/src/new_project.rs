@@ -259,14 +259,14 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         egui::Grid::new("new-project-form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
             if d.mode == Mode::New {
                 ui.label(RichText::new("Name").color(r.text_hint));
-                let name = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(300.0));
+                let name = ui.add(crate::widgets::text_edit(&mut d.name).desired_width(300.0));
                 if name.changed() {
                     d.exists = None;
                 }
                 ui.end_row();
                 ui.label(RichText::new("Folder").color(r.text_hint));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(220.0));
+                    ui.add(crate::widgets::text_edit(&mut d.folder).desired_width(220.0));
                     browse = crate::widgets::button(ui, "Browse…").clicked();
                 });
                 ui.end_row();

@@ -68,7 +68,7 @@ fn name_field(ui: &mut egui::Ui, name: &mut String, default_name: &str, width: f
     if name.trim().is_empty() && !ui.memory(|m| m.has_focus(id)) {
         *name = default_name.to_string();
     }
-    let edit = ui.add(egui::TextEdit::singleline(name).id(id).desired_width(width).hint_text(default_name));
+    let edit = ui.add(crate::widgets::text_edit(name).id(id).desired_width(width).hint_text(default_name));
     if edit.lost_focus() {
         *name = clean_name(name);
     }
@@ -792,7 +792,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         let browse = text_width(ui, "Browse…".into()) + 2.0 * ui.spacing().button_padding.x;
                         let w = field_width(ui, browse);
-                        ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(w));
+                        ui.add(crate::widgets::text_edit(&mut d.folder).desired_width(w));
                         if crate::widgets::button(ui, "Browse…").clicked() {
                             let current = PathBuf::from(d.folder.trim());
                             dialogs.show(crate::file_dialog::Purpose::ExportFolder, move || {
@@ -1011,7 +1011,11 @@ fn progress_view(ui: &mut egui::Ui, theme: &crate::theme::Theme, d: &ExportDialo
             crate::widgets::progress_bar(ui, theme, d.view.fraction())
                 .fill(theme.primary())
                 .desired_height(crate::style::S8)
-                .corner_radius(crate::design::tokens::radius::corners(crate::design::tokens::radius::MD)),
+                .corner_radius(if crate::looks::is_pixel() {
+                    egui::CornerRadius::ZERO
+                } else {
+                    crate::design::tokens::radius::corners(crate::design::tokens::radius::MD)
+                }),
         );
         ui.add_space(crate::style::S6);
         ui.label(RichText::new(remaining_label(&phase, &d.view, now)).color(r.text_secondary));
@@ -1262,7 +1266,7 @@ fn encoder_row(d: &mut ExportDialog, ui: &mut egui::Ui, r: &crate::theme::Roles,
                 if e.backend.experimental() {
                     ui.horizontal(|ui| {
                         ui.label(small(hw::EXPERIMENTAL_NOTE.to_string(), r.warning));
-                        if ui.small_button("Report a bug").clicked() {
+                        if crate::widgets::small_button(ui, "Report a bug").clicked() {
                             d.report_bug = true;
                         }
                     });

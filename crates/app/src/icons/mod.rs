@@ -119,6 +119,8 @@ icon_set! {
     Image => "image",
     /// Fit the timeline: arrows out to two bars (custom).
     Fit => "custom-fit",
+    /// The height of the timeline's tracks: arrows up and down to two bars (custom).
+    TrackHeight => "custom-track-height",
     // Window controls (the custom title bar, `crate::titlebar`)
     /// Minimise the window: a bar (custom).
     WindowMinimize => "custom-window-minimize",
@@ -179,6 +181,9 @@ pub fn place_centred(rect: Rect, size: f32, ppp: f32, mut ink: impl FnMut(u32) -
 /// the physical pixel ([`place_centred`]): for glyphs alone in a button,
 /// where half a pixel shows (the title bar's window buttons).
 pub fn paint_centred(painter: &Painter, rect: Rect, size: f32, icon: Icon, color: Color32) {
+    if crate::looks::is_pixel() {
+        return crate::looks::pixel::icons::paint(painter, rect.center(), size, icon, color);
+    }
     let ppp = painter.pixels_per_point();
     let ctx = painter.ctx();
     let (rect, size_px) = place_centred(rect, size, ppp, |px| cache::get(ctx, icon, px, ppp).map(|e| e.ink));
@@ -197,6 +202,9 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 
 /// Draw `icon` `size` points square centred on `center`, tinted `color`.
 pub fn paint_sized(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32) {
+    if crate::looks::is_pixel() {
+        return crate::looks::pixel::icons::paint(painter, center, size, icon, color);
+    }
     let ppp = painter.pixels_per_point();
     let (rect, size_px) = place(center, size, ppp);
     if !painter.clip_rect().intersects(rect) {
@@ -489,6 +497,7 @@ mod tests {
             Keyboard,
             Video,
             Fit,
+            TrackHeight,
             WindowMinimize,
             WindowMaximize,
         ];
@@ -510,6 +519,7 @@ mod tests {
             ChevronRight,
             Video,
             Fit,
+            TrackHeight,
             WindowMinimize,
             WindowMaximize,
         ];
