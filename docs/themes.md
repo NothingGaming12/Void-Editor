@@ -186,7 +186,7 @@ Theme files can come from anywhere, so the editor treats them as untrusted data:
 - A known key with a wrong value (a colour that isn't one, a number out of range, a text that is too long) makes the whole file invalid. The message names the key.
 - Unknown keys and tables are ignored.
 - There is no way to name another file, a folder, a web address, a font, an image or a program. A theme can't run anything or load anything.
-- The editor never downloads, updates or uploads themes. A theme arrives as a file and is added by hand.
+- The editor never updates or uploads themes. A theme arrives as a file you import or as one you add in the Online tab, and both go through the same checks. The community site checks uploads against the same list of keys (`community/src/theme-schema.json`; a test in `app::online` fails when it differs from the editor's).
 
 ## Versions
 

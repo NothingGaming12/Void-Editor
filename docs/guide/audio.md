@@ -5,7 +5,8 @@
   - A master peak meter with clip light, and waveforms on audio clips (dB-scaled; cached, so they load instantly the second time).
   - Audio scrubbing: short snippets while dragging the playhead or stepping frames. Toggle it with **Shift+S** or the transport chip.
   - The same mixer code renders offline for export.
-- **Sound effects.** The media panel has a **Media | Sounds** tab strip, and the Sounds tab two lists of your own sounds (none come with Void Editor):
+- **Shared sounds.** The media panel's **Online** tab lists sounds people shared on the community site. Click one to listen, or its download button to add it to My sounds; then **+** puts it at the playhead. Each shows its licence: for CC BY and CC BY-SA you have to credit the author, and `Credits.txt` in the My sounds folder notes who made what. The site is not contacted until you open the tab ([Privacy](privacy.md)).
+- **Sound effects.** The media panel has a **Media | Sounds | Online** tab strip, and the Sounds tab two lists of your own sounds (none come with Void Editor):
   - **My sounds:** your own files. **Add sounds…** copies them (wav, mp3, ogg, flac or m4a, up to 10 MB each) into Void Editor's data folder, so they are there in every project even if the original goes away. Right-click one to remove it. A file that can't be read is not added, and the status bar says why.
   - **My folder:** a folder of yours, listed where it is. Pick it once (it is remembered; **Change folder** switches).
 

@@ -1,0 +1,12 @@
+{
+  "name": "void-community",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "dev": "node dev/dev.mjs",
+    "test": "node --test"
+  }
+}

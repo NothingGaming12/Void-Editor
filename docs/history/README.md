@@ -22,6 +22,7 @@ Per-phase and per-feature design notes, decisions, gotchas and benchmark results
 | [batch-1.2.md](batch-1.2.md) | 1.2: the updater (`app::update::{install, source, restart, journal}`, the installer's `/UPDATE=1`), My sounds, playhead at the exact end, captions outside zoom, keyframe seeks, version history, caption words, templates, music ducking |
 | [fixes-1.3.md](fixes-1.3.md) | the selection box of stacked captions, system font fallback (CJK, emoji), `void-bench` on short clips, the AMD driver thread that keeps a core busy at idle |
 | [bug-hunt-1.3.md](bug-hunt-1.3.md) | after 1.2.2: turned phone videos and photos, streams that start apart, linked clips in edits, undo ids, autosave failures, unreadable settings, the MKV export check, random edit tests |
+| [community.md](community.md) | the community site (`community/`) and the editor's Online tab: design, limits, security decisions, what is untested |
 | [transitions.md](transitions.md) | cut transitions, the A/B resolver, edge fades |
 | [small-tools.md](small-tools.md) | markers, freeze frame, frame to PNG, undo history window |
 | [hardware-backends.md](hardware-backends.md) | VAAPI / NVIDIA / D3D11VA / AMF / software layer, detection, fallbacks, AV1 on VAAPI |

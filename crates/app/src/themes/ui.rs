@@ -90,7 +90,7 @@ struct Import {
 }
 
 impl ThemesUi {
-    fn store(&mut self) -> &mut Store {
+    pub(crate) fn store(&mut self) -> &mut Store {
         self.store.get_or_insert_with(|| Store::open(store::dir()))
     }
 
@@ -208,7 +208,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
 }
 
 /// Make `id` the theme, now and at the next start.
-fn select(app: &mut EditorApp, ctx: &egui::Context, id: String) {
+pub(crate) fn select(app: &mut EditorApp, ctx: &egui::Context, id: String) {
     app.settings.theme = id;
     app.settings.save();
     app.reload_theme(ctx);

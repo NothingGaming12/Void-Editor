@@ -467,7 +467,7 @@ pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
         } else if d.confirm == Some(model_id) {
             ui.label(
                 RichText::new(format!(
-                    "Download {} ({}) from huggingface.co into {}? This is the only time the program uses the network.",
+                    "Download {} ({}) from huggingface.co into {}? This is the only time captions use the network.",
                     model_id.file_name(),
                     model_id.size_label(),
                     model::models_dir().display()

@@ -74,7 +74,10 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     crate::widgets::panel_header(ui, &theme, |ui| {
         use crate::sounds_ui::MediaTab;
         let mut tab = app.panels.sounds.tab;
-        crate::widgets::segmented(ui, &theme, &mut tab, &[(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds")]);
+        let tabs = [(MediaTab::Media, "Media"), (MediaTab::Sounds, "Sounds"), (MediaTab::Online, "Online")];
+        if crate::widgets::segmented(ui, &theme, &mut tab, &tabs) {
+            app.panels.sounds.stop_preview(&app.player);
+        }
         app.panels.sounds.tab = tab;
         // Switching tabs cross-fades the list in (below the header).
         let fade = crate::design::motion::fade_on_change(ui.ctx(), egui::Id::unique("media-tab"), tab as u64);
@@ -82,7 +85,13 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
         if tab == MediaTab::Media {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let import = || tip(&app.keymap, "Import media", Action::Import);
-                if crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked() {
+                // Three tabs and the word don't fit a narrow panel.
+                let clicked = if ui.available_width() < 80.0 {
+                    crate::widgets::icon_button(ui, &theme, Icon::Import, import).clicked()
+                } else {
+                    crate::widgets::icon_text_button(ui, &theme, Icon::Import, "Import", import).clicked()
+                };
+                if clicked {
                     app.open_import_dialog();
                 }
             });
@@ -92,14 +101,19 @@ pub fn media_list(app: &mut EditorApp, ui: &mut egui::Ui) {
     if fade < 1.0 {
         ui.multiply_opacity(fade);
     }
-    if app.panels.sounds.tab == crate::sounds_ui::MediaTab::Sounds {
+    let tab = app.panels.sounds.tab;
+    if tab != crate::sounds_ui::MediaTab::Media {
+        let show = |app: &mut EditorApp, ui: &mut egui::Ui| match tab {
+            crate::sounds_ui::MediaTab::Online => crate::online::show(app, ui),
+            _ => crate::sounds_ui::show(app, ui),
+        };
         // A panel too low for the controls and a few rows scrolls as a whole;
         // it would grow over the tool bar otherwise.
         const ROOM: f32 = 220.0;
         if ui.available_height() < ROOM {
-            egui::ScrollArea::vertical().id_salt("sounds-tab").show(ui, |ui| crate::sounds_ui::show(app, ui));
+            egui::ScrollArea::vertical().id_salt(("sounds-tab", tab as u64)).show(ui, |ui| show(app, ui));
         } else {
-            crate::sounds_ui::show(app, ui);
+            show(app, ui);
         }
         return;
     }
