@@ -40,6 +40,9 @@ pub struct VideoDecoder {
     sent_eof: bool,
     /// Time of the last frame returned by `next_frame` (None right after open/seek).
     position: Option<Time>,
+    /// End of the frame before the current one, or where the last seek went:
+    /// where the current frame starts to be shown if the file has a gap there.
+    shown_from: Option<Time>,
     scaler: Option<scaling::Context>,
     thumb_scaler: Option<scaling::Context>,
     /// Container/bitstream-level colour tags, used when a frame is untagged.
@@ -155,6 +158,7 @@ impl VideoDecoder {
             sw_frame: frame::Video::empty(),
             sent_eof: false,
             position: None,
+            shown_from: None,
             scaler: None,
             thumb_scaler: None,
             stream_color,
@@ -287,6 +291,9 @@ impl VideoDecoder {
                         self.skip_before = None;
                     }
                     let time = Time::from_pts(pts - self.start_pts, self.time_base);
+                    if let Some(before) = self.position {
+                        self.shown_from = Some(before + self.frame_duration());
+                    }
                     self.position = Some(time);
                     self.last_pts = Some(pts);
                     return Ok(Some(DecodedFrame { pts, time, is_hw: is_hw_format(self.frame.format()) }));
@@ -329,6 +336,7 @@ impl VideoDecoder {
         }
         self.sent_eof = false;
         self.position = None;
+        self.shown_from = Some(time);
         self.last_pts = None;
         self.seek_target = Some(time);
         self.skip_before = None;
@@ -534,8 +542,16 @@ impl VideoDecoder {
     }
 
     /// True if the current frame is the one displayed at `time`.
+    ///
+    /// A file with a variable frame rate can leave a gap between two frames,
+    /// and the frame after a gap is shown for all of it. Without that, each
+    /// step of the timeline inside a gap looked like a step backwards: a seek
+    /// to the last keyframe, and everything since decoded again, to arrive at
+    /// the same frame.
     pub fn current_covers(&self, time: Time) -> bool {
-        self.position.is_some_and(|p| p <= time && time < p + self.frame_duration())
+        self.position.is_some_and(|p| {
+            if p <= time { time < p + self.frame_duration() } else { self.shown_from.is_some_and(|from| from <= time) }
+        })
     }
 
     /// Small RGBA thumbnail (`width`×`height`) of the current frame.
