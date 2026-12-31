@@ -16,7 +16,7 @@
 | [Export](export.md) | export dialog, render queue, size limits |
 | [Projects and media](projects.md) | project files, autosave, media types |
 | [Preferences and configuration](configuration.md) | settings, keymap presets, files on disk |
-| [Themes and accent colour](themes.md) | choosing, making, importing and exporting themes |
+| [Themes, looks and accent colour](themes.md) | the experimental looks; choosing, making, importing and exporting themes |
 | [Privacy](privacy.md) | what is and is not sent |
 | [Updating](updating.md) | Update now, and what each kind of installation does |
 | [Hardware](hardware.md) | tested hardware, performance, NVIDIA support |
