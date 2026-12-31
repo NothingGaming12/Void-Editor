@@ -9,6 +9,7 @@ What a night of testing with synthetic files found. The pull request has the ran
 ## Editing
 - Speed changes and trims of linked clips that do not start together (a sound that leads its picture) keep them in sync. Ripple trims never overlap. A reversed ramp never plays before the start of its file. Removing a track refits its transitions. One reversed frame sped up plays from the same end.
 - `crates/core/tests/random_edits.rs` runs 200 repeatable sessions of 160 random edits: after each edit the project is one `repair()` has nothing to say about, clips that were in sync still are, and every undo state is exactly what it was. `VOID_EDIT_SESSIONS=6000` takes two minutes in a release build.
+- Reversing or splitting linked clips of different length was left open here and is done in batch-1.3: see [speed-and-reverse.md](speed-and-reverse.md).
 
 ## Undo, recovery, settings
 - **Importing is an undo step** ("Import media"). Before, undoing the edit before an import also removed the media.

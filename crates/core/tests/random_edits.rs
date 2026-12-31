@@ -96,7 +96,7 @@ fn edit(p: &mut Project, rng: &mut Rng) -> String {
     let inside = rng.time(from, to, fps);
     let delta = rng.time(0.0, 6.0, fps) - Time::from_seconds(if rng.chance(50) { 3.0 } else { 0.0 });
     let blocks: Vec<ClipId> = p.block_spans().map(|b| b.id).collect();
-    match rng.below(50) {
+    match rng.below(54) {
         0..=2 => format!("split {some:?} at {inside:?}: {:?}", p.split(&some, inside)),
         3 => format!("split all at {at:?}: {:?}", p.split_all_at(at)),
         4 => {
@@ -251,10 +251,26 @@ fn edit(p: &mut Project, rng: &mut Rng) -> String {
             let kind = if rng.chance(50) { TrackKind::Video } else { TrackKind::Audio };
             format!("add track {kind:?}: {}", p.add_track(kind))
         }
+        // A J or L cut: one of the linked clips trimmed alone, still in sync.
+        50..=53 => {
+            let Some(link) = p.clip(id).and_then(|(_, c)| c.link).filter(|_| p.ramp_of(id).is_none()) else {
+                return "nothing to trim alone".into();
+            };
+            relink(p, id, None);
+            let by = p.trim(id, edge, near, false);
+            relink(p, id, Some(link));
+            format!("trim {id} alone {edge:?} to {near:?}: {by:?}")
+        }
         _ => {
             let fx = Vignette::default();
             format!("vignette {some:?}: {}", p.set_vignette(&some, Some(fx)))
         }
+    }
+}
+
+fn relink(p: &mut Project, id: ClipId, link: Option<u64>) {
+    if let Some(c) = p.tracks.iter_mut().find_map(|t| t.clips.iter_mut().find(|c| c.id == id)) {
+        c.link = link;
     }
 }
 
@@ -370,9 +386,31 @@ fn out_of_sync(before: &[(ClipId, ClipId, i64)], p: &Project) -> Vec<(ClipId, Cl
         let (Some((_, a)), Some((_, b))) = (p.clip(a), p.clip(b)) else { return false };
         // (Of a clip cut in two, the other half may be the one that plays along.)
         let along = a.start < b.end() && b.start < a.end();
-        a.link == b.link && along && apart(a, b) > IN_SYNC
+        // (A piece of one frame gets no shorter at a higher speed: it plays more of its file.)
+        let tiny = a.duration.min(b.duration) <= Time::from_frame(1, p.frame_rate) + Time(1);
+        a.link == b.link && along && !tiny && apart(a, b) > IN_SYNC
     };
     in_sync.filter(apart_now).map(|&(a, b, _)| (a, b)).collect()
+}
+
+/// How long linked clips play along with each other, over all pairs of them.
+fn linked_overlap(p: &Project) -> i64 {
+    let all: Vec<&Clip> = p.tracks.iter().flat_map(|t| t.clips.iter()).filter(|c| c.link.is_some()).collect();
+    let mut sum = 0;
+    for (i, a) in all.iter().enumerate() {
+        for b in all[i + 1..].iter().filter(|b| a.link == b.link) {
+            sum += (a.end().min(b.end()) - a.start.max(b.start)).0.max(0);
+        }
+    }
+    sum
+}
+
+/// Whether linked clips play in different directions, or some are pieces of
+/// a ramp (which turns round by its own rules).
+fn mixed(p: &Project) -> bool {
+    let all: Vec<&Clip> = p.tracks.iter().flat_map(|t| t.clips.iter()).filter(|c| c.link.is_some()).collect();
+    let differ = |a: &Clip, b: &Clip| a.link == b.link && a.reverse != b.reverse;
+    all.iter().enumerate().any(|(i, a)| a.ramp.is_some() || all[i + 1..].iter().any(|b| differ(a, b)))
 }
 
 fn text(p: &Project) -> String {
@@ -390,9 +428,10 @@ fn session(seed: u64, steps: usize) {
         // Only an edit of clips with all their links keeps them together.
         let synced = together(&p);
         let what = edit(&mut p, &mut rng);
-        // (Each clip turns round in its own place: a known limit for clips
-        // that do not start and end together.)
-        let moved_apart = ["move ", "delete ", "reverse "].iter().any(|w| what.starts_with(w));
+        let moved_apart = ["move ", "delete "].iter().any(|w| what.starts_with(w));
+        // Cut or turned round, linked clips still play along with as much of each other.
+        // (Turning one that was turned alone before is another matter.)
+        let whole = what.starts_with("split ") || what.starts_with("reverse ") && !mixed(&before);
         log.push(what);
         let recent = || log[log.len().saturating_sub(4)..].join("\n  ");
         if let Some(why) = problem(&p) {
@@ -403,7 +442,32 @@ fn session(seed: u64, steps: usize) {
         }
         if !moved_apart {
             let apart = out_of_sync(&synced, &p);
-            assert!(apart.is_empty(), "seed {seed}, step {step}: out of sync {apart:?}\n  {}", recent());
+            let places = |p: &Project| {
+                let clips = p.tracks.iter().flat_map(|t| t.clips.iter().map(move |c| (t, c)));
+                let of = |id| p.clip(id).and_then(|(_, c)| c.link);
+                let linked = |c: &Clip| apart.iter().any(|&(a, _)| c.link == of(a));
+                let show = |(t, c): (&Track, &Clip)| {
+                    let (from, to, at) = (c.start.as_seconds(), c.end().as_seconds(), c.source_in.as_seconds());
+                    let ramp = c.ramp;
+                    format!(
+                        "{} {} {from:.4}..{to:.4} from {at:.4} x{:?} {} {ramp:?}",
+                        t.name, c.id, c.speed.0, c.reverse
+                    )
+                };
+                clips.filter(|(_, c)| linked(c)).map(show).collect::<Vec<_>>().join("\n    ")
+            };
+            assert!(
+                apart.is_empty(),
+                "seed {seed}, step {step}: out of sync {apart:?}\n  {}\n  before:\n    {}\n  after:\n    {}",
+                recent(),
+                places(&before),
+                places(&p)
+            );
+        }
+        if whole {
+            let (had, has) = (linked_overlap(&before), linked_overlap(&p));
+            let recent = || log[log.len().saturating_sub(4)..].join("\n  ");
+            assert!(has > had - IN_SYNC, "seed {seed}, step {step}: links lost, {had} to {has}\n  {}", recent());
         }
         undo.push((before, String::new()));
         if step % 16 == 0 {
@@ -435,8 +499,17 @@ fn random_sessions_keep_the_project_valid() {
     if let Some(seed) = number("VOID_EDIT_SEED") {
         return session(seed, 160);
     }
-    // Every session runs, so a failure shows how common it is.
-    let seeds = 0..number("VOID_EDIT_SESSIONS").unwrap_or(200);
-    let failed: Vec<u64> = seeds.filter(|&s| std::panic::catch_unwind(|| session(s, 160)).is_err()).collect();
+    // Every session runs, so a failure shows how common it is; one thread per core.
+    let sessions = number("VOID_EDIT_SESSIONS").unwrap_or(200);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
+    let some = |first: u64| {
+        let seeds = (first..sessions).step_by(threads as usize);
+        seeds.filter(|&s| std::panic::catch_unwind(|| session(s, 160)).is_err()).collect::<Vec<u64>>()
+    };
+    let mut failed: Vec<u64> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..threads).map(|t| scope.spawn(move || some(t))).collect();
+        running.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    failed.sort();
     assert!(failed.is_empty(), "sessions {failed:?} failed (see above)");
 }

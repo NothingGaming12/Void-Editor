@@ -383,6 +383,9 @@ fn speed_controls(app: &mut EditorApp, ui: &mut egui::Ui, project: &void_core::P
         let alone = ui.input(|i| i.modifiers.alt);
         let ids = if alone { vec![clip.id] } else { ids.clone() };
         app.edit("Reverse", |p| if alone { p.set_reverse_only(&ids, rev) } else { p.set_reverse(&ids, rev) });
+        if !alone && app.can_turn(&ids, rev) {
+            app.status = Some(crate::actions::NO_ROOM_TO_TURN.into());
+        }
     }
     if clip.reverse {
         reverse_status(app, ui, project, clip);

@@ -11,6 +11,7 @@ mod speed;
 mod tools;
 mod view;
 
+pub(crate) use speed::NO_ROOM_TO_TURN;
 pub use speed::set_speed_with_ramps;
 
 use crate::app::EditorApp;
