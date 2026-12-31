@@ -1007,6 +1007,26 @@ impl Player {
         self.texts.size_of(clip)
     }
 
+    /// How far each text on screen is drawn from its own position (canvas
+    /// heights, down is positive), for those that were moved so they don't
+    /// cover another one ([`void_core::unstack`]). Empty almost always.
+    pub fn text_shifts(&self) -> Vec<(void_core::ClipId, f32)> {
+        let t = self.picture_time();
+        let texts = || self.project.tracks_of(TrackKind::Video).filter_map(|tr| tr.clip_at(t)).filter(|c| c.is_text());
+        if texts().count() < 2 {
+            return vec![];
+        }
+        let fps = self.project.frame_rate;
+        let frame_time = Time::from_frame(t.to_frame(fps), fps);
+        let is_text = |l: &ShownLayer| (l.slot >= crate::text_layers::TEXT_SLOT_BASE).then_some(l.track);
+        let shift = |l: ShownLayer| {
+            let clip = self.project.track(is_text(&l)?)?.clip_at(t)?;
+            let own = clip.text_at(frame_time)?.1.y;
+            (l.transform.y != own).then_some((clip.id, l.transform.y - own))
+        };
+        self.layers().into_iter().filter_map(shift).collect()
+    }
+
     /// The layers on screen, bottom to top (gaps left out), with each clip's
     /// transform. An empty list means black.
     pub fn layers(&self) -> Vec<ShownLayer> {

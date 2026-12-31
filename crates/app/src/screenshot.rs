@@ -16,6 +16,7 @@ pub struct Shot {
     /// What to show: `main` (default), `new-project`, `export`,
     /// `export-advanced`, `export-dual` (`-crop`: scrolled to the crop window; `-simple`), `queue`, `export-back` (Advanced then back to Simple),
     /// `shortcuts`, `captions` (the Auto captions window), `bleep`, `history` (after a few edits and an undo), `freeze`, `versions`, `sounds` (the Sounds tab on the folder in `VOID_SOUNDS_DIR`),
+    /// `caption-stack` (two generated captions at once, the upper one selected),
     /// `speed-ramp` (a dip on the first clip, then the dialog editing it),
     /// `prefs` / `prefs-<section>` / `prefs-search-<words>` (the Preferences window), `prefs-statistics-rows` (scrolled to the figures), `prefs-statistics-bottom` (to the switch at the bottom),
     /// `properties` (the first clip selected: the properties card), `properties-<y>` (the same,
@@ -349,6 +350,23 @@ pub fn step(app: &mut EditorApp, ctx: &egui::Context) {
                 if ui == "caption-words" {
                     scroll_to(ctx, "text-highlight");
                 }
+            }
+            // Two generated captions at once (a set per speaker), the upper one selected.
+            "caption-stack" => {
+                use void_core::{CaptionItem, TextStyle, Time, Transform};
+                let t = Time::from_seconds;
+                let mut top = vec![];
+                app.edit("Add captions", |p| {
+                    let style = TextStyle { size: p.height as f32 / 14.0, ..Default::default() };
+                    let place = Transform { y: 0.32, ..Transform::IDENTITY };
+                    for text in ["The lower caption", "The upper one, selected"] {
+                        let item = CaptionItem { start: t(0.5), duration: t(4.0), text: text.into(), words: vec![] };
+                        top = p.add_caption_set(&[item], &style, place).map(|(_, clips)| clips).unwrap_or_default();
+                    }
+                    true
+                });
+                app.selection = top.into_iter().collect();
+                app.player.seek(t(2.0));
             }
             "speed-ramp" => {
                 app.player.seek(void_core::Time::from_seconds(3.0));

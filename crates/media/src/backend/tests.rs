@@ -559,7 +559,10 @@ fn a_decoder_failing_mid_file_continues_in_software_with_no_frame_lost_or_repeat
     let mut dec = crate::VideoDecoder::open(&clip, HwAccel::Software).unwrap();
     dec.fail_after = Some(45);
     assert_eq!(frames(&mut dec, 70), want);
-    let notes = take_notices();
+    // Only the decoder's own: the guard tests, which run beside this one, push
+    // notices about their panics into the same queue.
+    let mut notes = take_notices();
+    notes.retain(|n| !n.contains("stopped after an internal error"));
     assert!(notes.len() == 1 && notes[0].contains("continuing in software"), "{notes:?}");
 
     // Right after a seek: resumes at the seek's keyframe.
