@@ -352,9 +352,9 @@ fn undo_and_redo_of_linked_clips_that_differ_in_length() {
                 e.undo();
                 assert!(text(&e.project) == states[back], "{what}: undo to {back}");
             }
-            for on in 1..=3 {
+            for (on, state) in states.iter().enumerate().skip(1) {
                 e.redo();
-                assert!(text(&e.project) == states[on], "{what}: redo to {on}");
+                assert!(text(&e.project) == *state, "{what}: redo to {on}");
             }
         }
     }

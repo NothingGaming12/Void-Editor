@@ -157,8 +157,8 @@ impl<const N: usize> Plane<'_, N> {
                 let y = y0 + i;
                 let from = &self.src[(if flip_y { oh - 1 - y } else { y }) * self.stride..][..row_len];
                 if flip_x {
-                    for (to, from) in row.chunks_exact_mut(N).zip(from.chunks_exact(N).rev()) {
-                        to.copy_from_slice(from);
+                    for (to, from) in row.as_chunks_mut::<N>().0.iter_mut().zip(from.as_chunks::<N>().0.iter().rev()) {
+                        *to = *from;
                     }
                 } else {
                     row.copy_from_slice(from);
