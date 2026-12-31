@@ -49,7 +49,7 @@ impl TimelineView {
         let t = self.time_at(lanes, p.x);
         let tol = Time::from_seconds((EDGE_PX / self.px_per_sec) as f64);
         // Fade handles (audio and text clips, top strip) take priority over trim edges.
-        if p.y <= l.rect.top() + LABEL_H {
+        if p.y <= l.rect.top() + label_h() {
             for c in track.clips.iter().filter(|c| track.kind == TrackKind::Audio || c.is_text()) {
                 let (x0, x1) = (self.x(lanes, c.start), self.x(lanes, c.end()));
                 if x1 - x0 < 4.0 * FADE_HANDLE {
@@ -166,7 +166,7 @@ impl TimelineView {
         }
         let row = layout.iter().find(|l| l.track.is_none() && l.rect.contains(p))?;
         // Blur rows: only the sub-lane under the pointer.
-        let lane = if row.blur { ((p.y - row.rect.top()) / BLUR_LANE_H).floor().max(0.0) as u32 } else { 0 };
+        let lane = if row.blur { ((p.y - row.rect.top()) / blur_lane_h()).floor().max(0.0) as u32 } else { 0 };
         let spans = project.block_spans().filter(|b| b.kind == row.kind() && b.lane == lane);
         for void_core::BlockSpan { id, start, end, .. } in spans {
             let (x0, x1) = (self.x(lanes, start), self.x(lanes, end));

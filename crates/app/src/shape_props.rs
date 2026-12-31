@@ -223,7 +223,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 if resp.clicked() {
                     chosen = Some(preset.clone());
                 }
-                resp.context_menu(|ui| {
+                crate::widgets::context_menu(&resp, |ui| {
                     if crate::widgets::button(ui, "Delete style").clicked() {
                         delete = Some(preset.name.clone());
                         ui.close();
@@ -236,7 +236,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let mut name: String = ui.data_mut(|d| d.get_temp(name_id).unwrap_or_default());
     let mut save = false;
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut name).desired_width(110.0).hint_text("Name"));
+        ui.add(crate::widgets::text_edit(&mut name).desired_width(110.0).hint_text("Name"));
         save = crate::widgets::add_button_enabled(ui, !name.trim().is_empty(), egui::Button::new("Save as style"))
             .on_hover_text("Keep this shape's look as your own style")
             .clicked();

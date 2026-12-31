@@ -162,6 +162,8 @@ pub struct Settings {
     /// Accent colour over the theme's: a palette name (`mauve`, `blue`, …) or
     /// `#rrggbb`; empty = the theme's own.
     pub accent: String,
+    /// Height of the timeline's tracks, times the default (0.4 to 2).
+    pub track_height: f32,
     /// Interface scale (egui zoom factor).
     pub ui_scale: f32,
     /// Text size relative to the default type scale.
@@ -177,6 +179,8 @@ pub struct Settings {
     /// window buttons) or "system" (the window manager's decorations, with
     /// the menu bar beneath; best on tiling window managers). Applies live.
     pub title_bar: String,
+    /// The design of the interface (`crate::looks`): `default` or `liquid-glass`.
+    pub look: String,
     /// The window's size, position and maximised state at the last exit.
     pub window: crate::titlebar::WindowMemory,
 
@@ -249,12 +253,14 @@ impl Default for Settings {
             caption_models_folder: None,
             theme: crate::themes::presets::DEFAULT.into(),
             accent: String::new(),
+            track_height: 1.0,
             ui_scale: 1.0,
             font_scale: 1.0,
             compact: false,
             effects_quality: crate::design::Quality::default().key().into(),
             reduce_animations: false,
             title_bar: crate::titlebar::Mode::default().key().into(),
+            look: crate::looks::LookId::default().key().into(),
             window: Default::default(),
             extra: Default::default(),
         }
@@ -269,13 +275,19 @@ impl Settings {
     /// Load, falling back to defaults (missing file or keys, or parse errors).
     pub fn load() -> Self {
         let Some(path) = Self::path().filter(|p| p.exists()) else { return Self::default() };
-        match std::fs::read_to_string(&path)
+        Self::load_from(&path)
+    }
+
+    /// The settings in `path`; the defaults if it can't be read, with a copy
+    /// kept because the next save replaces the file.
+    fn load_from(path: &std::path::Path) -> Self {
+        match std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|s| Self::from_toml(&s).map_err(|e| e.to_string()))
         {
             Ok(s) => s,
             Err(e) => {
-                log::error!("settings {}: {e}; using defaults", path.display());
+                crate::fs_util::report_broken("settings", path, &e);
                 Self::default()
             }
         }
@@ -309,6 +321,12 @@ impl Settings {
         self.silence_padding_seconds = f64_in(self.silence_padding_seconds, 0.0, 60.0, d.silence_padding_seconds);
         self.freeze_seconds = f64_in(self.freeze_seconds, 0.1, 600.0, d.freeze_seconds);
         self.fade_seconds = f64_in(self.fade_seconds, 0.0, 60.0, d.fade_seconds);
+        let heights = crate::timeline::TRACK_HEIGHTS;
+        self.track_height = if self.track_height.is_finite() {
+            self.track_height.clamp(*heights.start(), *heights.end())
+        } else {
+            d.track_height
+        };
         self.ui_scale = if self.ui_scale.is_finite() { self.ui_scale.clamp(0.5, 3.0) } else { d.ui_scale };
         self.font_scale = if self.font_scale.is_finite() { self.font_scale.clamp(0.75, 1.5) } else { d.font_scale };
         self.project_width = void_core::sane_dim(self.project_width, d.project_width);
@@ -323,6 +341,9 @@ impl Settings {
         }
         if crate::titlebar::Mode::parse(&self.title_bar).is_none() {
             self.title_bar = d.title_bar;
+        }
+        if crate::looks::LookId::parse(&self.look).is_none() {
+            self.look = d.look;
         }
         self.window = self.window.sanitized();
         self
@@ -339,6 +360,11 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
         }
         void_core::file::write_atomic(path, self.to_toml().as_bytes())
+    }
+
+    /// The chosen look of the interface (`crate::looks`).
+    pub fn interface_look(&self) -> crate::looks::LookId {
+        crate::looks::LookId::parse(&self.look).unwrap_or_default()
     }
 
     /// Text scale and compact spacing (Preferences > Appearance).
@@ -392,6 +418,21 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     /// The design system's effects keys: defaults for old files, values kept, unknown quality refused.
+    #[test]
+    fn broken_settings_are_kept_before_the_defaults_replace_them() {
+        let dir = std::env::temp_dir().join(format!("void-settings-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.toml");
+        let text = "image_seconds = 9.0\nui_scale = \"large\"\n";
+        std::fs::write(&file, text).unwrap();
+        let s = Settings::load_from(&file);
+        assert_eq!(s.image_seconds, Settings::default().image_seconds);
+        s.save_to(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("settings.broken.toml")).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn effects_settings_persist_and_old_files_load() {
         use crate::design::{Effects, Quality};

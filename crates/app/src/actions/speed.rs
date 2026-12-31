@@ -60,7 +60,16 @@ pub(super) fn run(app: &mut EditorApp, action: Action) {
     }
 }
 
+/// Why reversing linked clips changed nothing (see `Project::set_reverse`).
+pub(crate) const NO_ROOM_TO_TURN: &str = "Can't reverse: another clip lies between the linked parts of this one";
+
 impl EditorApp {
+    /// Whether any of `ids` is one that reversing should have turned.
+    pub(crate) fn can_turn(&self, ids: &[ClipId], rev: bool) -> bool {
+        let p = &self.project;
+        ids.iter().filter_map(|&id| p.clip(id)).any(|(_, c)| c.ramp.is_none() && c.reverse != rev && !p.is_still(c))
+    }
+
     /// Reverse `ids` on or off as one undo step, from the first one's state:
     /// with their linked clips, or (`alone`) just them.
     pub fn toggle_reverse(&mut self, ids: &[ClipId], alone: bool) {
@@ -69,6 +78,8 @@ impl EditorApp {
         self.edit("Reverse", |p| if alone { p.set_reverse_only(ids, rev) } else { p.set_reverse(ids, rev) });
         if self.project != before {
             self.status = Some(if rev { "Reversed".into() } else { "Reverse off".to_string() });
+        } else if !alone && self.can_turn(ids, rev) {
+            self.status = Some(NO_ROOM_TO_TURN.into());
         }
     }
 

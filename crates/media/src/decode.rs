@@ -2,6 +2,7 @@
 
 use crate::frame::{StreamColor, VideoFrame};
 use crate::hwaccel::{HwAccel, HwDevice, is_hw_format};
+use crate::orientation::Orientation;
 use anyhow::{Context as _, Result, bail};
 use ffmpeg_next::{Packet, codec, decoder, format, frame, media, software::scaling};
 use ffmpeg_sys_next as sys;
@@ -40,10 +41,15 @@ pub struct VideoDecoder {
     sent_eof: bool,
     /// Time of the last frame returned by `next_frame` (None right after open/seek).
     position: Option<Time>,
+    /// End of the frame before the current one, or where the last seek went:
+    /// where the current frame starts to be shown if the file has a gap there.
+    shown_from: Option<Time>,
     scaler: Option<scaling::Context>,
     thumb_scaler: Option<scaling::Context>,
     /// Container/bitstream-level colour tags, used when a frame is untagged.
     stream_color: StreamColor,
+    /// How the stream asks to be turned; every picture handed out is upright.
+    orientation: Orientation,
     /// For messages and a software re-open after a hardware failure.
     path: PathBuf,
     /// Software decode threads (0 = one per core), kept for a re-open.
@@ -91,6 +97,7 @@ impl VideoDecoder {
         };
 
         let stream_color = StreamColor::from_parameters(unsafe { &*stream.parameters().as_ptr() });
+        let orientation = Orientation::of_parameters(unsafe { &*stream.parameters().as_ptr() });
         let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
         // D3D11VA: only codecs it can decode here get a device; the rest
         // open in software straight away (logged, no notice: expected).
@@ -155,9 +162,11 @@ impl VideoDecoder {
             sw_frame: frame::Video::empty(),
             sent_eof: false,
             position: None,
+            shown_from: None,
             scaler: None,
             thumb_scaler: None,
             stream_color,
+            orientation,
             path: path.to_path_buf(),
             threads,
             last_pts: None,
@@ -287,6 +296,9 @@ impl VideoDecoder {
                         self.skip_before = None;
                     }
                     let time = Time::from_pts(pts - self.start_pts, self.time_base);
+                    if let Some(before) = self.position {
+                        self.shown_from = Some(before + self.frame_duration());
+                    }
                     self.position = Some(time);
                     self.last_pts = Some(pts);
                     return Ok(Some(DecodedFrame { pts, time, is_hw: is_hw_format(self.frame.format()) }));
@@ -329,6 +341,7 @@ impl VideoDecoder {
         }
         self.sent_eof = false;
         self.position = None;
+        self.shown_from = Some(time);
         self.last_pts = None;
         self.seek_target = Some(time);
         self.skip_before = None;
@@ -534,8 +547,16 @@ impl VideoDecoder {
     }
 
     /// True if the current frame is the one displayed at `time`.
+    ///
+    /// A file with a variable frame rate can leave a gap between two frames,
+    /// and the frame after a gap is shown for all of it. Without that, each
+    /// step of the timeline inside a gap looked like a step backwards: a seek
+    /// to the last keyframe, and everything since decoded again, to arrive at
+    /// the same frame.
     pub fn current_covers(&self, time: Time) -> bool {
-        self.position.is_some_and(|p| p <= time && time < p + self.frame_duration())
+        self.position.is_some_and(|p| {
+            if p <= time { time < p + self.frame_duration() } else { self.shown_from.is_some_and(|from| from <= time) }
+        })
     }
 
     /// Small RGBA thumbnail (`width`×`height`) of the current frame.
@@ -549,7 +570,10 @@ impl VideoDecoder {
         let (fmt, w, h) = (src.format(), src.width(), src.height());
         // Fit (letterbox) into width×height: a square image or a vertical clip
         // isn't stretched; the bars stay transparent.
-        let (fw, fh) = fit_size(w, h, width, height);
+        let turn = self.shown_orientation();
+        let (tw, th) = turn.size(w, h);
+        let (tw, th) = fit_size(tw, th, width, height);
+        let (fw, fh) = turn.size(tw, th);
         let scaler = match &mut self.thumb_scaler {
             Some(s)
                 if s.input().format == fmt
@@ -590,12 +614,13 @@ impl VideoDecoder {
         }
         let mut out = frame::Video::empty();
         scaler.run(src, &mut out)?;
-        let stride = out.stride(0);
+        let (out, stride) = turn.turned_rgba(out.data(0), out.stride(0), fw, fh);
+        let (fw, fh) = (tw, th);
         let (x0, y0) = (((width - fw) / 2) as usize, ((height - fh) / 2) as usize);
         let mut rgba = vec![0u8; (width * height * 4) as usize];
         for y in 0..fh as usize {
             let dst = ((y0 + y) * width as usize + x0) * 4;
-            rgba[dst..dst + fw as usize * 4].copy_from_slice(&out.data(0)[y * stride..][..fw as usize * 4]);
+            rgba[dst..dst + fw as usize * 4].copy_from_slice(&out[y * stride..][..fw as usize * 4]);
         }
         Ok(rgba)
     }
@@ -626,12 +651,14 @@ impl VideoDecoder {
 
     /// Copy the most recent frame into an owned [`VideoFrame`], downloading it
     /// from the GPU and converting unusual pixel formats (e.g. 10-bit) if needed.
+    /// Turned upright if the file asks for it.
     pub fn take_frame(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
         let time = decoded.time;
         let stream_tags = self.stream_color;
         self.download()?;
+        let turn = self.shown_orientation();
         let f = if is_hw_format(self.frame.format()) { &self.sw_frame } else { &self.frame };
-        if let Some(vf) = VideoFrame::from_ffmpeg(f, time, stream_tags) {
+        if let Some(vf) = VideoFrame::from_ffmpeg(f, time, stream_tags, turn) {
             return Ok(vf);
         }
         // D3D11VA's 10-bit frames: unpacked exactly to the planar layout the
@@ -667,12 +694,41 @@ impl VideoDecoder {
         scaler.run(src, &mut out)?;
         out.set_color_space(src.color_space());
         out.set_color_range(src.color_range());
-        VideoFrame::from_ffmpeg(&out, time, stream_tags).context("pixel format conversion failed")
+        VideoFrame::from_ffmpeg(&out, time, stream_tags, turn).context("pixel format conversion failed")
+    }
+
+    /// The stream's orientation, or the picture's own (a JPEG's EXIF tag).
+    pub(crate) fn shown_orientation(&self) -> Orientation {
+        if self.orientation.is_upright() { Orientation::of_frame(&self.frame) } else { self.orientation }
     }
 
     /// The most recently decoded frame (may be a GPU surface, see [`DecodedFrame::is_hw`]).
     pub fn frame(&self) -> &frame::Video {
         &self.frame
+    }
+
+    /// Clear `sw_frame` for the next download. A turned video keeps its memory:
+    /// mapping 12 MB anew for every 4K picture takes time that turning needs.
+    /// (Upright video has that time, and stays as it was tuned.)
+    fn ready_download(&mut self) {
+        // SAFETY: both frames are ours; a kept buffer is written only if nothing else refers to it.
+        unsafe {
+            let (to, from) = (self.sw_frame.as_mut_ptr(), self.frame.as_ptr());
+            let ctx = (*from).hw_frames_ctx;
+            let format =
+                if ctx.is_null() { None } else { Some((*(*ctx).data.cast::<sys::AVHWFramesContext>()).sw_format) };
+            let fits = !self.orientation.is_upright()
+                && !(*to).buf[0].is_null()
+                && ((*to).width, (*to).height) == ((*from).width, (*from).height)
+                && format.is_some_and(|f| (*to).format == f as i32)
+                && sys::av_frame_is_writable(to) > 0;
+            if fits {
+                // Properties are copied after the download; side data would pile up.
+                sys::av_frame_side_data_free(&mut (*to).side_data, &mut (*to).nb_side_data);
+            } else {
+                sys::av_frame_unref(to);
+            }
+        }
     }
 
     /// Copy the most recent frame to system memory (NV12 for 8-bit VAAPI and
@@ -684,7 +740,7 @@ impl VideoDecoder {
             return Ok(&self.frame);
         }
         unsafe {
-            sys::av_frame_unref(self.sw_frame.as_mut_ptr());
+            self.ready_download();
             let ret = sys::av_hwframe_transfer_data(self.sw_frame.as_mut_ptr(), self.frame.as_ptr(), 0);
             if ret < 0 {
                 let err = anyhow::anyhow!("GPU frame download failed: {}", ffmpeg_next::Error::from(ret));

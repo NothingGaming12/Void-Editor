@@ -79,9 +79,19 @@ pub struct TransformDrag {
     full: [f32; 4],
 }
 
-/// Sizes (canvas pixels) of the pictures of text clips, by clip: text has no
-/// source to measure, so its rectangle comes from the drawn picture.
-pub type TextSizes = HashMap<ClipId, [f32; 2]>;
+/// The drawn picture of a text clip: text has no source to measure, so its
+/// rectangle comes from this.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TextPlace {
+    /// Canvas pixels.
+    size: [f32; 2],
+    /// How far it is drawn from its own position (canvas heights): texts that
+    /// would cover each other are moved apart (`void_core::unstack`).
+    shift: f32,
+}
+
+/// The pictures of the text clips on screen, by clip.
+pub type TextSizes = HashMap<ClipId, TextPlace>;
 
 /// The screen rectangle of a clip's visible picture (crop taken off) in a
 /// preview drawn at `canvas`.
@@ -101,7 +111,9 @@ fn full_rect(project: &Project, clip: ClipId, texts: &TextSizes) -> Option<[f32;
     let (_, c) = project.clip(clip)?;
     let canvas_px = [project.width, project.height];
     Some(if c.is_text() {
-        void_render::native_rect(*texts.get(&clip)?, canvas_px, &c.transform)
+        let place = texts.get(&clip)?;
+        let drawn = Transform { y: c.transform.y + place.shift, ..c.transform };
+        void_render::native_rect(place.size, canvas_px, &drawn)
     } else {
         let v = project.source(c.source)?.video.as_ref()?;
         void_render::placed_rect([v.width, v.height], canvas_px, &c.transform)
@@ -147,9 +159,14 @@ fn visible_at(project: &Project, t: Time) -> Vec<ClipId> {
     project.tracks_of(TrackKind::Video).rev().filter_map(|tr| tr.clip_at(t)).map(|c| c.id).collect()
 }
 
-/// The drawn sizes of the text clips visible at `t`.
+/// Where the text clips visible at `t` are drawn.
 fn text_sizes(player: &void_engine::Player, project: &Project, t: Time) -> TextSizes {
-    visible_at(project, t).into_iter().filter_map(|id| Some((id, player.text_size(id)?))).collect()
+    let shifts = player.text_shifts();
+    let place = |id| {
+        let shift = shifts.iter().find(|(c, _)| *c == id).map_or(0.0, |(_, s)| *s);
+        Some((id, TextPlace { size: player.text_size(id)?, shift }))
+    };
+    visible_at(project, t).into_iter().filter_map(place).collect()
 }
 
 /// The selected layer at the playhead (topmost if several are selected).
@@ -276,10 +293,7 @@ pub fn snap_fields(snap: &Snapper, t: Transform, r: [f32; 4], axes: [bool; 2]) -
 
 /// The visible picture of `clip` (canvas fractions) in `project` at the playhead.
 pub fn visible_frac(player: &void_engine::Player, project: &Project, clip: ClipId) -> Option<[f32; 4]> {
-    let mut texts = TextSizes::new();
-    if let Some(size) = player.text_size(clip) {
-        texts.insert(clip, size);
-    }
+    let texts = text_sizes(player, project, player.picture_time());
     let unit = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
     screen_rect(project, clip, unit, &texts).map(|r| to_frac(r, unit))
 }
@@ -439,10 +453,12 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, screen: Rect) {
             else {
                 return;
             };
+            // A text drawn away from its own place is dragged from where it is seen.
+            let shift = texts.get(&clip).map_or(0.0, |p| p.shift);
             app.tools.transform_drag = Some(TransformDrag {
                 clip,
                 mode,
-                start: c.transform,
+                start: Transform { y: c.transform.y + shift, ..c.transform },
                 start_crop: c.crop,
                 start_pointer: p,
                 start_rect: to_frac(start_rect, unit),
@@ -607,8 +623,12 @@ mod tests {
         // Until the picture is drawn there's nothing to grab.
         assert!(screen_rect(&p, id, canvas, &TextSizes::new()).is_none());
         // A 400×100 picture (canvas px) is drawn 1:1 (not fitted), centred: 200×50 on a half-size preview.
-        let sizes: TextSizes = [(id, [400.0, 100.0])].into();
+        let sizes: TextSizes = [(id, TextPlace { size: [400.0, 100.0], shift: 0.0 })].into();
         let r = screen_rect(&p, id, canvas, &sizes).unwrap();
+        // Drawn above another caption: the box is where the words are.
+        let lifted: TextSizes = [(id, TextPlace { size: [400.0, 100.0], shift: -0.1 })].into();
+        let up = screen_rect(&p, id, canvas, &lifted).unwrap();
+        assert!((up.center().y - (270.0 - 54.0)).abs() < 0.01 && up.size() == r.size(), "{up:?}");
         assert!((r.width() - 200.0).abs() < 0.01 && (r.height() - 50.0).abs() < 0.01, "{r:?}");
         assert!((r.center().x - 480.0).abs() < 0.01 && (r.center().y - 270.0).abs() < 0.01);
         // Dragging moves the transform like any layer; the rect follows.

@@ -1,10 +1,12 @@
 //! `count_video_frames` is exact in every container, with or without an
 //! audio track that runs past the video, and still sees a missing frame.
-//! Playing a clip through never asks for a seek, not even at its keyframes.
+//! Playing a clip through never asks for a seek, not even at its keyframes
+//! or in the gaps of a variable frame rate.
 //! Skips itself without the `ffmpeg` CLI (or without an encoder it needs).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use void_core::Time;
 
 struct Dir(PathBuf);
 
@@ -64,7 +66,6 @@ fn frame_counts_are_exact_in_every_container() {
 /// a whole GOP back (two 1080p60 layers dropped frames every keyframe).
 #[test]
 fn playing_through_keyframes_takes_no_seek() {
-    use void_core::Time;
     let dir = Dir(std::env::temp_dir().join(format!("void-forward-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     let video = &["-c:v", "libx264", "-g", "30", "-bf", "2"];
@@ -88,7 +89,6 @@ fn playing_through_keyframes_takes_no_seek() {
 /// jump: decoding every frame it passes made scrubbing fall behind.
 #[test]
 fn a_step_over_frames_of_an_all_keyframe_file_seeks() {
-    use void_core::Time;
     let dir = Dir(std::env::temp_dir().join(format!("void-intra-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     let time = |n: i64| Time::from_frame(n, void_core::Rational::new(60, 1));
@@ -114,5 +114,53 @@ fn a_step_over_frames_of_an_all_keyframe_file_seeks() {
             assert!(dec.can_decode_forward_to(ahead(1), window), "{name}: the frame after {at}");
             assert_eq!(!dec.can_decode_forward_to(ahead(4), window), jumps, "{name}: 4 frames after {at}");
         }
+    }
+}
+
+/// A variable frame rate with gaps: playing it through decodes each frame
+/// once, and shows what a seek to the same time shows.
+#[test]
+fn gaps_between_frames_play_without_seeking() {
+    let dir = Dir(std::env::temp_dir().join(format!("void-frame-gaps-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    // Gaps of 40 frames, single dropped frames, and a start after zero in the MKV.
+    let select = "select='not(between(n,30,69))*not(between(n,100,139))*(lt(n,150)+not(mod(n,3)))'";
+    let video = ["-vf", select, "-fps_mode", "vfr", "-c:v", "libx264", "-g", "250", "-bf", "2"];
+    let window = Time::from_seconds(2.0);
+    for name in ["gaps.mp4", "gaps.mkv"] {
+        let Some(path) = make(&dir.0, name, 110, &video, None) else { continue };
+        let open = || void_media::VideoDecoder::open(&path, void_media::HwAccel::Software).unwrap();
+        let (mut dec, mut fresh) = (open(), open());
+        let (mut shown, mut decoded, mut seeks) = (None, 0, 0);
+        for n in 0..230 {
+            // The middle of each 60 fps timeline frame.
+            let at = Time::from_frame(2 * n + 1, void_core::Rational::new(120, 1));
+            if !(dec.current_covers(at) && shown.is_some()) {
+                if !dec.can_decode_forward_to(at, window) {
+                    dec.seek_keyframe(at).unwrap();
+                    seeks += 1;
+                }
+                while let Some(f) = dec.next_frame().unwrap() {
+                    decoded += 1;
+                    if dec.current_covers(at) || f.time > at {
+                        shown = Some(f.time);
+                        break;
+                    }
+                }
+            }
+            if n % 5 == 0 || (30..75).contains(&n) {
+                fresh.seek_keyframe(at).unwrap();
+                let mut want = None;
+                while let Some(f) = fresh.next_frame().unwrap() {
+                    want = Some(f.time);
+                    if fresh.current_covers(at) || f.time > at {
+                        break;
+                    }
+                }
+                assert_eq!(shown, want, "{name}: the frame at {n}");
+            }
+        }
+        assert_eq!(seeks, 1, "{name}: only the first frame needs a seek");
+        assert!(decoded <= 110, "{name}: {decoded} frames decoded for 110");
     }
 }

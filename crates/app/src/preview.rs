@@ -88,6 +88,7 @@ impl EditorApp {
             || unkeyed != self.preview.drawn.unkeyed
             || self.preview.grade_bypass != self.preview.drawn.bypass
         {
+            self.preview.composited = true;
             self.preview.drawn.zoom = zoom;
             self.preview.drawn.shake = shake;
             self.preview.drawn.unkeyed = unkeyed;
@@ -115,7 +116,7 @@ impl EditorApp {
 impl EditorApp {
     pub(crate) fn preview(&mut self, ui: &mut egui::Ui) {
         use crate::design::{motion, tokens};
-        let start = self.project.sources.is_empty() && self.session.path.is_none() && self.launch.bench.is_none();
+        let start = self.shows_start_screen();
         // The start screen and the editor's picture cross-fade: the start
         // screen fades in when a project closes; when one opens, the
         // picture appears through a fading veil.
@@ -139,7 +140,7 @@ impl EditorApp {
         if self.launch.bench.is_none() {
             crate::preview_handles::show(self, ui, canvas);
         }
-        if shown > 0.0 {
+        if shown > 0.0 && !crate::looks::is_own() {
             ui.painter().rect_filled(ui.max_rect(), 0.0, self.theme.roles.letterbox.gamma_multiply(shown));
         }
     }
@@ -147,13 +148,27 @@ impl EditorApp {
     /// Draw the composited picture (and overlays); returns its screen rect.
     fn preview_picture(&mut self, ui: &mut egui::Ui) -> Rect {
         let r = &self.theme.roles;
-        let area = ui.max_rect().shrink(8.0);
+        // The pixel look's frame round the picture lines up with the panels' frames.
+        let margin = if crate::looks::is_pixel() { 7.0 * crate::looks::pixel::CELL } else { 8.0 };
+        let area = ui.max_rect().shrink(margin);
         let painter = ui.painter_at(ui.max_rect());
         let (w, h) = (self.project.width as f32, self.project.height as f32);
         let scale = (area.width() / w).min(area.height() / h);
         let rect = Rect::from_center_size(area.center(), Vec2::new(w, h) * scale);
         match self.preview.texture.filter(|_| self.player.has_picture()) {
             Some(id) => {
+                if crate::looks::is_pixel() {
+                    crate::looks::pixel::picture_frame(&painter, rect);
+                } else if crate::looks::is_own() {
+                    // The picture floats too: a soft shadow round it, nothing on it.
+                    let shadow = egui::Shadow {
+                        offset: [0, 6],
+                        blur: 28,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(130),
+                    };
+                    painter.add(shadow.as_shape(rect, 0.0));
+                }
                 painter.image(id, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), crate::theme::NO_TINT);
             }
             None => {
@@ -179,7 +194,11 @@ impl EditorApp {
             let pos = rect.right_top() + Vec2::new(-galley.size().x - 14.0, 10.0);
             // A small tag: same fill, outline and radius as the other overlays.
             let tag = Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(6.0, 3.0));
-            painter.rect_filled(tag, crate::style::RADIUS, crate::theme::with_alpha(r.letterbox, 0.8));
+            painter.add(crate::looks::real_colour(
+                tag,
+                crate::style::RADIUS,
+                crate::theme::with_alpha(r.letterbox, 0.8),
+            ));
             painter.rect_stroke(
                 tag,
                 crate::style::RADIUS,
@@ -193,13 +212,23 @@ impl EditorApp {
             let pos = area.left_top() + Vec2::new(8.0, 8.0);
             let galley = painter.layout_no_wrap(text, crate::style::mono(crate::style::TEXT_SMALL), r.text);
             let panel = Rect::from_min_size(pos, galley.size()).expand(crate::style::S8);
-            painter.rect_filled(panel, crate::style::RADIUS, crate::theme::with_alpha(r.letterbox, 0.85));
-            painter.rect_stroke(
-                panel,
-                crate::style::RADIUS,
-                egui::Stroke::new(1.0, r.border_subtle),
-                egui::StrokeKind::Inside,
-            );
+            if crate::looks::is_pixel() {
+                // Solid, in the picture's frame: small letters over a picture don't read.
+                crate::looks::pixel::picture_frame(&painter, panel);
+                painter.add(crate::looks::real_colour(panel, 0.0, r.letterbox));
+            } else {
+                painter.add(crate::looks::real_colour(
+                    panel,
+                    crate::style::RADIUS,
+                    crate::theme::with_alpha(r.letterbox, 0.85),
+                ));
+                painter.rect_stroke(
+                    panel,
+                    crate::style::RADIUS,
+                    egui::Stroke::new(1.0, r.border_subtle),
+                    egui::StrokeKind::Inside,
+                );
+            }
             painter.galley(pos, galley, r.text);
         }
         rect

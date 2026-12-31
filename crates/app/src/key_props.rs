@@ -40,8 +40,7 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
     let before = clip.chroma_key;
     let mut live = false;
     let mut discrete = false;
-    if ui
-        .checkbox(&mut on, RichText::new("Key out a colour").color(r.text))
+    if crate::widgets::checkbox(ui, &mut on, RichText::new("Key out a colour").color(r.text))
         .on_hover_text("Make one colour (a green screen) transparent so the layers below show through")
         .changed()
     {
@@ -56,8 +55,11 @@ pub fn show(app: &mut EditorApp, ui: &mut egui::Ui, clip: &Clip) {
                 if ui.selectable_label(picking, label).on_hover_text("Click a colour on the preview").clicked() {
                     app.tools.eyedropper = if picking { None } else { Some(clip.id) };
                 }
-                if ui.color_edit_button_srgb(&mut key.color).changed() {
-                    live = true;
+                let button = ui.color_edit_button_srgb(&mut key.color);
+                live |= button.changed();
+                if crate::looks::is_pixel() {
+                    let [r, g, b] = key.color;
+                    crate::looks::pixel::swatch(ui.painter(), button.rect, [r, g, b, 255]);
                 }
             });
         });

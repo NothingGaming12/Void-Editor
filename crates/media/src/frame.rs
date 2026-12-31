@@ -1,5 +1,6 @@
 //! Owned decoded video frames in CPU memory, independent of FFmpeg types.
 
+use crate::orientation::Orientation;
 use ffmpeg_next::{
     format::Pixel,
     frame,
@@ -41,19 +42,35 @@ impl StreamColor {
 static POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 const POOL_MAX: usize = 96;
 
+/// A recycled buffer with room for `len` bytes, still holding an old plane; an empty one if there is none.
+fn recycled(len: usize) -> Vec<u8> {
+    let take = |mut p: std::sync::MutexGuard<Vec<Vec<u8>>>| {
+        // The smallest that will do: a chroma plane leaves the large ones to the luma planes.
+        let fits = p.iter().enumerate().filter(|(_, b)| b.capacity() >= len);
+        let i = fits.min_by_key(|(_, b)| b.capacity())?.0;
+        Some(p.swap_remove(i))
+    };
+    POOL.lock().ok().and_then(take).unwrap_or_default()
+}
+
 fn pooled_copy(src: &[u8]) -> Vec<u8> {
-    let mut buf = POOL
-        .lock()
-        .ok()
-        .and_then(|mut p| {
-            // Prefer a buffer that already has the capacity.
-            let i = p.iter().position(|b| b.capacity() >= src.len())?;
-            Some(p.swap_remove(i))
-        })
-        .unwrap_or_default();
+    let mut buf = recycled(src.len());
     buf.clear();
     buf.extend_from_slice(src);
     buf
+}
+
+/// A buffer of `len` bytes to be overwritten completely (what is in it is
+/// arbitrary), and whether its memory is new.
+pub(crate) fn pooled(len: usize) -> (Vec<u8>, bool) {
+    let mut buf = recycled(len);
+    let new = buf.capacity() == 0;
+    if new {
+        return (vec![0; len], true);
+    }
+    // Only what the last picture didn't reach is filled in.
+    buf.resize(len, 0);
+    (buf, false)
 }
 
 /// A decoded 8-bit 4:2:0 frame.
@@ -75,10 +92,11 @@ pub struct VideoFrame {
 static NEXT_FRAME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl VideoFrame {
-    /// Copy an NV12 / YUV420P FFmpeg frame. Returns `None` for other formats.
+    /// Copy an NV12 / YUV420P FFmpeg frame, turned by `turn` on the way (a 4K60
+    /// video has no time for a copy of its own). Returns `None` for other formats.
     /// Tag resolution order: frame tags → stream tags → defaults (BT.709 for HD,
     /// BT.601 for SD; limited range; left chroma for MPEG codecs).
-    pub(crate) fn from_ffmpeg(f: &frame::Video, time: Time, stream: StreamColor) -> Option<Self> {
+    pub(crate) fn from_ffmpeg(f: &frame::Video, time: Time, stream: StreamColor, turn: Orientation) -> Option<Self> {
         let (layout, full_range_fmt, n) = match f.format() {
             Pixel::NV12 => (PixelLayout::Nv12, false, 2),
             Pixel::YUV420P => (PixelLayout::Yuv420p, false, 3),
@@ -86,18 +104,28 @@ impl VideoFrame {
             Pixel::RGBA => (PixelLayout::Rgba, true, 1),
             _ => return None,
         };
-        let h = f.height() as usize;
+        let (w, h) = (f.width() as usize, f.height() as usize);
+        let (width, height) = turn.size(f.width(), f.height());
         let mut planes: Vec<(Vec<u8>, usize)> = (0..n)
             .map(|i| {
                 let rows = if i == 0 { h } else { h.div_ceil(2) };
                 // (RGBA has a single plane of `h` rows.)
                 let stride = f.stride(i);
-                (pooled_copy(&f.data(i)[..stride * rows]), stride)
+                let data = &f.data(i)[..stride * rows];
+                if turn.is_upright() {
+                    return (pooled_copy(data), stride);
+                }
+                match (layout, i) {
+                    (PixelLayout::Rgba, _) => turn.turn::<4>(data, stride, w, h),
+                    (_, 0) => turn.turn::<1>(data, stride, w, h),
+                    (PixelLayout::Nv12, _) => turn.turn::<2>(data, stride, w.div_ceil(2), rows),
+                    (PixelLayout::Yuv420p, _) => turn.turn::<1>(data, stride, w.div_ceil(2), rows),
+                }
             })
             .collect();
         if layout == PixelLayout::Rgba {
             let (data, stride) = &mut planes[0];
-            premultiply(data, f.width() as usize, h, *stride);
+            premultiply(data, width as usize, height as usize, *stride);
         }
         let space = match f.color_space() {
             color::Space::Unspecified => stream.space,
@@ -127,8 +155,8 @@ impl VideoFrame {
         };
         Some(Self {
             time,
-            width: f.width(),
-            height: f.height(),
+            width,
+            height,
             layout,
             planes,
             color: ColorSpace { matrix, full_range: full_range_fmt || range == color::Range::JPEG, chroma },
@@ -166,11 +194,16 @@ impl VideoFrame {
 
 impl Drop for VideoFrame {
     fn drop(&mut self) {
-        if let Ok(mut pool) = POOL.lock() {
-            for (buf, _) in self.planes.drain(..) {
-                if pool.len() < POOL_MAX {
-                    pool.push(buf);
-                }
+        recycle(self.planes.drain(..).map(|(buf, _)| buf));
+    }
+}
+
+/// Keep buffers for the next pictures.
+pub(crate) fn recycle(bufs: impl Iterator<Item = Vec<u8>>) {
+    if let Ok(mut pool) = POOL.lock() {
+        for buf in bufs {
+            if pool.len() < POOL_MAX {
+                pool.push(buf);
             }
         }
     }

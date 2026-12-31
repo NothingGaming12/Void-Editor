@@ -1,6 +1,8 @@
 # Playback and scrubbing
 
 - **Playback.** Hardware-decoded (VAAPI on Linux for H.264, HEVC and AV1; D3D11VA on Windows), with audio as the master clock and frame-accurate seeking. 60 and 120 fps sources play without late frames, even under full CPU load.
+- **Uneven frame rates.** Screen and phone recordings often store no picture while nothing moves. They play smoothly too; in such a gap the next picture is shown.
+- **Rotated video.** Videos and photos taken with a turned phone are shown upright, up to 4K60 without late frames.
 - **Adaptive decoding.** If the hardware decoder can't keep up with a very high bitrate source, playback switches that source to software decoding automatically.
 - **Proxies.** Generated automatically in the background as all-intra H.264 (VAAPI) at 540p, 720p (default) or 1080p, with the heaviest sources first. Export always uses originals. Press **P** to toggle proxies.
   - **Scrubbing** uses the proxy, so the picture keeps up with the mouse. When you stop on a frame, the full-quality original replaces it.

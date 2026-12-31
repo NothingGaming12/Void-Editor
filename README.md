@@ -9,10 +9,10 @@ A fast, native video editor written in Rust, built for smooth scrubbing and play
 ## Features
 
 - GPU decoding and rendering, with automatic background proxies; export always uses the originals
-- Multi-track timeline with ripple editing, undo history and fully remappable shortcuts (presets for other editors)
+- Multi-track timeline with ripple editing, adjustable track height, undo history and fully remappable shortcuts (presets for other editors)
 - Overlays, animated text, shapes, colour correction and LUTs
 - Clip effects (blur, sharpen, film grain, chromatic aberration, vignette, glow) and a set of transitions from dissolves to glitch
-- Built-in and custom themes, with any accent colour
+- Built-in and custom themes, with any accent colour, and three experimental looks: Liquid Glass, Frutiger Aero and Cozy Pixel ([themes and looks](docs/guide/themes.md)). Liquid Glass: Not affiliated with or endorsed by Apple.
 - Zoom, camera follow, blur, shake and speed ramps, all without keyframes
 - Offline auto captions (whisper.cpp), silence removal, sound-effects browser for your own sounds, music ducking and text to speech
 - Background export queue, 16:9 and 9:16 in one click, and fit-under-a-size-limit export

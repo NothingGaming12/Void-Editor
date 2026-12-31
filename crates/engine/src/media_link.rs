@@ -60,6 +60,7 @@ pub fn resolve_media(f: &mut ProjectFile, project_path: Option<&Path>) -> (Vec<M
                 if fp.is_some() {
                     s.fingerprint = fp;
                 }
+                upright_size(s);
             }
             None => {
                 issues.push(MediaIssue { source: id, name: s.name.clone(), expected: s.path.clone(), replaced });
@@ -70,6 +71,19 @@ pub fn resolve_media(f: &mut ProjectFile, project_path: Option<&Path>) -> (Vec<M
         changed = true;
     }
     (issues, changed)
+}
+
+/// Projects saved before pictures were turned upright hold the recorded size
+/// of a portrait phone video (1920x1080): take the size it is shown at.
+fn upright_size(s: &mut void_core::Source) {
+    let Some(v) = s.video.as_mut().filter(|v| v.width != v.height) else { return };
+    if void_media::orientation_of(&s.path).swap
+        && let Ok(info) = void_media::probe(&s.path)
+        && let Some(now) = info.video_streams().next()
+        && (now.width, now.height) == (v.height, v.width)
+    {
+        (v.width, v.height) = (now.width, now.height);
+    }
 }
 
 /// Other missing files that sit next to `located` (the new location of
