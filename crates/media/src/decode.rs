@@ -2,6 +2,7 @@
 
 use crate::frame::{StreamColor, VideoFrame};
 use crate::hwaccel::{HwAccel, HwDevice, is_hw_format};
+use crate::orientation::Orientation;
 use anyhow::{Context as _, Result, bail};
 use ffmpeg_next::{Packet, codec, decoder, format, frame, media, software::scaling};
 use ffmpeg_sys_next as sys;
@@ -47,6 +48,8 @@ pub struct VideoDecoder {
     thumb_scaler: Option<scaling::Context>,
     /// Container/bitstream-level colour tags, used when a frame is untagged.
     stream_color: StreamColor,
+    /// How the stream asks to be turned; every picture handed out is upright.
+    orientation: Orientation,
     /// For messages and a software re-open after a hardware failure.
     path: PathBuf,
     /// Software decode threads (0 = one per core), kept for a re-open.
@@ -94,6 +97,7 @@ impl VideoDecoder {
         };
 
         let stream_color = StreamColor::from_parameters(unsafe { &*stream.parameters().as_ptr() });
+        let orientation = Orientation::of_parameters(unsafe { &*stream.parameters().as_ptr() });
         let mut ctx = codec::context::Context::from_parameters(stream.parameters())?;
         // D3D11VA: only codecs it can decode here get a device; the rest
         // open in software straight away (logged, no notice: expected).
@@ -162,6 +166,7 @@ impl VideoDecoder {
             scaler: None,
             thumb_scaler: None,
             stream_color,
+            orientation,
             path: path.to_path_buf(),
             threads,
             last_pts: None,
@@ -565,7 +570,10 @@ impl VideoDecoder {
         let (fmt, w, h) = (src.format(), src.width(), src.height());
         // Fit (letterbox) into width×height: a square image or a vertical clip
         // isn't stretched; the bars stay transparent.
-        let (fw, fh) = fit_size(w, h, width, height);
+        let turn = self.shown_orientation();
+        let (tw, th) = turn.size(w, h);
+        let (tw, th) = fit_size(tw, th, width, height);
+        let (fw, fh) = turn.size(tw, th);
         let scaler = match &mut self.thumb_scaler {
             Some(s)
                 if s.input().format == fmt
@@ -606,12 +614,13 @@ impl VideoDecoder {
         }
         let mut out = frame::Video::empty();
         scaler.run(src, &mut out)?;
-        let stride = out.stride(0);
+        let (out, stride) = turn.turned_rgba(out.data(0), out.stride(0), fw, fh);
+        let (fw, fh) = (tw, th);
         let (x0, y0) = (((width - fw) / 2) as usize, ((height - fh) / 2) as usize);
         let mut rgba = vec![0u8; (width * height * 4) as usize];
         for y in 0..fh as usize {
             let dst = ((y0 + y) * width as usize + x0) * 4;
-            rgba[dst..dst + fw as usize * 4].copy_from_slice(&out.data(0)[y * stride..][..fw as usize * 4]);
+            rgba[dst..dst + fw as usize * 4].copy_from_slice(&out[y * stride..][..fw as usize * 4]);
         }
         Ok(rgba)
     }
@@ -642,7 +651,19 @@ impl VideoDecoder {
 
     /// Copy the most recent frame into an owned [`VideoFrame`], downloading it
     /// from the GPU and converting unusual pixel formats (e.g. 10-bit) if needed.
+    /// Turned upright if the file asks for it.
     pub fn take_frame(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
+        let frame = self.take_recorded(decoded)?;
+        Ok(self.shown_orientation().apply(frame))
+    }
+
+    /// The stream's orientation, or the picture's own (a JPEG's EXIF tag).
+    pub(crate) fn shown_orientation(&self) -> Orientation {
+        if self.orientation.is_upright() { Orientation::of_frame(&self.frame) } else { self.orientation }
+    }
+
+    /// [`Self::take_frame`], the way the picture was recorded.
+    fn take_recorded(&mut self, decoded: DecodedFrame) -> Result<VideoFrame> {
         let time = decoded.time;
         let stream_tags = self.stream_color;
         self.download()?;

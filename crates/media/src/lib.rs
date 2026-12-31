@@ -12,6 +12,7 @@ pub mod frame;
 pub mod guard;
 pub mod hwaccel;
 pub mod localtime;
+pub mod orientation;
 pub mod paths;
 pub mod probe;
 pub mod process;
@@ -21,6 +22,7 @@ pub use audio::{AudioChunk, AudioDecoder};
 pub use decode::{DecodedFrame, VideoDecoder};
 pub use frame::VideoFrame;
 pub use hwaccel::HwAccel;
+pub use orientation::{Orientation, orientation_of};
 pub use probe::{
     AudioStreamInfo, ColorTags, MediaInfo, StreamInfo, VideoStreamInfo, VideoTiming, count_video_frames,
     measure_timing, probe,

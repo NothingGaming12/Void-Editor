@@ -709,11 +709,16 @@ fn base_command() -> Command {
 fn build_audio(src: &Source, need: &Need, stream: usize, out: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
     let len = (need.hi - need.lo).as_seconds();
     let mut cmd = base_command();
-    cmd.args(["-ss", &format!("{:.6}", need.lo.as_seconds()), "-t", &format!("{len:.6}"), "-i"]).arg(&src.path);
+    // Sound that starts late in its file is late in the range too: silence up to it.
+    let (from, lead) = match void_media::audio::late_start(&src.path, stream) {
+        Some(zero) => (need.lo.as_seconds() + zero, "aresample=async=1:first_pts=0,"),
+        None => (need.lo.as_seconds(), ""),
+    };
+    cmd.args(["-ss", &format!("{from:.6}"), "-t", &format!("{len:.6}"), "-i"]).arg(&src.path);
     // Padded to the exact length first: reversed, the padding is the start,
     // so time r in the render is source time hi - r even when the stream ends early.
     cmd.args(["-map", &format!("0:{stream}"), "-vn", "-sn", "-dn"]);
-    cmd.args(["-af", &format!("apad=whole_dur={len:.6},atrim=end={len:.6},areverse")]);
+    cmd.args(["-af", &format!("{lead}apad=whole_dur={len:.6},atrim=end={len:.6},areverse")]);
     cmd.args(["-c:a", "flac", "-sample_fmt", "s32"]).arg(out);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = spawn_tied(&mut cmd).context("starting ffmpeg (is it installed?)")?;

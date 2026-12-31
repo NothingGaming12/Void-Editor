@@ -27,6 +27,8 @@ use void_engine::media_link::{MediaIssue, find_siblings, resolve_media};
 pub const AUTOSAVE_IDLE: Duration = Duration::from_secs(2);
 /// …and at least this often while edits keep coming.
 pub const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+/// A failed autosave is tried again this long after it.
+const AUTOSAVE_RETRY: Duration = Duration::from_secs(15);
 /// Most recent projects remembered (the start screen shows `Session::recent_max`).
 pub const RECENT_LIMIT: usize = 50;
 
@@ -98,6 +100,8 @@ enum Msg {
     /// Keep a version (see `versions`) in this folder.
     Version(PathBuf, Box<ProjectFile>, crate::versions::Summary),
     Delete(PathBuf),
+    /// Delete an older autosave that the last write replaced, if that write worked.
+    Replaced(PathBuf),
     Flush(Sender<()>),
 }
 
@@ -170,6 +174,11 @@ fn writer(rx: Receiver<Msg>, stats: Arc<Mutex<AutosaveStats>>, versions: Arc<std
             Msg::Delete(path) => {
                 let _ = std::fs::remove_file(path);
             }
+            Msg::Replaced(old) => {
+                if stats.lock().error.is_none() {
+                    let _ = std::fs::remove_file(old);
+                }
+            }
             Msg::Flush(done) => {
                 let _ = done.send(());
             }
@@ -189,6 +198,8 @@ pub struct Session {
     versioned: u64,
     last_version: Instant,
     pub autosave_path: PathBuf,
+    /// The last autosave written went wrong, and the user was told.
+    autosave_failed: bool,
     writer: Writer,
     pub recent: Vec<PathBuf>,
     /// How many recent projects to keep and show (the `recent_projects` setting).
@@ -222,6 +233,7 @@ impl Session {
             versioned: 0,
             last_version: Instant::now(),
             autosave_path: autosave_dir().join(name),
+            autosave_failed: false,
             writer: Writer::new(),
             recent: load_recent(),
             recent_max: 10,
@@ -258,6 +270,15 @@ impl Session {
 
     pub fn autosave_stats(&self) -> AutosaveStats {
         self.writer.stats.lock().clone()
+    }
+
+    /// What to tell the user when autosaves start to fail; once, until one works again.
+    fn autosave_problem(&mut self) -> Option<String> {
+        let failed = self.writer.stats.lock().error.is_some();
+        let new = failed && !self.autosave_failed;
+        self.autosave_failed = failed;
+        let why = self.writer.stats.lock().error.clone().filter(|_| new)?;
+        Some(format!("Can't {why}. Save the project (Ctrl+S) to be safe; autosave keeps trying."))
     }
 
     /// Counts up with every version kept, so the window reads its list again.
@@ -335,7 +356,7 @@ pub fn scan_recoverable() -> Vec<Recoverable> {
             }
         };
         let Some(info) = f.autosave.clone() else { continue };
-        if info.pid != std::process::id() && void_media::process::process_alive(info.pid) {
+        if info.pid != std::process::id() && void_media::process::process_alive_since(info.pid, info.written) {
             continue; // another running window's autosave
         }
         let newer = match &info.project_path {
@@ -758,8 +779,23 @@ impl EditorApp {
             f.set_relative_paths(&p);
             self.keep_version(f, crate::versions::Kind::Automatic);
         }
+        if let Some(e) = self.session.autosave_problem() {
+            self.status = Some(e);
+        }
         let s = &self.session;
-        if !s.dirty() || s.autosaved == s.revision {
+        if !s.dirty() {
+            return;
+        }
+        if s.autosaved == s.revision {
+            // Written, or not (a full disk): then again after a while, edits or not.
+            if s.autosave_failed {
+                let since = s.last_autosave.elapsed();
+                if since >= AUTOSAVE_RETRY {
+                    self.autosave_now();
+                } else {
+                    ctx.request_repaint_after(AUTOSAVE_RETRY - since);
+                }
+            }
             return;
         }
         let idle = s.last_change.elapsed();
@@ -786,14 +822,19 @@ impl EditorApp {
         let _ = self.session.writer.tx.send(Msg::Write(self.session.autosave_path.clone(), Box::new(f)));
         self.session.autosaved = self.session.revision;
         self.session.last_autosave = Instant::now();
+        // Look at how it went even if nothing else moves.
+        self.egui_ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     fn restore(&mut self, r: &Recoverable) {
         match file::load(&r.autosave) {
             Ok(f) => {
                 self.load_file(f, r.project_path.clone(), true);
-                let _ = std::fs::remove_file(&r.autosave);
                 self.session.touch(); // unsaved until the user saves
+                // The old autosave goes once this session has its own: whatever
+                // brought the editor down may well do it again right away.
+                self.autosave_now();
+                let _ = self.session.writer.tx.send(Msg::Replaced(r.autosave.clone()));
                 self.status = Some("Restored the autosaved project: save it to keep it".into());
             }
             Err(e) => self.status = Some(format!("Couldn't restore {}: {e}", r.autosave.display())),
@@ -1278,6 +1319,7 @@ pub fn start_screen(app: &mut EditorApp, ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
+    use super::{Duration, Msg};
     use super::{Session, elide_middle, open_state};
     use crate::history::History;
     use std::path::{Path, PathBuf};
@@ -1371,6 +1413,35 @@ mod tests {
         assert!(!s.dirty());
         let (_, unsaved) = open_state(&mut f, None, true);
         assert!(unsaved, "a restored autosave is unsaved work");
+    }
+
+    /// A failed autosave is reported once, and the autosave it was to replace
+    /// (one just restored after a crash) stays until a write works.
+    #[test]
+    fn a_failed_autosave_is_reported_and_keeps_the_restored_one() {
+        let dir = std::env::temp_dir().join(format!("void-autosave-fails-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("old.void");
+        std::fs::write(&old, "the crashed session").unwrap();
+        // A folder that can't be made stands in for a full disk.
+        let blocked = dir.join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let mut s = Session::new();
+        let f = || Box::new(ProjectFile::new(Project::new(Rational::new(30, 1), 640, 360)));
+        let write = |s: &Session, to: PathBuf| {
+            s.writer.tx.send(Msg::Write(to, f())).unwrap();
+            s.writer.tx.send(Msg::Replaced(old.clone())).unwrap();
+            s.writer.flush(Duration::from_secs(10));
+        };
+        assert_eq!(s.autosave_problem(), None);
+        write(&s, blocked.join("a.void"));
+        assert!(s.autosave_problem().is_some_and(|e| e.contains("autosave")));
+        assert_eq!(s.autosave_problem(), None, "said once");
+        assert!(s.autosave_failed && old.exists());
+        write(&s, dir.join("a.void"));
+        assert_eq!(s.autosave_problem(), None);
+        assert!(!s.autosave_failed && !old.exists() && dir.join("a.void").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

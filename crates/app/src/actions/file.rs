@@ -37,6 +37,9 @@ impl EditorApp {
     /// empty, they are also placed at the end of the timeline.
     pub fn import(&mut self, paths: Vec<PathBuf>, append: bool) {
         let append = append || self.project.duration() == Time::ZERO;
+        self.close_live();
+        let before = self.project.clone();
+        self.history.skip_used_ids(&mut self.project);
         let mut errors = vec![];
         let mut notes = vec![];
         let (mut imported, mut imported_secs) = (0u32, 0.0f64);
@@ -68,6 +71,9 @@ impl EditorApp {
         self.status = (!errors.is_empty()).then(|| errors.join("\n"));
         if imported > 0 {
             self.stats.record(crate::stats::Event::MediaImported(imported, imported_secs));
+            // A step of its own. Without one, undoing the edit before the
+            // import took the imported media away with it.
+            self.history.push("Import media", before);
         }
         self.commit();
     }

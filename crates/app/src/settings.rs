@@ -275,13 +275,19 @@ impl Settings {
     /// Load, falling back to defaults (missing file or keys, or parse errors).
     pub fn load() -> Self {
         let Some(path) = Self::path().filter(|p| p.exists()) else { return Self::default() };
-        match std::fs::read_to_string(&path)
+        Self::load_from(&path)
+    }
+
+    /// The settings in `path`; the defaults if it can't be read, with a copy
+    /// kept because the next save replaces the file.
+    fn load_from(path: &std::path::Path) -> Self {
+        match std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|s| Self::from_toml(&s).map_err(|e| e.to_string()))
         {
             Ok(s) => s,
             Err(e) => {
-                log::error!("settings {}: {e}; using defaults", path.display());
+                crate::fs_util::report_broken("settings", path, &e);
                 Self::default()
             }
         }
@@ -412,6 +418,21 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     /// The design system's effects keys: defaults for old files, values kept, unknown quality refused.
+    #[test]
+    fn broken_settings_are_kept_before_the_defaults_replace_them() {
+        let dir = std::env::temp_dir().join(format!("void-settings-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.toml");
+        let text = "image_seconds = 9.0\nui_scale = \"large\"\n";
+        std::fs::write(&file, text).unwrap();
+        let s = Settings::load_from(&file);
+        assert_eq!(s.image_seconds, Settings::default().image_seconds);
+        s.save_to(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("settings.broken.toml")).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn effects_settings_persist_and_old_files_load() {
         use crate::design::{Effects, Quality};

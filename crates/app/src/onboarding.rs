@@ -189,6 +189,10 @@ fn highlight(ctx: &egui::Context, theme: &crate::theme::Theme, hole: Rect, opaci
 
 /// Draw the flow (call every frame; cheap when closed).
 pub fn show(app: &mut EditorApp, ctx: &egui::Context) {
+    // Work from a crashed first session comes first: the tour would cover the offer.
+    if !app.session.recovery.is_empty() {
+        return;
+    }
     if !app.windows.onboarding.open {
         return;
     }

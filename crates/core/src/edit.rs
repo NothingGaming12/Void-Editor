@@ -272,15 +272,18 @@ impl Project {
     }
 
     /// Shift every clip starting at or after `from` by `delta` on all tracks,
-    /// skipping `exclude`. A leftward shift is reduced so nothing collides.
+    /// skipping `exclude`, together with the linked clips that play with them
+    /// ([`Self::movers`]). A leftward shift is reduced so nothing collides.
     /// Returns the delta applied.
     pub fn shift_after(&mut self, from: Time, delta: Time, exclude: &[ClipId]) -> Time {
         let delta = if delta < Time::ZERO { -self.max_left_shift(from, exclude).min(-delta) } else { delta };
         if delta == Time::ZERO {
             return delta;
         }
-        for t in &mut self.tracks {
-            for c in t.clips.iter_mut().filter(|c| c.start >= from && !exclude.contains(&c.id)) {
+        let first = self.movers(from, exclude);
+        for (t, first) in self.tracks.iter_mut().zip(first) {
+            let Some(first) = first else { continue };
+            for c in t.clips.iter_mut().filter(|c| c.start >= first && !exclude.contains(&c.id)) {
                 c.start += delta;
             }
             t.clips.sort_by_key(|c| c.start);
@@ -290,23 +293,73 @@ impl Project {
         delta
     }
 
+    /// Which clips a ripple from `from` moves: per track, the start of the
+    /// first one (it and everything after it move). That is everything from
+    /// `from` on, and the linked clips that started before it but play along
+    /// with one that moves: a sound that leads its picture stays with it.
+    fn movers(&self, from: Time, exclude: &[ClipId]) -> Vec<Option<Time>> {
+        let free = |c: &&Clip| !exclude.contains(&c.id);
+        let first_from =
+            |t: &crate::Track, at: Time| t.clips.iter().filter(free).map(|c| c.start).filter(|&s| s >= at).min();
+        let mut first: Vec<Option<Time>> = self.tracks.iter().map(|t| first_from(t, from)).collect();
+        // The few linked clips that play across `from`.
+        let across = |t: &crate::Track| -> Vec<(Time, Time, LinkId)> {
+            let across = t.clips.iter().filter(free).filter(|c| c.start < from && c.end() > from);
+            across.filter_map(|c| Some((c.start, c.end(), c.link?))).collect()
+        };
+        let across: Vec<_> = self.tracks.iter().map(across).collect();
+        loop {
+            let mut grown = false;
+            for i in 0..across.len() {
+                for &(start, end, link) in &across[i] {
+                    let moves = |t: &crate::Track, f: Option<Time>| {
+                        let together = |c: &Clip| c.link == Some(link) && c.start < end && c.end() > start;
+                        f.is_some_and(|f| t.clips.iter().filter(free).any(|c| c.start >= f && together(c)))
+                    };
+                    if first[i].is_none_or(|f| start < f) && self.tracks.iter().zip(&first).any(|(t, &f)| moves(t, f)) {
+                        first[i] = Some(start);
+                        grown = true;
+                    }
+                }
+            }
+            if !grown {
+                return first;
+            }
+        }
+    }
+
     /// How far clips at/after `from` can move left without colliding.
     fn max_left_shift(&self, from: Time, exclude: &[ClipId]) -> Time {
         let mut allowed = from; // never before zero
-        for t in &self.tracks {
-            let movers = t.clips.iter().filter(|c| c.start >= from && !exclude.contains(&c.id));
-            let Some(first) = movers.map(|c| c.start).min() else { continue };
+        for (t, first) in self.tracks.iter().zip(self.movers(from, exclude)) {
+            let Some(first) = first else { continue };
             // Excluded clips (the ones being edited) neither move nor block.
             let blocker_end = t
                 .clips
                 .iter()
-                .filter(|c| c.start < from && !exclude.contains(&c.id))
+                .filter(|c| c.start < first && !exclude.contains(&c.id))
                 .map(|c| c.end())
                 .max()
                 .unwrap_or(Time::ZERO);
             allowed = allowed.min(first - blocker_end.min(first));
         }
         allowed.max(Time::ZERO)
+    }
+
+    /// Those of `group` that play at the same time as clip `id` (one moment
+    /// they all share), `id` among them.
+    fn playing_together(&self, id: ClipId, group: &[ClipId]) -> Vec<ClipId> {
+        let Some((_, clip)) = self.clip(id) else { return vec![] };
+        let (mut from, mut to) = (clip.start, clip.end());
+        let mut out = vec![id];
+        for &g in group.iter().filter(|&&g| g != id) {
+            let Some((_, c)) = self.clip(g) else { continue };
+            if c.start < to && c.end() > from {
+                (from, to) = (from.max(c.start), to.min(c.end()));
+                out.push(g);
+            }
+        }
+        out
     }
 
     /// Trim `edge` of clip `id` (and its links) toward timeline time `to`.
@@ -318,7 +371,11 @@ impl Project {
     pub fn trim(&mut self, id: ClipId, edge: Edge, to: Time, ripple: bool) -> Time {
         let Some((_, clip)) = self.clip(id) else { return Time::ZERO };
         let clip = clip.clone();
-        let group = self.with_links(&[id]);
+        let mut group = self.with_links(&[id]);
+        if ripple {
+            // A linked clip dragged away to another time is one of the others.
+            group = self.playing_together(id, &group);
+        }
         let frame = self.one_frame();
         // Requested change in length.
         let mut grow = match edge {
@@ -328,17 +385,13 @@ impl Project {
         // Clamp so every group member stays valid.
         for &gid in &group {
             let Some((track, c)) = self.clip(gid) else { continue };
-            let min_grow = frame - c.duration; // keep at least one frame
+            // Keep at least one frame (of a piece shorter than that, all of it).
+            let min_grow = (frame - c.duration).min(Time::ZERO);
             let max_grow = match edge {
                 Edge::End => {
                     let mut m = self.source_remaining(c) - c.duration;
                     if !ripple {
-                        let next = track
-                            .clips
-                            .iter()
-                            .filter(|o| o.start >= c.end() && !group.contains(&o.id))
-                            .map(|o| o.start)
-                            .min();
+                        let next = track.clips.iter().filter(|o| o.start >= c.end()).map(|o| o.start).min();
                         if let Some(n) = next {
                             m = m.min(n - c.end());
                         }
@@ -348,12 +401,8 @@ impl Project {
                 Edge::Start => {
                     let mut m = self.head_room(c);
                     if !ripple {
-                        let prev = track
-                            .clips
-                            .iter()
-                            .filter(|o| o.end() <= c.start && !group.contains(&o.id))
-                            .map(|o| o.end())
-                            .max();
+                        let prev =
+                            track.clips.iter().filter(|o| o.end() <= c.start && o.id != gid).map(|o| o.end()).max();
                         m = m.min(c.start - prev.unwrap_or(Time::ZERO));
                     }
                     m
@@ -361,16 +410,18 @@ impl Project {
             };
             grow = grow.clamp(min_grow, max_grow.max(min_grow));
         }
+        // What a ripple moves starts at the first end of the group: with a
+        // sound that ends after its picture, the next picture follows this one
+        // and has to move with it (and with its own sound).
+        let first_end = |p: &Self| group.iter().filter_map(|&g| p.clip(g)).map(|(_, c)| c.end()).min();
+        let old_end = first_end(self).unwrap_or(clip.end());
         if ripple && grow < Time::ZERO {
             // Later clips must be able to move left by the full amount.
-            let ends: Vec<Time> = group.iter().filter_map(|&g| self.clip(g)).map(|(_, c)| c.end()).collect();
-            let from = ends.iter().copied().max().unwrap_or(clip.end());
-            grow = grow.max(-self.max_left_shift(from, &group));
+            grow = grow.max(-self.max_left_shift(old_end, &group));
         }
         if grow == Time::ZERO {
             return grow;
         }
-        let old_end = group.iter().filter_map(|&g| self.clip(g)).map(|(_, c)| c.end()).max().unwrap_or(clip.end());
         for &gid in &group {
             let still = self.clip(gid).is_some_and(|(_, c)| self.is_still(c));
             let c = self.clip_mut(gid).unwrap();
@@ -429,33 +480,61 @@ impl Project {
         let mut next = self.clone();
         let mut done: BTreeSet<ClipId> = BTreeSet::new();
         let mut changed = false;
-        for &id in ids {
-            if done.contains(&id) {
+        // The clips asked for before their links: they lead their groups.
+        let all: Vec<ClipId> = ids.iter().copied().chain(self.with_links(ids)).collect();
+        for id in all {
+            if done.contains(&id) || next.clip(id).is_none_or(|(_, c)| next.is_still(c)) {
                 continue;
             }
-            let group: Vec<ClipId> = next
+            // Linked clips dragged apart are changed one after the other.
+            let linked: Vec<ClipId> = next
                 .with_links(&[id])
                 .into_iter()
-                .filter(|&g| next.clip(g).is_some_and(|(_, c)| !next.is_still(c)))
+                .filter(|g| !done.contains(g) && next.clip(*g).is_some_and(|(_, c)| !next.is_still(c)))
                 .collect();
-            done.extend(next.with_links(&[id]));
-            if group.is_empty() {
-                continue;
-            }
-            let end_of = |p: &Project| group.iter().filter_map(|&g| p.clip(g)).map(|(_, c)| c.end()).max().unwrap();
-            let old_end = end_of(&next);
+            let group = next.playing_together(id, &linked);
+            done.extend(&group);
+            // Parts that start at different times (a sound that leads its
+            // picture) keep playing together: their distance changes with the
+            // speed too. The one that keeps its place is the one that leaves
+            // the others no earlier than they were, so nothing before is hit.
+            let parts: Vec<Clip> = group.iter().filter_map(|&g| next.clip(g)).map(|(_, c)| c.clone()).collect();
+            let old = parts[0].speed;
+            // What a clip would play at the start of the timeline.
+            let origin = |c: &Clip| {
+                let before = old.source_span(c.start);
+                if c.reverse { c.source_end() + before } else { c.source_in - before }
+            };
+            let together = parts.iter().all(|c| {
+                let same = c.speed == old && c.source == parts[0].source && c.reverse == parts[0].reverse;
+                same && (origin(c).0 - origin(&parts[0]).0).abs() <= frame.0
+            });
+            let starts = parts.iter().map(|c| c.start);
+            let old_end = parts.iter().map(|c| c.end()).min().unwrap();
+            let anchor = if speed.as_f64() > old.as_f64() { starts.max() } else { starts.min() }.unwrap();
             for &g in &group {
                 let c = next.clip_mut(g).unwrap();
                 if c.speed == speed {
                     continue;
                 }
-                let span = c.source_end() - c.source_in;
+                if together {
+                    let apart = Time((c.start.0 - anchor.0).abs());
+                    let apart = speed.timeline_span(old.source_span(apart));
+                    c.start = if c.start < anchor { anchor - apart } else { anchor + apart };
+                }
+                let (from, span) = (c.source_end(), c.source_end() - c.source_in);
                 c.speed = speed;
                 c.duration = speed.timeline_span(span).max(frame);
+                if c.reverse && c.source_end() > from {
+                    // One frame plays more of the file now: from the same end.
+                    c.source_in = (c.source_in + from - c.source_end()).max(Time::ZERO);
+                }
                 clamp_fades(c);
                 changed = true;
             }
-            let delta = end_of(&next) - old_end;
+            // Later clips keep their distance to the part that needs the most room.
+            let ends = parts.iter().filter_map(|c| Some(next.clip(c.id)?.1.end() - c.end()));
+            let delta = ends.max().unwrap_or(Time::ZERO);
             if delta != Time::ZERO {
                 next.shift_after(old_end, delta, &group);
             }
@@ -1024,6 +1103,19 @@ mod tests {
         assert!(g.iter().any(|&id| p.clip(id).unwrap().1.stream == StreamRef::Audio(1)));
     }
 
+    /// Sped up, a one-frame clip still lasts a frame and plays more of its
+    /// file: backwards, from where it did and not from past the end.
+    #[test]
+    fn one_reversed_frame_keeps_its_end_when_sped_up() {
+        let (mut p, v) = project(1);
+        p.trim(v[0], Edge::Start, secs(10.0) - p.one_frame(), false);
+        assert!(p.set_reverse(&[v[0]], true));
+        let end = p.clip(v[0]).unwrap().1.source_end();
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(2.0)));
+        let c = p.clip(v[0]).unwrap().1;
+        assert_eq!((c.duration, c.source_end()), (p.one_frame(), end));
+    }
+
     #[test]
     fn speed_changes_length_and_ripples() {
         let (mut p, v) = project(3);
@@ -1165,23 +1257,121 @@ mod tests {
     }
 
     #[test]
-    fn speed_rejects_collisions_and_skips_stills() {
+    fn speed_makes_room_and_skips_stills() {
         let (mut p, v) = project(1);
         // The linked audio was trimmed alone to 0..6, and an unlinked clip
-        // sits at 7..9 on A1, before the group's end (10 s), so it doesn't ripple.
+        // sits at 7..9 on A1, before the group's last end (10 s).
         let audio = p.with_links(&[v[0]])[1];
         p.clip_mut(audio).unwrap().duration = secs(6.0);
         let a1_id = p.tracks_of(TrackKind::Audio).next().unwrap().id;
         let src = p.sources[0].id;
         p.insert_clip(a1_id, src, crate::StreamRef::Audio(1), secs(7.0), secs(2.0), None);
         let before = p.clone();
-        assert!(!p.set_speed(&[v[0]], Speed::from_f64(0.5)), "audio would grow over the 7 s clip");
-        assert_eq!(p, before, "nothing changed");
+        // It follows the sound that ends at 6 s, so it makes room for it.
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(0.5)));
+        assert_eq!(a1(&p), vec![(0.0, 12.0), (17.0, 2.0)]);
+        p = before.clone();
         assert!(p.set_speed(&[v[0]], Speed::from_f64(2.0)), "speeding up fits");
         let mut still = before.clone();
         still.sources[0].video.as_mut().unwrap().kind = VideoKind::Still;
         assert!(!still.set_speed(&[v[0]], Speed::from_f64(2.0)) || still.clip(v[0]).unwrap().1.speed.is_normal());
         assert!(still.clip(v[0]).unwrap().1.speed.is_normal(), "stills have no speed");
+    }
+
+    /// Two clips whose second sound leads its picture by 2 s (a J-cut):
+    /// V1 0..10, 10..20 and A1 0..8, 8..20.
+    fn j_cut() -> (Project, Vec<ClipId>, Vec<ClipId>) {
+        let (mut p, v) = project(2);
+        let a: Vec<ClipId> = v.iter().map(|&v| p.with_links(&[v]).into_iter().find(|&id| id != v).unwrap()).collect();
+        p.clip_mut(v[1]).unwrap().source_in = secs(5.0);
+        p.clip_mut(a[0]).unwrap().duration = secs(8.0);
+        let c = p.clip_mut(a[1]).unwrap();
+        (c.start, c.source_in, c.duration) = (secs(8.0), secs(3.0), secs(12.0));
+        (p, v, a)
+    }
+
+    /// Where in the file `id` is when the timeline is at `t`.
+    fn plays(p: &Project, id: ClipId, t: Time) -> Time {
+        p.clip(id).unwrap().1.source_time(t)
+    }
+
+    #[test]
+    fn speed_keeps_a_leading_sound_in_sync() {
+        for speed in [0.5, 2.0] {
+            let (mut p, v, a) = j_cut();
+            assert!(p.set_speed(&[v[1]], Speed::from_f64(speed)), "{speed}");
+            let from = p.clip(v[1]).unwrap().1.start;
+            assert_eq!(plays(&p, v[1], from), plays(&p, a[1], from), "at speed {speed}");
+            assert_eq!(p.clip(v[0]).unwrap().1.end(), secs(10.0), "the clip before is left alone");
+        }
+        // The first clip's change moves the second picture and its sound alike.
+        let (mut p, v, a) = j_cut();
+        assert!(p.set_speed(&[v[0]], Speed::from_f64(0.5)));
+        let from = p.clip(v[1]).unwrap().1.start;
+        assert_eq!(plays(&p, v[1], from), plays(&p, a[1], from));
+    }
+
+    #[test]
+    fn ripple_trim_keeps_a_leading_sound_in_sync() {
+        for to in [9.0, 11.0] {
+            let (mut p, v, a) = j_cut();
+            assert_eq!(p.trim(v[0], Edge::End, secs(to), true), secs(to - 10.0));
+            assert_eq!(v1(&p)[1].0, to);
+            assert_eq!(a1(&p), vec![(0.0, to - 2.0), (to - 2.0, 12.0)]);
+            assert_eq!(plays(&p, v[1], secs(to)), plays(&p, a[1], secs(to)));
+        }
+    }
+
+    #[test]
+    fn ripple_trim_never_grows_over_a_clip_before_the_groups_end() {
+        // The sound of the first clip ends early, and the next one follows at once.
+        let (mut p, v) = project(2);
+        let a: Vec<ClipId> = v.iter().map(|&v| p.with_links(&[v]).into_iter().find(|&id| id != v).unwrap()).collect();
+        p.clip_mut(a[0]).unwrap().duration = secs(6.0);
+        let c = p.clip_mut(a[1]).unwrap();
+        (c.start, c.link) = (secs(7.0), None);
+        p.trim(v[0], Edge::End, secs(14.0), true);
+        assert_eq!(a1(&p), vec![(0.0, 10.0), (11.0, 10.0)], "moved along, not covered");
+    }
+
+    #[test]
+    fn a_piece_shorter_than_a_frame_does_not_grow_by_itself() {
+        let (mut p, v) = project(2);
+        for id in p.with_links(&[v[0]]) {
+            let c = p.clip_mut(id).unwrap();
+            c.start = secs(9.99);
+            c.duration = secs(0.01);
+        }
+        let before = p.clone();
+        assert_eq!(p.trim(v[0], Edge::End, secs(9.995), false), Time::ZERO);
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn a_reversed_ramp_stays_inside_its_file() {
+        use crate::{RampParams, RampPreset};
+        for anchor in [2.0, 3.3, 4.7, 6.1] {
+            let (mut p, v) = project(1);
+            p.clip_mut(v[0]).unwrap().duration = secs(9.7);
+            for id in p.with_links(&[v[0]]) {
+                p.clip_mut(id).unwrap().duration = secs(9.7);
+            }
+            let params = RampParams::preset(RampPreset::SlowDip);
+            let ramp = p.add_ramp(v[0], params, secs(anchor), secs(0.0), secs(9.7)).unwrap();
+            p.set_ramp_reverse(ramp, true).unwrap();
+            assert!(p.tracks.iter().flat_map(|t| t.clips.iter()).all(|c| c.source_in >= Time::ZERO));
+        }
+    }
+
+    #[test]
+    fn deleting_a_track_takes_its_ramps_along() {
+        use crate::{RampParams, RampPreset};
+        let (mut p, v) = project(1);
+        p.add_ramp(v[0], RampParams::preset(RampPreset::SlowDip), secs(5.0), secs(0.0), secs(10.0)).unwrap();
+        for id in p.tracks.iter().map(|t| t.id).collect::<Vec<_>>() {
+            p.remove_track(id);
+        }
+        assert!(p.ramps.is_empty(), "no pieces are left to play it");
     }
 
     #[test]

@@ -388,7 +388,7 @@ impl Keymap {
                     km = loaded;
                     log::info!("keymap: loaded {}", path.display());
                 }
-                Err(e) => log::error!("keymap {}: {e}; using defaults", path.display()),
+                Err(e) => crate::fs_util::report_broken("shortcuts", &path, &e),
             }
         }
         for (a, b, binding) in km.conflicts() {

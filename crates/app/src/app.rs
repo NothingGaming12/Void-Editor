@@ -358,6 +358,7 @@ impl EditorApp {
     pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Project) -> bool) {
         self.close_live();
         let before = self.project.clone();
+        self.history.skip_used_ids(&mut self.project);
         if f(&mut self.project) {
             self.count_edit(label, &before);
             self.history.push(label, before);
